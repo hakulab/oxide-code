@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
-    build_http_client, has_extra_header,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
+    StopReason, Usage, Wire, build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -226,10 +226,21 @@ impl<S> SseStreamState<S> {
             }
 
             "response.output_item.done" => {
-                if let Some(item) = event.item
-                    && item.kind == "function_call"
-                {
-                    self.emit_function_call(item);
+                if let Some(item) = event.item {
+                    match item.kind.as_str() {
+                        "function_call" => self.emit_function_call(item),
+
+                        "reasoning" => {
+                            if let Some(data) = item.encrypted_content
+                                && !data.is_empty()
+                            {
+                                self.pending
+                                    .push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+                            }
+                        }
+
+                        _ => {}
+                    }
                 }
             }
 
@@ -339,6 +350,11 @@ impl<S> SseStreamState<S> {
                     .output_tokens_details
                     .and_then(|d| d.reasoning_tokens)
                     .unwrap_or(0),
+                cache_read_tokens: usage
+                    .input_tokens_details
+                    .and_then(|d| d.cached_tokens)
+                    .unwrap_or(0),
+                cache_write_tokens: 0,
             })));
         }
     }
@@ -354,7 +370,17 @@ struct ResponsesRequest {
     tools: Vec<ResponsesTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<ResponsesReasoning>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    include: Vec<&'static str>,
     stream: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ResponsesReasoning {
+    effort: &'static str,
+    summary: &'static str,
 }
 
 impl ResponsesRequest {
@@ -365,6 +391,20 @@ impl ResponsesRequest {
         }
 
         let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
+        let reasoning = req.reasoning_effort.map(|effort| ResponsesReasoning {
+            effort: match effort {
+                ReasoningEffort::Low => "low",
+                ReasoningEffort::Medium => "medium",
+                ReasoningEffort::High => "high",
+                ReasoningEffort::Max => "xhigh",
+            },
+            summary: "auto",
+        });
+        let include = if reasoning.is_some() {
+            vec!["reasoning.encrypted_content"]
+        } else {
+            Vec::new()
+        };
 
         Self {
             model: req.model.clone(),
@@ -372,6 +412,8 @@ impl ResponsesRequest {
             input,
             tools,
             max_output_tokens: req.max_output_tokens,
+            reasoning,
+            include,
             stream: true,
         }
     }
@@ -393,6 +435,13 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
             }
 
             ContentBlock::Reasoning { .. } => {}
+
+            ContentBlock::RedactedReasoning { data } => {
+                out.push(ResponsesInputItem::Reasoning {
+                    summary: Vec::new(),
+                    encrypted_content: data.clone(),
+                });
+            }
 
             ContentBlock::ToolCall {
                 id,
@@ -426,6 +475,10 @@ enum ResponsesInputItem {
     Message {
         role: &'static str,
         content: String,
+    },
+    Reasoning {
+        summary: Vec<Value>,
+        encrypted_content: String,
     },
     FunctionCall {
         call_id: String,
@@ -476,6 +529,7 @@ struct ResponsesOutputItem {
     call_id: Option<String>,
     name: Option<String>,
     arguments: Option<String>,
+    encrypted_content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -489,7 +543,13 @@ struct ResponsesCompletedBody {
 struct ResponsesUsage {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
+    input_tokens_details: Option<ResponsesInputTokensDetails>,
     output_tokens_details: Option<ResponsesOutputTokensDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponsesInputTokensDetails {
+    cached_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,6 +599,9 @@ mod tests {
             event: response.reasoning_summary_text.delta
             data: {"type":"response.reasoning_summary_text.delta","delta":"Thinking..."}
 
+            event: response.output_item.done
+            data: {"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"enc-blob-123"}}
+
             event: response.output_text.delta
             data: {"type":"response.output_text.delta","delta":"Hello "}
 
@@ -549,7 +612,7 @@ mod tests {
             data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_42","name":"read_file","arguments":"{\"path\":\"README.md\"}"}}
 
             event: response.completed
-            data: {"type":"response.completed","response":{"usage":{"input_tokens":15,"output_tokens":9,"output_tokens_details":{"reasoning_tokens":3}}}}
+            data: {"type":"response.completed","response":{"usage":{"input_tokens":15,"output_tokens":9,"input_tokens_details":{"cached_tokens":10},"output_tokens_details":{"reasoning_tokens":3}}}}
 
         "#};
 
@@ -576,6 +639,7 @@ mod tests {
                 input_schema: serde_json::json!({"type": "object"}),
             }],
             max_output_tokens: Some(256),
+            reasoning_effort: Some(ReasoningEffort::High),
         };
 
         let mut stream = wire.stream(req).await.unwrap();
@@ -591,6 +655,7 @@ mod tests {
                     text: "Thinking...".into(),
                     signature: None,
                 },
+                ResponseEvent::RedactedReasoning("enc-blob-123".into()),
                 ResponseEvent::TextDelta("Hello ".into()),
                 ResponseEvent::TextDelta("world!".into()),
                 ResponseEvent::ToolCall {
@@ -602,6 +667,8 @@ mod tests {
                     input_tokens: 15,
                     output_tokens: 9,
                     reasoning_tokens: 3,
+                    cache_read_tokens: 10,
+                    cache_write_tokens: 0,
                 }),
                 ResponseEvent::Done(StopReason::ToolUse),
             ]
@@ -617,11 +684,16 @@ mod tests {
                 Message::user("Read Cargo.toml"),
                 Message {
                     role: Role::Assistant,
-                    content: vec![ContentBlock::ToolCall {
-                        id: "call_99".into(),
-                        name: "read_file".into(),
-                        arguments: serde_json::json!({"path": "Cargo.toml"}),
-                    }],
+                    content: vec![
+                        ContentBlock::RedactedReasoning {
+                            data: "enc-replay-blob".into(),
+                        },
+                        ContentBlock::ToolCall {
+                            id: "call_99".into(),
+                            name: "read_file".into(),
+                            arguments: serde_json::json!({"path": "Cargo.toml"}),
+                        },
+                    ],
                 },
                 Message {
                     role: Role::User,
@@ -642,12 +714,16 @@ mod tests {
                 }),
             }],
             max_output_tokens: Some(512),
+            reasoning_effort: Some(ReasoningEffort::Max),
         };
 
         let encoded = serde_json::to_value(ResponsesRequest::from_request(&req)).unwrap();
         assert_eq!(encoded["model"], "gpt-6.2");
         assert_eq!(encoded["instructions"], "Use tools when needed.");
         assert_eq!(encoded["max_output_tokens"], 512);
+        assert_eq!(encoded["reasoning"]["effort"], "xhigh");
+        assert_eq!(encoded["reasoning"]["summary"], "auto");
+        assert_eq!(encoded["include"][0], "reasoning.encrypted_content");
         assert_eq!(encoded["stream"], true);
         assert_eq!(encoded["tools"][0]["type"], "function");
         assert_eq!(encoded["tools"][0]["name"], "read_file");
@@ -656,14 +732,18 @@ mod tests {
         assert_eq!(encoded["input"][0]["role"], "user");
         assert_eq!(encoded["input"][0]["content"], "Read Cargo.toml");
 
-        assert_eq!(encoded["input"][1]["type"], "function_call");
-        assert_eq!(encoded["input"][1]["call_id"], "call_99");
-        assert_eq!(encoded["input"][1]["name"], "read_file");
-        assert_eq!(encoded["input"][1]["arguments"], r#"{"path":"Cargo.toml"}"#);
+        assert_eq!(encoded["input"][1]["type"], "reasoning");
+        assert_eq!(encoded["input"][1]["summary"], serde_json::json!([]));
+        assert_eq!(encoded["input"][1]["encrypted_content"], "enc-replay-blob");
 
-        assert_eq!(encoded["input"][2]["type"], "function_call_output");
+        assert_eq!(encoded["input"][2]["type"], "function_call");
         assert_eq!(encoded["input"][2]["call_id"], "call_99");
-        assert_eq!(encoded["input"][2]["output"], "[workspace]");
+        assert_eq!(encoded["input"][2]["name"], "read_file");
+        assert_eq!(encoded["input"][2]["arguments"], r#"{"path":"Cargo.toml"}"#);
+
+        assert_eq!(encoded["input"][3]["type"], "function_call_output");
+        assert_eq!(encoded["input"][3]["call_id"], "call_99");
+        assert_eq!(encoded["input"][3]["output"], "[workspace]");
     }
 
     #[test]
@@ -733,6 +813,7 @@ mod tests {
             messages: vec![Message::user("ping")],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: None,
         };
 
         let Err(err) = wire.stream(req).await else {
@@ -862,6 +943,7 @@ mod tests {
             messages: vec![Message::user("ping")],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: None,
         };
 
         let mut stream = wire.stream(req).await.unwrap();

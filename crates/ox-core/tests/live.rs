@@ -71,6 +71,7 @@ async fn live_text_completion() {
         messages: vec![Message::user("Reply with exactly: pong")],
         tools: Vec::new(),
         max_output_tokens: Some(64),
+        reasoning_effort: None,
     };
 
     let mut stream = target.wire.stream(req).await.expect("stream should open");
@@ -82,6 +83,7 @@ async fn live_text_completion() {
             ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
             ResponseEvent::Done(_) => done = true,
             ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::RedactedReasoning(_)
             | ResponseEvent::ToolCall { .. }
             | ResponseEvent::Usage(_) => {}
         }
@@ -113,6 +115,10 @@ fn push_coalesced_event(
             } else {
                 assistant_blocks.push(ContentBlock::Reasoning { text, signature });
             }
+        }
+
+        ResponseEvent::RedactedReasoning(data) => {
+            assistant_blocks.push(ContentBlock::RedactedReasoning { data });
         }
 
         ResponseEvent::TextDelta(text) => {
@@ -166,6 +172,7 @@ async fn live_tool_call_roundtrip() {
         messages: vec![Message::user("What is the weather in Tokyo?")],
         tools: vec![tool.clone()],
         max_output_tokens: Some(256),
+        reasoning_effort: None,
     };
 
     let mut stream = target.wire.stream(turn1).await.expect("turn 1 should open");
@@ -201,6 +208,7 @@ async fn live_tool_call_roundtrip() {
         ],
         tools: vec![tool],
         max_output_tokens: Some(256),
+        reasoning_effort: None,
     };
 
     let mut stream = target.wire.stream(turn2).await.expect("turn 2 should open");
@@ -212,6 +220,7 @@ async fn live_tool_call_roundtrip() {
             ResponseEvent::TextDelta(chunk) => final_text.push_str(&chunk),
             ResponseEvent::Done(_) => done = true,
             ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::RedactedReasoning(_)
             | ResponseEvent::ToolCall { .. }
             | ResponseEvent::Usage(_) => {}
         }

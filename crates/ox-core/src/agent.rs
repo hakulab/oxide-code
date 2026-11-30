@@ -8,7 +8,7 @@ use futures_util::{Stream, StreamExt as _};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
+use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::message::{ContentBlock, Message, Role};
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
 
@@ -24,6 +24,8 @@ pub struct AgentConfig {
     pub system: Option<String>,
     /// Optional maximum output tokens per turn.
     pub max_output_tokens: Option<u32>,
+    /// Optional reasoning effort level per turn.
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
 }
@@ -35,6 +37,7 @@ impl AgentConfig {
             model: model.into(),
             system: None,
             max_output_tokens: None,
+            reasoning_effort: None,
             max_turns: DEFAULT_MAX_TURNS,
         }
     }
@@ -170,6 +173,7 @@ async fn run_loop(
             messages: messages.clone(),
             tools: specs.clone(),
             max_output_tokens: config.max_output_tokens,
+            reasoning_effort: config.reasoning_effort,
         };
 
         let Some(turn) = run_turn(&*wire, req, &tx).await else {
@@ -263,6 +267,16 @@ async fn run_turn(
                 if !text.is_empty() && tx.send(AgentEvent::ThinkingDelta(text)).is_err() {
                     return None;
                 }
+            }
+
+            ResponseEvent::RedactedReasoning(data) => {
+                flush_reasoning(
+                    &mut reasoning_buf,
+                    &mut reasoning_sig,
+                    &mut assistant_blocks,
+                );
+                flush_text(&mut text_buf, &mut assistant_blocks);
+                assistant_blocks.push(ContentBlock::RedactedReasoning { data });
             }
 
             ResponseEvent::ToolCall {

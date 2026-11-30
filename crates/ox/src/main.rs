@@ -13,7 +13,7 @@ use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MA
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
-use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderConfig, ProviderWire};
 use ox_core::message::Message;
 use ox_core::tools::{ToolContext, ToolRegistry};
@@ -48,6 +48,9 @@ struct PromptArgs {
     /// Optional API key (prefer provider environment variables or config file).
     #[arg(long)]
     api_key: Option<String>,
+    /// Optional reasoning effort level (low, medium, high, max).
+    #[arg(long)]
+    reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -78,13 +81,14 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Some(Command::Complete { common }) => {
-            let (provider_cfg, wire_model, max_output_tokens) = resolve_provider(
-                common.config,
-                common.model.as_deref(),
-                common.base_url,
-                common.api_key,
-            )
-            .await?;
+            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
+                resolve_provider(
+                    common.config,
+                    common.model.as_deref(),
+                    common.base_url,
+                    common.api_key,
+                )
+                .await?;
             let wire = build_wire(provider_cfg)?;
             run_complete(
                 &*wire,
@@ -92,6 +96,7 @@ async fn main() -> Result<()> {
                 common.system,
                 common.prompt,
                 max_output_tokens,
+                common.reasoning_effort.or(cfg_reasoning_effort),
             )
             .await
         }
@@ -112,18 +117,20 @@ async fn main() -> Result<()> {
                 );
             }
 
-            let (provider_cfg, wire_model, max_output_tokens) = resolve_provider(
-                common.config,
-                common.model.as_deref(),
-                common.base_url,
-                common.api_key,
-            )
-            .await?;
+            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
+                resolve_provider(
+                    common.config,
+                    common.model.as_deref(),
+                    common.base_url,
+                    common.api_key,
+                )
+                .await?;
             let wire = build_wire(provider_cfg)?;
             let agent_cfg = AgentConfig {
                 model: wire_model,
                 system: common.system,
                 max_output_tokens,
+                reasoning_effort: common.reasoning_effort.or(cfg_reasoning_effort),
                 max_turns,
             };
             run_agent(wire, workdir, agent_cfg, common.prompt).await
@@ -142,6 +149,7 @@ async fn run_complete(
     system: Option<String>,
     prompt: String,
     max_output_tokens: Option<u32>,
+    reasoning_effort: Option<ReasoningEffort>,
 ) -> Result<()> {
     let req = Request {
         model,
@@ -149,6 +157,7 @@ async fn run_complete(
         messages: vec![Message::user(prompt)],
         tools: Vec::new(),
         max_output_tokens,
+        reasoning_effort,
     };
 
     let mut stream = wire.stream(req).await?;
@@ -257,7 +266,7 @@ async fn resolve_provider(
     model_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
-) -> Result<(ProviderConfig, String, Option<u32>)> {
+) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
     if let Some(path) = config_path {
         let raw = tokio::fs::read_to_string(&path)
             .await
@@ -305,6 +314,7 @@ async fn resolve_provider(
             provider_cfg,
             model_cfg.model.clone(),
             model_cfg.max_output_tokens,
+            model_cfg.reasoning_effort,
         ));
     }
 
@@ -324,6 +334,7 @@ async fn resolve_provider(
             no_proxy: false,
         },
         model,
+        None,
         None,
     ))
 }

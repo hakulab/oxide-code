@@ -30,6 +30,11 @@ pub enum ContentBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
+    /// Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.
+    RedactedReasoning {
+        /// Provider-specific opaque payload.
+        data: String,
+    },
     /// A tool invocation requested by the model.
     ToolCall {
         /// Unique identifier for correlating the matching [`ContentBlock::ToolResult`].
@@ -103,6 +108,9 @@ mod tests {
                 ContentBlock::Reasoning {
                     text: "checking inputs".into(),
                     signature: Some("sig-123".into()),
+                },
+                ContentBlock::RedactedReasoning {
+                    data: "opaque-blob".into(),
                 },
                 ContentBlock::Text {
                     text: "Calling tool.".into(),

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
-    build_http_client, has_extra_header,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
+    StopReason, Usage, Wire, build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -301,6 +301,8 @@ impl<S> SseStreamState<S> {
                 input_tokens: usage.prompt.unwrap_or(0),
                 output_tokens: usage.candidates.unwrap_or(0),
                 reasoning_tokens: usage.thoughts.unwrap_or(0),
+                cache_read_tokens: usage.cached_content.unwrap_or(0),
+                cache_write_tokens: 0,
             })));
         }
 
@@ -362,9 +364,22 @@ impl GeminiRequest {
             }]
         };
 
-        let generation_config = req
-            .max_output_tokens
-            .map(|max_output_tokens| GeminiGenerationConfig { max_output_tokens });
+        let thinking_config = req.reasoning_effort.map(|effort| GeminiThinkingConfig {
+            thinking_level: match effort {
+                ReasoningEffort::Low => "LOW",
+                ReasoningEffort::Medium => "MEDIUM",
+                ReasoningEffort::High | ReasoningEffort::Max => "HIGH",
+            },
+            include_thoughts: true,
+        });
+        let generation_config = if req.max_output_tokens.is_some() || thinking_config.is_some() {
+            Some(GeminiGenerationConfig {
+                max_output_tokens: req.max_output_tokens,
+                thinking_config,
+            })
+        } else {
+            None
+        };
 
         Self {
             system_instruction,
@@ -392,7 +407,7 @@ impl GeminiContent {
         let parts = msg
             .content
             .iter()
-            .map(|block| GeminiPart::from_block(block, call_names))
+            .filter_map(|block| GeminiPart::from_block(block, call_names))
             .collect();
         Self {
             role: Some(role),
@@ -427,23 +442,25 @@ impl GeminiPart {
         }
     }
 
-    fn from_block(block: &ContentBlock, call_names: &HashMap<&str, &str>) -> Self {
+    fn from_block(block: &ContentBlock, call_names: &HashMap<&str, &str>) -> Option<Self> {
         match block {
-            ContentBlock::Text { text } => Self::text(text.clone()),
+            ContentBlock::Text { text } => Some(Self::text(text.clone())),
 
-            ContentBlock::Reasoning { text, signature } => Self {
+            ContentBlock::Reasoning { text, signature } => Some(Self {
                 text: Some(text.clone()),
                 thought: Some(true),
                 thought_signature: signature.clone(),
                 function_call: None,
                 function_response: None,
-            },
+            }),
+
+            ContentBlock::RedactedReasoning { .. } => None,
 
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
-            } => Self {
+            } => Some(Self {
                 text: None,
                 thought: None,
                 thought_signature: None,
@@ -453,7 +470,7 @@ impl GeminiPart {
                     args: arguments.clone(),
                 }),
                 function_response: None,
-            },
+            }),
 
             ContentBlock::ToolResult {
                 call_id,
@@ -465,7 +482,7 @@ impl GeminiPart {
                     .copied()
                     .unwrap_or(call_id.as_str())
                     .to_owned();
-                Self {
+                Some(Self {
                     text: None,
                     thought: None,
                     thought_signature: None,
@@ -478,7 +495,7 @@ impl GeminiPart {
                             "is_error": is_error,
                         }),
                     }),
-                }
+                })
             }
         }
     }
@@ -526,7 +543,17 @@ impl GeminiFunctionDeclaration {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GeminiGenerationConfig {
-    max_output_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<GeminiThinkingConfig>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiThinkingConfig {
+    thinking_level: &'static str,
+    include_thoughts: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -572,6 +599,8 @@ struct GeminiUsageMetadata {
     candidates: Option<u64>,
     #[serde(rename = "thoughtsTokenCount")]
     thoughts: Option<u64>,
+    #[serde(rename = "cachedContentTokenCount")]
+    cached_content: Option<u64>,
 }
 
 #[cfg(test)]
@@ -594,14 +623,12 @@ mod tests {
 
             data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello "}]}}]}
 
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4}}
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
 
         "#};
 
         Mock::given(method("POST"))
-            .and(path(
-                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
-            ))
+            .and(path("/v1beta/models/gemini-3.5-pro:streamGenerateContent"))
             .and(query_param("alt", "sse"))
             .and(header("x-goog-api-key", "test-key"))
             .respond_with(
@@ -625,7 +652,7 @@ mod tests {
         .unwrap();
 
         let req = Request {
-            model: "gemini-4-hydrogen".into(),
+            model: "gemini-3.5-pro".into(),
             system: Some("You are concise.".into()),
             messages: vec![Message::user("Hi")],
             tools: vec![ToolSpec {
@@ -634,6 +661,7 @@ mod tests {
                 input_schema: serde_json::json!({"type": "object"}),
             }],
             max_output_tokens: Some(256),
+            reasoning_effort: Some(ReasoningEffort::Medium),
         };
 
         let mut stream = wire.stream(req).await.unwrap();
@@ -660,6 +688,8 @@ mod tests {
                     input_tokens: 12,
                     output_tokens: 8,
                     reasoning_tokens: 4,
+                    cache_read_tokens: 6,
+                    cache_write_tokens: 0,
                 }),
                 ResponseEvent::Done(StopReason::ToolUse),
             ]
@@ -706,6 +736,7 @@ mod tests {
             messages: vec![Message::user("ping")],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: None,
         };
 
         let mut stream = wire.stream(req).await.unwrap();
@@ -751,17 +782,22 @@ mod tests {
     #[test]
     fn tool_result_resolves_originating_tool_name() {
         let req = Request {
-            model: "gemini-4-hydrogen".into(),
+            model: "gemini-3.5-pro".into(),
             system: None,
             messages: vec![
                 Message::user("Read Cargo.toml"),
                 Message {
                     role: Role::Assistant,
-                    content: vec![ContentBlock::ToolCall {
-                        id: "call_99".into(),
-                        name: "read_file".into(),
-                        arguments: serde_json::json!({"path": "Cargo.toml"}),
-                    }],
+                    content: vec![
+                        ContentBlock::RedactedReasoning {
+                            data: "ignored-by-google".into(),
+                        },
+                        ContentBlock::ToolCall {
+                            id: "call_99".into(),
+                            name: "read_file".into(),
+                            arguments: serde_json::json!({"path": "Cargo.toml"}),
+                        },
+                    ],
                 },
                 Message {
                     role: Role::User,
@@ -774,9 +810,19 @@ mod tests {
             ],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::High),
         };
 
         let encoded = serde_json::to_value(GeminiRequest::from_request(&req)).unwrap();
+        assert_eq!(
+            encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
+        assert_eq!(
+            encoded["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert_eq!(encoded["contents"][1]["parts"].as_array().unwrap().len(), 1);
         let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
         assert_eq!(func_resp["id"], "call_99");
         assert_eq!(func_resp["name"], "read_file");
@@ -896,6 +942,7 @@ mod tests {
             messages: vec![Message::user("ping")],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: None,
         };
 
         let mut stream = wire.stream(req).await.unwrap();
