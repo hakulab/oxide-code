@@ -1,6 +1,7 @@
 //! Streaming LLM wire trait, request / event types, and shared HTTP client builder.
 
 pub mod google;
+pub mod openai;
 
 use std::path::PathBuf;
 use std::pin::Pin;
