@@ -25,7 +25,3 @@ This page records only the rules specific to `oxide-code`.
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
 - **Focused pages**: Keep each document under ~300 lines. When a topic outgrows its page, split it into a focused sibling page under `architecture/` or `reference/`.
 - **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
-
-## Verification
-
-Run the checks in [`AGENTS.md`](../AGENTS.md#verification) before review.
