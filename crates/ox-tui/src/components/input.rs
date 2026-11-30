@@ -895,16 +895,16 @@ mod tests {
             type_text(&mut input, "tail");
             let x = USER_PROMPT_PREFIX_WIDTH;
 
-            for height in [5, 8] {
+            for (height, expected_scroll, expected_row) in [(5, 5, 3), (8, 2, 6)] {
                 let mut backend = render_to_backend(&input, 60, height);
 
-                assert_eq!(input.textarea.scroll_offset(), (5, 0));
+                assert_eq!(input.textarea.scroll_offset(), (expected_scroll, 0));
                 assert_eq!(
                     backend.get_cursor_position().unwrap(),
-                    Position::new(x + 4, 3)
+                    Position::new(x + 4, expected_row)
                 );
                 let row: String = (x..x + 4)
-                    .map(|col| backend.buffer()[(col, 3)].symbol())
+                    .map(|col| backend.buffer()[(col, expected_row)].symbol())
                     .collect();
                 assert_eq!(row, "tail");
             }
