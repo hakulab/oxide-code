@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use futures_util::StreamExt as _;
 use serde_json::json;
 
+use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
@@ -40,6 +41,10 @@ fn load_live_target() -> LiveTarget {
         .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
 
     let wire: Box<dyn Wire> = match provider_cfg.wire {
+        ProviderWire::Anthropic => Box::new(
+            AnthropicWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build AnthropicWire: {err}")),
+        ),
         ProviderWire::Google => Box::new(
             GoogleWire::new(provider_cfg.clone())
                 .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
@@ -48,7 +53,6 @@ fn load_live_target() -> LiveTarget {
             OpenAiWire::new(provider_cfg.clone())
                 .unwrap_or_else(|err| panic!("failed to build OpenAiWire: {err}")),
         ),
-        other @ ProviderWire::Anthropic => panic!("wire `{other:?}` is not yet implemented"),
     };
 
     LiveTarget {

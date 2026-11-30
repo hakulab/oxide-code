@@ -1,0 +1,898 @@
+//! Native Anthropic Messages streaming wire implementation.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use async_trait::async_trait;
+use futures_util::{StreamExt as _, stream};
+use reqwest::header::HeaderValue;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::client::{
+    ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire, build_http_client,
+};
+use crate::config::ProviderConfig;
+use crate::message::{ContentBlock, Message, Role, ToolSpec};
+
+/// Default base URL for the Anthropic Messages API.
+pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
+
+/// Default `anthropic-version` header sent with every request.
+pub const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Default `max_tokens` sent when [`Request::max_output_tokens`] is `None`.
+pub const DEFAULT_MAX_TOKENS: u32 = 8192;
+
+/// Streaming client for the native Anthropic Messages API.
+#[derive(Debug, Clone)]
+pub struct AnthropicWire {
+    http: reqwest::Client,
+    config: ProviderConfig,
+}
+
+impl AnthropicWire {
+    /// Creates a new [`AnthropicWire`] from a [`ProviderConfig`].
+    pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+        let http = build_http_client(&config)?;
+        Ok(Self { http, config })
+    }
+
+    fn endpoint(&self) -> String {
+        let base = self
+            .config
+            .base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_BASE_URL)
+            .trim_end_matches('/');
+        if base.ends_with("/v1") {
+            format!("{base}/messages")
+        } else {
+            format!("{base}/v1/messages")
+        }
+    }
+
+    async fn resolve_credential(&self) -> Result<Option<String>, ClientError> {
+        if let Some(key) = self.config.resolve_api_key().await? {
+            return Ok(Some(key));
+        }
+        if let Ok(env_key) = std::env::var("ANTHROPIC_API_KEY") {
+            let trimmed = env_key.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn has_header(headers: &BTreeMap<String, String>, name: &str) -> bool {
+    headers.keys().any(|k| k.eq_ignore_ascii_case(name))
+}
+
+#[async_trait]
+impl Wire for AnthropicWire {
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+        let url = self.endpoint();
+        let body = AnthropicRequest::from_request(&req);
+
+        let mut request = self.http.post(url).json(&body);
+
+        if !has_header(&self.config.extra_headers, "anthropic-version") {
+            request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
+        }
+
+        let has_auth_header = has_header(&self.config.extra_headers, "authorization")
+            || has_header(&self.config.extra_headers, "x-api-key");
+
+        if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
+            let value =
+                HeaderValue::from_str(&credential).map_err(|err| ClientError::InvalidHeader {
+                    name: "x-api-key".into(),
+                    message: err.to_string(),
+                })?;
+            request = request.header("x-api-key", value);
+        }
+
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ClientError::HttpStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let byte_stream = response.bytes_stream();
+        let state = SseStreamState {
+            byte_stream,
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            input_tokens: 0,
+            stop_reason: None,
+            active_block: None,
+        };
+
+        let event_stream = stream::unfold(state, |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
+                }
+
+                if state.finished {
+                    return None;
+                }
+
+                match state.byte_stream.next().await {
+                    Some(Ok(chunk)) => {
+                        state.buffer.extend_from_slice(&chunk);
+                        state.drain_complete_lines();
+                    }
+                    Some(Err(err)) => {
+                        state.finished = true;
+                        return Some((Err(ClientError::Http(err)), state));
+                    }
+                    None => {
+                        state.finished = true;
+                        state.flush_remaining();
+                    }
+                }
+            }
+        });
+
+        Ok(Box::pin(event_stream))
+    }
+}
+
+enum ActiveBlock {
+    Text,
+    Thinking,
+    ToolUse {
+        id: String,
+        name: String,
+        input_buf: String,
+    },
+    Other,
+}
+
+struct SseStreamState<S> {
+    byte_stream: S,
+    buffer: Vec<u8>,
+    pending: VecDeque<Result<ResponseEvent, ClientError>>,
+    finished: bool,
+    input_tokens: u64,
+    stop_reason: Option<StopReason>,
+    active_block: Option<ActiveBlock>,
+}
+
+impl<S> SseStreamState<S> {
+    fn drain_complete_lines(&mut self) {
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
+            line_bytes.pop(); // remove '\n'
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            self.process_line(&line_bytes);
+        }
+    }
+
+    fn flush_remaining(&mut self) {
+        if self.buffer.is_empty() {
+            return;
+        }
+        let mut line_bytes = std::mem::take(&mut self.buffer);
+        if line_bytes.last() == Some(&b'\r') {
+            line_bytes.pop();
+        }
+        self.process_line(&line_bytes);
+    }
+
+    fn process_line(&mut self, line_bytes: &[u8]) {
+        if line_bytes.is_empty() {
+            return;
+        }
+        let Ok(line) = std::str::from_utf8(line_bytes) else {
+            self.pending.push_back(Err(ClientError::StreamParse(
+                "invalid UTF-8 in SSE line".into(),
+            )));
+            return;
+        };
+
+        let Some(payload) = line.strip_prefix("data:") else {
+            return;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+
+        match serde_json::from_str::<AnthropicSseEvent>(payload) {
+            Ok(event) => self.handle_event(event),
+            Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "failed to parse Anthropic SSE event: {err}"
+            )))),
+        }
+    }
+
+    fn handle_event(&mut self, event: AnthropicSseEvent) {
+        match event {
+            AnthropicSseEvent::MessageStart { message } => {
+                if let Some(usage) = message.and_then(|m| m.usage) {
+                    self.input_tokens = usage.input_tokens.unwrap_or(0);
+                }
+            }
+            AnthropicSseEvent::ContentBlockStart { content_block } => {
+                self.handle_content_block_start(content_block);
+            }
+            AnthropicSseEvent::ContentBlockDelta { delta } => {
+                self.handle_content_block_delta(delta);
+            }
+            AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(),
+            AnthropicSseEvent::MessageDelta { delta, usage } => {
+                if let Some(reason) = delta.and_then(|d| d.stop_reason) {
+                    self.stop_reason = Some(match reason.as_str() {
+                        "end_turn" => StopReason::EndTurn,
+                        "tool_use" => StopReason::ToolUse,
+                        "max_tokens" => StopReason::MaxTokens,
+                        "stop_sequence" => StopReason::StopSequence,
+                        other => StopReason::Other(other.to_owned()),
+                    });
+                }
+                if let Some(usage) = usage {
+                    self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                        input_tokens: usage.input_tokens.unwrap_or(self.input_tokens),
+                        output_tokens: usage.output_tokens.unwrap_or(0),
+                        reasoning_tokens: 0,
+                    })));
+                }
+            }
+            AnthropicSseEvent::MessageStop => {
+                let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
+                self.pending.push_back(Ok(ResponseEvent::Done(reason)));
+            }
+            AnthropicSseEvent::Error { error } => {
+                let kind = error.error_type.as_deref().unwrap_or("unknown_error");
+                let message = error.message.as_deref().unwrap_or("no error message");
+                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    "Anthropic stream error ({kind}): {message}"
+                ))));
+            }
+            AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
+        }
+    }
+
+    fn handle_content_block_start(&mut self, content_block: AnthropicStartBlock) {
+        match content_block {
+            AnthropicStartBlock::Text { text } => {
+                self.active_block = Some(ActiveBlock::Text);
+                if let Some(text) = text
+                    && !text.is_empty()
+                {
+                    self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                }
+            }
+            AnthropicStartBlock::Thinking {
+                thinking,
+                signature,
+            } => {
+                self.active_block = Some(ActiveBlock::Thinking);
+                let text = thinking.unwrap_or_default();
+                if !text.is_empty() || signature.is_some() {
+                    self.pending
+                        .push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
+                }
+            }
+            AnthropicStartBlock::ToolUse { id, name } => {
+                self.active_block = Some(ActiveBlock::ToolUse {
+                    id,
+                    name,
+                    input_buf: String::new(),
+                });
+            }
+            AnthropicStartBlock::Other => {
+                self.active_block = Some(ActiveBlock::Other);
+            }
+        }
+    }
+
+    fn handle_content_block_delta(&mut self, delta: AnthropicDelta) {
+        match delta {
+            AnthropicDelta::TextDelta { text } => {
+                if !text.is_empty() {
+                    self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                }
+            }
+            AnthropicDelta::ThinkingDelta { thinking } => {
+                if !thinking.is_empty() {
+                    self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                        text: thinking,
+                        signature: None,
+                    }));
+                }
+            }
+            AnthropicDelta::SignatureDelta { signature } => {
+                self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some(signature),
+                }));
+            }
+            AnthropicDelta::InputJsonDelta { partial_json } => {
+                if let Some(ActiveBlock::ToolUse { input_buf, .. }) = &mut self.active_block {
+                    input_buf.push_str(&partial_json);
+                }
+            }
+            AnthropicDelta::Other => {}
+        }
+    }
+
+    fn handle_content_block_stop(&mut self) {
+        if let Some(ActiveBlock::ToolUse {
+            id,
+            name,
+            input_buf,
+        }) = self.active_block.take()
+        {
+            let trimmed = input_buf.trim();
+            let arguments = if trimmed.is_empty() {
+                Ok(Value::Object(Map::new()))
+            } else {
+                serde_json::from_str::<Value>(trimmed).map_err(|err| {
+                    ClientError::StreamParse(format!(
+                        "failed to parse tool_use input JSON for `{name}`: {err}"
+                    ))
+                })
+            };
+            match arguments {
+                Ok(arguments) => {
+                    self.pending.push_back(Ok(ResponseEvent::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    }));
+                }
+                Err(err) => self.pending.push_back(Err(err)),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicRequest {
+    model: String,
+    max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    messages: Vec<AnthropicMessage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<AnthropicTool>,
+    stream: bool,
+}
+
+impl AnthropicRequest {
+    fn from_request(req: &Request) -> Self {
+        Self {
+            model: req.model.clone(),
+            max_tokens: req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            system: req.system.clone(),
+            messages: req
+                .messages
+                .iter()
+                .map(AnthropicMessage::from_message)
+                .collect(),
+            tools: req.tools.iter().map(AnthropicTool::from_spec).collect(),
+            stream: true,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicMessage {
+    role: &'static str,
+    content: Vec<AnthropicContentBlock>,
+}
+
+impl AnthropicMessage {
+    fn from_message(msg: &Message) -> Self {
+        let role = match msg.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        let content = msg
+            .content
+            .iter()
+            .map(AnthropicContentBlock::from_block)
+            .collect();
+        Self { role, content }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicContentBlock {
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
+}
+
+impl AnthropicContentBlock {
+    fn from_block(block: &ContentBlock) -> Self {
+        match block {
+            ContentBlock::Text { text } => Self::Text { text: text.clone() },
+            ContentBlock::Reasoning { text, signature } => Self::Thinking {
+                thinking: text.clone(),
+                signature: signature.clone(),
+            },
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Self::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                input: arguments.clone(),
+            },
+            ContentBlock::ToolResult {
+                call_id,
+                content,
+                is_error,
+            } => Self::ToolResult {
+                tool_use_id: call_id.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicTool {
+    name: String,
+    description: String,
+    input_schema: Value,
+}
+
+impl AnthropicTool {
+    fn from_spec(spec: &ToolSpec) -> Self {
+        Self {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            input_schema: spec.input_schema.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicSseEvent {
+    MessageStart {
+        message: Option<AnthropicMessageStart>,
+    },
+    ContentBlockStart {
+        content_block: AnthropicStartBlock,
+    },
+    ContentBlockDelta {
+        delta: AnthropicDelta,
+    },
+    ContentBlockStop,
+    MessageDelta {
+        delta: Option<AnthropicMessageDelta>,
+        usage: Option<AnthropicUsage>,
+    },
+    MessageStop,
+    Error {
+        error: AnthropicStreamError,
+    },
+    Ping,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicMessageStart {
+    usage: Option<AnthropicUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicUsage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicStartBlock {
+    Text {
+        text: Option<String>,
+    },
+    Thinking {
+        thinking: Option<String>,
+        signature: Option<String>,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum AnthropicDelta {
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        thinking: String,
+    },
+    SignatureDelta {
+        signature: String,
+    },
+    InputJsonDelta {
+        partial_json: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicMessageDelta {
+    stop_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicStreamError {
+    #[serde(rename = "type")]
+    error_type: Option<String>,
+    message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use indoc::indoc;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::config::ProviderWire;
+
+    fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            wire: ProviderWire::Anthropic,
+            base_url: Some(base_url),
+            api_key: api_key.map(str::to_owned),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn streams_thinking_signature_text_tool_use_and_usage() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            event: message_start
+            data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"output_tokens":1}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking README..."}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-xyz"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":0}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading file."}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":1}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool_use_01","name":"read_file","input":{}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"README.md\"}"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":2}
+
+            event: message_delta
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(header("x-api-key", "test-anthropic-key"))
+            .and(header("anthropic-version", DEFAULT_ANTHROPIC_VERSION))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = AnthropicWire::new(test_config(server.uri(), Some("test-anthropic-key")))
+            .expect("wire should build");
+
+        let req = Request {
+            model: "claude-sonnet-4-5".into(),
+            system: Some("Be concise.".into()),
+            messages: vec![Message::user("Read README.md")],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "Read a file.".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+            max_output_tokens: Some(1024),
+        };
+
+        let mut stream = wire.stream(req).await.expect("stream should open");
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.expect("event should succeed"));
+        }
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ReasoningDelta {
+                    text: "Checking README...".into(),
+                    signature: None,
+                },
+                ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some("sig-xyz".into()),
+                },
+                ResponseEvent::TextDelta("Reading file.".into()),
+                ResponseEvent::ToolCall {
+                    id: "tool_use_01".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "README.md"}),
+                },
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 25,
+                    output_tokens: 19,
+                    reasoning_tokens: 0,
+                }),
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]
+        );
+    }
+
+    #[test]
+    fn serializes_tool_result_and_thinking_replay_request() {
+        let req = Request {
+            model: "claude-sonnet-4-5".into(),
+            system: Some("You are helpful.".into()),
+            messages: vec![
+                Message::user("Read Cargo.toml"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Reasoning {
+                            text: "Need to inspect Cargo.toml".into(),
+                            signature: Some("sig-replay".into()),
+                        },
+                        ContentBlock::ToolCall {
+                            id: "tool_use_99".into(),
+                            name: "read_file".into(),
+                            arguments: serde_json::json!({"path": "Cargo.toml"}),
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        call_id: "tool_use_99".into(),
+                        content: "[workspace]".into(),
+                        is_error: true,
+                    }],
+                },
+            ],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "Read a file.".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+            max_output_tokens: None,
+        };
+
+        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req)).unwrap();
+        assert_eq!(encoded["model"], "claude-sonnet-4-5");
+        assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert_eq!(encoded["system"], "You are helpful.");
+        assert_eq!(encoded["stream"], true);
+
+        let thinking = &encoded["messages"][1]["content"][0];
+        assert_eq!(thinking["type"], "thinking");
+        assert_eq!(thinking["thinking"], "Need to inspect Cargo.toml");
+        assert_eq!(thinking["signature"], "sig-replay");
+
+        let tool_use = &encoded["messages"][1]["content"][1];
+        assert_eq!(tool_use["type"], "tool_use");
+        assert_eq!(tool_use["id"], "tool_use_99");
+        assert_eq!(tool_use["name"], "read_file");
+        assert_eq!(tool_use["input"]["path"], "Cargo.toml");
+
+        let tool_result = &encoded["messages"][2]["content"][0];
+        assert_eq!(tool_result["type"], "tool_result");
+        assert_eq!(tool_result["tool_use_id"], "tool_use_99");
+        assert_eq!(tool_result["content"], "[workspace]");
+        assert_eq!(tool_result["is_error"], true);
+
+        assert_eq!(encoded["tools"][0]["name"], "read_file");
+        assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
+    }
+
+    #[test]
+    fn sse_buffer_handles_split_utf8_across_chunks() {
+        let line = indoc! {r#"
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}
+        "#};
+        let bytes = line.as_bytes();
+        // Split right in the middle of the multi-byte UTF-8 character '你'.
+        let split_at = line.find('你').unwrap() + 1;
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            input_tokens: 0,
+            stop_reason: None,
+            active_block: Some(ActiveBlock::Text),
+        };
+
+        state.buffer.extend_from_slice(&bytes[..split_at]);
+        state.drain_complete_lines();
+        assert!(state.pending.is_empty());
+
+        state.buffer.extend_from_slice(&bytes[split_at..]);
+        state.drain_complete_lines();
+        assert_eq!(
+            state.pending.pop_front().unwrap().unwrap(),
+            ResponseEvent::TextDelta("你好".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn handles_max_tokens_stop_reason_and_v1_base_url() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            event: message_start
+            data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Truncated"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":0}
+
+            event: message_delta
+            data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":64}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = AnthropicWire::new(test_config(format!("{}/v1/", server.uri()), Some("k")))
+            .expect("wire should build");
+
+        let req = Request {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message::user("Write a lot")],
+            tools: Vec::new(),
+            max_output_tokens: Some(64),
+        };
+
+        let mut stream = wire.stream(req).await.expect("stream should open");
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.expect("event should succeed"));
+        }
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::TextDelta("Truncated".into()),
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 10,
+                    output_tokens: 64,
+                    reasoning_tokens: 0,
+                }),
+                ResponseEvent::Done(StopReason::MaxTokens),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_http_status_error_on_non_success_response() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_body_string(r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = AnthropicWire::new(test_config(server.uri(), Some("bad-key")))
+            .expect("wire should build");
+
+        let req = Request {
+            model: "claude-sonnet-4-5".into(),
+            system: None,
+            messages: vec![Message::user("hi")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+
+        let Err(err) = wire.stream(req).await else {
+            panic!("401 response must fail");
+        };
+        match err {
+            ClientError::HttpStatus { status, body } => {
+                assert_eq!(status, 401);
+                assert!(body.contains("authentication_error"));
+            }
+            other => panic!("expected HttpStatus error, got {other:?}"),
+        }
+    }
+}
