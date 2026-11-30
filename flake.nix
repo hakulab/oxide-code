@@ -94,8 +94,7 @@
           ++ (with pkgs; [
             cargo-deny
             cargo-llvm-cov
-          ])
-          ++ pkgs.lib.optional pkgs.stdenv.isDarwin pkgs.libiconv;
+          ]);
 
           inputsFrom = [ preCommit ];
 
