@@ -1,6 +1,6 @@
 # Architecture Overview
 
-oxide-code (`ox`) v0.2 is a minimal Rust core agent harness paired with external extension protocols. The core owns the session loop, wire adapters, built-in filesystem and shell tools, terminal UI, and process-isolated extension boundaries. Capabilities outside that core (such as MCP bridges, custom tools, and policy checks) live in external plugins, hooks, or declarative packages.
+oxide-code (`ox`) is a minimal Rust core agent harness paired with external extension protocols. The core owns the session loop, wire adapters, built-in filesystem and shell tools, terminal UI, and process-isolated extension boundaries. Capabilities outside that core (such as MCP bridges, custom tools, and policy checks) live in external plugins, hooks, or declarative packages.
 
 ## Workspace Layout
 

@@ -1,6 +1,6 @@
 # Conventions
 
-Shared engineering, writing, Git, and review rules live in `devkit` and `agents.nix`. This document defines only the conventions specific to `oxide-code` v0.2, prioritizing minimalism, readability, and long-term extensibility.
+Shared engineering, writing, Git, and review rules live in `devkit` and `agents.nix`. This document defines only the conventions specific to `oxide-code`, prioritizing minimalism, readability, and long-term extensibility.
 
 ## Design Principles
 

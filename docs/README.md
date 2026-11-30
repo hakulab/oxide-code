@@ -1,6 +1,6 @@
 # Documentation
 
-Living documentation for `oxide-code` (`ox`) v0.2.
+Living documentation for `oxide-code` (`ox`).
 
 ## Index
 

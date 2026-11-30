@@ -1,6 +1,6 @@
 # AGENTS.md: oxide-code
 
-oxide-code (`ox`) v0.2.0-alpha.1 is a minimal Rust core AI coding agent harness with external extension protocols. This file adds oxide-code's repository-specific requirements to the shared instructions in `devkit` and `agents.nix`. Open GitHub issues (including RFC issues) track planned work and design proposals.
+oxide-code (`ox`) is a minimal Rust core AI coding agent harness with external extension protocols. This file adds oxide-code's repository-specific requirements to the shared instructions in `devkit` and `agents.nix`. Open GitHub issues (including RFC issues) track planned work and design proposals.
 
 ## Living Documentation
 
