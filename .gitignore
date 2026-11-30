@@ -1,6 +1,4 @@
 # Build output
-/THIRD-PARTY-NOTICES
-/mutants.out*/
 /target/
 
 # Local environment
@@ -10,14 +8,10 @@
 # Nix
 .direnv/
 /.pre-commit-config.yaml
-# `nix build` creates output links wherever it runs. Keep real source directories visible.
 result
 result-*
 !result/
 !result-*/
-
-# Snapshot review
-*.snap.new
 
 # Assistant local state
 **/.agents/plans/
