@@ -2,13 +2,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use thiserror::Error;
 
 use crate::message::{ContentBlock, Message, Role};
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Errors produced while opening or querying a [`SessionStore`].
@@ -83,6 +84,7 @@ pub struct StoredMessage {
 }
 
 /// SQLite-backed store for sessions and ordered conversation messages.
+#[derive(Debug)]
 pub struct SessionStore {
     conn: Connection,
 }
@@ -102,6 +104,7 @@ impl SessionStore {
         }
 
         let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::initialize(conn)
     }
@@ -274,15 +277,16 @@ impl SessionStore {
         Ok(messages)
     }
 
-    fn initialize(conn: Connection) -> Result<Self, SessionError> {
+    fn initialize(mut conn: Connection) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        migrate(&conn)?;
+        migrate(&mut conn)?;
         Ok(Self { conn })
     }
 }
 
-fn migrate(conn: &Connection) -> Result<(), SessionError> {
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version > CURRENT_SCHEMA_VERSION {
         return Err(SessionError::UnsupportedSchemaVersion {
             version,
@@ -291,7 +295,6 @@ fn migrate(conn: &Connection) -> Result<(), SessionError> {
     }
 
     if version < 1 {
-        let tx = conn.unchecked_transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                  id TEXT PRIMARY KEY,
@@ -303,7 +306,7 @@ fn migrate(conn: &Connection) -> Result<(), SessionError> {
              );
 
              CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
-                 ON sessions (updated_at DESC);
+                 ON sessions (updated_at DESC, id ASC);
 
              CREATE TABLE IF NOT EXISTS messages (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -317,9 +320,9 @@ fn migrate(conn: &Connection) -> Result<(), SessionError> {
 
              PRAGMA user_version = 1;",
         )?;
-        tx.commit()?;
     }
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -345,6 +348,7 @@ fn role_from_str(raw: &str) -> Result<Role, SessionError> {
     match raw {
         "user" => Ok(Role::User),
         "assistant" => Ok(Role::Assistant),
+
         other => Err(SessionError::InvalidRole {
             role: other.to_owned(),
         }),
@@ -532,6 +536,12 @@ mod tests {
         }
 
         let reopened = SessionStore::open(&db_path).expect("reopen file store");
+        let journal_mode: String = reopened
+            .conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("read journal_mode");
+        assert_eq!(journal_mode, "wal");
+
         let version: u32 = reopened
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -551,13 +561,13 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let mut store = SessionStore::open_in_memory().expect("open in-memory store");
         store
             .conn
             .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
             .expect("bump user_version");
 
-        let err = migrate(&store.conn).expect_err("reject future schema version");
+        let err = migrate(&mut store.conn).expect_err("reject future schema version");
         assert!(matches!(
             err,
             SessionError::UnsupportedSchemaVersion {
@@ -565,5 +575,43 @@ mod tests {
                 max_supported,
             } if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
         ));
+    }
+
+    #[test]
+    fn load_messages_rejects_corrupt_role_and_json() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Corrupt role", "model-a", "/work")
+            .expect("create session-1");
+        store
+            .conn
+            .execute(
+                "INSERT INTO messages (session_id, seq, role, content, created_at)
+                 VALUES ('session-1', 0, 'system', '[]', 1)",
+                [],
+            )
+            .expect("insert invalid role");
+
+        let role_err = store
+            .load_messages("session-1")
+            .expect_err("reject unknown role");
+        assert!(matches!(role_err, SessionError::InvalidRole { role } if role == "system"));
+
+        store
+            .create_session("session-2", "Corrupt json", "model-a", "/work")
+            .expect("create session-2");
+        store
+            .conn
+            .execute(
+                "INSERT INTO messages (session_id, seq, role, content, created_at)
+                 VALUES ('session-2', 0, 'user', '{not-json', 1)",
+                [],
+            )
+            .expect("insert invalid json");
+
+        let json_err = store
+            .load_messages("session-2")
+            .expect_err("reject corrupt json");
+        assert!(matches!(json_err, SessionError::Json(_)));
     }
 }
