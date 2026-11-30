@@ -3,17 +3,20 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt as _;
 
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderConfig, ProviderWire};
 use ox_core::message::Message;
+use ox_core::tools::{ToolContext, ToolRegistry};
 
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]
@@ -47,6 +50,33 @@ enum Command {
         #[arg(long)]
         api_key: Option<String>,
     },
+    /// Run the multi-turn agent with built-in tools and stream output.
+    Run {
+        /// Prompt text to send to the agent.
+        #[arg(short, long)]
+        prompt: String,
+        /// Path to a TOML configuration file.
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+        /// Model name or key in the configuration file.
+        #[arg(short, long)]
+        model: Option<String>,
+        /// Optional system instruction.
+        #[arg(short, long)]
+        system: Option<String>,
+        /// Optional base URL override for the provider.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Optional API key (prefer provider environment variables or config file).
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Working directory for built-in tools (defaults to current directory).
+        #[arg(short = 'C', long)]
+        cwd: Option<PathBuf>,
+        /// Maximum number of model turns.
+        #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
+        max_turns: usize,
+    },
 }
 
 #[tokio::main]
@@ -64,30 +94,34 @@ async fn main() -> Result<()> {
         }) => {
             let (provider_cfg, wire_model, max_output_tokens) =
                 resolve_provider(config, model.as_deref(), base_url, api_key).await?;
+            let wire = build_wire(provider_cfg)?;
+            run_complete(&*wire, wire_model, system, prompt, max_output_tokens).await
+        }
 
-            let wire: Box<dyn Wire> = match provider_cfg.wire {
-                ProviderWire::Anthropic => Box::new(AnthropicWire::new(provider_cfg)?),
-                ProviderWire::Google => Box::new(GoogleWire::new(provider_cfg)?),
-                ProviderWire::OpenAi => Box::new(OpenAiWire::new(provider_cfg)?),
+        Some(Command::Run {
+            prompt,
+            config,
+            model,
+            system,
+            base_url,
+            api_key,
+            cwd,
+            max_turns,
+        }) => {
+            let (provider_cfg, wire_model, max_output_tokens) =
+                resolve_provider(config, model.as_deref(), base_url, api_key).await?;
+            let wire = build_wire(provider_cfg)?;
+            let workdir = match cwd {
+                Some(dir) => dir,
+                None => std::env::current_dir().context("failed to determine current directory")?,
             };
-            let req = Request {
+            let agent_cfg = AgentConfig {
                 model: wire_model,
                 system,
-                messages: vec![Message::user(prompt)],
-                tools: Vec::new(),
                 max_output_tokens,
+                max_turns,
             };
-
-            let mut stream = wire.stream(req).await?;
-            while let Some(event) = stream.next().await {
-                if let ResponseEvent::TextDelta(text) = event? {
-                    let mut stdout = std::io::stdout().lock();
-                    write!(stdout, "{text}")?;
-                    stdout.flush()?;
-                }
-            }
-            writeln!(std::io::stdout().lock())?;
-            Ok(())
+            run_agent(wire, workdir, agent_cfg, prompt).await
         }
 
         None => {
@@ -95,6 +129,107 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn run_complete(
+    wire: &dyn Wire,
+    model: String,
+    system: Option<String>,
+    prompt: String,
+    max_output_tokens: Option<u32>,
+) -> Result<()> {
+    let req = Request {
+        model,
+        system,
+        messages: vec![Message::user(prompt)],
+        tools: Vec::new(),
+        max_output_tokens,
+    };
+
+    let mut stream = wire.stream(req).await?;
+    while let Some(event) = stream.next().await {
+        if let ResponseEvent::TextDelta(text) = event? {
+            let mut stdout = std::io::stdout().lock();
+            write!(stdout, "{text}")?;
+            stdout.flush()?;
+        }
+    }
+    writeln!(std::io::stdout().lock())?;
+    Ok(())
+}
+
+async fn run_agent(
+    wire: Arc<dyn Wire>,
+    workdir: PathBuf,
+    agent_cfg: AgentConfig,
+    prompt: String,
+) -> Result<()> {
+    let tool_ctx = ToolContext::new(workdir);
+    let tools = Arc::new(ToolRegistry::with_defaults());
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
+    let mut stream = agent.run(vec![Message::user(prompt)]);
+    let mut wrote_text = false;
+    let mut ends_with_newline = false;
+
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                let mut stdout = std::io::stdout().lock();
+                write!(stdout, "{text}")?;
+                stdout.flush()?;
+                wrote_text = true;
+                ends_with_newline = text.ends_with('\n');
+            }
+
+            AgentEvent::ToolCallStart { name, .. } => {
+                if wrote_text && !ends_with_newline {
+                    writeln!(std::io::stdout().lock())?;
+                    ends_with_newline = true;
+                }
+                writeln!(std::io::stderr().lock(), "[tool] {name}")?;
+            }
+
+            AgentEvent::ToolResult {
+                name,
+                content,
+                is_error,
+                ..
+            } => {
+                if is_error {
+                    writeln!(std::io::stderr().lock(), "[tool:error] {name}: {content}")?;
+                }
+            }
+
+            AgentEvent::Done { reason, turns, .. } => {
+                if wrote_text && !ends_with_newline {
+                    writeln!(std::io::stdout().lock())?;
+                }
+                if matches!(reason, AgentStopReason::MaxTurnsReached) {
+                    writeln!(
+                        std::io::stderr().lock(),
+                        "warning: max turns ({turns}) reached"
+                    )?;
+                }
+            }
+
+            AgentEvent::Error(err) => {
+                return Err(anyhow!("{err}"));
+            }
+
+            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => {}
+        }
+    }
+
+    Ok(())
+}
+
+fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
+    let wire: Arc<dyn Wire> = match provider_cfg.wire {
+        ProviderWire::Anthropic => Arc::new(AnthropicWire::new(provider_cfg)?),
+        ProviderWire::Google => Arc::new(GoogleWire::new(provider_cfg)?),
+        ProviderWire::OpenAi => Arc::new(OpenAiWire::new(provider_cfg)?),
+    };
+    Ok(wire)
 }
 
 async fn resolve_provider(
