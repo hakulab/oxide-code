@@ -168,23 +168,6 @@ impl ProviderConfig {
     }
 }
 
-/// Capability tier assigned to a configured model.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelTier {
-    /// General-purpose default tier.
-    #[default]
-    Default,
-    /// Highest-capability reasoning and coding tier.
-    Flagship,
-    /// Balanced everyday tier.
-    Standard,
-    /// Fast, low-latency tier.
-    Mini,
-    /// Writing and documentation tier.
-    Prose,
-}
-
 /// Model entry binding a provider name to a wire model identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelConfig {
@@ -192,9 +175,6 @@ pub struct ModelConfig {
     pub provider: String,
     /// Wire-level model identifier.
     pub model: String,
-    /// Capability tier for routing.
-    #[serde(default)]
-    pub tier: ModelTier,
     /// Optional default output token cap.
     pub max_output_tokens: Option<u32>,
 }
@@ -261,7 +241,6 @@ mod tests {
             [models.fast]
             provider = "google"
             model = "gemini-4-neon"
-            tier = "mini"
             max_output_tokens = 4096
         "#};
 
@@ -269,7 +248,7 @@ mod tests {
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
         assert_eq!(cfg.models["fast"].model, "gemini-4-neon");
-        assert_eq!(cfg.models["fast"].tier, ModelTier::Mini);
+        assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));
     }
 
     #[tokio::test]
