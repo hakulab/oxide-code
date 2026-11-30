@@ -1,6 +1,6 @@
 //! Native Anthropic Messages streaming wire implementation.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use futures_util::{StreamExt as _, stream};
@@ -63,10 +63,13 @@ impl AnthropicWire {
         }
         Ok(None)
     }
-}
 
-fn has_header(headers: &BTreeMap<String, String>, name: &str) -> bool {
-    headers.keys().any(|k| k.eq_ignore_ascii_case(name))
+    fn has_header(&self, name: &str) -> bool {
+        self.config
+            .extra_headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(name))
+    }
 }
 
 #[async_trait]
@@ -77,12 +80,11 @@ impl Wire for AnthropicWire {
 
         let mut request = self.http.post(url).json(&body);
 
-        if !has_header(&self.config.extra_headers, "anthropic-version") {
+        if !self.has_header("anthropic-version") {
             request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
         }
 
-        let has_auth_header = has_header(&self.config.extra_headers, "authorization")
-            || has_header(&self.config.extra_headers, "x-api-key");
+        let has_auth_header = self.has_header("authorization") || self.has_header("x-api-key");
 
         if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
             let value =
@@ -129,10 +131,12 @@ impl Wire for AnthropicWire {
                         state.buffer.extend_from_slice(&chunk);
                         state.drain_complete_lines();
                     }
+
                     Some(Err(err)) => {
                         state.finished = true;
                         return Some((Err(ClientError::Http(err)), state));
                     }
+
                     None => {
                         state.finished = true;
                         state.flush_remaining();
@@ -209,27 +213,32 @@ impl<S> SseStreamState<S> {
         }
 
         match serde_json::from_str::<AnthropicSseEvent>(payload) {
-            Ok(event) => self.handle_event(event),
+            Ok(event) => self.emit_event(event),
+
             Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse Anthropic SSE event: {err}"
             )))),
         }
     }
 
-    fn handle_event(&mut self, event: AnthropicSseEvent) {
+    fn emit_event(&mut self, event: AnthropicSseEvent) {
         match event {
             AnthropicSseEvent::MessageStart { message } => {
                 if let Some(usage) = message.and_then(|m| m.usage) {
                     self.input_tokens = usage.input_tokens.unwrap_or(0);
                 }
             }
+
             AnthropicSseEvent::ContentBlockStart { content_block } => {
                 self.handle_content_block_start(content_block);
             }
+
             AnthropicSseEvent::ContentBlockDelta { delta } => {
                 self.handle_content_block_delta(delta);
             }
+
             AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(),
+
             AnthropicSseEvent::MessageDelta { delta, usage } => {
                 if let Some(reason) = delta.and_then(|d| d.stop_reason) {
                     self.stop_reason = Some(match reason.as_str() {
@@ -248,10 +257,12 @@ impl<S> SseStreamState<S> {
                     })));
                 }
             }
+
             AnthropicSseEvent::MessageStop => {
                 let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
                 self.pending.push_back(Ok(ResponseEvent::Done(reason)));
             }
+
             AnthropicSseEvent::Error { error } => {
                 let kind = error.error_type.as_deref().unwrap_or("unknown_error");
                 let message = error.message.as_deref().unwrap_or("no error message");
@@ -259,6 +270,7 @@ impl<S> SseStreamState<S> {
                     "Anthropic stream error ({kind}): {message}"
                 ))));
             }
+
             AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
         }
     }
@@ -273,6 +285,7 @@ impl<S> SseStreamState<S> {
                     self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                 }
             }
+
             AnthropicStartBlock::Thinking {
                 thinking,
                 signature,
@@ -284,6 +297,7 @@ impl<S> SseStreamState<S> {
                         .push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
                 }
             }
+
             AnthropicStartBlock::ToolUse { id, name } => {
                 self.active_block = Some(ActiveBlock::ToolUse {
                     id,
@@ -291,6 +305,7 @@ impl<S> SseStreamState<S> {
                     input_buf: String::new(),
                 });
             }
+
             AnthropicStartBlock::Other => {
                 self.active_block = Some(ActiveBlock::Other);
             }
@@ -304,6 +319,7 @@ impl<S> SseStreamState<S> {
                     self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                 }
             }
+
             AnthropicDelta::ThinkingDelta { thinking } => {
                 if !thinking.is_empty() {
                     self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
@@ -312,17 +328,20 @@ impl<S> SseStreamState<S> {
                     }));
                 }
             }
+
             AnthropicDelta::SignatureDelta { signature } => {
                 self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                     text: String::new(),
                     signature: Some(signature),
                 }));
             }
+
             AnthropicDelta::InputJsonDelta { partial_json } => {
                 if let Some(ActiveBlock::ToolUse { input_buf, .. }) = &mut self.active_block {
                     input_buf.push_str(&partial_json);
                 }
             }
+
             AnthropicDelta::Other => {}
         }
     }
@@ -352,6 +371,7 @@ impl<S> SseStreamState<S> {
                         arguments,
                     }));
                 }
+
                 Err(err) => self.pending.push_back(Err(err)),
             }
         }
@@ -436,10 +456,12 @@ impl AnthropicContentBlock {
     fn from_block(block: &ContentBlock) -> Self {
         match block {
             ContentBlock::Text { text } => Self::Text { text: text.clone() },
+
             ContentBlock::Reasoning { text, signature } => Self::Thinking {
                 thinking: text.clone(),
                 signature: signature.clone(),
             },
+
             ContentBlock::ToolCall {
                 id,
                 name,
@@ -449,6 +471,7 @@ impl AnthropicContentBlock {
                 name: name.clone(),
                 input: arguments.clone(),
             },
+
             ContentBlock::ToolResult {
                 call_id,
                 content,
@@ -654,7 +677,7 @@ mod tests {
             .expect("wire should build");
 
         let req = Request {
-            model: "claude-sonnet-4-5".into(),
+            model: "claude-sonnet-5-5".into(),
             system: Some("Be concise.".into()),
             messages: vec![Message::user("Read README.md")],
             tools: vec![ToolSpec {
@@ -701,7 +724,7 @@ mod tests {
     #[test]
     fn serializes_tool_result_and_thinking_replay_request() {
         let req = Request {
-            model: "claude-sonnet-4-5".into(),
+            model: "claude-sonnet-5-5".into(),
             system: Some("You are helpful.".into()),
             messages: vec![
                 Message::user("Read Cargo.toml"),
@@ -737,7 +760,7 @@ mod tests {
         };
 
         let encoded = serde_json::to_value(AnthropicRequest::from_request(&req)).unwrap();
-        assert_eq!(encoded["model"], "claude-sonnet-4-5");
+        assert_eq!(encoded["model"], "claude-sonnet-5-5");
         assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(encoded["system"], "You are helpful.");
         assert_eq!(encoded["stream"], true);
@@ -833,7 +856,7 @@ mod tests {
             .expect("wire should build");
 
         let req = Request {
-            model: "claude-sonnet-4-5".into(),
+            model: "claude-sonnet-5-5".into(),
             system: None,
             messages: vec![Message::user("Write a lot")],
             tools: Vec::new(),
@@ -877,7 +900,7 @@ mod tests {
             .expect("wire should build");
 
         let req = Request {
-            model: "claude-sonnet-4-5".into(),
+            model: "claude-sonnet-5-5".into(),
             system: None,
             messages: vec![Message::user("hi")],
             tools: Vec::new(),
@@ -892,6 +915,7 @@ mod tests {
                 assert_eq!(status, 401);
                 assert!(body.contains("authentication_error"));
             }
+
             other => panic!("expected HttpStatus error, got {other:?}"),
         }
     }
