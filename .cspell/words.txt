@@ -10,6 +10,7 @@ libiconv
 nixfmt
 nixos
 nixpkgs
+nocapture
 oxalica
 pkgs
 rustls

@@ -138,6 +138,7 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
         builder = builder.no_proxy();
     }
 
+    let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
         let pem = std::fs::read(cert_path).map_err(|err| ClientError::CaCert {
             path: cert_path.clone(),
@@ -148,9 +149,10 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
                 path: cert_path.clone(),
                 message: err.to_string(),
             })?;
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
+        extra_certs.extend(certs);
+    }
+    if !extra_certs.is_empty() {
+        builder = builder.tls_certs_only(extra_certs);
     }
 
     if !config.extra_headers.is_empty() {
