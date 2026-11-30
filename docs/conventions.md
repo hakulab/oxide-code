@@ -1,6 +1,14 @@
 # Conventions
 
-Shared Rust, design, writing, Git, and review rules live in `devkit`, `agents.nix`, and the `rust` / `cspell` / `git-workflow` skills. This page records only the rules specific to `oxide-code`.
+Shared rules live upstream so they stay consistent across repositories:
+
+| Area                                          | Source                                                      |
+| --------------------------------------------- | ----------------------------------------------------------- |
+| CI, GitHub, Nix, and releases                 | [hakulab/devkit](https://github.com/hakulab/devkit)         |
+| Writing, code design, testing, and delegation | [hakulab/agents.nix](https://github.com/hakulab/agents.nix) |
+| Rust, spelling, and Git workflow skills       | [hakulab/plugins](https://github.com/hakulab/plugins)       |
+
+This page records only the rules specific to `oxide-code`.
 
 ## Architecture and Boundaries
 
