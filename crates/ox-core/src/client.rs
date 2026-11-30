@@ -1,4 +1,4 @@
-//! Streaming LLM wire trait, request/event types, and shared HTTP client builder.
+//! Streaming LLM wire trait, request / event types, and shared HTTP client builder.
 
 pub mod google;
 
@@ -70,11 +70,11 @@ pub enum StopReason {
 /// Token accounting reported by a provider.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
-    /// Input/prompt tokens consumed.
+    /// Input / prompt tokens consumed.
     pub input_tokens: u64,
-    /// Output/candidate tokens generated.
+    /// Output / candidate tokens generated.
     pub output_tokens: u64,
-    /// Reasoning/thought tokens generated, if reported separately.
+    /// Reasoning / thought tokens generated, if reported separately.
     pub reasoning_tokens: u64,
 }
 
