@@ -1,0 +1,5 @@
+//! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
+
+pub mod client;
+pub mod config;
+pub mod message;
