@@ -350,6 +350,7 @@ impl GeminiRequest {
             .messages
             .iter()
             .map(|msg| GeminiContent::from_message(msg, &call_names))
+            .filter(|content| !content.parts.is_empty())
             .collect();
 
         let tools = if req.tools.is_empty() {

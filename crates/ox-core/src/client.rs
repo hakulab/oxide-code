@@ -255,7 +255,7 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::{ClientError, build_http_client};
+    use super::{ClientError, ReasoningEffort, build_http_client};
     use crate::config::{ProviderConfig, ProviderWire};
 
     const TEST_CA_PEM: &str = indoc! {"
@@ -308,5 +308,26 @@ mod tests {
 
         let err = build_http_client(&cfg).expect_err("missing cert must fail");
         assert!(matches!(err, ClientError::CaCert { .. }));
+    }
+
+    #[test]
+    fn reasoning_effort_parses_and_formats() {
+        let cases = [
+            ("low", ReasoningEffort::Low),
+            ("medium", ReasoningEffort::Medium),
+            ("high", ReasoningEffort::High),
+            ("max", ReasoningEffort::Max),
+        ];
+
+        for (label, expected) in cases {
+            assert_eq!(label.parse::<ReasoningEffort>().unwrap(), expected);
+            assert_eq!(expected.to_string(), label);
+        }
+
+        assert_eq!(
+            "  HIGH \n".parse::<ReasoningEffort>().unwrap(),
+            ReasoningEffort::High
+        );
+        assert!("invalid".parse::<ReasoningEffort>().is_err());
     }
 }
