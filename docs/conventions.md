@@ -28,13 +28,4 @@ This page records only the rules specific to `oxide-code`.
 
 ## Verification
 
-Run before review:
-
-```bash
-nix develop -c run-hooks                    # Format, spelling, and Clippy across all targets
-cargo build                                 # Build workspace
-cargo clippy --all-targets -- -D warnings   # Lint all targets
-cargo doc --no-deps                         # Check rustdoc lints
-cargo test                                  # Run tests
-cargo deny check                            # Check dependencies when Cargo.toml or Cargo.lock changes
-```
+Run the checks in [`AGENTS.md`](../AGENTS.md#verification) before review.
