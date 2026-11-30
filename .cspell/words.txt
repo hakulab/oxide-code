@@ -99,6 +99,7 @@ serde
 sess
 shfmt
 sigttin
+SPII
 statix
 stdenv
 substituters

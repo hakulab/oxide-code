@@ -128,6 +128,8 @@ pub(crate) enum TextOrigin {
 pub(crate) enum WireKind {
     /// The Anthropic Messages API.
     Anthropic,
+    /// The Google Gemini API.
+    Google,
 }
 
 /// What a wire needs to send a reasoning block back. `payload` is opaque to all but `wire`.

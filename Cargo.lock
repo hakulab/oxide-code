@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "ox"
-version = "0.1.0-alpha.13"
+version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "ox-core"
-version = "0.1.0-alpha.13"
+version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2092,8 +2092,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-mcp"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ox-tui"
-version = "0.1.0-alpha.13"
+version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "arboard",

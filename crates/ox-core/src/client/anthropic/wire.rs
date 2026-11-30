@@ -92,8 +92,8 @@ impl<'a> RequestMessage<'a> {
                 let content = content.to_mut();
                 content.push_str("\n\n");
                 content.push_str(text);
-            } else {
-                content.push(RequestBlock::of(block));
+            } else if let Some(req_block) = RequestBlock::of(block) {
+                content.push(req_block);
             }
         }
         Self {
@@ -136,21 +136,22 @@ enum RequestBlock<'a> {
 }
 
 impl<'a> RequestBlock<'a> {
-    /// The shape `block` takes in a request. Reasoning goes back unchanged whichever model produced
-    /// it, since the API drops or ignores the blocks the request's model cannot read.
-    fn of(block: &'a ContentBlock) -> Self {
-        match block {
+    /// The shape `block` takes in a request, or `None` for reasoning from another wire.
+    fn of(block: &'a ContentBlock) -> Option<Self> {
+        Some(match block {
             ContentBlock::Text { text, .. } => Self::Text { text },
             ContentBlock::Thinking { thinking, replay } => match replay.wire {
                 WireKind::Anthropic => Self::Thinking {
                     thinking,
                     signature: &replay.payload,
                 },
+                WireKind::Google => return None,
             },
             ContentBlock::RedactedThinking { replay } => match replay.wire {
                 WireKind::Anthropic => Self::RedactedThinking {
                     data: &replay.payload,
                 },
+                WireKind::Google => return None,
             },
             ContentBlock::ToolResult {
                 tool_use_id,
@@ -171,7 +172,7 @@ impl<'a> RequestBlock<'a> {
                 fields,
             },
             block => Self::Verbatim(block),
-        }
+        })
     }
 }
 

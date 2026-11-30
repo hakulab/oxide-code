@@ -3,6 +3,7 @@
 //! Anthropic Messages API.
 
 pub mod anthropic;
+pub mod google;
 
 use std::collections::HashMap;
 
