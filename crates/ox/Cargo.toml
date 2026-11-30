@@ -13,25 +13,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-indoc.workspace = true
+futures-util.workspace = true
 ox-core.workspace = true
-ox-tui.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-strum.workspace = true
-time.workspace = true
 tokio.workspace = true
-tracing.workspace = true
-unicode-width.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-nix.workspace = true
-signal-hook.workspace = true
-
-[dev-dependencies]
-fastrand.workspace = true
-insta.workspace = true
-ox-core = { workspace = true, features = ["testing"] }
-tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-wiremock.workspace = true
+toml.workspace = true

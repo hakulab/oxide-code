@@ -1,48 +1,36 @@
 # AGENTS.md: oxide-code
 
-oxide-code is a terminal-based AI coding assistant written in Rust, inspired by [Claude Code](https://code.claude.com/docs). Its binary, `ox`, talks to LLM APIs to help developers with software engineering tasks from the terminal.
+oxide-code (`ox`) v0.2.0-alpha.1 is a minimal Rust core AI coding agent harness with external extension protocols. This file adds oxide-code's repository-specific requirements to the shared instructions in `devkit` and `agents.nix`. Open GitHub issues (including RFC issues) track planned work and design proposals.
 
-This file adds oxide-code's requirements to the [shared instructions](https://github.com/hakulab/nixos-config/blob/main/home/modules/llm-assistants/shared/instructions/instructions.md). Open GitHub issues track planned work.
+## Living Documentation
 
-## Project Layout
+See [docs/README.md](docs/README.md) for the full index and anti-bloat rules (~300-line soft cap per doc, RFCs go to GitHub Issues, document shipped behavior only):
 
-The [module map](docs/design/architecture.md) explains crate boundaries and which layers may depend on each other.
+| Document                                               | Covers                                                                                                                       |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| [Architecture Overview](docs/architecture/overview.md) | Crate layout (`ox-core`, `ox-tui`, `ox`, `plugins/ox-plugin-mcp`) and dependency boundaries.                                 |
+| [Plugins](docs/architecture/plugins.md)                | External extension protocols (command hooks, stdio JSON-RPC plugins, declarative packages).                                  |
+| [Configuration](docs/reference/configuration.md)       | `config.toml` schema: multi-wire providers, data-driven model catalog and workload tiers, hooks, plugins, skills, and roles. |
+| [CLI](docs/reference/cli.md)                           | CLI flags, subcommands, and environment variables.                                                                           |
+| [Conventions](docs/conventions.md)                     | Repo-specific Rust, testing, Git / GitHub (RFC issues), and verification rules.                                              |
 
-## Read Before You Edit
-
-| When the change touches                                   | Read                                                                               |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Rust sources or Cargo manifests                           | [Rust](docs/conventions/rust.md) and the [module map](docs/design/architecture.md) |
-| Tests                                                     | [Testing](docs/conventions/testing.md)                                             |
-| Comments, docs, or text that users or the model read      | [Writing](docs/conventions/writing.md)                                             |
-| Commits, branches, PRs, or issues                         | [GitHub](docs/conventions/github.md)                                               |
-| The dev shell, hooks, toolchain, CI, Nix, or config files | [Development](docs/conventions/development.md)                                     |
-| A release                                                 | [RELEASING.md](RELEASING.md)                                                       |
+For releases, also read [RELEASING.md](RELEASING.md).
 
 ## Rules for Every Change
 
-- Run the pre-commit hooks on every commit. In each new checkout or worktree, run `nix develop -c true` once to install the hooks. Never bypass the hooks with `--no-verify` or `PREK_ALLOW_NO_CONFIG`.
-- Run the [verification](#verification) block before review.
-- Add new words, including those in Rust sources, to `.cspell/words.txt` in alphabetical order.
-- Update whatever the change makes stale: the `README.md` Features and Scope sections, the trust model in `SECURITY.md`, the user guides, design docs and the module map, research surveys whose open questions it settles, open issues it resolves or invalidates, and the Home Manager module in `nix/home-manager.nix` when `ox` reads a new file from the user config directory.
-- Survey the reference implementations that [Writing](docs/conventions/writing.md#documentation) lists when designing a change.
-- Settle design choices, including the plan for a new subsystem, without waiting for the maintainer's approval. Record each uncertain choice, with the option taken, in the main worktree's gitignored `.agents/plans/questions.md`, raise them together in the next reply to the maintainer, and delete each entry once the maintainer answers it.
+- Run pre-commit hooks on every commit. In each new checkout or worktree, run `nix develop -c true` once to install the hooks. Never bypass hooks with `--no-verify` or `PREK_ALLOW_NO_CONFIG`.
+- Run the [Verification](#verification) commands before review.
+- Add new words (including Rust identifiers) to `.cspell/words.txt` in alphabetical order.
+- Update whatever the change makes stale: `README.md`, `SECURITY.md`, the living docs under `docs/`, open GitHub issues, and `nix/home-manager.nix` when `ox` reads a new file from the user config directory.
+- Record uncertain design choices (with the option taken) in the main worktree's gitignored `.agents/plans/questions.md`, raise them together in the next reply, and delete each entry once answered.
 
 ## Verification
 
-Run after implementation and before review:
-
 ```bash
-nix develop -c run-hooks   # Run the hooks, including rustfmt and Clippy with all targets
-cargo build                # Build
-cargo clippy               # Lint without test targets or their fixtures
+nix develop -c run-hooks   # Run hooks, including rustfmt, cspell, and Clippy
+cargo build                # Build workspace
+cargo clippy               # Lint without test targets
 cargo doc --no-deps        # Check rustdoc lints
 cargo llvm-cov             # Run tests and check coverage
 cargo deny check           # Check dependencies when they change
 ```
-
-[CI](docs/conventions/development.md#ci) covers the required checks.
-
-## Code Review
-
-Use the [shared review procedure](https://github.com/hakulab/plugins/blob/main/plugins/hakula-workflow/skills/review/SKILL.md) and the convention docs linked above.

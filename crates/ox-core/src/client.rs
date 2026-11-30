@@ -1,194 +1,176 @@
-//! Model client contract: the [`Wire`] streaming trait, the [`Request`] it takes, and the
-//! wire-neutral events, reply, and rate limits it reports. [`anthropic`] implements it for the
-//! Anthropic Messages API.
+//! Streaming LLM wire trait, request/event types, and shared HTTP client builder.
 
-pub mod anthropic;
+pub mod google;
 
-use std::collections::HashMap;
+use std::path::PathBuf;
+use std::pin::Pin;
 
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use strum::IntoStaticStr;
-use tokio::sync::mpsc;
+use async_trait::async_trait;
+use futures_util::Stream;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
+use thiserror::Error;
 
-use crate::auth::Auth;
-use crate::message::{ContentBlock, Message};
-use crate::model::{ModelSettings, TokenUsage};
-use crate::prompt::SystemPrompt;
-use crate::tool::ToolDefinition;
+use crate::config::{ConfigError, ProviderConfig};
+use crate::message::{Message, ToolSpec};
 
-// ── Wire ──
-
-/// Streams model responses over one provider's API. A wire retries a failed attempt only before it
-/// streams any text, thinking, or progress, since a consumer cannot retract what it showed.
-pub(crate) trait Wire: Send + Sync {
-    /// Streams `request`. The receiver yields [`ResponseEvent`]s ending in one
-    /// [`ResponseEvent::Completed`], or a final `Err` when the request fails.
-    fn stream(&self, request: Request<'_>) -> Result<mpsc::Receiver<Result<ResponseEvent>>>;
+/// Errors produced while building a client or streaming a response.
+#[derive(Debug, Error)]
+pub enum ClientError {
+    /// Configuration or credential resolution failed.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// Underlying HTTP transport error.
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
+    /// Server returned a non-success HTTP status.
+    #[error("provider returned HTTP {status}: {body}")]
+    HttpStatus {
+        /// Numeric HTTP status code.
+        status: u16,
+        /// Response body text.
+        body: String,
+    },
+    /// Failed to parse an HTTP header name or value.
+    #[error("invalid HTTP header `{name}`: {message}")]
+    InvalidHeader {
+        /// Header name.
+        name: String,
+        /// Validation error detail.
+        message: String,
+    },
+    /// Failed to load an extra CA certificate file.
+    #[error("failed to load CA certificate {path}: {message}")]
+    CaCert {
+        /// Certificate file path.
+        path: PathBuf,
+        /// Error detail.
+        message: String,
+    },
+    /// Failed to decode or parse an SSE event payload.
+    #[error("stream parse error: {0}")]
+    StreamParse(String),
 }
 
-/// One conversation request: everything a wire sends apart from its endpoint state.
-#[derive(Clone, Copy)]
-pub(crate) struct Request<'a> {
-    /// The live session the request is attributed to.
-    pub(crate) session_id: &'a str,
-    pub(crate) auth: &'a Auth,
-    pub(crate) settings: &'a ModelSettings,
-    pub(crate) system: &'a SystemPrompt,
-    /// Dynamic context, such as instruction files, sent ahead of `messages` to keep it out of the
-    /// system prompt.
-    pub(crate) user_context: Option<&'a str>,
-    pub(crate) messages: &'a [Message],
-    pub(crate) tools: &'a [&'a ToolDefinition],
-    /// Whether to mark the transcript tail, which reads the longest cached prefix of `messages` and
-    /// caches the rest for a later request. Clear it only for a transcript that extends no cached
-    /// prefix and that no later request extends, such as a trimmed retry, since the write premium
-    /// then buys nothing.
-    pub(crate) cache_tail: bool,
-}
-
-// ── Response ──
-
-/// One step of a streamed response, in the order the model produced it.
-#[derive(Debug, PartialEq)]
-pub(crate) enum ResponseEvent {
-    /// Reply text as it streams.
-    Text(String),
-    /// Reasoning text as it streams.
-    Thinking(String),
-    /// What the model says it is about to do, sent as the tool call it introduces starts.
-    Progress(String),
-    /// The request's usage so far. Each snapshot replaces the last, including one from an attempt
-    /// that was retried. Usage streams apart from the reply so a request that fails or is cancelled
-    /// midway still bills.
-    Usage(TokenUsage),
-    /// The account's usage limits as of this request, from a wire that meters subscription use.
-    RateLimits(RateLimits),
-    /// A failed attempt about to be retried, as a user-facing notice.
-    Retrying(String),
-    /// The finished reply. No event follows it.
-    Completed(Response),
-}
-
-/// A finished reply, its content blocks in the order the model produced them.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Response {
-    pub(crate) content: Vec<ContentBlock>,
-    /// Why a tool call's streamed input was not valid JSON, by call id. Its `input` is `{}`.
-    pub(crate) parse_errors: HashMap<String, String>,
-    /// `None` when the response omitted it, in which case the content alone decides the next step.
-    pub(crate) stop_reason: Option<StopReason>,
-    pub(crate) stop_details: Option<StopDetails>,
-}
-
-/// Why the model stopped. Variants follow Anthropic's `stop_reason` values, which its wire
-/// deserializes directly. `Unknown` keeps a future value from failing the whole `message_delta`
-/// frame, which would also drop its usage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, IntoStaticStr)]
-#[cfg_attr(test, derive(strum::VariantArray))]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub(crate) enum StopReason {
+/// Reason a model stopped generating tokens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopReason {
+    /// Normal completion.
     EndTurn,
+    /// Reached the configured output token limit.
     MaxTokens,
-    StopSequence,
+    /// Stopped to emit one or more tool calls.
     ToolUse,
-    /// A long server-side turn paused. Re-send the transcript with this reply appended to resume.
-    PauseTurn,
-    Refusal,
-    ModelContextWindowExceeded,
-    #[serde(other)]
-    Unknown,
+    /// Matched a stop sequence.
+    StopSequence,
+    /// Provider-specific or unrecognized finish reason.
+    Other(String),
 }
 
-impl StopReason {
-    /// The wire's own name for this reason.
-    pub(crate) fn as_str(self) -> &'static str {
-        self.into()
+/// Token accounting reported by a provider.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// Input/prompt tokens consumed.
+    pub input_tokens: u64,
+    /// Output/candidate tokens generated.
+    pub output_tokens: u64,
+    /// Reasoning/thought tokens generated, if reported separately.
+    pub reasoning_tokens: u64,
+}
+
+/// Incremental event emitted by a streaming [`Wire`] implementation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponseEvent {
+    /// Incremental plain text output.
+    TextDelta(String),
+    /// Incremental reasoning text with an optional replay signature.
+    ReasoningDelta {
+        /// Reasoning text chunk.
+        text: String,
+        /// Optional opaque signature for multi-turn replay.
+        signature: Option<String>,
+    },
+    /// A complete tool call emitted by the model.
+    ToolCall {
+        /// Call identifier.
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Parsed JSON arguments.
+        arguments: Value,
+    },
+    /// Token usage update.
+    Usage(Usage),
+    /// End-of-stream marker with stop reason.
+    Done(StopReason),
+}
+
+/// Wire-neutral completion request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Wire model identifier.
+    pub model: String,
+    /// Optional system instruction.
+    pub system: Option<String>,
+    /// Conversation history.
+    pub messages: Vec<Message>,
+    /// Available tools.
+    pub tools: Vec<ToolSpec>,
+    /// Optional maximum output tokens.
+    pub max_output_tokens: Option<u32>,
+}
+
+/// Boxed stream of [`ResponseEvent`] items.
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<ResponseEvent, ClientError>> + Send>>;
+
+/// Wire protocol abstraction for streaming LLM completions.
+#[async_trait]
+pub trait Wire: Send + Sync {
+    /// Sends `req` and returns a stream of wire-neutral [`ResponseEvent`] items.
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError>;
+}
+
+/// Builds a [`reqwest::Client`] honoring `extra_ca_certs`, `no_proxy`, and `extra_headers`.
+pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
+    let mut builder = reqwest::Client::builder();
+
+    if config.no_proxy {
+        builder = builder.no_proxy();
     }
-}
 
-/// Structured refusal detail. Both fields are informational and may be absent.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub(crate) struct StopDetails {
-    pub(crate) category: Option<String>,
-    pub(crate) explanation: Option<String>,
-}
-
-// ── Rate Limits ──
-
-/// An account's subscription usage limits. A window the provider did not report is `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct RateLimits {
-    pub five_hour: Option<RateLimitWindow>,
-    pub seven_day: Option<RateLimitWindow>,
-}
-
-/// One rolling usage window.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct RateLimitWindow {
-    /// Share of the window's allowance spent, where 1 is all of it.
-    pub utilization: f64,
-    /// When the window resets, in Unix seconds.
-    pub resets_at: i64,
-}
-
-// ── Errors ──
-
-/// A request rejected for a prompt over the context window. Displays as the wire's diagnostic.
-#[derive(Debug, thiserror::Error)]
-#[error("{diagnostic}")]
-pub(crate) struct PromptTooLong {
-    /// Tokens over the limit, when the rejection names both counts.
-    pub(crate) overflow: Option<u32>,
-    diagnostic: String,
-}
-
-// ── Testing ──
-
-#[cfg(test)]
-pub(crate) mod testing {
-    use super::{RateLimitWindow, RateLimits};
-
-    /// Limits with the five-hour window 42% spent and no seven-day window. The window resets at
-    /// 2100-01-01, so it stays in the future while tests run.
-    pub(crate) fn five_hour_limit() -> RateLimits {
-        RateLimits {
-            five_hour: Some(RateLimitWindow {
-                utilization: 0.42,
-                resets_at: 4_102_444_800,
-            }),
-            seven_day: None,
+    for cert_path in &config.extra_ca_certs {
+        let pem = std::fs::read(cert_path).map_err(|err| ClientError::CaCert {
+            path: cert_path.clone(),
+            message: err.to_string(),
+        })?;
+        let certs =
+            reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
+                path: cert_path.clone(),
+                message: err.to_string(),
+            })?;
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use strum::VariantArray as _;
-
-    use super::*;
-
-    mod stop_reason {
-        use super::*;
-
-        mod as_str {
-            use super::*;
-
-            #[test]
-            fn names_each_variant_the_way_its_wire_value_does() {
-                for &reason in StopReason::VARIANTS {
-                    if reason == StopReason::Unknown {
-                        continue;
-                    }
-                    let wire = format!("\"{}\"", reason.as_str());
-                    assert_eq!(
-                        serde_json::from_str::<StopReason>(&wire).unwrap(),
-                        reason,
-                        "{reason:?}",
-                    );
+    if !config.extra_headers.is_empty() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in &config.extra_headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
+                ClientError::InvalidHeader {
+                    name: name.clone(),
+                    message: err.to_string(),
                 }
-            }
+            })?;
+            let header_value =
+                HeaderValue::from_str(value).map_err(|err| ClientError::InvalidHeader {
+                    name: name.clone(),
+                    message: err.to_string(),
+                })?;
+            headers.insert(header_name, header_value);
         }
+        builder = builder.default_headers(headers);
     }
+
+    Ok(builder.build()?)
 }
