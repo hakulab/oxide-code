@@ -39,11 +39,13 @@ ox
 
 See the [documentation index](docs/README.md):
 
-- [Architecture Overview](docs/architecture/overview.md) — workspace crates and dependency boundaries
-- [Plugins](docs/architecture/plugins.md) — external extension protocols
-- [Configuration](docs/reference/configuration.md) — `config.toml` schema (providers, model catalog, workload tiers, hooks, plugins, skills, roles)
-- [CLI](docs/reference/cli.md) — CLI flags, subcommands, and environment variables
-- [Conventions](docs/conventions.md) — repository-specific Rust, testing, Git / GitHub, and verification rules
+| Document                                               | Topic                                                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| [Architecture Overview](docs/architecture/overview.md) | Workspace crates and dependency boundaries                                            |
+| [Plugins](docs/architecture/plugins.md)                | External extension protocols                                                          |
+| [Configuration](docs/reference/configuration.md)       | `config.toml` schema (providers, model catalog, tiers, hooks, plugins, skills, roles) |
+| [CLI](docs/reference/cli.md)                           | CLI flags, subcommands, and environment variables                                     |
+| [Conventions](docs/conventions.md)                     | Repository-specific architecture, testing, RFC, and verification rules                |
 
 ## Development
 

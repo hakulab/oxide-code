@@ -4,19 +4,13 @@ Living documentation for `oxide-code` (`ox`).
 
 ## Index
 
-- **Architecture**
-
-  - [Overview](architecture/overview.md) — Workspace crate layout and dependency boundaries
-  - [Plugins](architecture/plugins.md) — External extension protocols (command hooks, stdio JSON-RPC plugins, declarative packages)
-
-- **Reference**
-
-  - [Configuration](reference/configuration.md) — `config.toml` schema (providers, model catalog, workload tiers, hooks, plugins, skills, roles)
-  - [CLI](reference/cli.md) — CLI flags, subcommands, and environment variables
-
-- **Contributor Rules**
-
-  - [Conventions](conventions.md) — Repository-specific Rust, testing, Git / GitHub, and verification rules
+| Section      | Document                                    | Topic                                                                                      |
+| ------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Architecture | [Overview](architecture/overview.md)        | Workspace crate layout and dependency boundaries                                           |
+| Architecture | [Plugins](architecture/plugins.md)          | External extension protocols (command hooks, stdio JSON-RPC plugins, declarative packages) |
+| Reference    | [Configuration](reference/configuration.md) | `config.toml` schema (providers, model catalog, tiers, hooks, plugins, skills, roles)      |
+| Reference    | [CLI](reference/cli.md)                     | CLI flags, subcommands, and environment variables                                          |
+| Contributor  | [Conventions](conventions.md)               | Repository-specific architecture, testing, RFC, and verification rules                     |
 
 ## Documentation Rules
 
