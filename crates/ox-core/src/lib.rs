@@ -1,1 +1,5 @@
-//! Core agent harness library for oxide-code v0.2.
+//! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
+
+pub mod client;
+pub mod config;
+pub mod message;
