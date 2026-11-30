@@ -1,4 +1,4 @@
-//! Minimal CLI entrypoint for `oxide-code`.
+//! CLI entry point for `oxide-code`.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
