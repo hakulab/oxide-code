@@ -27,7 +27,7 @@ pub enum ContentBlock {
         /// Human-readable reasoning text.
         text: String,
         /// Optional opaque signature required to replay reasoning on subsequent turns.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
     /// A tool invocation requested by the model.
@@ -91,8 +91,9 @@ pub struct ToolSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use indoc::indoc;
+
+    use super::*;
 
     #[test]
     fn message_round_trip_json() {

@@ -915,7 +915,6 @@ dependencies = [
  "futures-util",
  "ox-core",
  "tokio",
- "toml",
 ]
 
 [[package]]

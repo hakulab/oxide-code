@@ -70,16 +70,12 @@ pub struct ProviderConfig {
     /// Wire protocol to use when talking to this provider.
     pub wire: ProviderWire,
     /// Optional base URL overriding the wire's default endpoint.
-    #[serde(default)]
     pub base_url: Option<String>,
     /// Inline API key (redacted in [`fmt::Debug`]).
-    #[serde(default)]
     pub api_key: Option<String>,
     /// Path to a file containing the API key.
-    #[serde(default)]
     pub api_key_file: Option<PathBuf>,
     /// Command whose stdout yields a bearer token or API key.
-    #[serde(default)]
     pub auth_command: Option<Vec<String>>,
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
@@ -200,7 +196,6 @@ pub struct ModelConfig {
     #[serde(default)]
     pub tier: ModelTier,
     /// Optional default output token cap.
-    #[serde(default)]
     pub max_output_tokens: Option<u32>,
 }
 
@@ -214,7 +209,6 @@ pub struct Config {
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
     /// Optional default model key into [`Config::models`].
-    #[serde(default)]
     pub default_model: Option<String>,
 }
 
@@ -227,9 +221,10 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use indoc::indoc;
     use tempfile::NamedTempFile;
+
+    use super::*;
 
     #[test]
     fn debug_redacts_secrets() {
