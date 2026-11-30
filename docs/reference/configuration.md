@@ -32,18 +32,18 @@ no_proxy = false
 Models are data-driven entries in the catalog. Each entry binds a model ID to a configured provider and declares its capabilities (context window, max output tokens, reasoning support, and pricing metadata).
 
 ```toml
-[models."claude-sonnet-4-6"]
+[models."claude-sonnet-5-5"]
 provider = "anthropic"
 context_window = 200000
 max_output_tokens = 64000
 reasoning = true
 
 [tiers]
-default = "claude-sonnet-4-6"
-flagship = "claude-opus-4-6"
-standard = "claude-sonnet-4-6"
-mini = "gemini-4-neon"
-prose = "claude-sonnet-4-6"
+default = "claude-sonnet-5-5"
+flagship = "claude-opus-5-5"
+standard = "claude-sonnet-5-5"
+mini = "gemini-4-hydrogen"
+prose = "gemini-4-neon"
 ```
 
 Workload tiers decouple features and agent roles from specific model IDs:
@@ -62,8 +62,8 @@ Short-lived command hooks are declared under `[[hooks]]`:
 
 ```toml
 [[hooks]]
-event = "pre_tool_use"          # Lifecycle event name
-matcher = "bash"                # Optional tool or target pattern
+event = "pre_tool_use" # Lifecycle event name
+matcher = "bash" # Optional tool or target pattern
 command = ["./scripts/check.sh"]
 timeout_ms = 5000
 ```
