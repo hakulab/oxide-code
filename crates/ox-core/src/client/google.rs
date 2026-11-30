@@ -1,0 +1,769 @@
+//! Native Google Gemini streaming wire implementation.
+
+use std::collections::{HashMap, VecDeque};
+
+use async_trait::async_trait;
+use futures_util::{StreamExt as _, stream};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::client::{
+    ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire, build_http_client,
+};
+use crate::config::ProviderConfig;
+use crate::message::{ContentBlock, Message, Role, ToolSpec};
+
+/// Default base URL for the Google Gemini API.
+pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+/// Authentication header style used by [`GoogleWire`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoogleAuthStyle {
+    /// Send the resolved credential in the `x-goog-api-key` header.
+    ApiKeyHeader,
+    /// Send the resolved credential as `Authorization: Bearer <token>`.
+    Bearer,
+}
+
+/// Streaming client for the native Google Gemini API.
+#[derive(Debug, Clone)]
+pub struct GoogleWire {
+    http: reqwest::Client,
+    config: ProviderConfig,
+    auth_style: GoogleAuthStyle,
+}
+
+impl GoogleWire {
+    /// Creates a new [`GoogleWire`] from a [`ProviderConfig`].
+    ///
+    /// Uses `Authorization: Bearer` when `auth_command` is configured without a static API key,
+    /// and `x-goog-api-key` otherwise.
+    pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
+        let http = build_http_client(&config)?;
+        let auth_style = if config.api_key.is_none()
+            && config.api_key_file.is_none()
+            && config.auth_command.is_some()
+        {
+            GoogleAuthStyle::Bearer
+        } else {
+            GoogleAuthStyle::ApiKeyHeader
+        };
+        Ok(Self {
+            http,
+            config,
+            auth_style,
+        })
+    }
+
+    /// Overrides the authentication header style.
+    #[must_use]
+    pub fn with_auth_style(mut self, auth_style: GoogleAuthStyle) -> Self {
+        self.auth_style = auth_style;
+        self
+    }
+
+    fn endpoint(&self, model: &str) -> String {
+        let base = self
+            .config
+            .base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_BASE_URL)
+            .trim_end_matches('/');
+        format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+    }
+}
+
+#[async_trait]
+impl Wire for GoogleWire {
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+        let url = self.endpoint(&req.model);
+        let body = GeminiRequest::from_request(&req);
+
+        let mut request = self.http.post(url).json(&body);
+
+        if let Some(credential) = self.config.resolve_api_key().await? {
+            match self.auth_style {
+                GoogleAuthStyle::ApiKeyHeader => {
+                    let value = HeaderValue::from_str(&credential).map_err(|err| {
+                        ClientError::InvalidHeader {
+                            name: "x-goog-api-key".into(),
+                            message: err.to_string(),
+                        }
+                    })?;
+                    request = request.header("x-goog-api-key", value);
+                }
+                GoogleAuthStyle::Bearer => {
+                    let value =
+                        HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
+                            ClientError::InvalidHeader {
+                                name: AUTHORIZATION.to_string(),
+                                message: err.to_string(),
+                            }
+                        })?;
+                    request = request.header(AUTHORIZATION, value);
+                }
+            }
+        }
+
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ClientError::HttpStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let byte_stream = response.bytes_stream();
+        let state = SseStreamState {
+            byte_stream,
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            call_counter: 0,
+            saw_tool_call: false,
+        };
+
+        let event_stream = stream::unfold(state, |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
+                }
+
+                if state.finished {
+                    return None;
+                }
+
+                match state.byte_stream.next().await {
+                    Some(Ok(chunk)) => {
+                        state.buffer.extend_from_slice(&chunk);
+                        state.drain_complete_lines();
+                    }
+                    Some(Err(err)) => {
+                        state.finished = true;
+                        return Some((Err(ClientError::Http(err)), state));
+                    }
+                    None => {
+                        state.finished = true;
+                        state.flush_remaining();
+                    }
+                }
+            }
+        });
+
+        Ok(Box::pin(event_stream))
+    }
+}
+
+struct SseStreamState<S> {
+    byte_stream: S,
+    buffer: Vec<u8>,
+    pending: VecDeque<Result<ResponseEvent, ClientError>>,
+    finished: bool,
+    call_counter: u64,
+    saw_tool_call: bool,
+}
+
+impl<S> SseStreamState<S> {
+    fn drain_complete_lines(&mut self) {
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
+            line_bytes.pop(); // remove '\n'
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            self.process_line(&line_bytes);
+        }
+    }
+
+    fn flush_remaining(&mut self) {
+        if self.buffer.is_empty() {
+            return;
+        }
+        let mut line_bytes = std::mem::take(&mut self.buffer);
+        if line_bytes.last() == Some(&b'\r') {
+            line_bytes.pop();
+        }
+        self.process_line(&line_bytes);
+    }
+
+    fn process_line(&mut self, line_bytes: &[u8]) {
+        if line_bytes.is_empty() {
+            return;
+        }
+        let Ok(line) = std::str::from_utf8(line_bytes) else {
+            self.pending.push_back(Err(ClientError::StreamParse(
+                "invalid UTF-8 in SSE line".into(),
+            )));
+            return;
+        };
+
+        let Some(payload) = line.strip_prefix("data:") else {
+            return;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+
+        match serde_json::from_str::<GeminiChunk>(payload) {
+            Ok(chunk) => self.emit_chunk(chunk),
+            Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "failed to parse Gemini SSE chunk: {err}"
+            )))),
+        }
+    }
+
+    fn emit_chunk(&mut self, chunk: GeminiChunk) {
+        if let Some(usage) = chunk.usage_metadata {
+            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                input_tokens: usage.prompt.unwrap_or(0),
+                output_tokens: usage.candidates.unwrap_or(0),
+                reasoning_tokens: usage.thoughts.unwrap_or(0),
+            })));
+        }
+
+        for candidate in chunk.candidates.unwrap_or_default() {
+            if let Some(content) = candidate.content {
+                for part in content.parts.unwrap_or_default() {
+                    if let Some(call) = part.function_call {
+                        self.saw_tool_call = true;
+                        let id = call.id.unwrap_or_else(|| {
+                            self.call_counter += 1;
+                            format!("call_{}", self.call_counter)
+                        });
+                        self.pending.push_back(Ok(ResponseEvent::ToolCall {
+                            id,
+                            name: call.name,
+                            arguments: call
+                                .args
+                                .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+                        }));
+                    } else if let Some(text) = part.text {
+                        if part.thought.unwrap_or(false) {
+                            self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                                text,
+                                signature: part.thought_signature,
+                            }));
+                        } else if !text.is_empty() {
+                            self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                        }
+                    }
+                }
+            }
+
+            if let Some(reason) = candidate.finish_reason {
+                let stop = match reason.as_str() {
+                    "STOP" if self.saw_tool_call => StopReason::ToolUse,
+                    "STOP" => StopReason::EndTurn,
+                    "MAX_TOKENS" => StopReason::MaxTokens,
+                    other => StopReason::Other(other.to_owned()),
+                };
+                self.pending.push_back(Ok(ResponseEvent::Done(stop)));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_instruction: Option<GeminiContent>,
+    contents: Vec<GeminiContent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<GeminiTool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_config: Option<GeminiGenerationConfig>,
+}
+
+impl GeminiRequest {
+    fn from_request(req: &Request) -> Self {
+        let mut call_names: HashMap<&str, &str> = HashMap::new();
+        for msg in &req.messages {
+            for block in &msg.content {
+                if let ContentBlock::ToolCall { id, name, .. } = block {
+                    call_names.insert(id.as_str(), name.as_str());
+                }
+            }
+        }
+
+        let system_instruction = req.system.as_ref().map(|text| GeminiContent {
+            role: None,
+            parts: vec![GeminiPart::text(text.clone())],
+        });
+
+        let contents = req
+            .messages
+            .iter()
+            .map(|msg| GeminiContent::from_message(msg, &call_names))
+            .collect();
+
+        let tools = if req.tools.is_empty() {
+            Vec::new()
+        } else {
+            vec![GeminiTool {
+                function_declarations: req
+                    .tools
+                    .iter()
+                    .map(GeminiFunctionDeclaration::from_spec)
+                    .collect(),
+            }]
+        };
+
+        let generation_config = req
+            .max_output_tokens
+            .map(|max_output_tokens| GeminiGenerationConfig { max_output_tokens });
+
+        Self {
+            system_instruction,
+            contents,
+            tools,
+            generation_config,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiContent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'static str>,
+    parts: Vec<GeminiPart>,
+}
+
+impl GeminiContent {
+    fn from_message(msg: &Message, call_names: &HashMap<&str, &str>) -> Self {
+        let role = match msg.role {
+            Role::User => "user",
+            Role::Assistant => "model",
+        };
+        let parts = msg
+            .content
+            .iter()
+            .map(|block| GeminiPart::from_block(block, call_names))
+            .collect();
+        Self {
+            role: Some(role),
+            parts,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thought: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thought_signature: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_call: Option<GeminiFunctionCallOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_response: Option<GeminiFunctionResponseOut>,
+}
+
+impl GeminiPart {
+    fn text(text: String) -> Self {
+        Self {
+            text: Some(text),
+            thought: None,
+            thought_signature: None,
+            function_call: None,
+            function_response: None,
+        }
+    }
+
+    fn from_block(block: &ContentBlock, call_names: &HashMap<&str, &str>) -> Self {
+        match block {
+            ContentBlock::Text { text } => Self::text(text.clone()),
+            ContentBlock::Reasoning { text, signature } => Self {
+                text: Some(text.clone()),
+                thought: Some(true),
+                thought_signature: signature.clone(),
+                function_call: None,
+                function_response: None,
+            },
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } => Self {
+                text: None,
+                thought: None,
+                thought_signature: None,
+                function_call: Some(GeminiFunctionCallOut {
+                    id: Some(id.clone()),
+                    name: name.clone(),
+                    args: arguments.clone(),
+                }),
+                function_response: None,
+            },
+            ContentBlock::ToolResult {
+                call_id,
+                content,
+                is_error,
+            } => {
+                let name = call_names
+                    .get(call_id.as_str())
+                    .copied()
+                    .unwrap_or(call_id.as_str())
+                    .to_owned();
+                Self {
+                    text: None,
+                    thought: None,
+                    thought_signature: None,
+                    function_call: None,
+                    function_response: Some(GeminiFunctionResponseOut {
+                        id: Some(call_id.clone()),
+                        name,
+                        response: serde_json::json!({
+                            "content": content,
+                            "is_error": is_error,
+                        }),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct GeminiFunctionCallOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    name: String,
+    args: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct GeminiFunctionResponseOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    name: String,
+    response: Value,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiTool {
+    function_declarations: Vec<GeminiFunctionDeclaration>,
+}
+
+#[derive(Debug, Serialize)]
+struct GeminiFunctionDeclaration {
+    name: String,
+    description: String,
+    parameters: Value,
+}
+
+impl GeminiFunctionDeclaration {
+    fn from_spec(spec: &ToolSpec) -> Self {
+        Self {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            parameters: spec.input_schema.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiGenerationConfig {
+    max_output_tokens: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiChunk {
+    candidates: Option<Vec<GeminiCandidate>>,
+    usage_metadata: Option<GeminiUsageMetadata>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiCandidate {
+    content: Option<GeminiResponseContent>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiResponseContent {
+    parts: Option<Vec<GeminiResponsePart>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiResponsePart {
+    text: Option<String>,
+    thought: Option<bool>,
+    thought_signature: Option<String>,
+    function_call: Option<GeminiFunctionCallIn>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiFunctionCallIn {
+    id: Option<String>,
+    name: String,
+    args: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiUsageMetadata {
+    #[serde(rename = "promptTokenCount")]
+    prompt: Option<u64>,
+    #[serde(rename = "candidatesTokenCount")]
+    candidates: Option<u64>,
+    #[serde(rename = "thoughtsTokenCount")]
+    thoughts: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use indoc::indoc;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::config::ProviderWire;
+
+    #[tokio::test]
+    async fn streams_reasoning_text_tool_call_and_usage() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello "}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4}}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path(
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+            ))
+            .and(query_param("alt", "sse"))
+            .and(header("x-goog-api-key", "test-key"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = GoogleWire::new(ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("test-key".into()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: true,
+        })
+        .unwrap();
+
+        let req = Request {
+            model: "gemini-4-hydrogen".into(),
+            system: Some("You are concise.".into()),
+            messages: vec![Message::user("Hi")],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "Read a file.".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }],
+            max_output_tokens: Some(256),
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.unwrap());
+        }
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ReasoningDelta {
+                    text: "Thinking...".into(),
+                    signature: Some("sig-abc".into()),
+                },
+                ResponseEvent::TextDelta("Hello ".into()),
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 12,
+                    output_tokens: 8,
+                    reasoning_tokens: 4,
+                }),
+                ResponseEvent::TextDelta("world!".into()),
+                ResponseEvent::ToolCall {
+                    id: "call_42".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "README.md"}),
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn supports_bearer_auth_header() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
+            .and(query_param("alt", "sse"))
+            .and(header("authorization", "Bearer dynamic-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = GoogleWire::new(ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("dynamic-token".into()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: true,
+        })
+        .unwrap()
+        .with_auth_style(GoogleAuthStyle::Bearer);
+
+        let req = Request {
+            model: "gemini-4-neon".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        let mut texts = Vec::new();
+        while let Some(item) = stream.next().await {
+            if let ResponseEvent::TextDelta(text) = item.unwrap() {
+                texts.push(text);
+            }
+        }
+        assert_eq!(texts, vec!["ok"]);
+    }
+
+    #[test]
+    fn sse_buffer_handles_split_utf8_across_chunks() {
+        let line = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"你好"}]}}]}
+        "#};
+        let bytes = line.as_bytes();
+        // Split right in the middle of the multi-byte UTF-8 character '你'.
+        let split_at = line.find('你').unwrap() + 1;
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            call_counter: 0,
+            saw_tool_call: false,
+        };
+
+        state.buffer.extend_from_slice(&bytes[..split_at]);
+        state.drain_complete_lines();
+        assert!(state.pending.is_empty());
+
+        state.buffer.extend_from_slice(&bytes[split_at..]);
+        state.drain_complete_lines();
+        assert_eq!(
+            state.pending.pop_front().unwrap().unwrap(),
+            ResponseEvent::TextDelta("你好".into())
+        );
+    }
+
+    #[test]
+    fn tool_result_resolves_originating_tool_name() {
+        let req = Request {
+            model: "gemini-4-hydrogen".into(),
+            system: None,
+            messages: vec![
+                Message::user("Read Cargo.toml"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::ToolCall {
+                        id: "call_99".into(),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({"path": "Cargo.toml"}),
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        call_id: "call_99".into(),
+                        content: "[workspace]".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+
+        let encoded = serde_json::to_value(GeminiRequest::from_request(&req)).unwrap();
+        let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
+        assert_eq!(func_resp["id"], "call_99");
+        assert_eq!(func_resp["name"], "read_file");
+    }
+
+    #[test]
+    fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
+        let chunk1 = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"a.rs"}}}]}}]}
+        "#};
+        let chunk2 = indoc! {r#"
+            data: {"candidates":[{"finishReason":"STOP"}]}
+        "#};
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            call_counter: 0,
+            saw_tool_call: false,
+        };
+
+        state.buffer.extend_from_slice(chunk1.as_bytes());
+        state.drain_complete_lines();
+        state.buffer.extend_from_slice(chunk2.as_bytes());
+        state.drain_complete_lines();
+
+        let events: Vec<ResponseEvent> = state.pending.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]
+        );
+    }
+}
