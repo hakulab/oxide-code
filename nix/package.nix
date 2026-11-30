@@ -19,6 +19,7 @@ rustPlatform.buildRustPackage {
       ../about.toml
       ../crates
       ../licenses
+      ../plugins
     ];
   };
 
