@@ -1,0 +1,122 @@
+//! Built-in `write` tool for creating or overwriting files.
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::message::ToolSpec;
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+
+/// Built-in tool that writes content to a file, creating parent directories as needed.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WriteTool;
+
+#[derive(Debug, Deserialize)]
+struct WriteArgs {
+    path: String,
+    content: String,
+}
+
+#[async_trait]
+impl Tool for WriteTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "write".into(),
+            description: "Write content to a file, creating parent directories if needed. Existing files must be read first.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the file to write (relative to cwd or absolute)."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full text content to write to the file."
+                    }
+                },
+                "required": ["path", "content"]
+            }),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let args: WriteArgs =
+            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+
+        let resolved = ctx.resolve_path(&args.path);
+        if tokio::fs::try_exists(&resolved).await? {
+            ctx.file_tracker.check_unchanged(&resolved)?;
+        }
+
+        if let Some(parent) = resolved.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        tokio::fs::write(&resolved, &args.content).await?;
+        ctx.file_tracker.record_read(&resolved)?;
+
+        Ok(ToolOutput::ok(format!(
+            "Wrote {} bytes to {}",
+            args.content.len(),
+            args.path
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn write_creates_parent_dirs_and_records_tracker() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = WriteTool;
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({ "path": "nested/dir/file.txt", "content": "hello" }),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+
+        let full_path = dir.path().join("nested/dir/file.txt");
+        assert_eq!(fs::read_to_string(&full_path).unwrap(), "hello");
+        ctx.file_tracker.check_unchanged(&full_path).unwrap();
+
+        // Subsequent overwrite succeeds because write updated the tracker.
+        tool.execute(
+            &ctx,
+            json!({ "path": "nested/dir/file.txt", "content": "updated" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fs::read_to_string(&full_path).unwrap(), "updated");
+    }
+
+    #[tokio::test]
+    async fn write_rejects_untracked_existing_file() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("existing.txt");
+        fs::write(&file, "original").unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        let tool = WriteTool;
+
+        let err = tool
+            .execute(&ctx, json!({ "path": "existing.txt", "content": "new" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionFailed(_)));
+    }
+}
