@@ -17,8 +17,7 @@ This page records only the rules specific to `oxide-code`.
 
 ## Testing
 
-- Mock HTTP wire traffic with `wiremock` and isolate filesystem state with `tempfile`.
-- Exercise command hooks and stdio JSON-RPC plugins over real child processes or pipe harnesses so framing, timeouts, and exit codes are verified.
+See [Testing](testing.md) for offline test conventions and how to run opt-in live provider tests.
 
 ## Documentation and RFCs
 

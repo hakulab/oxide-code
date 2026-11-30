@@ -1,12 +1,4 @@
 //! Opt-in live integration tests against a real LLM provider endpoint.
-//!
-//! Run with a local configuration file:
-//!
-//! ```sh
-//! OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignored --nocapture
-//! ```
-//!
-//! Optionally override `default_model` with `OX_LIVE_MODEL=<model-alias>`.
 
 use std::path::PathBuf;
 
