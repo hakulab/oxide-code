@@ -7,8 +7,8 @@
 | When the change touches               | Read                                                   |
 | ------------------------------------- | ------------------------------------------------------ |
 | Workspace crates or plugin boundaries | [Architecture Overview](docs/architecture/overview.md) |
+| Docs, issues, or pull requests        | [Conventions](docs/conventions.md)                     |
 | Tests                                 | [Testing](docs/testing.md)                             |
-| Docs or RFC issues                    | [Conventions](docs/conventions.md)                     |
 
 ## Verification
 
