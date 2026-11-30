@@ -152,6 +152,10 @@ async fn resolve_provider(
         ));
     }
 
+    let model = model_arg
+        .context("pass --model <id> or --config <path> with default_model")?
+        .to_owned();
+
     Ok((
         ProviderConfig {
             wire: ProviderWire::Google,
@@ -163,7 +167,7 @@ async fn resolve_provider(
             extra_ca_certs: Vec::new(),
             no_proxy: false,
         },
-        model_arg.unwrap_or("gemini-4-neon").to_owned(),
+        model,
         None,
     ))
 }
