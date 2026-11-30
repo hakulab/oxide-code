@@ -2,13 +2,12 @@
 
 `oxide-code` (`ox`) is a minimal Rust core AI coding agent harness with external extension protocols. This file adds repository-specific pointers on top of the shared instructions in `devkit` and `agents.nix`.
 
-## Documentation
+## Read Before You Edit
 
-| Document                                               | Purpose                                                  |
-| ------------------------------------------------------ | -------------------------------------------------------- |
-| [Documentation Index](docs/README.md)                  | Documentation map                                        |
-| [Architecture Overview](docs/architecture/overview.md) | Workspace layout and crate dependency boundaries         |
-| [Conventions](docs/conventions.md)                     | Repository-specific testing, RFC, and verification rules |
+| When the change touches               | Read                                                   |
+| ------------------------------------- | ------------------------------------------------------ |
+| Workspace crates or plugin boundaries | [Architecture Overview](docs/architecture/overview.md) |
+| Tests, docs, or RFC issues            | [Conventions](docs/conventions.md)                     |
 
 ## Verification
 

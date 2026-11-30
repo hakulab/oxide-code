@@ -6,12 +6,7 @@ A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire 
 
 ## Documentation
 
-See the [documentation index](docs/README.md):
-
-| Document                                               | Topic                                                                  |
-| ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| [Architecture Overview](docs/architecture/overview.md) | Workspace crates and dependency boundaries                             |
-| [Conventions](docs/conventions.md)                     | Repository-specific architecture, testing, RFC, and verification rules |
+See the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
 
 ## Development
 
