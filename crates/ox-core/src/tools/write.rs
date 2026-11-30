@@ -44,6 +44,10 @@ impl Tool for WriteTool {
         let args: WriteArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
+        if args.path.trim().is_empty() {
+            return Err(ToolError::InvalidArgs("path must not be empty".into()));
+        }
+
         let resolved = ctx.resolve_path(&args.path);
         if tokio::fs::try_exists(&resolved).await? {
             ctx.file_tracker.check_unchanged(&resolved)?;
@@ -118,5 +122,18 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::PreconditionFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn write_rejects_empty_path() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = WriteTool;
+
+        let err = tool
+            .execute(&ctx, json!({ "path": "   ", "content": "new" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

@@ -57,6 +57,9 @@ impl Tool for EditTool {
         let args: EditArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
+        if args.path.trim().is_empty() {
+            return Err(ToolError::InvalidArgs("path must not be empty".into()));
+        }
         if args.old_text.is_empty() {
             return Err(ToolError::InvalidArgs("old_text must not be empty".into()));
         }
@@ -190,5 +193,30 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "end mid end\n");
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_empty_path_or_old_text() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let edit = EditTool;
+
+        let err = edit
+            .execute(
+                &ctx,
+                json!({ "path": "", "old_text": "a", "new_text": "b" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+
+        let err = edit
+            .execute(
+                &ctx,
+                json!({ "path": "items.txt", "old_text": "", "new_text": "b" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }
