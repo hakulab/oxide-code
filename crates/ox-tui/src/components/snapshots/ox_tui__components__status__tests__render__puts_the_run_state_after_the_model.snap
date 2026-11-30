@@ -1,6 +1,0 @@
----
-source: crates/ox-tui/src/components/status.rs
-expression: scene.render(80)
----
-"  ~/projects/demo │ Opus 5.5 (xhigh) │ manual │ ⣷ Streaming · Esc to interrupt  "
-"────────────────────────────────────────────────────────────────────────────────"

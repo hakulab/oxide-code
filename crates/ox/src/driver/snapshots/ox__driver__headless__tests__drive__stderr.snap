@@ -1,9 +1,0 @@
----
-source: crates/ox/src/driver/headless.rs
-expression: "stderrs[0]"
----
-⟡ Look
-README.md
-
-$ git push
-The bash call was denied because it needs approval and this run cannot ask for it. No allow pattern matches it. Do not retry it as written. To allow it, ask the user to add `"git push"` to `permission.allow.exec` in the user config.
