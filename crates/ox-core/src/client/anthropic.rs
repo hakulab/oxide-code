@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{
-    ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire, build_http_client,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
+    build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -63,13 +64,6 @@ impl AnthropicWire {
         }
         Ok(None)
     }
-
-    fn has_header(&self, name: &str) -> bool {
-        self.config
-            .extra_headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case(name))
-    }
 }
 
 #[async_trait]
@@ -80,11 +74,12 @@ impl Wire for AnthropicWire {
 
         let mut request = self.http.post(url).json(&body);
 
-        if !self.has_header("anthropic-version") {
+        if !has_extra_header(&self.config, "anthropic-version") {
             request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
         }
 
-        let has_auth_header = self.has_header("authorization") || self.has_header("x-api-key");
+        let has_auth_header = has_extra_header(&self.config, "authorization")
+            || has_extra_header(&self.config, "x-api-key");
 
         if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
             let value =
@@ -155,6 +150,7 @@ enum ActiveBlock {
     ToolUse {
         id: String,
         name: String,
+        initial_input: Option<Value>,
         input_buf: String,
     },
     Other,
@@ -173,6 +169,14 @@ struct SseStreamState<S> {
 impl<S> SseStreamState<S> {
     fn drain_complete_lines(&mut self) {
         while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            if pos > MAX_SSE_LINE_BYTES {
+                self.buffer.clear();
+                self.finished = true;
+                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                ))));
+                return;
+            }
             let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
             line_bytes.pop(); // remove '\n'
             if line_bytes.last() == Some(&b'\r') {
@@ -180,17 +184,28 @@ impl<S> SseStreamState<S> {
             }
             self.process_line(&line_bytes);
         }
+        if self.buffer.len() > MAX_SSE_LINE_BYTES {
+            self.buffer.clear();
+            self.finished = true;
+            self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+            ))));
+        }
     }
 
     fn flush_remaining(&mut self) {
-        if self.buffer.is_empty() {
-            return;
+        if !self.buffer.is_empty() {
+            let mut line_bytes = std::mem::take(&mut self.buffer);
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            self.process_line(&line_bytes);
         }
-        let mut line_bytes = std::mem::take(&mut self.buffer);
-        if line_bytes.last() == Some(&b'\r') {
-            line_bytes.pop();
+        if let Some(ActiveBlock::ToolUse { name, .. }) = self.active_block.take() {
+            self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "stream ended with unclosed tool_use block `{name}`"
+            ))));
         }
-        self.process_line(&line_bytes);
     }
 
     fn process_line(&mut self, line_bytes: &[u8]) {
@@ -298,10 +313,11 @@ impl<S> SseStreamState<S> {
                 }
             }
 
-            AnthropicStartBlock::ToolUse { id, name } => {
+            AnthropicStartBlock::ToolUse { id, name, input } => {
                 self.active_block = Some(ActiveBlock::ToolUse {
                     id,
                     name,
+                    initial_input: input,
                     input_buf: String::new(),
                 });
             }
@@ -350,12 +366,13 @@ impl<S> SseStreamState<S> {
         if let Some(ActiveBlock::ToolUse {
             id,
             name,
+            initial_input,
             input_buf,
         }) = self.active_block.take()
         {
             let trimmed = input_buf.trim();
             let arguments = if trimmed.is_empty() {
-                Ok(Value::Object(Map::new()))
+                Ok(initial_input.unwrap_or_else(|| Value::Object(Map::new())))
             } else {
                 serde_json::from_str::<Value>(trimmed).map_err(|err| {
                     ClientError::StreamParse(format!(
@@ -552,6 +569,7 @@ enum AnthropicStartBlock {
     ToolUse {
         id: String,
         name: String,
+        input: Option<Value>,
     },
     #[serde(other)]
     Other,
@@ -918,5 +936,62 @@ mod tests {
 
             other => panic!("expected HttpStatus error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn tool_use_uses_initial_input_when_no_deltas_arrive() {
+        let chunk = indoc! {r#"
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"get_weather","input":{"city":"Tokyo"}}}
+            data: {"type":"content_block_stop","index":0}
+        "#};
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            input_tokens: 0,
+            stop_reason: None,
+            active_block: None,
+        };
+
+        state.buffer.extend_from_slice(chunk.as_bytes());
+        state.drain_complete_lines();
+
+        let events: Vec<ResponseEvent> = state.pending.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            events,
+            vec![ResponseEvent::ToolCall {
+                id: "tool_1".into(),
+                name: "get_weather".into(),
+                arguments: serde_json::json!({"city": "Tokyo"}),
+            }]
+        );
+    }
+
+    #[test]
+    fn unclosed_tool_use_on_eof_emits_stream_parse_error() {
+        let chunk = indoc! {r#"
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"read_file","input":{}}}
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+        "#};
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            input_tokens: 0,
+            stop_reason: None,
+            active_block: None,
+        };
+
+        state.buffer.extend_from_slice(chunk.as_bytes());
+        state.drain_complete_lines();
+        assert!(state.pending.is_empty());
+
+        state.flush_remaining();
+        let err = state.pending.pop_front().unwrap().unwrap_err();
+        assert!(matches!(err, ClientError::StreamParse(ref msg) if msg.contains("read_file")));
     }
 }

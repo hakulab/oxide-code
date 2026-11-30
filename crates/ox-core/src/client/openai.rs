@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire, build_http_client,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
+    build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -65,7 +66,9 @@ impl Wire for OpenAiWire {
 
         let mut request = self.http.post(url).json(&body);
 
-        if let Some(credential) = self.resolve_credential().await? {
+        let has_auth_header = has_extra_header(&self.config, "authorization");
+
+        if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
             let value = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
                 ClientError::InvalidHeader {
                     name: AUTHORIZATION.to_string(),
@@ -138,12 +141,27 @@ struct SseStreamState<S> {
 impl<S> SseStreamState<S> {
     fn drain_complete_lines(&mut self) {
         while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            if pos > MAX_SSE_LINE_BYTES {
+                self.buffer.clear();
+                self.finished = true;
+                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                ))));
+                return;
+            }
             let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
             line_bytes.pop(); // remove '\n'
             if line_bytes.last() == Some(&b'\r') {
                 line_bytes.pop();
             }
             self.process_line(&line_bytes);
+        }
+        if self.buffer.len() > MAX_SSE_LINE_BYTES {
+            self.buffer.clear();
+            self.finished = true;
+            self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+            ))));
         }
     }
 
@@ -211,33 +229,11 @@ impl<S> SseStreamState<S> {
                 if let Some(item) = event.item
                     && item.kind == "function_call"
                 {
-                    self.saw_tool_call = true;
-                    let id = item.call_id.unwrap_or_default();
-                    let name = item.name.unwrap_or_default();
-                    let raw_args = item.arguments.as_deref().unwrap_or("");
-                    let arguments = if raw_args.trim().is_empty() {
-                        Value::Object(serde_json::Map::new())
-                    } else {
-                        match serde_json::from_str::<Value>(raw_args) {
-                            Ok(val) => val,
-
-                            Err(err) => {
-                                self.pending.push_back(Err(ClientError::StreamParse(format!(
-                                    "failed to parse function_call arguments: {err}"
-                                ))));
-                                return;
-                            }
-                        }
-                    };
-                    self.pending.push_back(Ok(ResponseEvent::ToolCall {
-                        id,
-                        name,
-                        arguments,
-                    }));
+                    self.emit_function_call(item);
                 }
             }
 
-            "response.completed" | "response.incomplete" => {
+            "response.completed" => {
                 let mut stop_reason = if self.saw_tool_call {
                     StopReason::ToolUse
                 } else {
@@ -245,17 +241,7 @@ impl<S> SseStreamState<S> {
                 };
 
                 if let Some(resp) = event.response {
-                    if let Some(usage) = resp.usage {
-                        self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                            input_tokens: usage.input_tokens.unwrap_or(0),
-                            output_tokens: usage.output_tokens.unwrap_or(0),
-                            reasoning_tokens: usage
-                                .output_tokens_details
-                                .and_then(|d| d.reasoning_tokens)
-                                .unwrap_or(0),
-                        })));
-                    }
-
+                    self.emit_usage(resp.usage);
                     if !self.saw_tool_call
                         && resp
                             .incomplete_details
@@ -267,6 +253,22 @@ impl<S> SseStreamState<S> {
                     }
                 }
 
+                self.pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
+            }
+
+            "response.incomplete" => {
+                let reason = event
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.incomplete_details.as_ref())
+                    .and_then(|d| d.reason.as_deref());
+                let stop_reason = match reason {
+                    Some("max_output_tokens") => StopReason::MaxTokens,
+                    Some(other) => StopReason::Other(other.to_owned()),
+                    None => StopReason::Other("incomplete".into()),
+                };
+
+                self.emit_usage(event.response.and_then(|r| r.usage));
                 self.pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
             }
 
@@ -289,6 +291,55 @@ impl<S> SseStreamState<S> {
             }
 
             _ => {}
+        }
+    }
+
+    fn emit_function_call(&mut self, item: ResponsesOutputItem) {
+        let Some(id) = item.call_id.filter(|s| !s.is_empty()) else {
+            self.pending.push_back(Err(ClientError::StreamParse(
+                "function_call item missing non-empty call_id".into(),
+            )));
+            return;
+        };
+        let Some(name) = item.name.filter(|s| !s.is_empty()) else {
+            self.pending.push_back(Err(ClientError::StreamParse(
+                "function_call item missing non-empty name".into(),
+            )));
+            return;
+        };
+        self.saw_tool_call = true;
+        let raw_args = item.arguments.as_deref().unwrap_or("");
+        let arguments = if raw_args.trim().is_empty() {
+            Value::Object(serde_json::Map::new())
+        } else {
+            match serde_json::from_str::<Value>(raw_args) {
+                Ok(val) => val,
+
+                Err(err) => {
+                    self.pending.push_back(Err(ClientError::StreamParse(format!(
+                        "failed to parse function_call arguments: {err}"
+                    ))));
+                    return;
+                }
+            }
+        };
+        self.pending.push_back(Ok(ResponseEvent::ToolCall {
+            id,
+            name,
+            arguments,
+        }));
+    }
+
+    fn emit_usage(&mut self, usage: Option<ResponsesUsage>) {
+        if let Some(usage) = usage {
+            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                input_tokens: usage.input_tokens.unwrap_or(0),
+                output_tokens: usage.output_tokens.unwrap_or(0),
+                reasoning_tokens: usage
+                    .output_tokens_details
+                    .and_then(|d| d.reasoning_tokens)
+                    .unwrap_or(0),
+            })));
         }
     }
 }
@@ -716,5 +767,106 @@ mod tests {
 
         let err2 = state.pending.pop_front().unwrap().unwrap_err();
         assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
+    }
+
+    #[test]
+    fn response_incomplete_maps_stop_reasons_unconditionally() {
+        let cases = [
+            (
+                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+                StopReason::MaxTokens,
+            ),
+            (
+                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#,
+                StopReason::Other("content_filter".into()),
+            ),
+            (
+                r#"data: {"type":"response.incomplete","response":{}}"#,
+                StopReason::Other("incomplete".into()),
+            ),
+        ];
+
+        for (line, expected) in cases {
+            let mut state = SseStreamState {
+                byte_stream: (),
+                buffer: Vec::new(),
+                pending: VecDeque::new(),
+                finished: false,
+                saw_tool_call: true,
+            };
+            state.buffer.extend_from_slice(line.as_bytes());
+            state.buffer.push(b'\n');
+            state.drain_complete_lines();
+
+            let events: Vec<ResponseEvent> =
+                state.pending.into_iter().map(Result::unwrap).collect();
+            assert_eq!(events, vec![ResponseEvent::Done(expected)]);
+        }
+    }
+
+    #[test]
+    fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
+        let chunk = indoc! {r#"
+            data: {"type":"response.output_item.done","item":{"type":"function_call","name":"read_file","arguments":"{}"}}
+            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"","name":"read_file","arguments":"{}"}}
+            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
+        "#};
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            saw_tool_call: false,
+        };
+
+        state.buffer.extend_from_slice(chunk.as_bytes());
+        state.drain_complete_lines();
+
+        assert_eq!(state.pending.len(), 3);
+        for item in state.pending {
+            assert!(matches!(item, Err(ClientError::StreamParse(_))));
+        }
+        assert!(!state.saw_tool_call);
+    }
+
+    #[tokio::test]
+    async fn extra_headers_authorization_takes_precedence_over_api_key() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            event: response.completed
+            data: {"type":"response.completed","response":{}}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .and(header("authorization", "Bearer custom-extra-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let mut cfg = test_config(format!("{}/v1", server.uri()));
+        cfg.extra_headers
+            .insert("Authorization".into(), "Bearer custom-extra-token".into());
+
+        let wire = OpenAiWire::new(cfg).unwrap();
+        let req = Request {
+            model: "gpt-6.2".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
     }
 }

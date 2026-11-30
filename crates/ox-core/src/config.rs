@@ -75,38 +75,18 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     /// Path to a file containing the API key.
     pub api_key_file: Option<PathBuf>,
-    /// Command whose stdout yields a bearer token or API key.
+    /// Command whose stdout yields a bearer token or API key (arguments redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
-    /// Additional PEM CA certificate files layered on top of native roots.
+    /// PEM CA certificate files. When non-empty, TLS verifies directly against these roots via
+    /// rustls / webpki.
     #[serde(default)]
     pub extra_ca_certs: Vec<PathBuf>,
     /// Disable system and environment HTTP proxies when talking to this provider.
     #[serde(default)]
     pub no_proxy: bool,
-}
-
-impl fmt::Debug for ProviderConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let redacted_headers: BTreeMap<&str, &str> = self
-            .extra_headers
-            .keys()
-            .map(|k| (k.as_str(), "[REDACTED]"))
-            .collect();
-
-        f.debug_struct("ProviderConfig")
-            .field("wire", &self.wire)
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
-            .field("api_key_file", &self.api_key_file)
-            .field("auth_command", &self.auth_command)
-            .field("extra_headers", &redacted_headers)
-            .field("extra_ca_certs", &self.extra_ca_certs)
-            .field("no_proxy", &self.no_proxy)
-            .finish()
-    }
 }
 
 impl ProviderConfig {
@@ -168,6 +148,38 @@ impl ProviderConfig {
     }
 }
 
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .extra_headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        let redacted_auth_command = self.auth_command.as_ref().map(|cmd| {
+            if let Some((program, args)) = cmd.split_first() {
+                if args.is_empty() {
+                    vec![program.as_str()]
+                } else {
+                    vec![program.as_str(), "[REDACTED]"]
+                }
+            } else {
+                Vec::new()
+            }
+        });
+
+        f.debug_struct("ProviderConfig")
+            .field("wire", &self.wire)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("api_key_file", &self.api_key_file)
+            .field("auth_command", &redacted_auth_command)
+            .field("extra_headers", &redacted_headers)
+            .field("extra_ca_certs", &self.extra_ca_certs)
+            .field("no_proxy", &self.no_proxy)
+            .finish()
+    }
+}
+
 /// Model entry binding a provider name to a wire model identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelConfig {
@@ -216,7 +228,11 @@ mod tests {
             base_url: Some("https://example.invalid/v1beta".into()),
             api_key: Some("secret-api-key-value".into()),
             api_key_file: None,
-            auth_command: None,
+            auth_command: Some(vec![
+                "my-auth-helper".into(),
+                "--token".into(),
+                "super-secret-arg".into(),
+            ]),
             extra_headers,
             extra_ca_certs: Vec::new(),
             no_proxy: true,
@@ -225,6 +241,8 @@ mod tests {
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("secret-api-key-value"));
         assert!(!rendered.contains("super-secret-token"));
+        assert!(!rendered.contains("super-secret-arg"));
+        assert!(rendered.contains("my-auth-helper"));
         assert!(rendered.contains("[REDACTED]"));
     }
 

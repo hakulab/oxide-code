@@ -43,8 +43,8 @@ enum Command {
         /// Optional base URL override for the provider.
         #[arg(long)]
         base_url: Option<String>,
-        /// Optional API key (prefer environment variable `GEMINI_API_KEY` or config file).
-        #[arg(long, env = "GEMINI_API_KEY")]
+        /// Optional API key (prefer provider environment variables or config file).
+        #[arg(long)]
         api_key: Option<String>,
     },
 }
@@ -89,6 +89,7 @@ async fn main() -> Result<()> {
             writeln!(std::io::stdout().lock())?;
             Ok(())
         }
+
         None => {
             println!("ox {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -110,6 +111,7 @@ async fn resolve_provider(
 
         let model_key = match model_arg {
             Some(name) => name,
+
             None => cfg.default_model.as_deref().with_context(|| {
                 format!(
                     "no --model specified and no default_model set in {}",
