@@ -158,15 +158,6 @@ async fn run_loop(
     mut messages: Vec<Message>,
     tx: mpsc::UnboundedSender<AgentEvent>,
 ) {
-    if config.max_turns == 0 {
-        _ = tx.send(AgentEvent::Done {
-            reason: AgentStopReason::MaxTurnsReached,
-            turns: 0,
-            messages,
-        });
-        return;
-    }
-
     let specs = tools.specs();
     let mut turns = 0;
 
@@ -269,7 +260,7 @@ async fn run_turn(
                 if signature.is_some() {
                     reasoning_sig = signature;
                 }
-                if tx.send(AgentEvent::ThinkingDelta(text)).is_err() {
+                if !text.is_empty() && tx.send(AgentEvent::ThinkingDelta(text)).is_err() {
                     return None;
                 }
             }

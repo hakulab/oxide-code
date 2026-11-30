@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow};
-use clap::{Parser, Subcommand};
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{Args, Parser, Subcommand};
 use futures_util::StreamExt as _;
 
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
@@ -27,49 +27,42 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// Shared prompt and provider selection flags.
+#[derive(Debug, Args)]
+struct PromptArgs {
+    /// Prompt text to send to the model.
+    #[arg(short, long)]
+    prompt: String,
+    /// Path to a TOML configuration file.
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// Model name or key in the configuration file.
+    #[arg(short, long)]
+    model: Option<String>,
+    /// Optional system instruction.
+    #[arg(short, long)]
+    system: Option<String>,
+    /// Optional base URL override for the provider.
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Optional API key (prefer provider environment variables or config file).
+    #[arg(long)]
+    api_key: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Send a single prompt to a configured provider and stream the response.
     Complete {
-        /// Prompt text to send to the model.
-        #[arg(short, long)]
-        prompt: String,
-        /// Path to a TOML configuration file.
-        #[arg(short, long)]
-        config: Option<PathBuf>,
-        /// Model name or key in the configuration file.
-        #[arg(short, long)]
-        model: Option<String>,
-        /// Optional system instruction.
-        #[arg(short, long)]
-        system: Option<String>,
-        /// Optional base URL override for the provider.
-        #[arg(long)]
-        base_url: Option<String>,
-        /// Optional API key (prefer provider environment variables or config file).
-        #[arg(long)]
-        api_key: Option<String>,
+        /// Prompt and provider flags.
+        #[command(flatten)]
+        common: PromptArgs,
     },
     /// Run the multi-turn agent with built-in tools and stream output.
     Run {
-        /// Prompt text to send to the agent.
-        #[arg(short, long)]
-        prompt: String,
-        /// Path to a TOML configuration file.
-        #[arg(short, long)]
-        config: Option<PathBuf>,
-        /// Model name or key in the configuration file.
-        #[arg(short, long)]
-        model: Option<String>,
-        /// Optional system instruction.
-        #[arg(short, long)]
-        system: Option<String>,
-        /// Optional base URL override for the provider.
-        #[arg(long)]
-        base_url: Option<String>,
-        /// Optional API key (prefer provider environment variables or config file).
-        #[arg(long)]
-        api_key: Option<String>,
+        /// Prompt and provider flags.
+        #[command(flatten)]
+        common: PromptArgs,
         /// Working directory for built-in tools (defaults to current directory).
         #[arg(short = 'C', long)]
         cwd: Option<PathBuf>,
@@ -84,44 +77,56 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Command::Complete {
-            prompt,
-            config,
-            model,
-            system,
-            base_url,
-            api_key,
-        }) => {
-            let (provider_cfg, wire_model, max_output_tokens) =
-                resolve_provider(config, model.as_deref(), base_url, api_key).await?;
+        Some(Command::Complete { common }) => {
+            let (provider_cfg, wire_model, max_output_tokens) = resolve_provider(
+                common.config,
+                common.model.as_deref(),
+                common.base_url,
+                common.api_key,
+            )
+            .await?;
             let wire = build_wire(provider_cfg)?;
-            run_complete(&*wire, wire_model, system, prompt, max_output_tokens).await
+            run_complete(
+                &*wire,
+                wire_model,
+                common.system,
+                common.prompt,
+                max_output_tokens,
+            )
+            .await
         }
 
         Some(Command::Run {
-            prompt,
-            config,
-            model,
-            system,
-            base_url,
-            api_key,
+            common,
             cwd,
             max_turns,
         }) => {
-            let (provider_cfg, wire_model, max_output_tokens) =
-                resolve_provider(config, model.as_deref(), base_url, api_key).await?;
-            let wire = build_wire(provider_cfg)?;
             let workdir = match cwd {
                 Some(dir) => dir,
                 None => std::env::current_dir().context("failed to determine current directory")?,
             };
+            if !workdir.is_dir() {
+                bail!(
+                    "working directory does not exist or is not a directory: {}",
+                    workdir.display()
+                );
+            }
+
+            let (provider_cfg, wire_model, max_output_tokens) = resolve_provider(
+                common.config,
+                common.model.as_deref(),
+                common.base_url,
+                common.api_key,
+            )
+            .await?;
+            let wire = build_wire(provider_cfg)?;
             let agent_cfg = AgentConfig {
                 model: wire_model,
-                system,
+                system: common.system,
                 max_output_tokens,
                 max_turns,
             };
-            run_agent(wire, workdir, agent_cfg, prompt).await
+            run_agent(wire, workdir, agent_cfg, common.prompt).await
         }
 
         None => {
@@ -170,15 +175,18 @@ async fn run_agent(
     let mut stream = agent.run(vec![Message::user(prompt)]);
     let mut wrote_text = false;
     let mut ends_with_newline = false;
+    let mut saw_done = false;
 
     while let Some(event) = stream.next().await {
         match event {
             AgentEvent::TextDelta(text) => {
-                let mut stdout = std::io::stdout().lock();
-                write!(stdout, "{text}")?;
-                stdout.flush()?;
-                wrote_text = true;
-                ends_with_newline = text.ends_with('\n');
+                if !text.is_empty() {
+                    let mut stdout = std::io::stdout().lock();
+                    write!(stdout, "{text}")?;
+                    stdout.flush()?;
+                    wrote_text = true;
+                    ends_with_newline = text.ends_with('\n');
+                }
             }
 
             AgentEvent::ToolCallStart { name, .. } => {
@@ -201,6 +209,7 @@ async fn run_agent(
             }
 
             AgentEvent::Done { reason, turns, .. } => {
+                saw_done = true;
                 if wrote_text && !ends_with_newline {
                     writeln!(std::io::stdout().lock())?;
                 }
@@ -213,11 +222,18 @@ async fn run_agent(
             }
 
             AgentEvent::Error(err) => {
+                if wrote_text && !ends_with_newline {
+                    writeln!(std::io::stdout().lock())?;
+                }
                 return Err(anyhow!("{err}"));
             }
 
             AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => {}
         }
+    }
+
+    if !saw_done {
+        bail!("agent stream ended unexpectedly without completing");
     }
 
     Ok(())
