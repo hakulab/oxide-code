@@ -138,6 +138,7 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
         builder = builder.no_proxy();
     }
 
+    let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
         let pem = std::fs::read(cert_path).map_err(|err| ClientError::CaCert {
             path: cert_path.clone(),
@@ -148,9 +149,10 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
                 path: cert_path.clone(),
                 message: err.to_string(),
             })?;
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
+        extra_certs.extend(certs);
+    }
+    if !extra_certs.is_empty() {
+        builder = builder.tls_certs_only(extra_certs);
     }
 
     if !config.extra_headers.is_empty() {
@@ -173,4 +175,68 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
     }
 
     Ok(builder.build()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+    use std::path::PathBuf;
+
+    use indoc::indoc;
+
+    use super::{ClientError, build_http_client};
+    use crate::config::{ProviderConfig, ProviderWire};
+
+    const TEST_CA_PEM: &str = indoc! {"
+        -----BEGIN CERTIFICATE-----
+        MIICETCCAbgCCQDJdUS14m8bWjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx0ZXN0
+        LmludmFsaWQwHhcNMjYxMTMwMDk1MjAwWhcNMjYxMjAxMDk1MjAwWjAXMRUwEwYD
+        VQQDDAx0ZXN0LmludmFsaWQwggFLMIIBAwYHKoZIzj0CATCB9wIBATAsBgcqhkjO
+        PQEBAiEA/////wAAAAEAAAAAAAAAAAAAAAD///////////////8wWwQg/////wAA
+        AAEAAAAAAAAAAAAAAAD///////////////wEIFrGNdiqOpPns+u9VXaYhrxlHQaw
+        zFOw9jvOPD4n0mBLAxUAxJ02CIbnBJNqZnjhE50mt4GffpAEQQRrF9Hy4SxCR/i8
+        5uVjpEDydwN9gS3rM6D0oTlF2JjClk/jQuL+Gn+bjufrSnwPnhYrzjNXazFezsu2
+        QGg3v1H1AiEA/////wAAAAD//////////7zm+q2nF56E87nKwvxjJVECAQEDQgAE
+        OvYM8OnZvwd3wGiHPbeXH1jGSl0BT/el4chhb37QqULW6cRcFXLu39F7Oi7nKatr
+        po6nxG+RLOo2OTfMojPjvzAKBggqhkjOPQQDAgNHADBEAiAZv9lEi8cEU7HwyPKU
+        dKd6+x5RFdCAUF0uIIyrVQxyxQIgKORyLumyytOzXJGaeF1A36OjB5pON7CIWxdm
+        Gbktu40=
+        -----END CERTIFICATE-----
+    "};
+
+    fn base_provider_config() -> ProviderConfig {
+        ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            auth_command: None,
+        }
+    }
+
+    #[test]
+    fn build_http_client_loads_extra_ca_certs() {
+        let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
+        file.write_all(TEST_CA_PEM.as_bytes()).expect("write pem");
+
+        let mut cfg = base_provider_config();
+        cfg.extra_ca_certs.push(file.path().to_path_buf());
+        cfg.no_proxy = true;
+
+        build_http_client(&cfg).expect("client should build with extra_ca_certs");
+    }
+
+    #[test]
+    fn build_http_client_errors_on_missing_ca_cert() {
+        let mut cfg = base_provider_config();
+        cfg.extra_ca_certs
+            .push(PathBuf::from("/nonexistent/path/to/ca.pem"));
+
+        let err = build_http_client(&cfg).expect_err("missing cert must fail");
+        assert!(matches!(err, ClientError::CaCert { .. }));
+    }
 }

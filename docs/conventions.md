@@ -15,12 +15,7 @@ This page records only the rules specific to `oxide-code`.
 - **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview](architecture/overview.md#dependency-boundaries).
 - **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
 
-## Testing
-
-- Mock HTTP wire traffic with `wiremock` and isolate filesystem state with `tempfile`.
-- Exercise command hooks and stdio JSON-RPC plugins over real child processes or pipe harnesses so framing, timeouts, and exit codes are verified.
-
-## Documentation and RFCs
+## Documentation
 
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
 - **Focused pages**: Keep each document under ~300 lines. When a topic outgrows its page, split it into a focused sibling page under `architecture/` or `reference/`.

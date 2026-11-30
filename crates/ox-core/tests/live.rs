@@ -1,0 +1,184 @@
+//! Opt-in live integration tests against a real LLM provider endpoint.
+
+use std::path::PathBuf;
+
+use futures_util::StreamExt as _;
+use serde_json::json;
+
+use ox_core::client::google::GoogleWire;
+use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::config::{Config, ProviderWire};
+use ox_core::message::{ContentBlock, Message, Role, ToolSpec};
+
+struct LiveTarget {
+    wire: Box<dyn Wire>,
+    model: String,
+}
+
+fn load_live_target() -> LiveTarget {
+    let config_path = std::env::var_os("OX_LIVE_CONFIG")
+        .map(PathBuf::from)
+        .expect("set OX_LIVE_CONFIG to a TOML configuration file path");
+    let raw = std::fs::read_to_string(&config_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", config_path.display()));
+    let config: Config = toml::from_str(&raw)
+        .unwrap_or_else(|err| panic!("failed to parse {}: {err}", config_path.display()));
+
+    let model_key = std::env::var("OX_LIVE_MODEL")
+        .ok()
+        .or_else(|| config.default_model.clone())
+        .expect("set OX_LIVE_MODEL or default_model in OX_LIVE_CONFIG");
+
+    let model_cfg = config
+        .models
+        .get(&model_key)
+        .unwrap_or_else(|| panic!("model `{model_key}` not found in config"));
+    let provider_cfg = config
+        .providers
+        .get(&model_cfg.provider)
+        .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
+
+    let wire: Box<dyn Wire> = match provider_cfg.wire {
+        ProviderWire::Google => Box::new(
+            GoogleWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
+        ),
+        other => panic!("wire `{other:?}` is not yet implemented"),
+    };
+
+    LiveTarget {
+        wire,
+        model: model_cfg.model.clone(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_text_completion() {
+    let target = load_live_target();
+    let req = Request {
+        model: target.model,
+        system: None,
+        messages: vec![Message::user("Reply with exactly: pong")],
+        tools: Vec::new(),
+        max_output_tokens: Some(64),
+    };
+
+    let mut stream = target.wire.stream(req).await.expect("stream should open");
+    let mut text = String::new();
+    let mut done = false;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event should succeed") {
+            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
+            ResponseEvent::Done(_) => done = true,
+            ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(done, "stream should emit Done");
+    assert!(
+        text.to_lowercase().contains("pong"),
+        "expected reply containing `pong`, got: {text:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_tool_call_roundtrip() {
+    let target = load_live_target();
+    let tool = ToolSpec {
+        name: "get_weather".to_owned(),
+        description: "Returns the current weather for a city.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "city": { "type": "string" }
+            },
+            "required": ["city"]
+        }),
+    };
+
+    let turn1 = Request {
+        model: target.model.clone(),
+        system: Some("Always use the get_weather tool when asked about weather.".to_owned()),
+        messages: vec![Message::user("What is the weather in Tokyo?")],
+        tools: vec![tool.clone()],
+        max_output_tokens: Some(256),
+    };
+
+    let mut stream = target.wire.stream(turn1).await.expect("turn 1 should open");
+    let mut assistant_blocks = Vec::new();
+    let mut tool_call_id = None;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("turn 1 event should succeed") {
+            ResponseEvent::ReasoningDelta { text, signature } => {
+                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
+            }
+            ResponseEvent::TextDelta(text) => {
+                assistant_blocks.push(ContentBlock::Text { text });
+            }
+            ResponseEvent::ToolCall {
+                id,
+                name,
+                arguments,
+            } => {
+                assert_eq!(name, "get_weather");
+                tool_call_id = Some(id.clone());
+                assistant_blocks.push(ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+            ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
+        }
+    }
+
+    let call_id = tool_call_id.expect("model should emit a get_weather tool call");
+    let turn2 = Request {
+        model: target.model,
+        system: Some("Always use the get_weather tool when asked about weather.".to_owned()),
+        messages: vec![
+            Message::user("What is the weather in Tokyo?"),
+            Message {
+                role: Role::Assistant,
+                content: assistant_blocks,
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    call_id,
+                    content: "Sunny, 22C".to_owned(),
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: vec![tool],
+        max_output_tokens: Some(256),
+    };
+
+    let mut stream = target.wire.stream(turn2).await.expect("turn 2 should open");
+    let mut final_text = String::new();
+    let mut done = false;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("turn 2 event should succeed") {
+            ResponseEvent::TextDelta(chunk) => final_text.push_str(&chunk),
+            ResponseEvent::Done(_) => done = true,
+            ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(done, "turn 2 should emit Done");
+    let lower = final_text.to_lowercase();
+    assert!(
+        lower.contains("22") || lower.contains("sunny"),
+        "expected final reply referencing tool output, got: {final_text:?}"
+    );
+}
