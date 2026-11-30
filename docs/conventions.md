@@ -5,7 +5,7 @@ Shared Rust, design, writing, Git, and review rules live in `devkit`, `agents.ni
 ## Architecture and Boundaries
 
 - **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview](architecture/overview.md#dependency-boundaries).
-- **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables communicating over the protocols in [Plugins](architecture/plugins.md), with no Rust crate dependency on `ox-core` internals.
+- **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
 
 ## Testing
 
@@ -15,7 +15,7 @@ Shared Rust, design, writing, Git, and review rules live in `devkit`, `agents.ni
 ## Documentation and RFCs
 
 - Track design proposals and surveys as GitHub RFC issues (`rfc`, `design` labels).
-- Follow the directory layout and anti-bloat rules in [docs/README.md](README.md), and update affected living docs in the same PR as schema, CLI, or protocol changes.
+- Follow the layout and maintenance rules in [docs/README.md](README.md), and update affected living docs in the same PR as schema, CLI, or protocol changes.
 
 ## Verification
 
