@@ -22,8 +22,9 @@ This page records only the rules specific to `oxide-code`.
 
 ## Documentation and RFCs
 
-- Track design proposals and surveys as GitHub RFC issues (`rfc`, `design` labels).
-- Follow the layout and maintenance rules in [docs/README.md](README.md), and update affected living docs in the same PR as schema, CLI, or protocol changes.
+- **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
+- **Focused pages**: Keep each document under ~300 lines. When a topic outgrows its page, split it into a focused sibling page under `architecture/` or `reference/`.
+- **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
 
 ## Verification
 
