@@ -4,11 +4,11 @@
 
 ## Documentation
 
-| Document                                                       | Purpose                                                  |
-| -------------------------------------------------------------- | -------------------------------------------------------- |
-| [docs/README.md](docs/README.md)                               | Documentation index and maintenance rules                |
-| [docs/architecture/overview.md](docs/architecture/overview.md) | Workspace layout and crate dependency boundaries         |
-| [docs/conventions.md](docs/conventions.md)                     | Repository-specific testing, RFC, and verification rules |
+| Document                                               | Purpose                                                  |
+| ------------------------------------------------------ | -------------------------------------------------------- |
+| [Documentation Index](docs/README.md)                  | Documentation map                                        |
+| [Architecture Overview](docs/architecture/overview.md) | Workspace layout and crate dependency boundaries         |
+| [Conventions](docs/conventions.md)                     | Repository-specific testing, RFC, and verification rules |
 
 ## Verification
 
