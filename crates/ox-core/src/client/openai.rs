@@ -192,6 +192,7 @@ impl<S> SseStreamState<S> {
                     self.pending.push_back(Ok(ResponseEvent::TextDelta(delta)));
                 }
             }
+
             "response.reasoning_summary_text.delta" => {
                 if let Some(delta) = event.delta
                     && !delta.is_empty()
@@ -202,6 +203,7 @@ impl<S> SseStreamState<S> {
                     }));
                 }
             }
+
             "response.output_item.done" => {
                 if let Some(item) = event.item
                     && item.kind == "function_call"
@@ -230,6 +232,7 @@ impl<S> SseStreamState<S> {
                     }));
                 }
             }
+
             "response.completed" | "response.incomplete" => {
                 let mut stop_reason = if self.saw_tool_call {
                     StopReason::ToolUse
@@ -262,6 +265,7 @@ impl<S> SseStreamState<S> {
 
                 self.pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
             }
+
             "response.failed" => {
                 let msg = event
                     .response
@@ -270,6 +274,7 @@ impl<S> SseStreamState<S> {
                     .unwrap_or_else(|| "OpenAI response failed".into());
                 self.pending.push_back(Err(ClientError::StreamParse(msg)));
             }
+
             "error" => {
                 let msg = event
                     .error
@@ -278,6 +283,7 @@ impl<S> SseStreamState<S> {
                     .unwrap_or_else(|| "OpenAI stream error".into());
                 self.pending.push_back(Err(ClientError::StreamParse(msg)));
             }
+
             _ => {}
         }
     }
