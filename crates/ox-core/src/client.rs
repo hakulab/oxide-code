@@ -6,6 +6,7 @@ pub mod openai;
 
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::Stream;
@@ -132,9 +133,23 @@ pub trait Wire: Send + Sync {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError>;
 }
 
+/// Maximum allowed byte length of a single SSE line before failing with [`ClientError::StreamParse`].
+pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default TCP/TLS connection timeout applied by [`build_http_client`].
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Returns `true` if `config.extra_headers` already defines `name` (case-insensitive).
+pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
+    config
+        .extra_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case(name))
+}
+
 /// Builds a [`reqwest::Client`] honoring `extra_ca_certs`, `no_proxy`, and `extra_headers`.
 pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder().connect_timeout(DEFAULT_CONNECT_TIMEOUT);
 
     if config.no_proxy {
         builder = builder.no_proxy();

@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire, build_http_client,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
+    build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -41,14 +42,16 @@ impl GoogleWire {
     /// and `x-goog-api-key` otherwise.
     pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
-        let auth_style = if config.api_key.is_none()
-            && config.api_key_file.is_none()
-            && config.auth_command.is_some()
-        {
-            GoogleAuthStyle::Bearer
-        } else {
-            GoogleAuthStyle::ApiKeyHeader
-        };
+        let has_inline_key = config
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        let auth_style =
+            if !has_inline_key && config.api_key_file.is_none() && config.auth_command.is_some() {
+                GoogleAuthStyle::Bearer
+            } else {
+                GoogleAuthStyle::ApiKeyHeader
+            };
         Ok(Self {
             http,
             config,
@@ -72,6 +75,21 @@ impl GoogleWire {
             .trim_end_matches('/');
         format!("{base}/models/{model}:streamGenerateContent?alt=sse")
     }
+
+    async fn resolve_credential(&self) -> Result<Option<String>, ClientError> {
+        if let Some(key) = self.config.resolve_api_key().await? {
+            return Ok(Some(key));
+        }
+
+        if let Ok(env_key) = std::env::var("GEMINI_API_KEY") {
+            let trimmed = env_key.trim();
+            if !trimmed.is_empty() {
+                return Ok(Some(trimmed.to_owned()));
+            }
+        }
+
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -82,7 +100,10 @@ impl Wire for GoogleWire {
 
         let mut request = self.http.post(url).json(&body);
 
-        if let Some(credential) = self.config.resolve_api_key().await? {
+        let has_auth_header = has_extra_header(&self.config, "authorization")
+            || has_extra_header(&self.config, "x-goog-api-key");
+
+        if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
             match self.auth_style {
                 GoogleAuthStyle::ApiKeyHeader => {
                     let value = HeaderValue::from_str(&credential).map_err(|err| {
@@ -169,12 +190,27 @@ struct SseStreamState<S> {
 impl<S> SseStreamState<S> {
     fn drain_complete_lines(&mut self) {
         while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            if pos > MAX_SSE_LINE_BYTES {
+                self.buffer.clear();
+                self.finished = true;
+                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                ))));
+                return;
+            }
             let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
             line_bytes.pop(); // remove '\n'
             if line_bytes.last() == Some(&b'\r') {
                 line_bytes.pop();
             }
             self.process_line(&line_bytes);
+        }
+        if self.buffer.len() > MAX_SSE_LINE_BYTES {
+            self.buffer.clear();
+            self.finished = true;
+            self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+            ))));
         }
     }
 
@@ -217,13 +253,7 @@ impl<S> SseStreamState<S> {
     }
 
     fn emit_chunk(&mut self, chunk: GeminiChunk) {
-        if let Some(usage) = chunk.usage_metadata {
-            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                input_tokens: usage.prompt.unwrap_or(0),
-                output_tokens: usage.candidates.unwrap_or(0),
-                reasoning_tokens: usage.thoughts.unwrap_or(0),
-            })));
-        }
+        let mut finish_reasons = Vec::new();
 
         for candidate in chunk.candidates.unwrap_or_default() {
             if let Some(content) = candidate.content {
@@ -241,28 +271,43 @@ impl<S> SseStreamState<S> {
                                 .args
                                 .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
                         }));
-                    } else if let Some(text) = part.text {
-                        if part.thought.unwrap_or(false) {
+                    } else if part.thought.unwrap_or(false) || part.thought_signature.is_some() {
+                        let text = part.text.unwrap_or_default();
+                        if !text.is_empty() || part.thought_signature.is_some() {
                             self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                                 text,
                                 signature: part.thought_signature,
                             }));
-                        } else if !text.is_empty() {
-                            self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                         }
+                    } else if let Some(text) = part.text
+                        && !text.is_empty()
+                    {
+                        self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                     }
                 }
             }
 
             if let Some(reason) = candidate.finish_reason {
-                let stop = match reason.as_str() {
-                    "STOP" if self.saw_tool_call => StopReason::ToolUse,
-                    "STOP" => StopReason::EndTurn,
-                    "MAX_TOKENS" => StopReason::MaxTokens,
-                    other => StopReason::Other(other.to_owned()),
-                };
-                self.pending.push_back(Ok(ResponseEvent::Done(stop)));
+                finish_reasons.push(reason);
             }
+        }
+
+        if let Some(usage) = chunk.usage_metadata {
+            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                input_tokens: usage.prompt.unwrap_or(0),
+                output_tokens: usage.candidates.unwrap_or(0),
+                reasoning_tokens: usage.thoughts.unwrap_or(0),
+            })));
+        }
+
+        for reason in finish_reasons {
+            let stop = match reason.as_str() {
+                "STOP" if self.saw_tool_call => StopReason::ToolUse,
+                "STOP" => StopReason::EndTurn,
+                "MAX_TOKENS" => StopReason::MaxTokens,
+                other => StopReason::Other(other.to_owned()),
+            };
+            self.pending.push_back(Ok(ResponseEvent::Done(stop)));
         }
     }
 }
@@ -598,17 +643,17 @@ mod tests {
                     signature: Some("sig-abc".into()),
                 },
                 ResponseEvent::TextDelta("Hello ".into()),
-                ResponseEvent::Usage(Usage {
-                    input_tokens: 12,
-                    output_tokens: 8,
-                    reasoning_tokens: 4,
-                }),
                 ResponseEvent::TextDelta("world!".into()),
                 ResponseEvent::ToolCall {
                     id: "call_42".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "README.md"}),
                 },
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 12,
+                    output_tokens: 8,
+                    reasoning_tokens: 4,
+                }),
                 ResponseEvent::Done(StopReason::ToolUse),
             ]
         );
@@ -765,5 +810,94 @@ mod tests {
                 ResponseEvent::Done(StopReason::ToolUse),
             ]
         );
+    }
+
+    #[test]
+    fn standalone_thought_signature_without_text_emits_reasoning_delta() {
+        let chunk = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]}}]}
+        "#};
+
+        let mut state = SseStreamState {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            call_counter: 0,
+            saw_tool_call: false,
+        };
+
+        state.buffer.extend_from_slice(chunk.as_bytes());
+        state.drain_complete_lines();
+
+        let events: Vec<ResponseEvent> = state.pending.into_iter().map(Result::unwrap).collect();
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some("sig-only".into()),
+                },
+                ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some("sig-empty-text".into()),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn extra_headers_auth_takes_precedence_over_api_key() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
+            .and(query_param("alt", "sse"))
+            .and(header("authorization", "Bearer custom-header-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("Authorization".into(), "Bearer custom-header-token".into());
+
+        let wire = GoogleWire::new(ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("ignored-api-key".into()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers,
+            extra_ca_certs: Vec::new(),
+            no_proxy: true,
+        })
+        .unwrap();
+
+        let req = Request {
+            model: "gemini-4-neon".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].headers.get("x-goog-api-key").is_none());
     }
 }

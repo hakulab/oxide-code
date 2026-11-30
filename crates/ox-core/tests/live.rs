@@ -94,6 +94,53 @@ async fn live_text_completion() {
     );
 }
 
+fn push_coalesced_event(
+    assistant_blocks: &mut Vec<ContentBlock>,
+    tool_call_id: &mut Option<String>,
+    event: ResponseEvent,
+) {
+    match event {
+        ResponseEvent::ReasoningDelta { text, signature } => {
+            if let Some(ContentBlock::Reasoning {
+                text: existing_text,
+                signature: existing_sig,
+            }) = assistant_blocks.last_mut()
+            {
+                existing_text.push_str(&text);
+                if signature.is_some() {
+                    *existing_sig = signature;
+                }
+            } else {
+                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
+            }
+        }
+        ResponseEvent::TextDelta(text) => {
+            if let Some(ContentBlock::Text {
+                text: existing_text,
+            }) = assistant_blocks.last_mut()
+            {
+                existing_text.push_str(&text);
+            } else {
+                assistant_blocks.push(ContentBlock::Text { text });
+            }
+        }
+        ResponseEvent::ToolCall {
+            id,
+            name,
+            arguments,
+        } => {
+            assert_eq!(name, "get_weather");
+            *tool_call_id = Some(id.clone());
+            assistant_blocks.push(ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+        ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
 async fn live_tool_call_roundtrip() {
@@ -123,28 +170,11 @@ async fn live_tool_call_roundtrip() {
     let mut tool_call_id = None;
 
     while let Some(event) = stream.next().await {
-        match event.expect("turn 1 event should succeed") {
-            ResponseEvent::ReasoningDelta { text, signature } => {
-                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
-            }
-            ResponseEvent::TextDelta(text) => {
-                assistant_blocks.push(ContentBlock::Text { text });
-            }
-            ResponseEvent::ToolCall {
-                id,
-                name,
-                arguments,
-            } => {
-                assert_eq!(name, "get_weather");
-                tool_call_id = Some(id.clone());
-                assistant_blocks.push(ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                });
-            }
-            ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
-        }
+        push_coalesced_event(
+            &mut assistant_blocks,
+            &mut tool_call_id,
+            event.expect("turn 1 event should succeed"),
+        );
     }
 
     let call_id = tool_call_id.expect("model should emit a get_weather tool call");

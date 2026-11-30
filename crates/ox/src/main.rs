@@ -43,8 +43,8 @@ enum Command {
         /// Optional base URL override for the provider.
         #[arg(long)]
         base_url: Option<String>,
-        /// Optional API key (prefer environment variable `GEMINI_API_KEY` or config file).
-        #[arg(long, env = "GEMINI_API_KEY")]
+        /// Optional API key (prefer provider environment variables or config file).
+        #[arg(long)]
         api_key: Option<String>,
     },
 }
