@@ -5,6 +5,7 @@ devkit
 direnv
 envrc
 hakula
+hakulattic
 indoc
 libiconv
 nixfmt

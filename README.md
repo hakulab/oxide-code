@@ -8,7 +8,7 @@
 A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire LLM providers.
 
 > [!NOTE]
-> `oxide-code` is under active v0.2 development. The previous v0.1 codebase is preserved on the `archive/v0.1` branch.
+> `oxide-code` is under active v0.2 development. The previous v0.1 codebase is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1).
 
 ## Documentation
 
