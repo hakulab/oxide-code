@@ -62,8 +62,8 @@ Short-lived command hooks are declared under `[[hooks]]`:
 
 ```toml
 [[hooks]]
-event = "pre_tool_use" # Lifecycle event name
-matcher = "bash" # Optional tool or target pattern
+event = "pre_tool_use"              # Lifecycle event name
+matcher = "bash"                    # Optional tool or target pattern
 command = ["./scripts/check.sh"]
 timeout_ms = 5000
 ```
