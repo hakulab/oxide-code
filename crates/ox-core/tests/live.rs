@@ -6,6 +6,7 @@ use futures_util::StreamExt as _;
 use serde_json::json;
 
 use ox_core::client::google::GoogleWire;
+use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderWire};
 use ox_core::message::{ContentBlock, Message, Role, ToolSpec};
@@ -43,7 +44,11 @@ fn load_live_target() -> LiveTarget {
             GoogleWire::new(provider_cfg.clone())
                 .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
         ),
-        other => panic!("wire `{other:?}` is not yet implemented"),
+        ProviderWire::OpenAi => Box::new(
+            OpenAiWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build OpenAiWire: {err}")),
+        ),
+        other @ ProviderWire::Anthropic => panic!("wire `{other:?}` is not yet implemented"),
     };
 
     LiveTarget {

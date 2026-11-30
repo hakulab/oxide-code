@@ -9,7 +9,8 @@ use clap::{Parser, Subcommand};
 use futures_util::StreamExt as _;
 
 use ox_core::client::google::GoogleWire;
-use ox_core::client::{Request, ResponseEvent, Wire as _};
+use ox_core::client::openai::OpenAiWire;
+use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderConfig, ProviderWire};
 use ox_core::message::Message;
 
@@ -63,14 +64,13 @@ async fn main() -> Result<()> {
             let (provider_cfg, wire_model, max_output_tokens) =
                 resolve_provider(config, model.as_deref(), base_url, api_key).await?;
 
-            if provider_cfg.wire != ProviderWire::Google {
-                bail!(
-                    "wire {:?} is not yet implemented in this alpha",
-                    provider_cfg.wire
-                );
-            }
-
-            let wire = GoogleWire::new(provider_cfg)?;
+            let wire: Box<dyn Wire> = match provider_cfg.wire {
+                ProviderWire::Google => Box::new(GoogleWire::new(provider_cfg)?),
+                ProviderWire::OpenAi => Box::new(OpenAiWire::new(provider_cfg)?),
+                other @ ProviderWire::Anthropic => {
+                    bail!("wire {other:?} is not yet implemented in this alpha")
+                }
+            };
             let req = Request {
                 model: wire_model,
                 system,
