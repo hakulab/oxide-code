@@ -1,0 +1,16 @@
+cachix
+clippy
+devkit
+direnv
+envrc
+hakula
+libiconv
+nixfmt
+nixos
+nixpkgs
+oxalica
+pkgs
+shfmt
+stdenv
+substituters
+taplo
