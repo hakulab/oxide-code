@@ -114,6 +114,7 @@ fn push_coalesced_event(
                 assistant_blocks.push(ContentBlock::Reasoning { text, signature });
             }
         }
+
         ResponseEvent::TextDelta(text) => {
             if let Some(ContentBlock::Text {
                 text: existing_text,
@@ -124,6 +125,7 @@ fn push_coalesced_event(
                 assistant_blocks.push(ContentBlock::Text { text });
             }
         }
+
         ResponseEvent::ToolCall {
             id,
             name,
@@ -137,6 +139,7 @@ fn push_coalesced_event(
                 arguments,
             });
         }
+
         ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
     }
 }

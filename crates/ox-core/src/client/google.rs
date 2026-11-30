@@ -114,6 +114,7 @@ impl Wire for GoogleWire {
                     })?;
                     request = request.header("x-goog-api-key", value);
                 }
+
                 GoogleAuthStyle::Bearer => {
                     let value =
                         HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
@@ -162,10 +163,12 @@ impl Wire for GoogleWire {
                         state.buffer.extend_from_slice(&chunk);
                         state.drain_complete_lines();
                     }
+
                     Some(Err(err)) => {
                         state.finished = true;
                         return Some((Err(ClientError::Http(err)), state));
                     }
+
                     None => {
                         state.finished = true;
                         state.flush_remaining();
@@ -246,6 +249,7 @@ impl<S> SseStreamState<S> {
 
         match serde_json::from_str::<GeminiChunk>(payload) {
             Ok(chunk) => self.emit_chunk(chunk),
+
             Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse Gemini SSE chunk: {err}"
             )))),
@@ -426,6 +430,7 @@ impl GeminiPart {
     fn from_block(block: &ContentBlock, call_names: &HashMap<&str, &str>) -> Self {
         match block {
             ContentBlock::Text { text } => Self::text(text.clone()),
+
             ContentBlock::Reasoning { text, signature } => Self {
                 text: Some(text.clone()),
                 thought: Some(true),
@@ -433,6 +438,7 @@ impl GeminiPart {
                 function_call: None,
                 function_response: None,
             },
+
             ContentBlock::ToolCall {
                 id,
                 name,
@@ -448,6 +454,7 @@ impl GeminiPart {
                 }),
                 function_response: None,
             },
+
             ContentBlock::ToolResult {
                 call_id,
                 content,

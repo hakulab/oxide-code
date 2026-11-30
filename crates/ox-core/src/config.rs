@@ -80,45 +80,13 @@ pub struct ProviderConfig {
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
-    /// PEM CA certificate files; when non-empty, TLS verifies directly against these roots via
-    /// rustls/webpki.
+    /// PEM CA certificate files. When non-empty, TLS verifies directly against these roots via
+    /// rustls / webpki.
     #[serde(default)]
     pub extra_ca_certs: Vec<PathBuf>,
     /// Disable system and environment HTTP proxies when talking to this provider.
     #[serde(default)]
     pub no_proxy: bool,
-}
-
-impl fmt::Debug for ProviderConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let redacted_headers: BTreeMap<&str, &str> = self
-            .extra_headers
-            .keys()
-            .map(|k| (k.as_str(), "[REDACTED]"))
-            .collect();
-        let redacted_auth_command = self.auth_command.as_ref().map(|cmd| {
-            if let Some((program, args)) = cmd.split_first() {
-                if args.is_empty() {
-                    vec![program.as_str()]
-                } else {
-                    vec![program.as_str(), "[REDACTED]"]
-                }
-            } else {
-                Vec::new()
-            }
-        });
-
-        f.debug_struct("ProviderConfig")
-            .field("wire", &self.wire)
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
-            .field("api_key_file", &self.api_key_file)
-            .field("auth_command", &redacted_auth_command)
-            .field("extra_headers", &redacted_headers)
-            .field("extra_ca_certs", &self.extra_ca_certs)
-            .field("no_proxy", &self.no_proxy)
-            .finish()
-    }
 }
 
 impl ProviderConfig {
@@ -177,6 +145,38 @@ impl ProviderConfig {
         }
 
         Ok(None)
+    }
+}
+
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .extra_headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        let redacted_auth_command = self.auth_command.as_ref().map(|cmd| {
+            if let Some((program, args)) = cmd.split_first() {
+                if args.is_empty() {
+                    vec![program.as_str()]
+                } else {
+                    vec![program.as_str(), "[REDACTED]"]
+                }
+            } else {
+                Vec::new()
+            }
+        });
+
+        f.debug_struct("ProviderConfig")
+            .field("wire", &self.wire)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("api_key_file", &self.api_key_file)
+            .field("auth_command", &redacted_auth_command)
+            .field("extra_headers", &redacted_headers)
+            .field("extra_ca_certs", &self.extra_ca_certs)
+            .field("no_proxy", &self.no_proxy)
+            .finish()
     }
 }
 
