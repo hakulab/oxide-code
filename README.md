@@ -1,7 +1,13 @@
 # oxide-code
 
+[![CI](https://github.com/hakulab/oxide-code/actions/workflows/ci.yml/badge.svg)](https://github.com/hakulab/oxide-code/actions/workflows/ci.yml)
+[![Coverage](https://codecov.io/gh/hakulab/oxide-code/graph/badge.svg)](https://codecov.io/gh/hakulab/oxide-code)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![WakaTime coding time for oxide-code](https://wakatime.com/badge/user/f4a35a1f-0e29-4093-a647-e66aad164737/project/12cf90d4-91c9-44ab-b8a9-57954dba9812.svg)
+
 A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire LLM providers.
 
+> [!NOTE]
 > `oxide-code` is under active v0.2 development. The previous v0.1 codebase is preserved on the `archive/v0.1` branch.
 
 ## Documentation
