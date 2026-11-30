@@ -15,10 +15,6 @@ This page records only the rules specific to `oxide-code`.
 - **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview](architecture/overview.md#dependency-boundaries).
 - **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
 
-## Testing
-
-See [Testing](testing.md) for offline test conventions and how to run opt-in live provider tests.
-
 ## Documentation and RFCs
 
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
