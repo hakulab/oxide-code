@@ -17,5 +17,5 @@ Living documentation for `oxide-code` (`ox`).
 To prevent documentation bloat and drift:
 
 - **~300-line soft cap**: Keep each document concise and focused (under ~300 lines). When a topic outgrows its file, split it into a focused sibling page under `architecture/` or `reference/`.
-- **RFCs go to GitHub Issues**: Architectural proposals, research surveys, and design drafts belong in GitHub issues (for example, RFC #913), not in `docs/`.
+- **RFCs go to GitHub Issues**: Architectural proposals, research surveys, and design drafts live in GitHub issues (such as RFC #913).
 - **Document shipped behavior only**: Only record behavior, flags, schemas, and protocols that exist in the codebase. Update the affected living doc in the same PR whenever behavior changes.

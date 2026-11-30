@@ -14,7 +14,7 @@ Shared Rust, design, writing, Git, and review rules live in `devkit`, `agents.ni
 
 ## Documentation and RFCs
 
-- Track design proposals and surveys as GitHub RFC issues (`rfc`, `design` labels), never as static docs under `docs/design/` or `docs/research/`.
+- Track design proposals and surveys as GitHub RFC issues (`rfc`, `design` labels).
 - Follow the directory layout and anti-bloat rules in [docs/README.md](README.md), and update affected living docs in the same PR as schema, CLI, or protocol changes.
 
 ## Verification
