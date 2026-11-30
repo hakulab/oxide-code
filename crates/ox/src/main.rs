@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt as _;
 
+use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
@@ -65,11 +66,9 @@ async fn main() -> Result<()> {
                 resolve_provider(config, model.as_deref(), base_url, api_key).await?;
 
             let wire: Box<dyn Wire> = match provider_cfg.wire {
+                ProviderWire::Anthropic => Box::new(AnthropicWire::new(provider_cfg)?),
                 ProviderWire::Google => Box::new(GoogleWire::new(provider_cfg)?),
                 ProviderWire::OpenAi => Box::new(OpenAiWire::new(provider_cfg)?),
-                other @ ProviderWire::Anthropic => {
-                    bail!("wire {other:?} is not yet implemented in this alpha")
-                }
             };
             let req = Request {
                 model: wire_model,

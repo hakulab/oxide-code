@@ -1,5 +1,6 @@
 //! Streaming LLM wire trait, request / event types, and shared HTTP client builder.
 
+pub mod anthropic;
 pub mod google;
 pub mod openai;
 
