@@ -109,10 +109,12 @@ impl Wire for OpenAiWire {
                         state.buffer.extend_from_slice(&chunk);
                         state.drain_complete_lines();
                     }
+
                     Some(Err(err)) => {
                         state.finished = true;
                         return Some((Err(ClientError::Http(err)), state));
                     }
+
                     None => {
                         state.finished = true;
                         state.flush_remaining();
@@ -177,6 +179,7 @@ impl<S> SseStreamState<S> {
 
         match serde_json::from_str::<ResponsesStreamEvent>(payload) {
             Ok(event) => self.emit_event(event),
+
             Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse OpenAI SSE event: {err}"
             )))),
@@ -217,6 +220,7 @@ impl<S> SseStreamState<S> {
                     } else {
                         match serde_json::from_str::<Value>(raw_args) {
                             Ok(val) => val,
+
                             Err(err) => {
                                 self.pending.push_back(Err(ClientError::StreamParse(format!(
                                     "failed to parse function_call arguments: {err}"
@@ -336,7 +340,9 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
                     content: text.clone(),
                 });
             }
+
             ContentBlock::Reasoning { .. } => {}
+
             ContentBlock::ToolCall {
                 id,
                 name,
@@ -348,6 +354,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
                     arguments: arguments.to_string(),
                 });
             }
+
             ContentBlock::ToolResult {
                 call_id,
                 content,
@@ -509,7 +516,7 @@ mod tests {
         let wire = OpenAiWire::new(test_config(format!("{}/v1/", server.uri()))).unwrap();
 
         let req = Request {
-            model: "gpt-5".into(),
+            model: "gpt-6.2".into(),
             system: Some("You are concise.".into()),
             messages: vec![Message::user("Hi")],
             tools: vec![ToolSpec {
@@ -553,7 +560,7 @@ mod tests {
     #[test]
     fn tool_result_round_trip_request_serialization() {
         let req = Request {
-            model: "gpt-5".into(),
+            model: "gpt-6.2".into(),
             system: Some("Use tools when needed.".into()),
             messages: vec![
                 Message::user("Read Cargo.toml"),
@@ -587,7 +594,7 @@ mod tests {
         };
 
         let encoded = serde_json::to_value(ResponsesRequest::from_request(&req)).unwrap();
-        assert_eq!(encoded["model"], "gpt-5");
+        assert_eq!(encoded["model"], "gpt-6.2");
         assert_eq!(encoded["instructions"], "Use tools when needed.");
         assert_eq!(encoded["max_output_tokens"], 512);
         assert_eq!(encoded["stream"], true);
@@ -670,7 +677,7 @@ mod tests {
 
         let wire = OpenAiWire::new(test_config(format!("{}/v1", server.uri()))).unwrap();
         let req = Request {
-            model: "gpt-5".into(),
+            model: "gpt-6.2".into(),
             system: None,
             messages: vec![Message::user("ping")],
             tools: Vec::new(),
