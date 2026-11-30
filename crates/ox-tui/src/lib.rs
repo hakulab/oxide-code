@@ -1,4 +1,4 @@
-//! Terminal user interface for `oxide-code` (clean-slate `0.2` placeholder).
+//! Terminal user interface for `oxide-code`.
 
 /// Returns the crate version.
 #[must_use]
