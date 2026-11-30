@@ -22,8 +22,7 @@ const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Built-in tool that runs a shell command via `sh -c` in the context's working directory.
 ///
-/// Uses `kill_on_drop(true)` to terminate the direct shell process on timeout or cancellation
-/// (the crate enforces `unsafe_code = "deny"`, so process-group signaling is not used).
+/// Terminates the direct shell process on timeout or cancellation.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BashTool;
 
