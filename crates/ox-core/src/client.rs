@@ -152,6 +152,8 @@ pub enum ResponseEvent {
         name: String,
         /// Parsed JSON arguments.
         arguments: Value,
+        /// Optional opaque signature required to replay the tool call on subsequent turns.
+        thought_signature: Option<String>,
     },
     /// Token usage update.
     Usage(Usage),

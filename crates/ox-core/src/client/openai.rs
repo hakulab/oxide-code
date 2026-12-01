@@ -338,6 +338,7 @@ impl<S> SseStreamState<S> {
             id,
             name,
             arguments,
+            thought_signature: None,
         }));
     }
 
@@ -447,6 +448,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
                 id,
                 name,
                 arguments,
+                thought_signature: _,
             } => {
                 out.push(ResponsesInputItem::FunctionCall {
                     call_id: id.clone(),
@@ -662,6 +664,7 @@ mod tests {
                     id: "call_42".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "README.md"}),
+                    thought_signature: None,
                 },
                 ResponseEvent::Usage(Usage {
                     input_tokens: 15,
@@ -692,6 +695,7 @@ mod tests {
                             id: "call_99".into(),
                             name: "read_file".into(),
                             arguments: serde_json::json!({"path": "Cargo.toml"}),
+                            thought_signature: None,
                         },
                     ],
                 },

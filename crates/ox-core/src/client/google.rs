@@ -274,6 +274,7 @@ impl<S> SseStreamState<S> {
                             arguments: call
                                 .args
                                 .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+                            thought_signature: part.thought_signature,
                         }));
                     } else if part.thought.unwrap_or(false) || part.thought_signature.is_some() {
                         let text = part.text.unwrap_or_default();
@@ -461,10 +462,11 @@ impl GeminiPart {
                 id,
                 name,
                 arguments,
+                thought_signature,
             } => Some(Self {
                 text: None,
                 thought: None,
-                thought_signature: None,
+                thought_signature: thought_signature.clone(),
                 function_call: Some(GeminiFunctionCallOut {
                     id: Some(id.clone()),
                     name: name.clone(),
@@ -624,7 +626,7 @@ mod tests {
 
             data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello "}]}}]}
 
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
 
         "#};
 
@@ -684,6 +686,7 @@ mod tests {
                     id: "call_42".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "README.md"}),
+                    thought_signature: Some("sig-call-42".into()),
                 },
                 ResponseEvent::Usage(Usage {
                     input_tokens: 12,
@@ -797,6 +800,7 @@ mod tests {
                             id: "call_99".into(),
                             name: "read_file".into(),
                             arguments: serde_json::json!({"path": "Cargo.toml"}),
+                            thought_signature: Some("sig-replay-99".into()),
                         },
                     ],
                 },
@@ -824,6 +828,10 @@ mod tests {
             true
         );
         assert_eq!(encoded["contents"][1]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            encoded["contents"][1]["parts"][0]["thoughtSignature"],
+            "sig-replay-99"
+        );
         let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
         assert_eq!(func_resp["id"], "call_99");
         assert_eq!(func_resp["name"], "read_file");
@@ -860,6 +868,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "a.rs"}),
+                    thought_signature: None,
                 },
                 ResponseEvent::Done(StopReason::ToolUse),
             ]

@@ -283,6 +283,7 @@ async fn run_turn(
                 id,
                 name,
                 arguments,
+                thought_signature,
             } => {
                 flush_reasoning(
                     &mut reasoning_buf,
@@ -294,6 +295,7 @@ async fn run_turn(
                     id: id.clone(),
                     name: name.clone(),
                     arguments: arguments.clone(),
+                    thought_signature,
                 });
                 tool_calls.push((id, name, arguments));
             }
@@ -456,6 +458,8 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 5,
                 reasoning_tokens: 2,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })),
             Ok(ResponseEvent::Done(StopReason::EndTurn)),
         ])]));
@@ -479,6 +483,8 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 5,
                 reasoning_tokens: 2,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
         );
 
@@ -519,6 +525,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "write".into(),
                     arguments: json!({ "path": "note.txt", "content": "hello\n" }),
+                    thought_signature: Some("sig-call-1".into()),
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -590,6 +597,7 @@ mod tests {
                     id: "call_missing".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -636,6 +644,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -644,6 +653,7 @@ mod tests {
                     id: "call_2".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),

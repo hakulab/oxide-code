@@ -70,7 +70,7 @@ async fn live_text_completion() {
         system: None,
         messages: vec![Message::user("Reply with exactly: pong")],
         tools: Vec::new(),
-        max_output_tokens: Some(64),
+        max_output_tokens: Some(512),
         reasoning_effort: None,
     };
 
@@ -136,6 +136,7 @@ fn push_coalesced_event(
             id,
             name,
             arguments,
+            thought_signature,
         } => {
             assert_eq!(name, "get_weather");
             *tool_call_id = Some(id.clone());
@@ -143,6 +144,7 @@ fn push_coalesced_event(
                 id,
                 name,
                 arguments,
+                thought_signature,
             });
         }
 
@@ -171,7 +173,7 @@ async fn live_tool_call_roundtrip() {
         system: Some("Always use the get_weather tool when asked about weather.".to_owned()),
         messages: vec![Message::user("What is the weather in Tokyo?")],
         tools: vec![tool.clone()],
-        max_output_tokens: Some(256),
+        max_output_tokens: Some(512),
         reasoning_effort: None,
     };
 
@@ -207,7 +209,7 @@ async fn live_tool_call_roundtrip() {
             },
         ],
         tools: vec![tool],
-        max_output_tokens: Some(256),
+        max_output_tokens: Some(512),
         reasoning_effort: None,
     };
 

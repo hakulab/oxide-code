@@ -43,6 +43,9 @@ pub enum ContentBlock {
         name: String,
         /// JSON arguments passed to the tool.
         arguments: Value,
+        /// Optional opaque signature required to replay the tool call on subsequent turns.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     /// The result of executing a [`ContentBlock::ToolCall`].
     ToolResult {
@@ -119,6 +122,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "Cargo.toml"}),
+                    thought_signature: Some("sig-call".into()),
                 },
             ],
         };

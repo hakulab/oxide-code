@@ -402,6 +402,7 @@ impl<S> SseStreamState<S> {
                         id,
                         name,
                         arguments,
+                        thought_signature: None,
                     }));
                 }
 
@@ -543,6 +544,7 @@ impl AnthropicContentBlock {
                 id,
                 name,
                 arguments,
+                thought_signature: _,
             } => Self::ToolUse {
                 id: id.clone(),
                 name: name.clone(),
@@ -805,6 +807,7 @@ mod tests {
                     id: "tool_use_01".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "README.md"}),
+                    thought_signature: None,
                 },
                 ResponseEvent::Usage(Usage {
                     input_tokens: 25,
@@ -839,6 +842,7 @@ mod tests {
                             id: "tool_use_99".into(),
                             name: "read_file".into(),
                             arguments: serde_json::json!({"path": "Cargo.toml"}),
+                            thought_signature: None,
                         },
                     ],
                 },
@@ -1063,6 +1067,7 @@ mod tests {
                 id: "tool_1".into(),
                 name: "get_weather".into(),
                 arguments: serde_json::json!({"city": "Tokyo"}),
+                thought_signature: None,
             }]
         );
     }
