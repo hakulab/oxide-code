@@ -8,9 +8,16 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ## Guides
 
-| Document                                     | Topic                                                         |
-| -------------------------------------------- | ------------------------------------------------------------- |
-| [Getting Started](guides/getting-started.md) | Building `ox`, configuring providers, CLI usage, and sessions |
+| Document                                     | Topic                                                |
+| -------------------------------------------- | ---------------------------------------------------- |
+| [Getting Started](guides/getting-started.md) | Building `ox`, minimal configuration, and first runs |
+
+## Reference
+
+| Document                                    | Topic                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| [CLI](reference/cli.md)                     | Shipped subcommands, flags, session storage, and TUI keybindings   |
+| [Configuration](reference/configuration.md) | `config.toml` schema for providers, credentials, and model entries |
 
 ## Architecture
 
