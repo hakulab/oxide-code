@@ -1,6 +1,6 @@
 # Configuration Reference
 
-`ox` loads its configuration from a TOML file passed via `-c` / `--config <path>`.
+`ox` loads its configuration from a TOML file passed via `-c` / `--config <path>`, the `OX_CONFIG` environment variable, or XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`).
 
 ## Example
 
@@ -11,6 +11,9 @@ theme = "catppuccin-mocha"
 [providers.google]
 wire = "google"
 api_key_file = "/path/to/gemini.key"
+timeout_ms = 30000
+max_retries = 3
+retry_base_delay_ms = 500
 
 [providers.openai]
 wire = "openai"
@@ -26,9 +29,30 @@ api_key = "sk-ant-..."
 
 [models.gemini]
 provider = "google"
-model = "gemini-4-hydrogen"
+model = "gemini-4-neon"
 max_output_tokens = 8192
 reasoning_effort = "medium"
+
+[models.gemini-fast]
+provider = "google"
+model = "gemini-4-hydrogen"
+
+[profiles]
+default = "gemini"
+fast = "gemini-fast"
+
+[[hooks]]
+event = "PreToolUse"
+matcher = "mcp__*"
+command = ["/path/to/check-mcp-tool.sh"]
+timeout_ms = 5000
+on_error = "block"
+
+[[plugins]]
+name = "mcp"
+command = ["ox-plugin-mcp", "--config", "/path/to/mcp.toml"]
+timeout_ms = 30000
+env = { RUST_LOG = "info" }
 ```
 
 ## Top-Level Fields
@@ -42,16 +66,19 @@ reasoning_effort = "medium"
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
-| Field            | Type             | Required | Description                                                                 |
-| ---------------- | ---------------- | -------- | --------------------------------------------------------------------------- |
-| `wire`           | string           | Yes      | Wire protocol: `"google"`, `"openai"` (alias `"open-ai"`), or `"anthropic"` |
-| `base_url`       | string           | No       | Endpoint URL overriding the wire's default base URL                         |
-| `api_key`        | string           | No       | Inline API key (redacted in debug output)                                   |
-| `api_key_file`   | path             | No       | Path to a file containing the API key                                       |
-| `auth_command`   | array of strings | No       | Command whose stdout prints a bearer token or API key                       |
-| `extra_headers`  | table of strings | No       | Additional HTTP headers sent with every request (values redacted)           |
-| `extra_ca_certs` | array of paths   | No       | PEM CA certificate files used for TLS verification                          |
-| `no_proxy`       | boolean          | No       | Disable system and environment HTTP proxies (defaults to `false`)           |
+| Field                 | Type             | Required | Description                                                                 |
+| --------------------- | ---------------- | -------- | --------------------------------------------------------------------------- |
+| `wire`                | string           | Yes      | Wire protocol: `"google"`, `"openai"` (alias `"open-ai"`), or `"anthropic"` |
+| `base_url`            | string           | No       | Endpoint URL overriding the wire's default base URL                         |
+| `api_key`             | string           | No       | Inline API key (redacted in debug output)                                   |
+| `api_key_file`        | path             | No       | Path to a file containing the API key                                       |
+| `auth_command`        | array of strings | No       | Command whose stdout prints a bearer token or API key                       |
+| `extra_headers`       | table of strings | No       | Additional HTTP headers sent with every request (values redacted)           |
+| `extra_ca_certs`      | array of paths   | No       | PEM CA certificate files used for TLS verification                          |
+| `no_proxy`            | boolean          | No       | Disable system and environment HTTP proxies (defaults to `false`)           |
+| `timeout_ms`          | integer          | No       | Per-request HTTP timeout in milliseconds                                    |
+| `max_retries`         | integer          | No       | Maximum number of retry attempts for transient HTTP or transport errors     |
+| `retry_base_delay_ms` | integer          | No       | Base backoff delay in milliseconds between retry attempts                   |
 
 ### Credential Resolution Precedence
 
@@ -74,16 +101,21 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 | `max_output_tokens` | integer | No       | Default maximum output token cap                                                       |
 | `reasoning_effort`  | string  | No       | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 
+## `[profiles]`
+
+An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog tier profiles.
+
 ## `[[hooks]]`
 
 Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event.
 
-| Field        | Type             | Required | Description                                                             |
-| ------------ | ---------------- | -------- | ----------------------------------------------------------------------- |
-| `event`      | string           | Yes      | Lifecycle event: `"PreToolUse"`, `"PostToolUse"`, or `"Stop"`           |
-| `matcher`    | string           | No       | Optional tool name filter (`"*"` or an exact tool name) for tool events |
-| `command`    | array of strings | Yes      | Executable and arguments invoked when the hook fires                    |
-| `timeout_ms` | integer          | No       | Per-invocation timeout in milliseconds (defaults to `30000`)            |
+| Field        | Type             | Required | Description                                                                                                                     |
+| ------------ | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `event`      | string           | Yes      | Lifecycle event: `"SessionStart"`, `"SessionEnd"`, `"UserPromptSubmit"`, `"PreToolUse"`, `"PostToolUse"`, `"TurnEnd"`, `"Stop"` |
+| `matcher`    | string           | No       | Optional tool name filter (exact name or `*` glob, such as `"mcp__*"`) for tool events                                          |
+| `command`    | array of strings | Yes      | Executable and arguments invoked when the hook fires                                                                            |
+| `timeout_ms` | integer          | No       | Per-invocation timeout in milliseconds (defaults to `30000`)                                                                    |
+| `on_error`   | string           | No       | Error policy for blocking-capable events: `"allow"` (default, fail open) or `"block"` (fail closed)                             |
 
 ## `[[plugins]]`
 

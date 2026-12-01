@@ -9,26 +9,41 @@ By default, the statusline displays a clean, icon-free layout split into left an
 - **Left**: Active model identifier and context usage formatted as `Ctx: <pct>% (<used>k/<window>k)` when the context window size is known, or `Ctx: <used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`), plus the active agent state (`thinking`, `streaming`, or the running tool name) only while busy.
 
-`StatusLineConfig` exposes `left` and `right` vectors of `StatusSegment` values so callers can reorder or customize the bar:
+`StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `left` and `right` vectors of `StatusSegment` values so callers can reorder or customize the bar:
 
-| Segment           | Description                                                |
-| ----------------- | ---------------------------------------------------------- |
-| `model`           | Active model identifier                                    |
-| `context`         | Context token usage with 3-tier color thresholds           |
-| `expanded`        | Shown as `expanded` when tool call details are expanded    |
-| `status`          | Active agent state (`thinking`, `streaming`, or tool name) |
-| `command([args])` | First stdout line from an external command as one segment  |
+| Segment                 | Description                                                |
+| ----------------------- | ---------------------------------------------------------- |
+| `model`                 | Active model identifier                                    |
+| `context`               | Context token usage with 3-tier color thresholds           |
+| `expanded`              | Shown as `expanded` when tool call details are expanded    |
+| `status`                | Active agent state (`thinking`, `streaming`, or tool name) |
+| `{ command = ["..."] }` | First stdout line from an external command as one segment  |
+
+```toml
+left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
+right = ["expanded", "status"]
+
+[context_thresholds]
+warn_pct = 50
+error_pct = 80
+```
 
 ## External Command Mode
 
-Setting `statusline.command` replaces the built-in layout with the first line of stdout from an external command. `ox` writes a JSON snapshot to the command's stdin:
+Setting `command` on `StatusLineConfig` replaces the built-in layout with the first line of stdout from an external command:
+
+```toml
+command = ["my-statusline", "--compact"]
+```
+
+`ox` writes a JSON snapshot to the command's stdin:
 
 ```json
 {
   "cwd": "/path/to/repo",
   "workspace": { "current_dir": "/path/to/repo" },
   "model": { "id": "gemini-4-hydrogen" },
-  "context": { "used_tokens": 12000, "window_size": 200000 },
+  "context": { "used_tokens": 12000, "window_size": 1048576 },
   "status": "idle"
 }
 ```

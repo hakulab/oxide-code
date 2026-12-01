@@ -52,7 +52,7 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
     ];
     settings = {
       default_model = "gemini-4-neon";
-      providers.google.kind = "google";
+      providers.google.wire = "google";
       models.gemini-4-neon = {
         provider = "google";
         model = "gemini-4-neon";

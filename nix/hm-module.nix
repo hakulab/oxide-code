@@ -40,7 +40,7 @@ in
       example = lib.literalExpression ''
         {
           default_model = "gemini-4-neon";
-          providers.google.kind = "google";
+          providers.google.wire = "google";
           models.gemini-4-neon = {
             provider = "google";
             model = "gemini-4-neon";
