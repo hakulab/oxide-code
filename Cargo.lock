@@ -914,6 +914,7 @@ dependencies = [
  "clap",
  "futures-util",
  "ox-core",
+ "serde_json",
  "tokio",
 ]
 
