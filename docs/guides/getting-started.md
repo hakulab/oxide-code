@@ -42,7 +42,7 @@ api_key = "sk-ant-..."
 
 [models.gemini]
 provider = "google"
-model = "gemini-2.5-flash"
+model = "gemini-4-hydrogen"
 # Optional defaults:
 # max_output_tokens = 8192
 # reasoning_effort = "medium" # off | minimal | low | medium | high | xhigh | max
@@ -64,7 +64,7 @@ Without `--config`, `ox` requires `--model <id>` and defaults to the `google` wi
 
 ## Quick Start
 
-All subcommands accept `-c`/`--config`, `-m`/`--model`, `-s`/`--system`, `--base-url`, `--api-key`, and `--reasoning-effort`.
+Model-backed commands (`chat`, `run`, and `complete`) accept `-c`/`--config`, `-m`/`--model`, `-s`/`--system`, `--base-url`, `--api-key`, and `--reasoning-effort`.
 
 ### Interactive TUI
 
@@ -121,18 +121,6 @@ ox run -c ox.toml --no-session -p "Quick one-off check"
 # List or delete stored sessions
 ox sessions list
 ox sessions delete <id>
-```
-
-## Hooks Overview
-
-You can configure out-of-process command hooks in `config.toml` via `[[hooks]]`. Hooks receive a JSON payload on stdin for `PreToolUse`, `PostToolUse`, or `Stop` lifecycle events:
-
-```toml
-[[hooks]]
-event = "PreToolUse"
-matcher = "*" # "*" or an exact tool name; omit to match all
-command = ["/path/to/hook-script"]
-timeout_ms = 30000 # optional; defaults to 30000 ms
 ```
 
 ## Next Steps
