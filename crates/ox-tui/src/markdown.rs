@@ -499,14 +499,28 @@ mod tests {
     fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
         assert_eq!(complete_blocks_len("no newline yet"), 0);
         assert_eq!(complete_blocks_len("line 1\nline 2"), "line 1\n".len());
-        assert_eq!(
-            complete_blocks_len("intro\n```rust\nfn main() {}\n"),
-            "intro\n".len()
-        );
-        assert_eq!(
-            complete_blocks_len("intro\n```rust\nfn main() {}\n```\ntail"),
-            "intro\n```rust\nfn main() {}\n```\n".len()
-        );
+
+        let unclosed = indoc! {"
+            intro
+            ```rust
+            fn main() {}
+        "};
+        assert_eq!(complete_blocks_len(unclosed), "intro\n".len());
+
+        let closed_prefix = indoc! {"
+            intro
+            ```rust
+            fn main() {}
+            ```
+        "};
+        let closed_with_tail = indoc! {"
+            intro
+            ```rust
+            fn main() {}
+            ```
+            tail"}
+        .trim_end();
+        assert_eq!(complete_blocks_len(closed_with_tail), closed_prefix.len());
     }
 
     #[test]
