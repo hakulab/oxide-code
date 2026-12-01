@@ -363,12 +363,12 @@ async fn send_request_locked(
         "method": method,
         "params": params,
     });
-    write_ndjson(&mut transport.stdin, &request).await?;
-
     let expected_id = json!(id);
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
 
     tokio::time::timeout(timeout, async {
+        write_ndjson(&mut transport.stdin, &request).await?;
+
         let mut line = String::new();
         loop {
             line.clear();
