@@ -1,4 +1,5 @@
 cachix
+Catppuccin
 clippy
 Deque
 devkit
@@ -14,6 +15,7 @@ nixpkgs
 nocapture
 oxalica
 pkgs
+RRGGBB
 rusqlite
 rustls
 serde

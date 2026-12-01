@@ -1,0 +1,87 @@
+# Catppuccin Mocha palette for oxide-code.
+# Copy this file and customize any section to create your own theme.
+
+[border]
+fg = "#45475a"
+
+[border_focused]
+fg = "#b4befe"
+
+[muted]
+fg = "#6c7086"
+
+[user_prefix]
+fg = "#74c7ec"
+bold = true
+
+[user_body]
+fg = "#cdd6f4"
+
+[thinking_prefix]
+fg = "#6c7086"
+italic = true
+
+[thinking_body]
+fg = "#6c7086"
+italic = true
+
+[assistant_prefix]
+fg = "#a6e3a1"
+bold = true
+
+[assistant_body]
+fg = "#cdd6f4"
+
+[tool_running]
+fg = "#f9e2af"
+
+[tool_ok]
+fg = "#89b4fa"
+
+[tool_error]
+fg = "#f38ba8"
+
+[tool_body]
+fg = "#a6adc8"
+
+[system]
+fg = "#cba6f7"
+
+[md_heading]
+fg = "#89b4fa"
+bold = true
+
+[md_bullet]
+fg = "#89b4fa"
+
+[md_inline_code]
+fg = "#f9e2af"
+
+[md_code_block]
+fg = "#a6adc8"
+
+[md_code_fence]
+fg = "#6c7086"
+
+[md_blockquote]
+fg = "#a6adc8"
+italic = true
+
+[md_rule]
+fg = "#6c7086"
+
+[overlay_title]
+fg = "#89b4fa"
+bold = true
+
+[overlay_selected]
+fg = "#1e1e2e"
+bg = "#b4befe"
+bold = true
+
+[overlay_item]
+fg = "#cdd6f4"
+
+[status_bar]
+fg = "#cdd6f4"
+bg = "#313244"

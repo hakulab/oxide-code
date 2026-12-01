@@ -12,10 +12,10 @@ mod ui;
 pub use app::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use keymap::{CommandId, KeyChord, Keymap};
-pub use markdown::render_markdown;
+pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
 pub use overlay::{Overlay, OverlayOutcome};
 pub use runner::run_tui;
-pub use theme::{RenderCtx, Theme};
+pub use theme::{RenderCtx, StyleSpec, Theme, ThemeFile};
 pub use ui::render;
 
 /// Returns the crate version.
