@@ -168,13 +168,52 @@ async fn run_loop(
     wire: Arc<dyn Wire>,
     tools: Arc<ToolRegistry>,
     tool_ctx: ToolContext,
-    config: AgentConfig,
+    mut config: AgentConfig,
     hooks: HookRunner,
     mut messages: Vec<Message>,
     tx: mpsc::UnboundedSender<AgentEvent>,
 ) {
     let specs = tools.specs();
     let mut turns = 0;
+
+    if !hooks.is_empty() {
+        if let HookOutcome::Allow {
+            system_message: Some(msg),
+            ..
+        } = hooks.run(&HookInput::session_start(&tool_ctx.cwd)).await
+        {
+            append_system_context(&mut config.system, &msg);
+        }
+
+        if let Some(prompt) = last_user_prompt(&messages) {
+            match hooks
+                .run(&HookInput::user_prompt_submit(&tool_ctx.cwd, prompt))
+                .await
+            {
+                HookOutcome::Block { reason } => {
+                    _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+                    _ = tx.send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
+                    return;
+                }
+
+                HookOutcome::Allow {
+                    system_message: Some(msg),
+                    ..
+                } => {
+                    if let Some(user_msg) = messages.iter_mut().rev().find(|m| m.role == Role::User)
+                    {
+                        user_msg.content.push(ContentBlock::Text { text: msg });
+                    }
+                }
+
+                HookOutcome::Allow {
+                    system_message: None,
+                    ..
+                }
+                | HookOutcome::Error { .. } => {}
+            }
+        }
+    }
 
     while turns < config.max_turns {
         turns += 1;
@@ -189,6 +228,9 @@ async fn run_loop(
         };
 
         let Some(turn) = run_turn(&*wire, req, &tx).await else {
+            if !hooks.is_empty() {
+                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+            }
             return;
         };
 
@@ -199,9 +241,14 @@ async fn run_loop(
             });
         }
 
+        if !hooks.is_empty() {
+            _ = hooks.run(&HookInput::turn_end(&tool_ctx.cwd, turns)).await;
+        }
+
         if turn.tool_calls.is_empty() {
             if !hooks.is_empty() {
                 _ = hooks.run(&HookInput::stop(&tool_ctx.cwd)).await;
+                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
             }
             _ = tx.send(AgentEvent::Done {
                 reason: AgentStopReason::Completed(turn.stop_reason),
@@ -214,6 +261,9 @@ async fn run_loop(
         let Some(tool_results) =
             execute_tools(&tools, &tool_ctx, &hooks, turn.tool_calls, &tx).await
         else {
+            if !hooks.is_empty() {
+                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+            }
             return;
         };
 
@@ -225,6 +275,7 @@ async fn run_loop(
 
     if !hooks.is_empty() {
         _ = hooks.run(&HookInput::stop(&tool_ctx.cwd)).await;
+        _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
     }
     _ = tx.send(AgentEvent::Done {
         reason: AgentStopReason::MaxTurnsReached,
@@ -373,15 +424,20 @@ async fn execute_tools(
             }
         } else {
             let pre_input = HookInput::pre_tool_use(&tool_ctx.cwd, &name, arguments.clone());
+            let mut pre_context = None;
             let blocked = match hooks.run(&pre_input).await {
                 HookOutcome::Block { reason } => {
                     Some(ToolOutput::error(format!("Blocked by hook: {reason}")))
                 }
 
-                HookOutcome::Allow { updated_input, .. } => {
+                HookOutcome::Allow {
+                    system_message,
+                    updated_input,
+                } => {
                     if let Some(updated) = updated_input {
                         arguments = updated;
                     }
+                    pre_context = system_message;
                     None
                 }
 
@@ -391,7 +447,7 @@ async fn execute_tools(
             if let Some(out) = blocked {
                 out
             } else {
-                let out = match tools.execute(tool_ctx, &name, arguments.clone()).await {
+                let mut out = match tools.execute(tool_ctx, &name, arguments.clone()).await {
                     Ok(out) => out,
                     Err(err) => ToolOutput::error(err.to_string()),
                 };
@@ -402,7 +458,16 @@ async fn execute_tools(
                     &out.content,
                     out.is_error,
                 );
-                _ = hooks.run(&post_input).await;
+                let post_context = match hooks.run(&post_input).await {
+                    HookOutcome::Allow { system_message, .. } => system_message,
+                    HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+                };
+                if let Some(ctx) = pre_context {
+                    append_tool_context(&mut out.content, &ctx);
+                }
+                if let Some(ctx) = post_context {
+                    append_tool_context(&mut out.content, &ctx);
+                }
                 out
             }
         };
@@ -427,6 +492,41 @@ async fn execute_tools(
     }
 
     Some(tool_results)
+}
+
+fn append_system_context(system: &mut Option<String>, ctx: &str) {
+    match system {
+        Some(existing) if !existing.is_empty() => {
+            existing.push_str("\n\n");
+            existing.push_str(ctx);
+        }
+
+        _ => *system = Some(ctx.to_owned()),
+    }
+}
+
+fn append_tool_context(content: &mut String, ctx: &str) {
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(ctx);
+}
+
+fn last_user_prompt(messages: &[Message]) -> Option<String> {
+    let user_msg = messages.iter().rev().find(|m| m.role == Role::User)?;
+    let parts: Vec<&str> = user_msg
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
 }
 
 fn flush_text(text_buf: &mut String, blocks: &mut Vec<ContentBlock>) {
@@ -464,7 +564,7 @@ mod tests {
     use crate::client::{
         ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
-    use crate::hooks::{HookConfig, HookEvent, HookRunner};
+    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
     use crate::message::{ContentBlock, Message, Role};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -951,6 +1051,7 @@ mod tests {
                     "printf 'writes disabled\\n' >&2; exit 2".into(),
                 ],
                 timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
             },
             HookConfig {
                 event: HookEvent::Stop,
@@ -961,6 +1062,7 @@ mod tests {
                     format!("printf 'stopped' > '{}'", stop_marker.display()),
                 ],
                 timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
             },
         ]);
 
@@ -1018,6 +1120,7 @@ mod tests {
                     r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#.into(),
                 ],
                 timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
             },
             HookConfig {
                 event: HookEvent::PostToolUse,
@@ -1028,6 +1131,7 @@ mod tests {
                     format!("cat > '{}'", post_marker.display()),
                 ],
                 timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
             },
         ]);
 
@@ -1056,5 +1160,167 @@ mod tests {
         let post_payload = std::fs::read_to_string(&post_marker).expect("read post payload");
         assert!(post_payload.contains("PostToolUse"));
         assert!(post_payload.contains("rewritten.txt"));
+    }
+
+    fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
+        HookConfig {
+            event,
+            matcher: matcher.map(str::to_owned),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn lifecycle_hooks_fire_and_inject_context() {
+        let dir = tempdir().expect("create tempdir");
+        let log_file = dir.path().join("events.log");
+        let wire = Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_ctx".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "note.txt", "content": "hi\n" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("All set.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let hooks = HookRunner::new(vec![
+            sh_hook(
+                HookEvent::SessionStart,
+                None,
+                format!(
+                    r#"echo SessionStart >> '{}'; printf '%s' '{{"systemMessage":"session-ctx"}}'"#,
+                    log_file.display()
+                ),
+            ),
+            sh_hook(
+                HookEvent::UserPromptSubmit,
+                None,
+                format!(
+                    r#"echo UserPromptSubmit >> '{}'; printf '%s' '{{"hookSpecificOutput":{{"additionalContext":"prompt-ctx"}}}}'"#,
+                    log_file.display()
+                ),
+            ),
+            sh_hook(
+                HookEvent::PreToolUse,
+                Some("wri*"),
+                r#"printf '%s' '{"systemMessage":"pre-ctx"}'"#,
+            ),
+            sh_hook(
+                HookEvent::PostToolUse,
+                Some("wri*"),
+                r#"printf '%s' '{"hookSpecificOutput":{"additionalContext":"post-ctx"}}'"#,
+            ),
+            sh_hook(
+                HookEvent::TurnEnd,
+                None,
+                format!("echo TurnEnd >> '{}'", log_file.display()),
+            ),
+            sh_hook(
+                HookEvent::SessionEnd,
+                None,
+                format!("echo SessionEnd >> '{}'", log_file.display()),
+            ),
+        ]);
+
+        let mut cfg = AgentConfig::new("claude-sonnet-5-5");
+        cfg.system = Some("base-system".into());
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_hooks(hooks);
+
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("write note")]).collect().await;
+
+        assert!(matches!(
+            &events[1],
+            AgentEvent::ToolResult { content, is_error, .. }
+                if !*is_error && content.contains("pre-ctx") && content.contains("post-ctx")
+        ));
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(
+            recorded[0].system.as_deref(),
+            Some("base-system\n\nsession-ctx")
+        );
+        assert!(recorded[0].messages[0].content.iter().any(|b| matches!(
+            b,
+            ContentBlock::Text { text } if text == "prompt-ctx"
+        )));
+
+        let log = std::fs::read_to_string(&log_file).expect("read lifecycle log");
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            vec![
+                "SessionStart",
+                "UserPromptSubmit",
+                "TurnEnd",
+                "TurnEnd",
+                "SessionEnd"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn user_prompt_submit_blocks_run_and_fires_session_end() {
+        let dir = tempdir().expect("create tempdir");
+        let end_marker = dir.path().join("ended.txt");
+        let wire = Arc::new(MockWire::new(Vec::new()));
+
+        let hooks = HookRunner::new(vec![
+            HookConfig {
+                event: HookEvent::UserPromptSubmit,
+                matcher: None,
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "printf 'disallowed prompt\\n' >&2; exit 1".into(),
+                ],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Block,
+            },
+            HookConfig {
+                event: HookEvent::SessionEnd,
+                matcher: None,
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    format!("printf 'ended' > '{}'", end_marker.display()),
+                ],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
+            },
+        ]);
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("gemini-4-hydrogen"),
+        )
+        .with_hooks(hooks);
+
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("secret")]).collect().await;
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            AgentEvent::Error(msg) if msg.contains("Blocked by hook:") && msg.contains("disallowed prompt")
+        ));
+        assert_eq!(wire.recorded_requests().len(), 0);
+        assert_eq!(
+            std::fs::read_to_string(&end_marker).expect("read end marker"),
+            "ended"
+        );
     }
 }

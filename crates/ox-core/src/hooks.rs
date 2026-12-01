@@ -17,12 +17,34 @@ pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
 /// Lifecycle event at which a command hook executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookEvent {
-    /// Fired before a tool call executes. May block or modify input.
+    /// Fired when an agent session starts.
+    SessionStart,
+    /// Fired when an agent session ends.
+    SessionEnd,
+    /// Fired before a user prompt is sent to the model. May block or inject context.
+    UserPromptSubmit,
+    /// Fired before a tool call executes. May block, modify input, or inject context.
     PreToolUse,
     /// Fired after a tool call finishes executing.
     PostToolUse,
+    /// Fired after each model turn completes.
+    TurnEnd,
     /// Fired when the agent loop finishes.
     Stop,
+}
+
+/// Policy controlling how hook execution errors are handled on blocking-capable events.
+///
+/// Honored on [`HookEvent::PreToolUse`] and [`HookEvent::UserPromptSubmit`]. Non-blocking events
+/// always report [`HookOutcome::Error`] and continue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookErrorPolicy {
+    /// Fail open and allow the operation to proceed (default).
+    #[default]
+    Allow,
+    /// Fail closed and block the operation as if the hook exited with code `2`.
+    Block,
 }
 
 /// Configuration for a single out-of-process command hook.
@@ -30,12 +52,15 @@ pub enum HookEvent {
 pub struct HookConfig {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
-    /// Optional tool name filter (`"*"` or exact tool name) for tool events.
+    /// Optional tool name filter (exact name or `*` glob, such as `mcp__*`) for tool events.
     pub matcher: Option<String>,
     /// Executable and arguments invoked when the hook fires.
     pub command: Vec<String>,
     /// Optional execution timeout in milliseconds (defaults to [`DEFAULT_HOOK_TIMEOUT_MS`]).
     pub timeout_ms: Option<u64>,
+    /// Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`]).
+    #[serde(default)]
+    pub on_error: HookErrorPolicy,
 }
 
 impl HookConfig {
@@ -48,7 +73,7 @@ impl HookConfig {
         match (&self.matcher, tool_name) {
             (None, _) => true,
             (Some(pattern), _) if pattern == "*" => true,
-            (Some(pattern), Some(name)) => pattern == name,
+            (Some(pattern), Some(name)) => glob_matches(pattern, name),
             (Some(_), None) => false,
         }
     }
@@ -59,6 +84,37 @@ impl HookConfig {
     }
 }
 
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let pat_bytes = pattern.as_bytes();
+    let text_bytes = text.as_bytes();
+    let (mut p_idx, mut t_idx) = (0, 0);
+    let mut star_pattern_idx: Option<usize> = None;
+    let mut star_match_end = 0;
+
+    while t_idx < text_bytes.len() {
+        if p_idx < pat_bytes.len() && pat_bytes[p_idx] == text_bytes[t_idx] {
+            p_idx += 1;
+            t_idx += 1;
+        } else if p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
+            star_pattern_idx = Some(p_idx);
+            p_idx += 1;
+            star_match_end = t_idx;
+        } else if let Some(star_idx) = star_pattern_idx {
+            p_idx = star_idx + 1;
+            star_match_end += 1;
+            t_idx = star_match_end;
+        } else {
+            return false;
+        }
+    }
+
+    while p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
+        p_idx += 1;
+    }
+
+    p_idx == pat_bytes.len()
+}
+
 /// Structured JSON payload delivered to a hook process on stdin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookInput {
@@ -66,6 +122,12 @@ pub struct HookInput {
     pub event: HookEvent,
     /// Working directory for the current agent session.
     pub cwd: PathBuf,
+    /// User prompt text, when firing [`HookEvent::UserPromptSubmit`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// 1-based turn counter, when firing [`HookEvent::TurnEnd`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
     /// Tool name, when the event is tool-related.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
@@ -81,6 +143,24 @@ pub struct HookInput {
 }
 
 impl HookInput {
+    /// Constructs a [`HookEvent::SessionStart`] payload.
+    pub fn session_start(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::SessionStart, cwd)
+    }
+
+    /// Constructs a [`HookEvent::SessionEnd`] payload.
+    pub fn session_end(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::SessionEnd, cwd)
+    }
+
+    /// Constructs a [`HookEvent::UserPromptSubmit`] payload.
+    pub fn user_prompt_submit(cwd: impl Into<PathBuf>, prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: Some(prompt.into()),
+            ..Self::bare(HookEvent::UserPromptSubmit, cwd)
+        }
+    }
+
     /// Constructs a [`HookEvent::PreToolUse`] payload.
     pub fn pre_tool_use(
         cwd: impl Into<PathBuf>,
@@ -88,12 +168,9 @@ impl HookInput {
         tool_input: Value,
     ) -> Self {
         Self {
-            event: HookEvent::PreToolUse,
-            cwd: cwd.into(),
             tool_name: Some(tool_name.into()),
             tool_input: Some(tool_input),
-            tool_output: None,
-            tool_is_error: None,
+            ..Self::bare(HookEvent::PreToolUse, cwd)
         }
     }
 
@@ -106,20 +183,33 @@ impl HookInput {
         tool_is_error: bool,
     ) -> Self {
         Self {
-            event: HookEvent::PostToolUse,
-            cwd: cwd.into(),
             tool_name: Some(tool_name.into()),
             tool_input: Some(tool_input),
             tool_output: Some(tool_output.into()),
             tool_is_error: Some(tool_is_error),
+            ..Self::bare(HookEvent::PostToolUse, cwd)
+        }
+    }
+
+    /// Constructs a [`HookEvent::TurnEnd`] payload.
+    pub fn turn_end(cwd: impl Into<PathBuf>, turn: usize) -> Self {
+        Self {
+            turn: Some(turn),
+            ..Self::bare(HookEvent::TurnEnd, cwd)
         }
     }
 
     /// Constructs a [`HookEvent::Stop`] payload.
     pub fn stop(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::Stop, cwd)
+    }
+
+    fn bare(event: HookEvent, cwd: impl Into<PathBuf>) -> Self {
         Self {
-            event: HookEvent::Stop,
+            event,
             cwd: cwd.into(),
+            prompt: None,
+            turn: None,
             tool_name: None,
             tool_input: None,
             tool_output: None,
@@ -273,6 +363,17 @@ impl HookRunner {
                 }
 
                 Err(err) => {
+                    if hook.on_error == HookErrorPolicy::Block
+                        && matches!(
+                            current_input.event,
+                            HookEvent::PreToolUse | HookEvent::UserPromptSubmit
+                        )
+                    {
+                        return HookOutcome::Block {
+                            reason: err.to_string(),
+                        };
+                    }
+
                     return HookOutcome::Error {
                         message: err.to_string(),
                     };
@@ -414,7 +515,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookEvent, HookInput, HookOutcome, HookRunner,
+        DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
+        HookRunner,
     };
 
     fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
@@ -423,6 +525,7 @@ mod tests {
             matcher: matcher.map(str::to_owned),
             command: vec!["/bin/sh".into(), "-c".into(), script.into()],
             timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
         }
     }
 
@@ -440,6 +543,20 @@ mod tests {
         assert!(exact.matches(HookEvent::PreToolUse, Some("bash")));
         assert!(!exact.matches(HookEvent::PreToolUse, Some("read")));
         assert!(!exact.matches(HookEvent::PreToolUse, None));
+
+        let prefix_glob = sh_hook(HookEvent::PreToolUse, Some("mcp__*"), "exit 0");
+        assert!(prefix_glob.matches(HookEvent::PreToolUse, Some("mcp__git_status")));
+        assert!(prefix_glob.matches(HookEvent::PreToolUse, Some("mcp__")));
+        assert!(!prefix_glob.matches(HookEvent::PreToolUse, Some("bash")));
+
+        let read_glob = sh_hook(HookEvent::PreToolUse, Some("read*"), "exit 0");
+        assert!(read_glob.matches(HookEvent::PreToolUse, Some("read")));
+        assert!(read_glob.matches(HookEvent::PreToolUse, Some("read_file")));
+        assert!(!read_glob.matches(HookEvent::PreToolUse, Some("write")));
+
+        let multi_glob = sh_hook(HookEvent::PreToolUse, Some("*_edit_*"), "exit 0");
+        assert!(multi_glob.matches(HookEvent::PreToolUse, Some("mcp_edit_file")));
+        assert!(!multi_glob.matches(HookEvent::PreToolUse, Some("edit")));
     }
 
     #[test]
@@ -452,6 +569,25 @@ mod tests {
 
         cfg.timeout_ms = Some(250);
         assert_eq!(cfg.timeout().as_millis(), 250);
+    }
+
+    #[test]
+    fn hook_input_constructors_populate_expected_fields() {
+        let start = HookInput::session_start("/tmp");
+        assert_eq!(start.event, HookEvent::SessionStart);
+        assert!(start.prompt.is_none());
+        assert!(start.turn.is_none());
+
+        let end = HookInput::session_end("/tmp");
+        assert_eq!(end.event, HookEvent::SessionEnd);
+
+        let submit = HookInput::user_prompt_submit("/tmp", "hello");
+        assert_eq!(submit.event, HookEvent::UserPromptSubmit);
+        assert_eq!(submit.prompt.as_deref(), Some("hello"));
+
+        let turn_end = HookInput::turn_end("/tmp", 2);
+        assert_eq!(turn_end.event, HookEvent::TurnEnd);
+        assert_eq!(turn_end.turn, Some(2));
     }
 
     #[tokio::test]
@@ -562,6 +698,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runner_honors_on_error_block_on_blocking_events() {
+        let dir = tempdir().expect("create tempdir");
+
+        let mut pre_hook = sh_hook(
+            HookEvent::PreToolUse,
+            Some("bash"),
+            "printf 'guard crashed\\n' >&2; exit 1",
+        );
+        pre_hook.on_error = HookErrorPolicy::Block;
+        let pre_runner = HookRunner::new(vec![pre_hook]);
+        let pre_input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
+        assert!(matches!(
+            pre_runner.run(&pre_input).await,
+            HookOutcome::Block { reason } if reason.contains("guard crashed")
+        ));
+
+        let mut prompt_hook = sh_hook(
+            HookEvent::UserPromptSubmit,
+            None,
+            "printf 'policy error\\n' >&2; exit 1",
+        );
+        prompt_hook.on_error = HookErrorPolicy::Block;
+        let prompt_runner = HookRunner::new(vec![prompt_hook]);
+        let prompt_input = HookInput::user_prompt_submit(dir.path(), "drop table");
+        assert!(matches!(
+            prompt_runner.run(&prompt_input).await,
+            HookOutcome::Block { reason } if reason.contains("policy error")
+        ));
+
+        // Non-blocking events still report Error even when on_error = block.
+        let mut stop_hook = sh_hook(HookEvent::Stop, None, "exit 1");
+        stop_hook.on_error = HookErrorPolicy::Block;
+        let stop_runner = HookRunner::new(vec![stop_hook]);
+        assert!(matches!(
+            stop_runner.run(&HookInput::stop(dir.path())).await,
+            HookOutcome::Error { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::stop(dir.path());
@@ -581,6 +757,7 @@ mod tests {
             matcher: None,
             command: Vec::new(),
             timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
         }]);
         assert!(matches!(
             empty_cmd.run(&input).await,
@@ -592,6 +769,7 @@ mod tests {
             matcher: None,
             command: vec!["/nonexistent/ox-hook-binary".into()],
             timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
         }]);
         assert!(matches!(
             missing_bin.run(&input).await,
@@ -603,6 +781,7 @@ mod tests {
             matcher: None,
             command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
             timeout_ms: Some(50),
+            on_error: HookErrorPolicy::default(),
         }]);
         assert!(matches!(
             timeout_runner.run(&input).await,
