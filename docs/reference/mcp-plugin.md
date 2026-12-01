@@ -1,0 +1,81 @@
+# MCP Plugin (`ox-plugin-mcp`)
+
+`ox-plugin-mcp` is an out-of-process `oxide-code` plugin that bridges Model Context Protocol (MCP) servers into the `ox` tool registry over the [Plugin Protocol](plugin-protocol.md). It supports both local stdio MCP servers and remote Streamable HTTP MCP servers.
+
+## Registering with `oxide-code`
+
+Add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
+
+```toml
+[[plugins]]
+name = "mcp"
+command = ["ox-plugin-mcp", "--config", "/path/to/mcp.toml"]
+```
+
+You can also pass servers directly on the command line without a config file:
+
+```toml
+[[plugins]]
+name = "mcp"
+command = [
+  "ox-plugin-mcp",
+  "--stdio", "git=uvx mcp-server-git",
+  "--http", "docs=https://mcp.example.com/rpc",
+]
+```
+
+## CLI Flags
+
+| Flag       | Value          | Description                                   |
+| ---------- | -------------- | --------------------------------------------- |
+| `--config` | `PATH`         | Load servers from a TOML or JSON config file  |
+| `--stdio`  | `NAME=COMMAND` | Add a stdio MCP server (repeatable)           |
+| `--http`   | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable) |
+
+## Configuration File
+
+`ox-plugin-mcp` accepts TOML or JSON. In JSON, both `servers` and `mcpServers` top-level keys are supported.
+
+### TOML Example
+
+```toml
+[servers.fs]
+command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+timeout_ms = 30000
+env = { NODE_ENV = "production" }
+
+[servers.remote]
+url = "https://mcp.example.com/rpc"
+timeout_ms = 15000
+headers = { Authorization = "Bearer token" }
+```
+
+### JSON Example
+
+```json
+{
+  "mcpServers": {
+    "git": {
+      "command": "uvx",
+      "args": ["mcp-server-git"]
+    },
+    "remote": {
+      "url": "https://mcp.example.com/rpc",
+      "headers": {
+        "Authorization": "Bearer token"
+      }
+    }
+  }
+}
+```
+
+## Tool Namespacing
+
+Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Server names must be non-empty and must not contain `__`.
+
+## Protocol Behavior
+
+- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` (following `nextCursor` pagination), and returns the aggregated `PluginManifest`.
+- **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
+- **`shutdown`**: Closes stdio MCP child processes cleanly and exits.
+- **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
