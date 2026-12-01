@@ -11,6 +11,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | Document                                     | Topic                                                |
 | -------------------------------------------- | ---------------------------------------------------- |
 | [Getting Started](guides/getting-started.md) | Building `ox`, minimal configuration, and first runs |
+| [Nix](guides/nix.md)                         | Running `ox` with Nix, overlay, and Home Manager     |
 
 ## Reference
 

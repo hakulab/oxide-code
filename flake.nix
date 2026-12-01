@@ -175,5 +175,13 @@
       overlays.default = _final: prev: {
         inherit (self.packages.${prev.stdenv.hostPlatform.system}) ox ox-plugin-mcp;
       };
+
+      # --------------------------------------------------------------------------------------------
+      # Home Manager Modules
+      # --------------------------------------------------------------------------------------------
+      homeManagerModules = {
+        default = self.homeManagerModules.oxide-code;
+        oxide-code = import ./nix/hm-module.nix self;
+      };
     };
 }
