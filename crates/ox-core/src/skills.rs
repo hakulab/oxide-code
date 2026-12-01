@@ -375,10 +375,12 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, String> {
                     Some('\\') => out.push('\\'),
                     Some('n') => out.push('\n'),
                     Some('t') => out.push('\t'),
+
                     Some(other) => {
                         out.push('\\');
                         out.push(other);
                     }
+
                     None => return Err("trailing escape in double-quoted string".into()),
                 }
             } else {
@@ -661,14 +663,27 @@ mod tests {
     fn parse_skill_content_handles_quotes_crlf_and_error_cases() {
         let path = Path::new("/skills/demo/SKILL.md");
 
-        let crlf =
-            "---\r\nname: \"demo\"\r\ndescription: 'It''s a \"demo\"'\r\n---\r\n\r\nBody\r\n";
-        let (skill, body) = parse_skill_content(path, crlf).expect("parse crlf");
+        let crlf = indoc! {"
+            ---
+            name: \"demo\"
+            description: 'It''s a \"demo\"'
+            ---
+
+            Body
+        "}
+        .replace('\n', "\r\n");
+        let (skill, body) = parse_skill_content(path, &crlf).expect("parse crlf");
         assert_eq!(skill.name, "demo");
         assert_eq!(skill.description, "It's a \"demo\"");
         assert_eq!(body, "Body\n");
 
-        let escaped = "---\nname: \"a\\\\b\"\ndescription: \"line1\\n\\t\\\"ok\\\"\"\n---\nBody\n";
+        let escaped = indoc! {r#"
+            ---
+            name: "a\\b"
+            description: "line1\n\t\"ok\""
+            ---
+            Body
+        "#};
         let (skill, _) = parse_skill_content(path, escaped).expect("parse escapes");
         assert_eq!(skill.name, "a\\b");
         assert_eq!(skill.description, "line1\n\t\"ok\"");
@@ -678,27 +693,70 @@ mod tests {
             Err(SkillError::MissingFrontmatter { .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\nname: demo\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: demo
+                "}
+            ),
             Err(SkillError::MalformedFrontmatter { .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\nnot-a-pair\n---\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    not-a-pair
+                    ---
+                "}
+            ),
             Err(SkillError::MalformedFrontmatter { .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\nname: \"unclosed\ndescription: ok\n---\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: \"unclosed
+                    description: ok
+                    ---
+                "}
+            ),
             Err(SkillError::MalformedFrontmatter { .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\nname: 'unclosed\ndescription: ok\n---\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: 'unclosed
+                    description: ok
+                    ---
+                "}
+            ),
             Err(SkillError::MalformedFrontmatter { .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\ndescription: only desc\n---\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    description: only desc
+                    ---
+                "}
+            ),
             Err(SkillError::MissingField { field: "name", .. })
         ));
         assert!(matches!(
-            parse_skill_content(path, "---\nname: only-name\n---\n"),
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: only-name
+                    ---
+                "}
+            ),
             Err(SkillError::MissingField {
                 field: "description",
                 ..
