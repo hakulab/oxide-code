@@ -1,9 +1,7 @@
-//! Data-driven model catalog and tier profile resolution.
+//! Data-driven model catalog storing objective model metadata.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,7 +10,7 @@ use crate::config::ProviderWire;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
 
-/// Errors produced while loading or querying a model catalog.
+/// Errors produced while loading a model catalog.
 #[derive(Debug, Error)]
 pub enum CatalogError {
     /// Failed to read a catalog file from disk.
@@ -26,59 +24,13 @@ pub enum CatalogError {
     /// Failed to parse TOML catalog data.
     #[error("failed to parse model catalog: {0}")]
     Toml(#[from] toml::de::Error),
-    /// Tier name did not match any known [`ModelTier`].
-    #[error("unknown model tier `{0}` (expected `flagship`, `standard`, or `mini`)")]
-    UnknownTier(String),
 }
 
-/// Capability and cost tier assigned to a catalog model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ModelTier {
-    /// Highest-capability frontier model for complex tasks.
-    Flagship,
-    /// Balanced general-purpose model for everyday coding.
-    Standard,
-    /// Fast, low-cost model for lightweight or high-volume tasks.
-    Mini,
-}
-
-impl ModelTier {
-    /// Returns the canonical lowercase name for this tier.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Flagship => "flagship",
-            Self::Standard => "standard",
-            Self::Mini => "mini",
-        }
-    }
-}
-
-impl fmt::Display for ModelTier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ModelTier {
-    type Err = CatalogError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "flagship" => Ok(Self::Flagship),
-            "standard" => Ok(Self::Standard),
-            "mini" => Ok(Self::Mini),
-            other => Err(CatalogError::UnknownTier(other.to_owned())),
-        }
-    }
-}
-
-/// Metadata for a single model in a [`ModelCatalog`].
+/// Objective metadata for a single model in a [`ModelCatalog`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogModel {
-    /// Unique wire model identifier (for example `gemini-4-neon`).
+    /// Unique wire model identifier (for example `gemini-4-carbon`).
     pub id: String,
     /// Provider wire protocol used to talk to this model.
     #[serde(rename = "provider_wire")]
@@ -90,8 +42,6 @@ pub struct CatalogModel {
     /// Whether the model supports explicit reasoning effort controls.
     #[serde(default)]
     pub supports_reasoning: bool,
-    /// Profile tier assigned to this model.
-    pub tier: ModelTier,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,31 +99,6 @@ impl ModelCatalog {
     pub fn models(&self) -> impl Iterator<Item = &CatalogModel> {
         self.models.values()
     }
-
-    /// Returns all models assigned to the given tier in deterministic ID order.
-    #[must_use]
-    pub fn by_tier(&self, tier: ModelTier) -> Vec<&CatalogModel> {
-        self.models
-            .values()
-            .filter(|model| model.tier == tier)
-            .collect()
-    }
-
-    /// Resolves a [`ModelTier`] to a [`CatalogModel`].
-    ///
-    /// When `overrides` contains an entry for `tier.as_str()`, that model ID is looked up directly
-    /// in this catalog. Otherwise, the first catalog entry matching `tier` is returned.
-    #[must_use]
-    pub fn resolve_tier(
-        &self,
-        tier: ModelTier,
-        overrides: &BTreeMap<String, String>,
-    ) -> Option<&CatalogModel> {
-        if let Some(override_id) = overrides.get(tier.as_str()) {
-            return self.get(override_id);
-        }
-        self.models.values().find(|model| model.tier == tier)
-    }
 }
 
 #[cfg(test)]
@@ -184,41 +109,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_tier_display_and_from_str_roundtrip() {
-        for (tier, name) in [
-            (ModelTier::Flagship, "flagship"),
-            (ModelTier::Standard, "standard"),
-            (ModelTier::Mini, "mini"),
-        ] {
-            assert_eq!(tier.as_str(), name);
-            assert_eq!(tier.to_string(), name);
-            assert_eq!(name.parse::<ModelTier>().unwrap(), tier);
-        }
-
-        let err = "ultra".parse::<ModelTier>().unwrap_err();
-        assert!(matches!(err, CatalogError::UnknownTier(s) if s == "ultra"));
-    }
-
-    #[test]
-    fn builtin_catalog_loads_expected_models_and_tiers() {
+    fn builtin_catalog_loads_expected_models() {
         let catalog = ModelCatalog::builtin();
 
-        let neon = catalog.get("gemini-4-neon").unwrap();
-        assert_eq!(neon.wire, ProviderWire::Google);
-        assert_eq!(neon.tier, ModelTier::Flagship);
-        assert!(neon.supports_reasoning);
+        let carbon = catalog.get("gemini-4-carbon").unwrap();
+        assert_eq!(carbon.wire, ProviderWire::Google);
+        assert!(carbon.supports_reasoning);
 
         let astra = catalog.get("gpt-6.2-astra").unwrap();
         assert_eq!(astra.wire, ProviderWire::OpenAi);
-        assert_eq!(astra.tier, ModelTier::Flagship);
 
         let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
         assert_eq!(sonnet.wire, ProviderWire::Anthropic);
-        assert_eq!(sonnet.tier, ModelTier::Standard);
 
-        assert_eq!(catalog.by_tier(ModelTier::Flagship).len(), 3);
-        assert_eq!(catalog.by_tier(ModelTier::Standard).len(), 3);
-        assert_eq!(catalog.by_tier(ModelTier::Mini).len(), 3);
         assert_eq!(catalog.models().count(), 9);
     }
 
@@ -230,7 +133,6 @@ mod tests {
             provider_wire = "openai"
             context_window = 128000
             max_output_tokens = 16384
-            tier = "standard"
         "#};
 
         let catalog = ModelCatalog::from_toml(raw).unwrap();
@@ -239,7 +141,6 @@ mod tests {
         assert_eq!(model.context_window, 128_000);
         assert_eq!(model.max_output_tokens, 16_384);
         assert!(!model.supports_reasoning);
-        assert_eq!(model.tier, ModelTier::Standard);
 
         let bad = indoc! {r#"
             [[models]]
@@ -247,7 +148,6 @@ mod tests {
             provider_wire = "google"
             context_window = 1000
             max_output_tokens = 500
-            tier = "mini"
             unknown_key = true
         "#};
         assert!(matches!(
@@ -266,12 +166,11 @@ mod tests {
             context_window = 64000
             max_output_tokens = 8192
             supports_reasoning = false
-            tier = "mini"
         "#};
         std::fs::write(file.path(), raw).unwrap();
 
         let catalog = ModelCatalog::load_file(file.path()).unwrap();
-        assert_eq!(catalog.get("local-mini").unwrap().tier, ModelTier::Mini);
+        assert_eq!(catalog.get("local-mini").unwrap().context_window, 64_000);
 
         let err = ModelCatalog::load_file("/nonexistent/ox/models.toml").unwrap_err();
         assert!(matches!(err, CatalogError::Io { .. }));
@@ -282,12 +181,11 @@ mod tests {
         let mut catalog = ModelCatalog::builtin();
         let overlay = ModelCatalog::from_toml(indoc! {r#"
             [[models]]
-            id = "gemini-4-hydrogen"
+            id = "gemini-4-carbon"
             provider_wire = "google"
             context_window = 2097152
             max_output_tokens = 131072
             supports_reasoning = true
-            tier = "flagship"
 
             [[models]]
             id = "local-standard"
@@ -295,38 +193,18 @@ mod tests {
             context_window = 131072
             max_output_tokens = 16384
             supports_reasoning = true
-            tier = "standard"
         "#})
         .unwrap();
 
         catalog.merge(overlay);
 
         assert_eq!(
-            catalog.get("gemini-4-hydrogen").unwrap().context_window,
+            catalog.get("gemini-4-carbon").unwrap().context_window,
             2_097_152
         );
         assert_eq!(
             catalog.get("local-standard").unwrap().wire,
             ProviderWire::OpenAi
         );
-    }
-
-    #[test]
-    fn resolve_tier_honors_overrides_and_falls_back_to_tier_default() {
-        let catalog = ModelCatalog::builtin();
-        let empty = BTreeMap::new();
-
-        let default_flagship = catalog.resolve_tier(ModelTier::Flagship, &empty).unwrap();
-        assert_eq!(default_flagship.tier, ModelTier::Flagship);
-
-        let mut overrides = BTreeMap::new();
-        overrides.insert("flagship".into(), "gpt-6.2-astra".into());
-        let chosen = catalog
-            .resolve_tier(ModelTier::Flagship, &overrides)
-            .unwrap();
-        assert_eq!(chosen.id, "gpt-6.2-astra");
-
-        overrides.insert("mini".into(), "missing-model".into());
-        assert!(catalog.resolve_tier(ModelTier::Mini, &overrides).is_none());
     }
 }

@@ -218,7 +218,8 @@ pub struct Config {
     /// Named model definitions.
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
-    /// Optional tier-to-model overrides mapping `"flagship"`, `"standard"`, or `"mini"` to a model ID.
+    /// User-defined named profiles (for example `flagship`, `standard`, or `mini`) mapping to a
+    /// model alias or ID.
     #[serde(default)]
     pub profiles: BTreeMap<String, String>,
     /// Optional default model key into [`Config::models`].
@@ -237,6 +238,16 @@ impl Config {
     /// Parses a [`Config`] from a TOML string.
     pub fn from_toml(input: &str) -> Result<Self, ConfigError> {
         Ok(toml::from_str(input)?)
+    }
+
+    /// Resolves a named profile to its configured model alias or ID, falling back to
+    /// [`Config::default_model`] when the profile is not defined.
+    #[must_use]
+    pub fn resolve_profile(&self, name: &str) -> Option<&str> {
+        self.profiles
+            .get(name)
+            .map(String::as_str)
+            .or(self.default_model.as_deref())
     }
 }
 
@@ -463,9 +474,9 @@ mod tests {
             reasoning_effort = "high"
 
             [profiles]
-            flagship = "gemini-4-neon"
-            standard = "claude-sonnet-5-5"
-            mini = "gpt-6-luna"
+            flagship = "gemini-4-carbon"
+            standard = "gemini-4-neon"
+            mini = "gemini-4-hydrogen"
 
             [[hooks]]
             event = "PreToolUse"
@@ -493,18 +504,11 @@ mod tests {
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
         );
-        assert_eq!(
-            cfg.profiles.get("flagship").map(String::as_str),
-            Some("gemini-4-neon")
-        );
-        assert_eq!(
-            cfg.profiles.get("standard").map(String::as_str),
-            Some("claude-sonnet-5-5")
-        );
-        assert_eq!(
-            cfg.profiles.get("mini").map(String::as_str),
-            Some("gpt-6-luna")
-        );
+        assert_eq!(cfg.resolve_profile("flagship"), Some("gemini-4-carbon"));
+        assert_eq!(cfg.resolve_profile("standard"), Some("gemini-4-neon"));
+        assert_eq!(cfg.resolve_profile("mini"), Some("gemini-4-hydrogen"));
+        assert_eq!(cfg.resolve_profile("missing"), Some("fast"));
+        assert_eq!(Config::default().resolve_profile("flagship"), None);
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
         assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
