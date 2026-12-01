@@ -10,6 +10,7 @@ use tokio::process::Command;
 
 use crate::client::ReasoningEffort;
 use crate::hooks::HookConfig;
+use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
 
 /// Errors produced while loading or resolving configuration.
@@ -232,6 +233,9 @@ pub struct Config {
     /// Optional long-lived stdio JSON-RPC plugins.
     #[serde(default)]
     pub plugins: Vec<PluginConfig>,
+    /// Per-project memory directory configuration.
+    #[serde(default)]
+    pub memory: MemoryConfig,
 }
 
 impl Config {
