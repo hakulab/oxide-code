@@ -9,7 +9,8 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures_util::{Stream, StreamExt as _};
-use ox_core::agent::{Agent, AgentEventStream};
+use ox_core::agent::{Agent, AgentEvent, AgentEventStream};
+use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
@@ -21,19 +22,23 @@ pub async fn run_tui(agent: Agent, model: impl Into<String>) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
     let mut app = App::new(model);
     let mut events = EventStream::new();
-    run_loop(guard.terminal_mut(), &mut app, &mut events, &agent).await
+    run_loop(guard.terminal_mut(), &mut app, &mut events, |messages| {
+        agent.run(messages)
+    })
+    .await
 }
 
-async fn run_loop<B, S>(
+async fn run_loop<B, S, F>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    agent: &Agent,
+    mut start_turn: F,
 ) -> Result<()>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
+    F: FnMut(Vec<Message>) -> AgentEventStream,
 {
     let mut active_stream: Option<AgentEventStream> = None;
 
@@ -50,7 +55,7 @@ where
                         match app.handle_key(key) {
                             Some(AppAction::Submit(prompt)) => {
                                 let messages = app.submit_user_message(prompt);
-                                active_stream = Some(agent.run(messages));
+                                active_stream = Some(start_turn(messages));
                             }
 
                             Some(AppAction::Quit) => break,
@@ -68,10 +73,15 @@ where
             }
 
             maybe_agent = next_agent_event(&mut active_stream), if active_stream.is_some() => {
-                match maybe_agent {
-                    Some(event) => app.apply_agent_event(event),
-
-                    None => active_stream = None,
+                if let Some(event) = maybe_agent {
+                    app.apply_agent_event(event);
+                } else {
+                    active_stream = None;
+                    if app.is_busy() {
+                        app.apply_agent_event(AgentEvent::Error(
+                            "agent stream ended unexpectedly".into(),
+                        ));
+                    }
                 }
             }
         }
@@ -80,9 +90,7 @@ where
     Ok(())
 }
 
-async fn next_agent_event(
-    stream: &mut Option<AgentEventStream>,
-) -> Option<ox_core::agent::AgentEvent> {
+async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {
     match stream {
         Some(inner) => inner.next().await,
         None => None,
@@ -97,10 +105,20 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+            let _: io::Result<()> = disable_raw_mode();
+            return Err(err.into());
+        }
         let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
+        match Terminal::new(backend) {
+            Ok(terminal) => Ok(Self { terminal }),
+
+            Err(err) => {
+                let _: io::Result<()> = execute!(io::stdout(), LeaveAlternateScreen);
+                let _: io::Result<()> = disable_raw_mode();
+                Err(err.into())
+            }
+        }
     }
 
     fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<io::Stdout>> {
@@ -194,9 +212,11 @@ mod tests {
             ))));
         });
 
-        run_loop(&mut terminal, &mut app, &mut events, &agent)
-            .await
-            .expect("run_loop should succeed");
+        run_loop(&mut terminal, &mut app, &mut events, |messages| {
+            agent.run(messages)
+        })
+        .await
+        .expect("run_loop should succeed");
 
         assert!(app.should_quit());
         assert_eq!(app.status(), &AppStatus::Idle);
@@ -209,5 +229,51 @@ mod tests {
         );
         assert_eq!(app.usage().input_tokens, 10);
         assert_eq!(app.usage().output_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gpt-6.2");
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+        ))))
+        .expect("send key");
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))))
+        .expect("send enter");
+
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        let quit_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            ))));
+        });
+
+        run_loop(&mut terminal, &mut app, &mut events, |_| {
+            Box::pin(stream::empty())
+        })
+        .await
+        .expect("run_loop should succeed");
+
+        assert_eq!(app.status(), &AppStatus::Idle);
+        assert!(!app.is_busy());
+        assert_eq!(
+            app.entries(),
+            &[
+                TranscriptEntry::User("a".into()),
+                TranscriptEntry::System("error: agent stream ended unexpectedly".into()),
+            ]
+        );
     }
 }

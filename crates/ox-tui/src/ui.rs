@@ -15,7 +15,7 @@ const MAX_INPUT_HEIGHT: u16 = 6;
 
 /// Renders the transcript pane, input box, and status bar into `frame`.
 pub fn render(app: &App, frame: &mut Frame) {
-    let input_lines = u16::try_from(app.input().lines().count().max(1)).unwrap_or(MAX_INPUT_HEIGHT);
+    let input_lines = u16::try_from(app.input().split('\n').count()).unwrap_or(MAX_INPUT_HEIGHT);
     let input_height = input_lines
         .saturating_add(2)
         .clamp(MIN_INPUT_HEIGHT, MAX_INPUT_HEIGHT);
@@ -98,10 +98,12 @@ fn build_transcript_lines(entries: &[TranscriptEntry]) -> Vec<Line<'static>> {
                     ToolCallStatus::Running => {
                         (format!("[tool] {name} (running...)"), Color::Yellow)
                     }
+
                     ToolCallStatus::Ok(output) => {
                         let summary = first_line_preview(output);
                         (format!("[tool] {name}: {summary}"), Color::Blue)
                     }
+
                     ToolCallStatus::Error(err) => {
                         let summary = first_line_preview(err);
                         (format!("[tool:error] {name}: {summary}"), Color::Red)
