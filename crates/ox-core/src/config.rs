@@ -10,6 +10,7 @@ use tokio::process::Command;
 
 use crate::client::ReasoningEffort;
 use crate::hooks::HookConfig;
+use crate::plugin::PluginConfig;
 
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
@@ -210,6 +211,9 @@ pub struct Config {
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
+    /// Optional long-lived stdio JSON-RPC plugins.
+    #[serde(default)]
+    pub plugins: Vec<PluginConfig>,
 }
 
 impl Config {
@@ -427,6 +431,12 @@ mod tests {
             matcher = "bash"
             command = ["/bin/sh", "-c", "exit 0"]
             timeout_ms = 5000
+
+            [[plugins]]
+            name = "demo"
+            command = ["/bin/sh", "-c", "exit 0"]
+            timeout_ms = 10000
+            env = { DEMO_FLAG = "1" }
         "#};
 
         let cfg = Config::from_toml(raw).unwrap();
@@ -442,5 +452,12 @@ mod tests {
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
         assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
         assert_eq!(cfg.hooks[0].timeout_ms, Some(5000));
+        assert_eq!(cfg.plugins.len(), 1);
+        assert_eq!(cfg.plugins[0].name, "demo");
+        assert_eq!(cfg.plugins[0].timeout_ms, Some(10000));
+        assert_eq!(
+            cfg.plugins[0].env.get("DEMO_FLAG").map(String::as_str),
+            Some("1")
+        );
     }
 }

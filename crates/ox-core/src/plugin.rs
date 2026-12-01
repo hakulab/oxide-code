@@ -1,0 +1,699 @@
+//! Long-lived stdio JSON-RPC 2.0 plugin host and tool bridge.
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+
+use crate::message::ToolSpec;
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+/// Plugin protocol version negotiated during `initialize`.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Default RPC request timeout for a plugin process (30 seconds).
+pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
+
+/// JSON-RPC 2.0 standard error code for an unknown method.
+pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
+
+/// Tool declaration advertised by a plugin manifest.
+pub type ToolDefinition = ToolSpec;
+
+/// Configuration for a single long-lived stdio JSON-RPC plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfig {
+    /// Human-readable plugin name.
+    pub name: String,
+    /// Executable and arguments used to launch the plugin process.
+    pub command: Vec<String>,
+    /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`]).
+    pub timeout_ms: Option<u64>,
+    /// Additional environment variables passed to the plugin process.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+impl PluginConfig {
+    /// Returns the effective RPC timeout duration for this plugin.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_PLUGIN_TIMEOUT_MS))
+    }
+}
+
+/// Slash command advertised by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommand {
+    /// Command name (without leading slash).
+    pub name: String,
+    /// Short description shown in command palettes or help output.
+    pub description: String,
+    /// Optional default keybinding hint.
+    #[serde(default)]
+    pub default_keybinding: Option<String>,
+}
+
+/// Capabilities and metadata returned by a plugin in response to `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginManifest {
+    /// Plugin identifier.
+    pub name: String,
+    /// Semantic version string reported by the plugin.
+    pub version: String,
+    /// Tools provided by the plugin.
+    #[serde(default)]
+    pub tools: Vec<ToolDefinition>,
+    /// Commands provided by the plugin.
+    #[serde(default)]
+    pub commands: Vec<PluginCommand>,
+}
+
+/// JSON-RPC 2.0 error object returned by host callbacks or plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RpcError {
+    /// Numeric JSON-RPC error code.
+    pub code: i64,
+    /// Human-readable error message.
+    pub message: String,
+    /// Optional structured error details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    /// Constructs a JSON-RPC error with the given code and message.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    /// Constructs a standard `-32601` method-not-found error.
+    pub fn method_not_found(method: &str) -> Self {
+        Self::new(RPC_METHOD_NOT_FOUND, format!("method not found: {method}"))
+    }
+}
+
+/// Errors produced while spawning or communicating with a plugin process.
+#[derive(Debug, Error)]
+pub enum PluginError {
+    /// `PluginConfig::command` was empty.
+    #[error("plugin command must contain at least an executable name")]
+    EmptyCommand,
+    /// Failed to spawn the plugin subprocess.
+    #[error("failed to spawn plugin `{program}`: {source}")]
+    Spawn {
+        /// Executable name.
+        program: String,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+    /// I/O error on plugin stdin or stdout.
+    #[error("plugin I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// JSON serialization or deserialization error.
+    #[error("plugin JSON error: {0}")]
+    Serialize(#[from] serde_json::Error),
+    /// Malformed or unexpected JSON-RPC message.
+    #[error("plugin protocol error: {0}")]
+    Protocol(String),
+    /// JSON-RPC error response returned by the plugin.
+    #[error("plugin RPC error ({code}): {message}")]
+    Rpc {
+        /// JSON-RPC error code.
+        code: i64,
+        /// JSON-RPC error message.
+        message: String,
+    },
+    /// Plugin did not respond before the configured timeout elapsed.
+    #[error("plugin request timed out after {0} ms")]
+    Timeout(u64),
+    /// Plugin closed stdout before replying to an in-flight request.
+    #[error("plugin process closed connection unexpectedly")]
+    Closed,
+}
+
+/// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
+#[async_trait]
+pub trait HostCallback: Send + Sync {
+    /// Handles a plugin-initiated JSON-RPC request such as `ui/select`, `ui/confirm`,
+    /// `ui/input`, `ui/notify`, or `session/list`.
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
+}
+
+/// Default [`HostCallback`] that rejects every plugin-initiated request with `-32601`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopHostCallback;
+
+#[async_trait]
+impl HostCallback for NoopHostCallback {
+    async fn handle_request(&self, method: &str, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found(method))
+    }
+}
+
+struct PluginTransport {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+/// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
+pub struct PluginClient {
+    manifest: PluginManifest,
+    timeout: Duration,
+    callback: Arc<dyn HostCallback>,
+    next_id: AtomicU64,
+    transport: Mutex<PluginTransport>,
+}
+
+impl PluginClient {
+    /// Spawns a plugin subprocess and completes the `initialize` handshake.
+    pub async fn spawn(
+        config: &PluginConfig,
+        callback: Arc<dyn HostCallback>,
+    ) -> Result<Self, PluginError> {
+        let (program, args) = config
+            .command
+            .split_first()
+            .ok_or(PluginError::EmptyCommand)?;
+
+        let mut child = Command::new(program)
+            .args(args)
+            .envs(&config.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|source| PluginError::Spawn {
+                program: program.clone(),
+                source,
+            })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdout".into()))?;
+
+        let mut transport = PluginTransport {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        };
+        let timeout = config.timeout();
+
+        let init_result = send_request_locked(
+            &mut transport,
+            callback.as_ref(),
+            1,
+            "initialize",
+            json!({ "protocol_version": PROTOCOL_VERSION }),
+            timeout,
+        )
+        .await?;
+        let manifest: PluginManifest = serde_json::from_value(init_result)?;
+
+        Ok(Self {
+            manifest,
+            timeout,
+            callback,
+            next_id: AtomicU64::new(2),
+            transport: Mutex::new(transport),
+        })
+    }
+
+    /// Returns the [`PluginManifest`] advertised by the plugin during `initialize`.
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    /// Invokes a plugin tool via `tool/call`.
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolOutput, PluginError> {
+        let result = self
+            .request(
+                "tool/call",
+                json!({
+                    "name": name,
+                    "arguments": arguments,
+                }),
+            )
+            .await?;
+        let parsed: ToolCallResult = serde_json::from_value(result)?;
+        Ok(ToolOutput {
+            content: parsed.content,
+            is_error: parsed.is_error,
+        })
+    }
+
+    /// Invokes a plugin command via `command/execute`.
+    pub async fn execute_command(&self, name: &str, args: &str) -> Result<Value, PluginError> {
+        self.request(
+            "command/execute",
+            json!({
+                "name": name,
+                "args": args,
+            }),
+        )
+        .await
+    }
+
+    /// Sends a graceful `shutdown` request to the plugin.
+    pub async fn shutdown(&self) -> Result<(), PluginError> {
+        let _: Value = self.request("shutdown", json!({})).await?;
+        Ok(())
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, PluginError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut transport = self.transport.lock().await;
+        send_request_locked(
+            &mut transport,
+            self.callback.as_ref(),
+            id,
+            method,
+            params,
+            self.timeout,
+        )
+        .await
+    }
+}
+
+/// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].
+pub struct PluginTool {
+    client: Arc<PluginClient>,
+    spec: ToolDefinition,
+}
+
+impl PluginTool {
+    /// Creates a new [`PluginTool`] delegating `spec` to `client`.
+    pub fn new(client: Arc<PluginClient>, spec: ToolDefinition) -> Self {
+        Self { client, spec }
+    }
+}
+
+#[async_trait]
+impl Tool for PluginTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        self.client
+            .call_tool(&self.spec.name, args)
+            .await
+            .map_err(|err| match err {
+                PluginError::Timeout(ms) => ToolError::Timeout(ms.div_ceil(1000)),
+
+                PluginError::Io(io_err) => ToolError::Io(io_err),
+
+                other => ToolError::PreconditionFailed(other.to_string()),
+            })
+    }
+}
+
+/// Registers every tool declared in `client.manifest().tools` into `registry`.
+pub fn register_plugin_tools(registry: &mut ToolRegistry, client: &Arc<PluginClient>) {
+    for spec in &client.manifest().tools {
+        registry.register(Arc::new(PluginTool::new(Arc::clone(client), spec.clone())));
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ToolCallResult {
+    content: String,
+    #[serde(default)]
+    is_error: bool,
+}
+
+async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Result<(), PluginError> {
+    let mut bytes = serde_json::to_vec(payload)?;
+    bytes.push(b'\n');
+    stdin.write_all(&bytes).await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
+async fn send_request_locked(
+    transport: &mut PluginTransport,
+    callback: &dyn HostCallback,
+    id: u64,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, PluginError> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    write_ndjson(&mut transport.stdin, &request).await?;
+
+    let expected_id = json!(id);
+    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+
+    tokio::time::timeout(timeout, async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = transport.stdout.read_line(&mut line).await?;
+            if n == 0 {
+                return Err(PluginError::Closed);
+            }
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let msg: Value = serde_json::from_str(trimmed)?;
+
+            // Plugin-initiated request or notification.
+            if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
+                let req_params = msg.get("params").cloned().unwrap_or(Value::Null);
+                if let Some(req_id) = msg.get("id").cloned() {
+                    let reply = match callback.handle_request(req_method, req_params).await {
+                        Ok(result) => json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": result,
+                        }),
+
+                        Err(error) => json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": error,
+                        }),
+                    };
+                    write_ndjson(&mut transport.stdin, &reply).await?;
+                }
+                continue;
+            }
+
+            // Response to our pending request.
+            let resp_id = msg.get("id").ok_or_else(|| {
+                PluginError::Protocol("JSON-RPC message missing both `method` and `id`".into())
+            })?;
+            if resp_id != &expected_id {
+                return Err(PluginError::Protocol(format!(
+                    "mismatched response id: expected {expected_id}, got {resp_id}"
+                )));
+            }
+
+            if let Some(err_val) = msg.get("error") {
+                let rpc_err: RpcError = serde_json::from_value(err_val.clone())?;
+                return Err(PluginError::Rpc {
+                    code: rpc_err.code,
+                    message: rpc_err.message,
+                });
+            }
+
+            return msg
+                .get("result")
+                .cloned()
+                .ok_or_else(|| PluginError::Protocol("JSON-RPC response missing `result`".into()));
+        }
+    })
+    .await
+    .map_err(|_| PluginError::Timeout(timeout_ms))?
+}
+
+#[cfg(test)]
+// cspell:ignore esac
+mod tests {
+    use std::sync::Mutex as StdMutex;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn shell_plugin_config(name: &str, script: &str, timeout_ms: Option<u64>) -> PluginConfig {
+        PluginConfig {
+            name: name.into(),
+            command: vec!["sh".into(), "-c".into(), script.into()],
+            timeout_ms,
+            env: BTreeMap::new(),
+        }
+    }
+
+    struct RecordingCallback {
+        calls: StdMutex<Vec<(String, Value)>>,
+    }
+
+    impl RecordingCallback {
+        fn new() -> Self {
+            Self {
+                calls: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HostCallback for RecordingCallback {
+        async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params.clone()));
+            match method {
+                "ui/confirm" => Ok(json!({ "confirmed": true })),
+
+                _ => Err(RpcError::method_not_found(method)),
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_config_timeout_uses_default_and_override() {
+        let default_cfg = shell_plugin_config("default", "exit 0", None);
+        assert_eq!(
+            default_cfg.timeout(),
+            Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
+        );
+
+        let custom_cfg = shell_plugin_config("custom", "exit 0", Some(250));
+        assert_eq!(custom_cfg.timeout(), Duration::from_millis(250));
+    }
+
+    #[tokio::test]
+    async fn noop_host_callback_returns_method_not_found() {
+        let err = NoopHostCallback
+            .handle_request("ui/select", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, RPC_METHOD_NOT_FOUND);
+        assert!(err.message.contains("ui/select"));
+    }
+
+    #[tokio::test]
+    async fn spawn_initialize_call_tool_execute_command_and_shutdown() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"demo","version":"0.1.0","tools":[{"name":"echo_tool","description":"Echo input","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello","default_keybinding":"ctrl+h"}]}}\n'
+      ;;
+    *'"method":"tool/call"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"tool ok","is_error":false}}\n'
+      ;;
+    *'"method":"command/execute"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"status":"ran","env":"%s"}}\n' "$PLUGIN_TEST_ENV"
+      ;;
+    *'"method":"shutdown"'*)
+      printf '{"jsonrpc":"2.0","id":4,"result":{}}\n'
+      exit 0
+      ;;
+  esac
+done
+"#;
+        let mut cfg = shell_plugin_config("demo", script, Some(5_000));
+        cfg.env.insert("PLUGIN_TEST_ENV".into(), "from-env".into());
+
+        let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        assert_eq!(client.manifest().name, "demo");
+        assert_eq!(client.manifest().version, "0.1.0");
+        assert_eq!(client.manifest().tools.len(), 1);
+        assert_eq!(client.manifest().commands.len(), 1);
+        assert_eq!(
+            client.manifest().commands[0].default_keybinding.as_deref(),
+            Some("ctrl+h")
+        );
+
+        let tool_out = client
+            .call_tool("echo_tool", json!({ "msg": "hi" }))
+            .await
+            .unwrap();
+        assert_eq!(tool_out, ToolOutput::ok("tool ok"));
+
+        let cmd_out = client.execute_command("hello", "world").await.unwrap();
+        assert_eq!(cmd_out, json!({ "status": "ran", "env": "from-env" }));
+
+        client.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bidirectional_host_callback_during_tool_call() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"cb","version":"0.1.0"}}\n'
+      ;;
+    *'"method":"tool/call"'*)
+      printf '{"jsonrpc":"2.0","id":"cb-1","method":"ui/confirm","params":{"prompt":"proceed?"}}\n'
+      IFS= read -r cb_reply
+      printf '{"jsonrpc":"2.0","id":"cb-2","method":"ui/unknown","params":{}}\n'
+      IFS= read -r err_reply
+      printf '{"jsonrpc":"2.0","method":"log/notify","params":{"msg":"ignored"}}\n'
+      case "$cb_reply:$err_reply" in
+        *'"confirmed":true'*'-32601'*)
+          printf '{"jsonrpc":"2.0","id":2,"result":{"content":"confirmed","is_error":false}}\n'
+          ;;
+        *)
+          printf '{"jsonrpc":"2.0","id":2,"result":{"content":"unexpected","is_error":true}}\n'
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+        let cfg = shell_plugin_config("cb", script, Some(5_000));
+        let callback = Arc::new(RecordingCallback::new());
+        let client = PluginClient::spawn(&cfg, callback.clone()).await.unwrap();
+
+        let out = client.call_tool("ask", json!({})).await.unwrap();
+        assert_eq!(out, ToolOutput::ok("confirmed"));
+
+        let calls = callback.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "ui/confirm");
+        assert_eq!(calls[0].1, json!({ "prompt": "proceed?" }));
+        assert_eq!(calls[1].0, "ui/unknown");
+    }
+
+    #[tokio::test]
+    async fn plugin_tool_registers_and_executes_via_tool_registry() {
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"tools","version":"0.1.0","tools":[{"name":"greet","description":"Greet user","input_schema":{"type":"object"}}]}}\n'
+      ;;
+    *'"method":"tool/call"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"hello from plugin"}}\n'
+      ;;
+  esac
+done
+"#;
+        let cfg = shell_plugin_config("tools", script, Some(5_000));
+        let client = Arc::new(
+            PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+                .await
+                .unwrap(),
+        );
+
+        let mut registry = ToolRegistry::new();
+        register_plugin_tools(&mut registry, &client);
+        assert!(registry.get("greet").is_some());
+
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let out = registry
+            .execute(&ctx, "greet", json!({ "name": "ox" }))
+            .await
+            .unwrap();
+        assert_eq!(out, ToolOutput::ok("hello from plugin"));
+    }
+
+    #[tokio::test]
+    async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
+        // Empty command.
+        let empty = PluginConfig {
+            name: "empty".into(),
+            command: Vec::new(),
+            timeout_ms: None,
+            env: BTreeMap::new(),
+        };
+        assert!(matches!(
+            PluginClient::spawn(&empty, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::EmptyCommand)
+        ));
+
+        // Spawn failure.
+        let missing = PluginConfig {
+            name: "missing".into(),
+            command: vec!["/nonexistent/ox-plugin-binary".into()],
+            timeout_ms: None,
+            env: BTreeMap::new(),
+        };
+        assert!(matches!(
+            PluginClient::spawn(&missing, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Spawn { .. })
+        ));
+
+        // RPC error response.
+        let rpc_err_cfg = shell_plugin_config(
+            "rpc-err",
+            r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}\n'"#,
+            Some(5_000),
+        );
+        assert!(matches!(
+            PluginClient::spawn(&rpc_err_cfg, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Rpc { code: -32000, ref message }) if message == "boom"
+        ));
+
+        // Invalid JSON response.
+        let bad_json_cfg = shell_plugin_config(
+            "bad-json",
+            r"IFS= read -r _; printf 'not-json\n'",
+            Some(5_000),
+        );
+        assert!(matches!(
+            PluginClient::spawn(&bad_json_cfg, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Serialize(_))
+        ));
+
+        // Unexpected EOF.
+        let eof_cfg = shell_plugin_config("eof", "IFS= read -r _; exit 0", Some(5_000));
+        assert!(matches!(
+            PluginClient::spawn(&eof_cfg, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Closed)
+        ));
+
+        // Protocol error: mismatched response id.
+        let bad_id_cfg = shell_plugin_config(
+            "bad-id",
+            r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":99,"result":{}}\n'"#,
+            Some(5_000),
+        );
+        assert!(matches!(
+            PluginClient::spawn(&bad_id_cfg, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Protocol(_))
+        ));
+
+        // Timeout.
+        let timeout_cfg = shell_plugin_config("timeout", "sleep 5", Some(100));
+        assert!(matches!(
+            PluginClient::spawn(&timeout_cfg, Arc::new(NoopHostCallback)).await,
+            Err(PluginError::Timeout(100))
+        ));
+    }
+}
