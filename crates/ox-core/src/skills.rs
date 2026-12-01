@@ -81,8 +81,8 @@ impl SkillRegistry {
 
     /// Returns the default ordered skill search roots for `cwd`.
     ///
-    /// Project-local roots precede global roots so local skills override global ones on name
-    /// collision:
+    /// Project-local roots precede global roots so local skills win on name collisions:
+    ///
     /// 1. `<cwd>/.agents/skills`
     /// 2. `<cwd>/.ox/skills`
     /// 3. `$XDG_CONFIG_HOME/ox/skills`
