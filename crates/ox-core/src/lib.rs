@@ -3,8 +3,10 @@
 pub mod agent;
 pub mod client;
 pub mod config;
+pub mod frontmatter;
 pub mod hooks;
 pub mod message;
 pub mod plugin;
 pub mod session;
+pub mod skills;
 pub mod tools;
