@@ -8,6 +8,9 @@ use ox_core::message::Message;
 use crate::command::{CommandEffect, CommandRegistry};
 use crate::keymap::{CommandId, Keymap};
 use crate::overlay::{Overlay, OverlayOutcome};
+use crate::statusline::{
+    ContextInput, ModelInput, StatusLineConfig, StatusLineInput, WorkspaceInput,
+};
 use crate::theme::Theme;
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
@@ -81,8 +84,12 @@ pub struct App {
     scroll: u16,
     status: AppStatus,
     usage: Usage,
+    context_window: Option<u64>,
+    cwd: Option<String>,
     expanded: bool,
     theme: Theme,
+    statusline: StatusLineConfig,
+    external_statusline: Option<String>,
     keymap: Keymap,
     commands: CommandRegistry,
     overlay: Option<Overlay>,
@@ -102,8 +109,12 @@ impl App {
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
+            context_window: None,
+            cwd: None,
             expanded: false,
             theme: Theme::default(),
+            statusline: StatusLineConfig::default(),
+            external_statusline: None,
             keymap: Keymap::default(),
             commands: CommandRegistry::with_builtins(),
             overlay: None,
@@ -116,6 +127,27 @@ impl App {
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
+        self
+    }
+
+    /// Sets the model context window size in tokens for statusline percentage display.
+    #[must_use]
+    pub const fn with_context_window(mut self, window: u64) -> Self {
+        self.context_window = Some(window);
+        self
+    }
+
+    /// Sets the active working directory reported to external statusline commands.
+    #[must_use]
+    pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    /// Sets the [`StatusLineConfig`] controlling segment layout or external command replacement.
+    #[must_use]
+    pub fn with_statusline(mut self, statusline: StatusLineConfig) -> Self {
+        self.statusline = statusline;
         self
     }
 
@@ -157,6 +189,62 @@ impl App {
     /// Returns the cumulative token usage across turns.
     pub const fn usage(&self) -> Usage {
         self.usage
+    }
+
+    /// Returns the configured model context window size in tokens, if known.
+    pub const fn context_window(&self) -> Option<u64> {
+        self.context_window
+    }
+
+    /// Returns the configured working directory path, if set.
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    /// Returns the active [`StatusLineConfig`].
+    pub const fn statusline(&self) -> &StatusLineConfig {
+        &self.statusline
+    }
+
+    /// Returns the latest cached stdout from an external statusline command, if any.
+    pub fn external_statusline(&self) -> Option<&str> {
+        self.external_statusline.as_deref()
+    }
+
+    /// Updates the cached stdout rendered when `statusline.command` is configured.
+    pub fn set_external_statusline(&mut self, output: Option<String>) {
+        self.external_statusline = output;
+    }
+
+    /// Builds a [`StatusLineInput`] JSON payload describing the current UI state.
+    pub fn statusline_input(&self) -> StatusLineInput {
+        let cwd = self.cwd.clone().unwrap_or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        });
+        let status = match &self.status {
+            AppStatus::Idle => "idle".to_owned(),
+            AppStatus::Thinking => "thinking".to_owned(),
+            AppStatus::Streaming => "streaming".to_owned(),
+            AppStatus::RunningTool(name) => format!("tool:{name}"),
+        };
+        StatusLineInput {
+            cwd: cwd.clone(),
+            workspace: WorkspaceInput { current_dir: cwd },
+            model: ModelInput {
+                id: self.model.clone(),
+            },
+            context: ContextInput {
+                used_tokens: self
+                    .usage
+                    .input_tokens
+                    .saturating_add(self.usage.output_tokens),
+                window_size: self.context_window,
+            },
+            status,
+        }
     }
 
     /// Returns `true` when collapsible tool outputs are expanded.

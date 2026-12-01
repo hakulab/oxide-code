@@ -6,9 +6,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use crate::app::{App, AppStatus, ToolCallStatus, TranscriptEntry};
+use crate::app::{App, ToolCallStatus, TranscriptEntry};
 use crate::markdown::render_markdown;
 use crate::overlay::Overlay;
+use crate::statusline::render_statusline;
 use crate::theme::RenderCtx;
 
 /// Minimum height of the input box (including top and bottom borders).
@@ -373,24 +374,7 @@ fn render_input(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
 }
 
 fn render_status(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let state_label = match app.status() {
-        AppStatus::Idle => "idle".to_owned(),
-        AppStatus::Thinking => "thinking...".to_owned(),
-        AppStatus::Streaming => "streaming...".to_owned(),
-        AppStatus::RunningTool(name) => format!("tool: {name}"),
-    };
-    let tools_mode = if ctx.expanded { "expanded" } else { "compact" };
-    let usage = app.usage();
-    let text = format!(
-        " model: {} | status: {} | tools: {} | tokens: in {} / out {}",
-        app.model(),
-        state_label,
-        tools_mode,
-        usage.input_tokens,
-        usage.output_tokens,
-    );
-    let widget = Paragraph::new(Line::from(Span::styled(text, ctx.theme.status_bar)));
-    frame.render_widget(widget, area);
+    render_statusline(app, ctx, frame, area);
 }
 
 #[cfg(test)]
@@ -430,10 +414,9 @@ mod tests {
 
         assert!(screen.contains("Transcript"));
         assert!(screen.contains("Type a prompt below"));
-        assert!(screen.contains("model: gemini-4-hydrogen"));
-        assert!(screen.contains("status: idle"));
-        assert!(screen.contains("tools: compact"));
-        assert!(screen.contains("tokens: in 0 / out 0"));
+        assert!(screen.contains("gemini-4-hydrogen"));
+        assert!(screen.contains("Ctx: 0k"));
+        assert!(!screen.contains("idle"));
     }
 
     #[test]
@@ -449,7 +432,7 @@ mod tests {
 
         let running_screen = render_to_string(&app, 90, 16);
         assert!(running_screen.contains("▸ [tool] read (running...)"));
-        assert!(running_screen.contains("status: tool: read"));
+        assert!(running_screen.contains("read"));
         assert!(running_screen.contains("Input (busy...)"));
 
         app.apply_agent_event(AgentEvent::ToolResult {
@@ -485,12 +468,12 @@ mod tests {
         assert!(compact_screen.contains("ox> Done"));
         assert!(compact_screen.contains("• item ok"));
         assert!(compact_screen.contains("[system] max turns (2) reached"));
-        assert!(compact_screen.contains("tokens: in 120 / out 45"));
+        assert!(compact_screen.contains("Ctx: 0.1k"));
 
         // Toggle Ctrl+O to expand tool arguments and full output
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
         let expanded_screen = render_to_string(&app, 90, 28);
-        assert!(expanded_screen.contains("tools: expanded"));
+        assert!(expanded_screen.contains("expanded"));
         assert!(expanded_screen.contains("▾ [tool] read"));
         assert!(expanded_screen.contains(r#"args: {"path":"Cargo.toml"}"#));
         assert!(expanded_screen.contains("second line"));
