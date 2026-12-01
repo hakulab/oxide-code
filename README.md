@@ -12,7 +12,7 @@ A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire 
 
 ## Documentation
 
-See the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
+Start with the [Getting Started guide](docs/guides/getting-started.md), or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
 
 ## Development
 
