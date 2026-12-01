@@ -16,9 +16,12 @@ crossterm.workspace = true
 futures-util.workspace = true
 ox-core.workspace = true
 ratatui.workspace = true
+serde.workspace = true
 tokio.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 indoc.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

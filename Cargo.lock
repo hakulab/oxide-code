@@ -1540,8 +1540,11 @@ dependencies = [
  "indoc",
  "ox-core",
  "ratatui",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]
