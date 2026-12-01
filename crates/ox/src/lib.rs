@@ -3,6 +3,7 @@
 mod sessions;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,9 @@ use crate::sessions::{
     run_sessions_delete, run_sessions_list,
 };
 
+const CONFIG_DIR_NAME: &str = "ox";
+const CONFIG_FILENAME: &str = "config.toml";
+
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]
 #[command(name = "ox", version, about)]
@@ -42,7 +46,7 @@ struct Cli {
 #[derive(Debug, Args)]
 struct ProviderArgs {
     /// Path to a TOML configuration file.
-    #[arg(short, long)]
+    #[arg(short, long, env = "OX_CONFIG")]
     config: Option<PathBuf>,
     /// Model name or key in the configuration file.
     #[arg(short, long)]
@@ -270,14 +274,23 @@ async fn run_chat(chat: ChatArgs) -> Result<()> {
 }
 
 async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, String)> {
+    build_chat_agent_with_default_config(chat, resolve_default_config_path()).await
+}
+
+async fn build_chat_agent_with_default_config(
+    chat: ChatArgs,
+    default_config_path: Option<PathBuf>,
+) -> Result<(Agent, String)> {
     let workdir = resolve_workdir(chat.cwd)?;
-    let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) = resolve_provider(
-        chat.provider.config,
-        chat.provider.model.as_deref(),
-        chat.provider.base_url,
-        chat.provider.api_key,
-    )
-    .await?;
+    let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
+        resolve_provider_with_default(
+            chat.provider.config,
+            default_config_path,
+            chat.provider.model.as_deref(),
+            chat.provider.base_url,
+            chat.provider.api_key,
+        )
+        .await?;
     let wire = build_wire(provider_cfg)?;
     let agent_cfg = AgentConfig {
         model: wire_model.clone(),
@@ -484,16 +497,85 @@ fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
     Ok(wire)
 }
 
+fn resolve_default_config_path() -> Option<PathBuf> {
+    resolve_default_config_path_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn resolve_default_config_path_from(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg_config_home.filter(|value| !value.is_empty()) {
+        return Some(
+            PathBuf::from(dir)
+                .join(CONFIG_DIR_NAME)
+                .join(CONFIG_FILENAME),
+        );
+    }
+
+    if let Some(dir) = home.filter(|value| !value.is_empty()) {
+        return Some(
+            PathBuf::from(dir)
+                .join(".config")
+                .join(CONFIG_DIR_NAME)
+                .join(CONFIG_FILENAME),
+        );
+    }
+
+    None
+}
+
 async fn resolve_provider(
     config_path: Option<PathBuf>,
     model_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
-    if let Some(path) = config_path {
-        let raw = tokio::fs::read_to_string(&path)
-            .await
-            .with_context(|| format!("failed to read config {}", path.display()))?;
+    resolve_provider_with_default(
+        config_path,
+        resolve_default_config_path(),
+        model_arg,
+        base_url,
+        api_key,
+    )
+    .await
+}
+
+async fn resolve_provider_with_default(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+    model_arg: Option<&str>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
+    let loaded = match config_path {
+        Some(path) => {
+            let raw = tokio::fs::read_to_string(&path)
+                .await
+                .with_context(|| format!("failed to read config {}", path.display()))?;
+            Some((path, raw))
+        }
+
+        None => match default_config_path {
+            Some(path) => match tokio::fs::read_to_string(&path).await {
+                Ok(raw) => Some((path, raw)),
+
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("failed to read config {}", path.display()));
+                }
+            },
+
+            None => None,
+        },
+    };
+
+    if let Some((path, raw)) = loaded {
         let cfg = Config::from_toml(&raw)?;
 
         let model_key = match model_arg {
@@ -565,6 +647,7 @@ async fn resolve_provider(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
+    use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -582,9 +665,10 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand, build_chat_agent, build_wire,
-        open_session_store, render_agent_stream, resolve_provider, resolve_session_mode,
-        resolve_workdir, run_agent_with_io, run_sessions_command,
+        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
+        build_chat_agent_with_default_config, build_wire, open_session_store, render_agent_stream,
+        resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
+        resolve_session_mode, resolve_workdir, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -843,34 +927,40 @@ mod tests {
 
     #[tokio::test]
     async fn build_chat_agent_constructs_agent_and_validates_args() {
-        let (_agent, model) = build_chat_agent(ChatArgs {
-            provider: ProviderArgs {
-                config: None,
-                model: Some("gemini-4-hydrogen".into()),
-                system: Some("be concise".into()),
-                base_url: None,
-                api_key: Some("test-key".into()),
-                reasoning_effort: Some(ReasoningEffort::Low),
+        let (_agent, model) = build_chat_agent_with_default_config(
+            ChatArgs {
+                provider: ProviderArgs {
+                    config: None,
+                    model: Some("gemini-4-hydrogen".into()),
+                    system: Some("be concise".into()),
+                    base_url: None,
+                    api_key: Some("test-key".into()),
+                    reasoning_effort: Some(ReasoningEffort::Low),
+                },
+                cwd: None,
+                max_turns: DEFAULT_MAX_TURNS,
             },
-            cwd: None,
-            max_turns: DEFAULT_MAX_TURNS,
-        })
+            None,
+        )
         .await
         .expect("build_chat_agent should succeed");
         assert_eq!(model, "gemini-4-hydrogen");
 
-        let err = build_chat_agent(ChatArgs {
-            provider: ProviderArgs {
-                config: None,
-                model: None,
-                system: None,
-                base_url: None,
-                api_key: None,
-                reasoning_effort: None,
+        let err = build_chat_agent_with_default_config(
+            ChatArgs {
+                provider: ProviderArgs {
+                    config: None,
+                    model: None,
+                    system: None,
+                    base_url: None,
+                    api_key: None,
+                    reasoning_effort: None,
+                },
+                cwd: None,
+                max_turns: DEFAULT_MAX_TURNS,
             },
-            cwd: None,
-            max_turns: DEFAULT_MAX_TURNS,
-        })
+            None,
+        )
         .await
         .err()
         .expect("missing model should fail");
@@ -1104,6 +1194,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resolve_default_config_path_from_follows_xdg_precedence() {
+        assert_eq!(
+            resolve_default_config_path_from(
+                Some(OsString::from("/xdg/config")),
+                Some(OsString::from("/home/user")),
+            ),
+            Some(PathBuf::from("/xdg/config/ox/config.toml"))
+        );
+
+        assert_eq!(
+            resolve_default_config_path_from(
+                Some(OsString::from("")),
+                Some(OsString::from("/home/user")),
+            ),
+            Some(PathBuf::from("/home/user/.config/ox/config.toml"))
+        );
+
+        assert_eq!(
+            resolve_default_config_path_from(None, Some(OsString::from("/home/user"))),
+            Some(PathBuf::from("/home/user/.config/ox/config.toml"))
+        );
+
+        assert_eq!(
+            resolve_default_config_path_from(None, Some(OsString::from(""))),
+            None
+        );
+        assert_eq!(resolve_default_config_path_from(None, None), None);
+    }
+
     #[tokio::test]
     async fn resolve_provider_loads_config_and_applies_overrides() {
         let file = NamedTempFile::new().expect("create temp config");
@@ -1207,7 +1327,8 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_without_config_uses_google_and_requires_model() {
-        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider_with_default(
+            None,
             None,
             Some("gemini-4-hydrogen"),
             Some("https://example.invalid".into()),
@@ -1225,9 +1346,98 @@ mod tests {
         assert_eq!(max_tokens, None);
         assert_eq!(reasoning_effort, None);
 
-        let err = resolve_provider(None, None, None, None)
+        let err = resolve_provider_with_default(None, None, None, None, None)
             .await
             .expect_err("missing model without config must fail");
         assert!(err.to_string().contains("pass --model"));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_with_default_discovers_or_falls_back() {
+        let default_file = NamedTempFile::new().expect("create default config");
+        let default_toml = indoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "default-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+        "#};
+        tokio::fs::write(default_file.path(), default_toml)
+            .await
+            .expect("write default config");
+
+        let explicit_file = NamedTempFile::new().expect("create explicit config");
+        let explicit_toml = indoc! {r#"
+            default_model = "smart"
+
+            [providers.anthropic]
+            wire = "anthropic"
+            api_key = "explicit-key"
+
+            [models.smart]
+            provider = "anthropic"
+            model = "claude-sonnet-5-5"
+        "#};
+        tokio::fs::write(explicit_file.path(), explicit_toml)
+            .await
+            .expect("write explicit config");
+
+        // Auto-discovers default config when no explicit path is passed
+        let (provider, model, _, _) = resolve_provider_with_default(
+            None,
+            Some(default_file.path().to_path_buf()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("auto-discover default config");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(provider.api_key.as_deref(), Some("default-key"));
+        assert_eq!(model, "gemini-4-hydrogen");
+
+        // Explicit config takes precedence over default config
+        let (provider, model, _, _) = resolve_provider_with_default(
+            Some(explicit_file.path().to_path_buf()),
+            Some(default_file.path().to_path_buf()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("explicit config overrides default");
+        assert_eq!(provider.wire, ProviderWire::Anthropic);
+        assert_eq!(provider.api_key.as_deref(), Some("explicit-key"));
+        assert_eq!(model, "claude-sonnet-5-5");
+
+        // Missing explicit config returns an error even when default config exists
+        let err = resolve_provider_with_default(
+            Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
+            Some(default_file.path().to_path_buf()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing explicit config must fail");
+        assert!(err.to_string().contains("failed to read config"));
+
+        // Missing default config falls back to built-in defaults
+        let (provider, model, _, _) = resolve_provider_with_default(
+            None,
+            Some(PathBuf::from("/nonexistent/default-ox.toml")),
+            Some("gpt-6.2"),
+            None,
+            Some("cli-key".into()),
+        )
+        .await
+        .expect("missing default config falls back to built-in defaults");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(model, "gpt-6.2");
     }
 }

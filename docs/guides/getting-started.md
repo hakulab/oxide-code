@@ -18,7 +18,7 @@ cargo run --bin ox -- --help
 
 ## Minimal Configuration
 
-Create a TOML configuration file (for example `ox.toml`) with a provider and a default model:
+Create `~/.config/ox/config.toml` (or `$XDG_CONFIG_HOME/ox/config.toml`) with a provider and a default model:
 
 ```toml
 default_model = "gemini"
@@ -36,20 +36,20 @@ See the [Configuration Reference](../reference/configuration.md) for all support
 
 ## First Run
 
-Pass your configuration file with `-c` / `--config`:
+`ox` loads `$XDG_CONFIG_HOME/ox/config.toml` (or `~/.config/ox/config.toml`) automatically when present, or you can pass an explicit file with `-c` / `--config` or `OX_CONFIG`:
 
 ```bash
 # Launch the interactive terminal UI
-ox -c ox.toml
+ox
 
 # Run the multi-turn agent non-interactively
-ox run -c ox.toml -p "Summarize the workspace layout"
+ox run -p "Summarize the workspace layout"
 
 # Send a one-shot completion without tools
-ox complete -c ox.toml -p "Explain Rust lifetimes in three sentences"
+ox complete -p "Explain Rust lifetimes in three sentences"
 ```
 
-Without `--config`, `ox` requires `--model <id>` and defaults to the `google` wire.
+When no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire.
 
 ## Next Steps
 

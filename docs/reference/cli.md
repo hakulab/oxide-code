@@ -8,14 +8,14 @@ Model-backed commands (`chat`, `run`, and `complete`) accept these flags:
 
 | Flag                       | Description                                                                    |
 | -------------------------- | ------------------------------------------------------------------------------ |
-| `-c`, `--config <path>`    | Path to a TOML configuration file                                              |
-| `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when `--config` is omitted    |
+| `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
+| `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 | `--base-url <url>`         | Override the provider base URL                                                 |
 | `--api-key <key>`          | Override the API key when no credential is set in config                       |
 | `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 
-Without `--config`, `ox` requires `--model <id>` and defaults to the `google` wire.
+When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/config.toml` and then `~/.config/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
 ## Subcommands
 
