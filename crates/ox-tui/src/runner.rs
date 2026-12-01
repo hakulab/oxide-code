@@ -15,12 +15,22 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
 use crate::app::{App, AppAction};
+use crate::theme::Theme;
 use crate::ui::render;
 
 /// Runs the interactive terminal UI until the user quits.
 pub async fn run_tui(agent: Agent, model: impl Into<String>) -> Result<()> {
+    run_tui_with_theme(agent, model, Theme::default()).await
+}
+
+/// Runs the interactive terminal UI with a custom [`Theme`] until the user quits.
+pub async fn run_tui_with_theme(
+    agent: Agent,
+    model: impl Into<String>,
+    theme: Theme,
+) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
-    let mut app = App::new(model);
+    let mut app = App::new(model).with_theme(theme);
     let mut events = EventStream::new();
     run_loop(guard.terminal_mut(), &mut app, &mut events, |messages| {
         agent.run(messages)

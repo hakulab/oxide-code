@@ -208,6 +208,8 @@ pub struct Config {
     pub models: BTreeMap<String, ModelConfig>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
+    /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
+    pub theme: Option<String>,
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
@@ -414,6 +416,7 @@ mod tests {
     fn config_parses_from_toml() {
         let raw = indoc! {r#"
             default_model = "fast"
+            theme = "catppuccin-mocha"
 
             [providers.google]
             wire = "google"
@@ -441,6 +444,7 @@ mod tests {
 
         let cfg = Config::from_toml(raw).unwrap();
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
+        assert_eq!(cfg.theme.as_deref(), Some("catppuccin-mocha"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
         assert_eq!(cfg.models["fast"].model, "gemini-4-hydrogen");
         assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));

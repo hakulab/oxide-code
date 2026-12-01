@@ -112,6 +112,13 @@ impl App {
         }
     }
 
+    /// Sets the active [`Theme`] for rendering.
+    #[must_use]
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
     /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.model
@@ -540,6 +547,7 @@ mod tests {
     use crate::command::CommandEffect;
     use crate::keymap::{CommandId, KeyChord};
     use crate::overlay::{Overlay, OverlayOutcome};
+    use crate::theme::Theme;
 
     use super::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
 
@@ -551,6 +559,13 @@ mod tests {
         for ch in text.chars() {
             app.handle_key(key(KeyCode::Char(ch)));
         }
+    }
+
+    #[test]
+    fn with_theme_sets_active_theme() {
+        let mocha = Theme::by_name("catppuccin-mocha").expect("builtin catppuccin-mocha theme");
+        let app = App::new("gemini-4-hydrogen").with_theme(mocha.clone());
+        assert_eq!(app.theme(), &mocha);
     }
 
     #[test]

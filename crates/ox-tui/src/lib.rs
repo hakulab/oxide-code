@@ -14,7 +14,7 @@ pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
 pub use overlay::{Overlay, OverlayOutcome};
-pub use runner::run_tui;
+pub use runner::{run_tui, run_tui_with_theme};
 pub use theme::{RenderCtx, StyleSpec, Theme, ThemeFile};
 pub use ui::render;
 
