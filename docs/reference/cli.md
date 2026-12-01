@@ -59,6 +59,13 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 - `ox sessions list`: List persisted sessions ordered by last update time.
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
 
+### `ox mcp`
+
+Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a local Unix domain socket. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
+
+- `ox mcp list [--json]`: List available MCP tools as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
+- `ox mcp call <tool> [json]`: Call `<server>__<tool>` with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
+
 ## Session Database Path
 
 By default, `ox run` and `ox sessions` resolve the SQLite database path in this order:

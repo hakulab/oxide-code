@@ -26,11 +26,12 @@ command = [
 
 ## CLI Flags
 
-| Flag       | Value          | Description                                   |
-| ---------- | -------------- | --------------------------------------------- |
-| `--config` | `PATH`         | Load servers from a TOML or JSON config file  |
-| `--stdio`  | `NAME=COMMAND` | Add a stdio MCP server (repeatable)           |
-| `--http`   | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable) |
+| Flag       | Value          | Description                                                         |
+| ---------- | -------------- | ------------------------------------------------------------------- |
+| `--config` | `PATH`         | Load servers from a TOML or JSON config file                        |
+| `--stdio`  | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                 |
+| `--http`   | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                       |
+| `--listen` | `PATH`         | Also listen on a local Unix domain socket (also read `OX_MCP_SOCK`) |
 
 ## Configuration File
 
@@ -76,6 +77,7 @@ Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisi
 ## Protocol Behavior
 
 - **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` (following `nextCursor` pagination), and returns the aggregated `PluginManifest`.
+- **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 - **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
-- **`shutdown`**: Closes stdio MCP child processes cleanly and exits.
+- **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits.
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
