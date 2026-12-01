@@ -30,17 +30,17 @@ use crate::sessions::{
 #[derive(Debug, Parser)]
 #[command(name = "ox", version, about)]
 struct Cli {
-    /// Optional subcommand.
+    /// Optional subcommand (defaults to interactive chat TUI).
     #[command(subcommand)]
     command: Option<Command>,
+    /// Interactive chat flags used when no subcommand is specified.
+    #[command(flatten)]
+    chat: ChatArgs,
 }
 
-/// Shared prompt and provider selection flags.
+/// Shared provider and model selection flags.
 #[derive(Debug, Args)]
-struct PromptArgs {
-    /// Prompt text to send to the model.
-    #[arg(short, long)]
-    prompt: String,
+struct ProviderArgs {
     /// Path to a TOML configuration file.
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -61,8 +61,35 @@ struct PromptArgs {
     reasoning_effort: Option<ReasoningEffort>,
 }
 
+/// Shared prompt and provider selection flags.
+#[derive(Debug, Args)]
+struct PromptArgs {
+    /// Prompt text to send to the model.
+    #[arg(short, long)]
+    prompt: String,
+    /// Provider and model flags.
+    #[command(flatten)]
+    provider: ProviderArgs,
+}
+
+/// Interactive chat TUI flags.
+#[derive(Debug, Args)]
+struct ChatArgs {
+    /// Provider and model flags.
+    #[command(flatten)]
+    provider: ProviderArgs,
+    /// Working directory for built-in tools (defaults to current directory).
+    #[arg(short = 'C', long)]
+    cwd: Option<PathBuf>,
+    /// Maximum number of model turns per prompt.
+    #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
+    max_turns: usize,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Launch the interactive terminal UI.
+    Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
     Complete {
         /// Prompt and provider flags.
@@ -120,23 +147,25 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Some(Command::Chat(chat)) => run_chat(chat).await,
+
         Some(Command::Complete { common }) => {
             let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
                 resolve_provider(
-                    common.config,
-                    common.model.as_deref(),
-                    common.base_url,
-                    common.api_key,
+                    common.provider.config,
+                    common.provider.model.as_deref(),
+                    common.provider.base_url,
+                    common.provider.api_key,
                 )
                 .await?;
             let wire = build_wire(provider_cfg)?;
             run_complete(
                 &*wire,
                 wire_model,
-                common.system,
+                common.provider.system,
                 common.prompt,
                 max_output_tokens,
-                common.reasoning_effort.or(cfg_reasoning_effort),
+                common.provider.reasoning_effort.or(cfg_reasoning_effort),
             )
             .await
         }
@@ -150,34 +179,23 @@ async fn main() -> Result<()> {
             no_session,
             session_db,
         }) => {
-            let workdir = match cwd {
-                Some(dir) => dir,
-                None => std::env::current_dir().context("failed to determine current directory")?,
-            };
-            if !workdir.is_dir() {
-                bail!(
-                    "working directory does not exist or is not a directory: {}",
-                    workdir.display()
-                );
-            }
-
+            let workdir = resolve_workdir(cwd)?;
             let session_mode = resolve_session_mode(session, continue_session, no_session);
             let store = open_session_store(&session_mode, session_db)?;
-
             let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
                 resolve_provider(
-                    common.config,
-                    common.model.as_deref(),
-                    common.base_url,
-                    common.api_key,
+                    common.provider.config,
+                    common.provider.model.as_deref(),
+                    common.provider.base_url,
+                    common.provider.api_key,
                 )
                 .await?;
             let wire = build_wire(provider_cfg)?;
             let agent_cfg = AgentConfig {
                 model: wire_model,
-                system: common.system,
+                system: common.provider.system,
                 max_output_tokens,
-                reasoning_effort: common.reasoning_effort.or(cfg_reasoning_effort),
+                reasoning_effort: common.provider.reasoning_effort.or(cfg_reasoning_effort),
                 max_turns,
             };
             run_agent(
@@ -195,10 +213,7 @@ async fn main() -> Result<()> {
             run_sessions_command(action, session_db, std::io::stdout())
         }
 
-        None => {
-            println!("ox {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
+        None => run_chat(cli.chat).await,
     }
 }
 
@@ -244,6 +259,48 @@ fn resolve_session_mode(
     } else {
         SessionMode::New
     }
+}
+
+async fn run_chat(chat: ChatArgs) -> Result<()> {
+    let (agent, wire_model) = build_chat_agent(chat).await?;
+    ox_tui::run_tui(agent, wire_model).await
+}
+
+async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, String)> {
+    let workdir = resolve_workdir(chat.cwd)?;
+    let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) = resolve_provider(
+        chat.provider.config,
+        chat.provider.model.as_deref(),
+        chat.provider.base_url,
+        chat.provider.api_key,
+    )
+    .await?;
+    let wire = build_wire(provider_cfg)?;
+    let agent_cfg = AgentConfig {
+        model: wire_model.clone(),
+        system: chat.provider.system,
+        max_output_tokens,
+        reasoning_effort: chat.provider.reasoning_effort.or(cfg_reasoning_effort),
+        max_turns: chat.max_turns,
+    };
+    let tool_ctx = ToolContext::new(workdir);
+    let tools = Arc::new(ToolRegistry::with_defaults());
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
+    Ok((agent, wire_model))
+}
+
+fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
+    let workdir = match cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("failed to determine current directory")?,
+    };
+    if !workdir.is_dir() {
+        bail!(
+            "working directory does not exist or is not a directory: {}",
+            workdir.display()
+        );
+    }
+    Ok(workdir)
 }
 
 async fn run_complete(
@@ -522,8 +579,9 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        Cli, Command, SessionsCommand, build_wire, open_session_store, render_agent_stream,
-        resolve_provider, resolve_session_mode, run_agent_with_io, run_sessions_command,
+        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand, build_chat_agent, build_wire,
+        open_session_store, render_agent_stream, resolve_provider, resolve_session_mode,
+        resolve_workdir, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -560,7 +618,36 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_run_complete_and_sessions_subcommands() {
+    fn cli_parses_chat_subcommand() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "chat",
+            "-m",
+            "gemini-4-hydrogen",
+            "-C",
+            "/tmp",
+            "--max-turns",
+            "8",
+        ])
+        .expect("parse ox chat");
+        match cli.command {
+            Some(Command::Chat(chat)) => {
+                assert_eq!(chat.provider.model.as_deref(), Some("gemini-4-hydrogen"));
+                assert_eq!(chat.cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(chat.max_turns, 8);
+            }
+
+            other => panic!("expected Chat command, got {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["ox", "-m", "gpt-6.2"]).expect("parse default interactive");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.chat.provider.model.as_deref(), Some("gpt-6.2"));
+        assert_eq!(cli.chat.max_turns, DEFAULT_MAX_TURNS);
+    }
+
+    #[test]
+    fn cli_parses_run_and_complete_subcommands() {
         let cli = Cli::try_parse_from([
             "ox",
             "run",
@@ -592,8 +679,11 @@ mod tests {
                 session_db,
             }) => {
                 assert_eq!(common.prompt, "hello");
-                assert_eq!(common.model.as_deref(), Some("gemini"));
-                assert_eq!(common.reasoning_effort, Some(ReasoningEffort::High));
+                assert_eq!(common.provider.model.as_deref(), Some("gemini"));
+                assert_eq!(
+                    common.provider.reasoning_effort,
+                    Some(ReasoningEffort::High)
+                );
                 assert_eq!(cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(max_turns, 5);
                 assert_eq!(session.as_deref(), Some("session-123"));
@@ -656,6 +746,42 @@ mod tests {
 
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_constructs_agent_and_validates_args() {
+        let (_agent, model) = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: Some("gemini-4-hydrogen".into()),
+                system: Some("be concise".into()),
+                base_url: None,
+                api_key: Some("test-key".into()),
+                reasoning_effort: Some(ReasoningEffort::Low),
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .expect("build_chat_agent should succeed");
+        assert_eq!(model, "gemini-4-hydrogen");
+
+        let err = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: None,
+                system: None,
+                base_url: None,
+                api_key: None,
+                reasoning_effort: None,
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .err()
+        .expect("missing model should fail");
+        assert!(err.to_string().contains("pass --model"));
     }
 
     #[test]
@@ -843,6 +969,16 @@ mod tests {
         );
         assert_eq!(stderr, b"");
         assert_eq!(store.list_sessions().expect("list sessions").len(), 1);
+    }
+
+    #[test]
+    fn resolve_workdir_validates_directory() {
+        let dir = resolve_workdir(None).expect("default cwd should resolve");
+        assert!(dir.is_dir());
+
+        let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
+            .expect_err("nonexistent directory must fail");
+        assert!(err.to_string().contains("does not exist"));
     }
 
     #[tokio::test]

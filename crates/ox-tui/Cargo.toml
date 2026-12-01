@@ -9,3 +9,15 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+anyhow.workspace = true
+crossterm.workspace = true
+futures-util.workspace = true
+ox-core.workspace = true
+ratatui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+serde_json.workspace = true

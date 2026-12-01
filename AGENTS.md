@@ -15,10 +15,11 @@
 Run after implementation and before review:
 
 ```bash
-nix develop -c run-hooks                    # Format, spelling, and Clippy across all targets
-cargo build                                 # Build workspace
-cargo clippy --all-targets -- -D warnings   # Lint all targets
-cargo doc --no-deps                         # Check rustdoc lints
-cargo test                                  # Run tests
-cargo deny check                            # Check dependencies when Cargo.toml or Cargo.lock changes
+nix develop -c run-hooks                          # Format, spelling, and Clippy across all targets
+cargo build                                       # Build workspace
+cargo clippy --all-targets -- -D warnings         # Lint all targets
+cargo doc --no-deps                               # Check rustdoc lints
+cargo test                                        # Run tests
+cargo llvm-cov --workspace --show-missing-lines   # Check test coverage
+cargo deny check                                  # Check dependencies when Cargo.toml or Cargo.lock changes
 ```
