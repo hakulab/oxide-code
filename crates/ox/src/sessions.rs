@@ -258,11 +258,14 @@ mod tests {
     };
 
     #[test]
-    fn resolve_session_db_path_honors_override() {
+    fn resolve_session_db_path_honors_override_and_env_default() {
         let override_path = PathBuf::from("/tmp/custom-sessions.db");
         let resolved = resolve_session_db_path(Some(override_path.clone()))
             .expect("override path should resolve");
         assert_eq!(resolved, override_path);
+
+        let default_path = resolve_session_db_path(None).expect("default path should resolve");
+        assert!(default_path.ends_with("ox/sessions.db"));
     }
 
     #[test]

@@ -162,14 +162,7 @@ async fn main() -> Result<()> {
             }
 
             let session_mode = resolve_session_mode(session, continue_session, no_session);
-            let store = if session_mode == SessionMode::Ephemeral {
-                None
-            } else {
-                let db_path = resolve_session_db_path(session_db)?;
-                Some(SessionStore::open(&db_path).with_context(|| {
-                    format!("failed to open session database {}", db_path.display())
-                })?)
-            };
+            let store = open_session_store(&session_mode, session_db)?;
 
             let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
                 resolve_provider(
@@ -199,22 +192,41 @@ async fn main() -> Result<()> {
         }
 
         Some(Command::Sessions { action, session_db }) => {
-            let db_path = resolve_session_db_path(session_db)?;
-            let store = SessionStore::open(&db_path).with_context(|| {
-                format!("failed to open session database {}", db_path.display())
-            })?;
-            match action {
-                SessionsCommand::List => run_sessions_list(&store, std::io::stdout()),
-                SessionsCommand::Delete { id } => {
-                    run_sessions_delete(&store, &id, std::io::stdout())
-                }
-            }
+            run_sessions_command(action, session_db, std::io::stdout())
         }
 
         None => {
             println!("ox {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+    }
+}
+
+fn open_session_store(
+    session_mode: &SessionMode,
+    session_db: Option<PathBuf>,
+) -> Result<Option<SessionStore>> {
+    if *session_mode == SessionMode::Ephemeral {
+        return Ok(None);
+    }
+
+    let db_path = resolve_session_db_path(session_db)?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    Ok(Some(store))
+}
+
+fn run_sessions_command(
+    action: SessionsCommand,
+    session_db: Option<PathBuf>,
+    stdout: impl std::io::Write,
+) -> Result<()> {
+    let db_path = resolve_session_db_path(session_db)?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    match action {
+        SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
 }
 
@@ -510,8 +522,8 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        Cli, Command, SessionsCommand, build_wire, render_agent_stream, resolve_provider,
-        resolve_session_mode, run_agent_with_io,
+        Cli, Command, SessionsCommand, build_wire, open_session_store, render_agent_stream,
+        resolve_provider, resolve_session_mode, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -636,6 +648,11 @@ mod tests {
             Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue", "--no-session"]).is_err(),
             "--continue and --no-session must conflict"
         );
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--no-session"])
+                .is_err(),
+            "--session and --no-session must conflict"
+        );
 
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
@@ -662,6 +679,56 @@ mod tests {
                 session_db: None,
             }) if id == "session-42"
         ));
+    }
+
+    #[test]
+    fn open_session_store_handles_ephemeral_and_persistent_modes() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("sessions.db");
+
+        assert!(
+            open_session_store(&SessionMode::Ephemeral, Some(db_path.clone()))
+                .expect("ephemeral mode should succeed")
+                .is_none()
+        );
+        assert!(!db_path.exists());
+
+        let store = open_session_store(&SessionMode::New, Some(db_path.clone()))
+            .expect("persistent mode should open store");
+        assert!(store.is_some());
+        assert!(db_path.exists());
+    }
+
+    #[test]
+    fn run_sessions_command_lists_and_deletes_from_db_path() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open store");
+        store
+            .create_session("session-99", "CLI test", "gpt-6.2", "/tmp")
+            .expect("create session");
+        drop(store);
+
+        let mut stdout = Vec::new();
+        run_sessions_command(SessionsCommand::List, Some(db_path.clone()), &mut stdout)
+            .expect("list sessions");
+        let listed = String::from_utf8(stdout).expect("utf8");
+        assert!(listed.contains("session-99"));
+        assert!(listed.contains("gpt-6.2"));
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Delete {
+                id: "session-99".into(),
+            },
+            Some(db_path),
+            &mut stdout,
+        )
+        .expect("delete session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Deleted session session-99\n"
+        );
     }
 
     #[test]
