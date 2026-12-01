@@ -23,7 +23,7 @@ Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.o
 ```nix
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     oxide-code.url = "github:hakulab/oxide-code";
   };
 
