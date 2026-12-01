@@ -303,28 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn build_http_client_loads_extra_ca_certs() {
-        let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
-        file.write_all(TEST_CA_PEM.as_bytes()).expect("write pem");
-
-        let mut cfg = base_provider_config();
-        cfg.extra_ca_certs.push(file.path().to_path_buf());
-        cfg.no_proxy = true;
-
-        build_http_client(&cfg).expect("client should build with extra_ca_certs");
-    }
-
-    #[test]
-    fn build_http_client_errors_on_missing_ca_cert() {
-        let mut cfg = base_provider_config();
-        cfg.extra_ca_certs
-            .push(PathBuf::from("/nonexistent/path/to/ca.pem"));
-
-        let err = build_http_client(&cfg).expect_err("missing cert must fail");
-        assert!(matches!(err, ClientError::CaCert { .. }));
-    }
-
-    #[test]
     fn reasoning_effort_parses_and_formats() {
         let cases = [
             ("off", ReasoningEffort::Off),
@@ -350,5 +328,59 @@ mod tests {
             ReasoningEffort::Xhigh
         );
         assert!("invalid".parse::<ReasoningEffort>().is_err());
+    }
+
+    #[test]
+    fn build_http_client_loads_extra_ca_certs() {
+        let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
+        file.write_all(TEST_CA_PEM.as_bytes()).expect("write pem");
+
+        let mut cfg = base_provider_config();
+        cfg.extra_ca_certs.push(file.path().to_path_buf());
+        cfg.no_proxy = true;
+
+        build_http_client(&cfg).expect("client should build with extra_ca_certs");
+    }
+
+    #[test]
+    fn build_http_client_errors_on_missing_ca_cert() {
+        let mut cfg = base_provider_config();
+        cfg.extra_ca_certs
+            .push(PathBuf::from("/nonexistent/path/to/ca.pem"));
+
+        let err = build_http_client(&cfg).expect_err("missing cert must fail");
+        assert!(matches!(err, ClientError::CaCert { .. }));
+    }
+
+    #[test]
+    fn build_http_client_errors_on_invalid_ca_cert_pem() {
+        let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
+        file.write_all(
+            b"-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n",
+        )
+        .expect("write invalid pem");
+
+        let mut cfg = base_provider_config();
+        cfg.extra_ca_certs.push(file.path().to_path_buf());
+
+        let err = build_http_client(&cfg).expect_err("invalid pem must fail");
+        assert!(matches!(err, ClientError::CaCert { .. }));
+    }
+
+    #[test]
+    fn build_http_client_errors_on_invalid_extra_headers() {
+        let mut bad_name = base_provider_config();
+        bad_name
+            .extra_headers
+            .insert("Invalid Header Name".into(), "ok".into());
+        let err = build_http_client(&bad_name).expect_err("invalid header name must fail");
+        assert!(matches!(err, ClientError::InvalidHeader { .. }));
+
+        let mut bad_value = base_provider_config();
+        bad_value
+            .extra_headers
+            .insert("X-Test".into(), "line1\r\nline2".into());
+        let err = build_http_client(&bad_value).expect_err("invalid header value must fail");
+        assert!(matches!(err, ClientError::InvalidHeader { .. }));
     }
 }

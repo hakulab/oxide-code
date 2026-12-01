@@ -615,4 +615,15 @@ mod tests {
             .expect_err("reject corrupt json");
         assert!(matches!(json_err, SessionError::Json(_)));
     }
+
+    #[test]
+    fn open_errors_when_parent_cannot_be_created() {
+        let dir = tempdir().expect("create tempdir");
+        let blocker = dir.path().join("not-a-dir");
+        fs::write(&blocker, b"file").expect("create blocking file");
+
+        let db_path = blocker.join("sessions.db");
+        let err = SessionStore::open(&db_path).expect_err("parent is a regular file");
+        assert!(matches!(err, SessionError::CreateDir { .. }));
+    }
 }

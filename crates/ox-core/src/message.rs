@@ -133,6 +133,27 @@ mod tests {
     }
 
     #[test]
+    fn message_constructors_set_role_and_text() {
+        let user = Message::user("hello");
+        assert_eq!(user.role, Role::User);
+        assert_eq!(
+            user.content,
+            vec![ContentBlock::Text {
+                text: "hello".into(),
+            }]
+        );
+
+        let assistant = Message::assistant("world");
+        assert_eq!(assistant.role, Role::Assistant);
+        assert_eq!(
+            assistant.content,
+            vec![ContentBlock::Text {
+                text: "world".into(),
+            }]
+        );
+    }
+
+    #[test]
     fn tool_spec_deserializes_from_json() {
         let raw = indoc! {r#"
             {

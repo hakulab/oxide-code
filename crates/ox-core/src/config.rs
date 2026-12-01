@@ -222,6 +222,130 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn resolve_api_key_trims_file_contents() {
+        let file = NamedTempFile::new().unwrap();
+        tokio::fs::write(file.path(), "  my-test-key \n")
+            .await
+            .unwrap();
+
+        let cfg = ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: None,
+            api_key: None,
+            api_key_file: Some(file.path().to_path_buf()),
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+        };
+
+        let key = cfg.resolve_api_key().await.unwrap();
+        assert_eq!(key.as_deref(), Some("my-test-key"));
+    }
+
+    #[tokio::test]
+    async fn resolve_api_key_handles_inline_whitespace_and_missing_file() {
+        let mut cfg = ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: None,
+            api_key: Some("  inline-key \n".into()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+        };
+        assert_eq!(
+            cfg.resolve_api_key().await.unwrap().as_deref(),
+            Some("inline-key")
+        );
+
+        // Whitespace-only inline key falls through to None when nothing else is configured.
+        cfg.api_key = Some("   \t\n ".into());
+        assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
+
+        // Whitespace-only key file also falls through to None.
+        let empty_file = NamedTempFile::new().unwrap();
+        tokio::fs::write(empty_file.path(), "  \n ").await.unwrap();
+        cfg.api_key_file = Some(empty_file.path().to_path_buf());
+        assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
+
+        // Missing key file returns ConfigError::KeyFile.
+        cfg.api_key_file = Some(PathBuf::from("/nonexistent/path/to/api.key"));
+        let err = cfg.resolve_api_key().await.unwrap_err();
+        assert!(matches!(err, ConfigError::KeyFile { .. }));
+    }
+
+    #[tokio::test]
+    async fn resolve_api_key_runs_auth_command_and_reports_errors() {
+        let base = ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+        };
+
+        let ok_cfg = ProviderConfig {
+            auth_command: Some(vec![
+                "sh".into(),
+                "-c".into(),
+                "printf ' cmd-token \\n'".into(),
+            ]),
+            ..base.clone()
+        };
+        assert_eq!(
+            ok_cfg.resolve_api_key().await.unwrap().as_deref(),
+            Some("cmd-token")
+        );
+
+        let blank_cfg = ProviderConfig {
+            auth_command: Some(vec!["sh".into(), "-c".into(), "printf '   \\n'".into()]),
+            ..base.clone()
+        };
+        assert_eq!(blank_cfg.resolve_api_key().await.unwrap(), None);
+
+        let empty_cfg = ProviderConfig {
+            auth_command: Some(Vec::new()),
+            ..base.clone()
+        };
+        assert!(matches!(
+            empty_cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::EmptyAuthCommand
+        ));
+
+        let spawn_cfg = ProviderConfig {
+            auth_command: Some(vec!["/nonexistent/ox-auth-binary".into()]),
+            ..base.clone()
+        };
+        assert!(matches!(
+            spawn_cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::AuthCommandSpawn { .. }
+        ));
+
+        let fail_cfg = ProviderConfig {
+            auth_command: Some(vec!["sh".into(), "-c".into(), "exit 2".into()]),
+            ..base.clone()
+        };
+        assert!(matches!(
+            fail_cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::AuthCommandFailed { .. }
+        ));
+
+        let utf8_cfg = ProviderConfig {
+            auth_command: Some(vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()]),
+            ..base
+        };
+        assert!(matches!(
+            utf8_cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::AuthCommandUtf8 { .. }
+        ));
+    }
+
     #[test]
     fn debug_redacts_secrets() {
         let mut extra_headers = BTreeMap::new();
@@ -251,6 +375,34 @@ mod tests {
     }
 
     #[test]
+    fn debug_formats_auth_command_variants() {
+        let base = ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+        };
+
+        let prog_only = ProviderConfig {
+            auth_command: Some(vec!["auth-helper".into()]),
+            ..base.clone()
+        };
+        let rendered = format!("{prog_only:?}");
+        assert!(rendered.contains("auth-helper"));
+        assert!(!rendered.contains("[REDACTED]"));
+
+        let empty_cmd = ProviderConfig {
+            auth_command: Some(Vec::new()),
+            ..base
+        };
+        assert!(format!("{empty_cmd:?}").contains("auth_command: Some([])"));
+    }
+
+    #[test]
     fn config_parses_from_toml() {
         let raw = indoc! {r#"
             default_model = "fast"
@@ -276,27 +428,5 @@ mod tests {
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
         );
-    }
-
-    #[tokio::test]
-    async fn resolve_api_key_trims_file_contents() {
-        let file = NamedTempFile::new().unwrap();
-        tokio::fs::write(file.path(), "  my-test-key \n")
-            .await
-            .unwrap();
-
-        let cfg = ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
-            api_key: None,
-            api_key_file: Some(file.path().to_path_buf()),
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-        };
-
-        let key = cfg.resolve_api_key().await.unwrap();
-        assert_eq!(key.as_deref(), Some("my-test-key"));
     }
 }

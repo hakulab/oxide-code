@@ -18,4 +18,6 @@ ox-core.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+indoc.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

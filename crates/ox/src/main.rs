@@ -341,14 +341,19 @@ async fn resolve_provider(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use clap::Parser as _;
     use futures_util::stream;
+    use indoc::indoc;
+    use tempfile::NamedTempFile;
+
     use ox_core::agent::{AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
     use ox_core::client::{ReasoningEffort, StopReason, Usage};
+    use ox_core::config::{ProviderConfig, ProviderWire};
 
-    use super::{Cli, Command, render_agent_stream};
+    use super::{Cli, Command, build_wire, render_agent_stream, resolve_provider};
 
     #[test]
     fn cli_parses_run_and_complete_subcommands() {
@@ -495,5 +500,153 @@ mod tests {
         .expect("completed stream should succeed");
         assert_eq!(String::from_utf8(stdout).expect("utf8"), "ok\n");
         assert_eq!(stderr, b"");
+    }
+
+    #[test]
+    fn build_wire_constructs_all_provider_wires() {
+        for wire in [
+            ProviderWire::Anthropic,
+            ProviderWire::Google,
+            ProviderWire::OpenAi,
+        ] {
+            let cfg = ProviderConfig {
+                wire,
+                base_url: None,
+                api_key: None,
+                api_key_file: None,
+                auth_command: None,
+                extra_headers: BTreeMap::new(),
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+            };
+            build_wire(cfg).expect("wire should construct");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_loads_config_and_applies_overrides() {
+        let file = NamedTempFile::new().expect("create temp config");
+        let toml = indoc! {r#"
+            default_model = "fast"
+
+            [providers.anthropic]
+            wire = "anthropic"
+            api_key = "from-config"
+
+            [providers.google]
+            wire = "google"
+            base_url = "https://default.invalid"
+
+            [models.claude]
+            provider = "anthropic"
+            model = "claude-sonnet-5-5"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+            max_output_tokens = 2048
+
+            [models.orphan]
+            provider = "missing-provider"
+            model = "x"
+        "#};
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+
+        // Uses default_model, overrides base_url, and applies fallback api_key when config has none.
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            Some(file.path().to_path_buf()),
+            None,
+            Some("https://override.invalid".into()),
+            Some("cli-key".into()),
+        )
+        .await
+        .expect("resolve default model");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("https://override.invalid")
+        );
+        assert_eq!(provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(max_tokens, Some(2048));
+        assert_eq!(reasoning_effort, None);
+
+        // Explicit model with existing config credentials does not get overwritten by cli api_key.
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            Some(file.path().to_path_buf()),
+            Some("claude"),
+            None,
+            Some("cli-key".into()),
+        )
+        .await
+        .expect("resolve explicit model");
+        assert_eq!(provider.wire, ProviderWire::Anthropic);
+        assert_eq!(provider.api_key.as_deref(), Some("from-config"));
+        assert_eq!(model, "claude-sonnet-5-5");
+        assert_eq!(max_tokens, None);
+        assert_eq!(reasoning_effort, None);
+
+        // Unknown model and unknown provider return descriptive errors.
+        let err = resolve_provider(Some(file.path().to_path_buf()), Some("unknown"), None, None)
+            .await
+            .expect_err("unknown model must fail");
+        assert!(err.to_string().contains("model `unknown` not found"));
+
+        let err = resolve_provider(Some(file.path().to_path_buf()), Some("orphan"), None, None)
+            .await
+            .expect_err("unknown provider must fail");
+        assert!(
+            err.to_string()
+                .contains("provider `missing-provider` not found")
+        );
+
+        // Missing config file fails with context.
+        let err = resolve_provider(
+            Some(PathBuf::from("/nonexistent/ox-config.toml")),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing config file must fail");
+        assert!(err.to_string().contains("failed to read config"));
+
+        // Config without default_model fails when --model is omitted.
+        let no_default = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(no_default.path(), "")
+            .await
+            .expect("write empty config");
+        let err = resolve_provider(Some(no_default.path().to_path_buf()), None, None, None)
+            .await
+            .expect_err("missing default_model must fail");
+        assert!(err.to_string().contains("no default_model set"));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_without_config_uses_google_and_requires_model() {
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            None,
+            Some("gemini-4-hydrogen"),
+            Some("https://example.invalid".into()),
+            Some("key".into()),
+        )
+        .await
+        .expect("resolve without config");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("https://example.invalid")
+        );
+        assert_eq!(provider.api_key.as_deref(), Some("key"));
+        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(max_tokens, None);
+        assert_eq!(reasoning_effort, None);
+
+        let err = resolve_provider(None, None, None, None)
+            .await
+            .expect_err("missing model without config must fail");
+        assert!(err.to_string().contains("pass --model"));
     }
 }

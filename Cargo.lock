@@ -954,8 +954,10 @@ dependencies = [
  "anyhow",
  "clap",
  "futures-util",
+ "indoc",
  "ox-core",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

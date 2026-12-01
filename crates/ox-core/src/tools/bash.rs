@@ -208,6 +208,44 @@ mod tests {
         assert!(matches!(err, ToolError::Timeout(1)));
     }
 
+    #[tokio::test]
+    async fn bash_rejects_invalid_args_and_zero_timeout() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let err = tool.execute(&ctx, json!({})).await.unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+
+        let err = tool
+            .execute(&ctx, json!({ "command": "true", "timeout_secs": 0 }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+
+    #[tokio::test]
+    async fn read_bounded_stops_buffering_at_limit() {
+        let data = vec![b'a'; 20_000];
+        let out = read_bounded(data.as_slice(), 100).await.unwrap();
+        assert_eq!(out.len(), 100);
+        assert!(out.iter().all(|&b| b == b'a'));
+    }
+
+    #[test]
+    fn format_output_handles_stderr_only_signals_and_missing_newline() {
+        assert_eq!(format_output("", "", Some(0)), "");
+        assert_eq!(format_output("", "oops", Some(0)), "stderr:\noops");
+        assert_eq!(
+            format_output("partial", "", Some(1)),
+            "partial\n[exit status: 1]"
+        );
+        assert_eq!(
+            format_output("", "boom\n", None),
+            "stderr:\nboom\n[terminated by signal]"
+        );
+    }
+
     #[test]
     fn truncate_utf8_respects_char_boundaries() {
         // 2-byte UTF-8 characters ("é" is 2 bytes).
