@@ -1,5 +1,5 @@
 [[models]]
-id = "gemini-4-hydrogen"
+id = "gemini-4-neon"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -7,7 +7,7 @@ supports_reasoning = true
 tier = "flagship"
 
 [[models]]
-id = "gemini-4-neon"
+id = "gemini-4-carbon"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -15,15 +15,15 @@ supports_reasoning = true
 tier = "standard"
 
 [[models]]
-id = "gemini-4-helium"
+id = "gemini-4-hydrogen"
 provider_wire = "google"
 context_window = 1048576
-max_output_tokens = 32768
-supports_reasoning = false
+max_output_tokens = 65536
+supports_reasoning = true
 tier = "mini"
 
 [[models]]
-id = "gpt-6.2"
+id = "gpt-6.2-astra"
 provider_wire = "openai"
 context_window = 400000
 max_output_tokens = 128000
@@ -31,7 +31,15 @@ supports_reasoning = true
 tier = "flagship"
 
 [[models]]
-id = "gpt-6.2-mini"
+id = "gpt-6.2-sol"
+provider_wire = "openai"
+context_window = 400000
+max_output_tokens = 128000
+supports_reasoning = true
+tier = "standard"
+
+[[models]]
+id = "gpt-6-luna"
 provider_wire = "openai"
 context_window = 400000
 max_output_tokens = 65536

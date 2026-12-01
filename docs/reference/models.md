@@ -8,7 +8,7 @@ Each entry in a catalog file is a `[[models]]` table. Unknown keys are rejected.
 
 ```toml
 [[models]]
-id = "gemini-4-hydrogen"
+id = "gemini-4-neon"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -41,9 +41,9 @@ Override the default model selected for any tier in `config.toml` under `[profil
 
 ```toml
 [profiles]
-flagship = "gemini-4-hydrogen"
+flagship = "gemini-4-neon"
 standard = "claude-sonnet-5-5"
-mini = "gpt-6.2-mini"
+mini = "gpt-6-luna"
 ```
 
-`ModelCatalog::resolve_tier(tier, &config.profiles)` looks up the configured override ID when present and otherwise returns the first catalog entry in that tier.
+`ModelCatalog::resolve_tier(tier, &config.profiles)` looks up the configured override ID when present and otherwise returns the first catalog entry in that tier (in lexicographical ID order).

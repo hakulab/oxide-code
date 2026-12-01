@@ -463,9 +463,9 @@ mod tests {
             reasoning_effort = "high"
 
             [profiles]
-            flagship = "gemini-4-hydrogen"
+            flagship = "gemini-4-neon"
             standard = "claude-sonnet-5-5"
-            mini = "gpt-6.2-mini"
+            mini = "gpt-6-luna"
 
             [[hooks]]
             event = "PreToolUse"
@@ -495,7 +495,7 @@ mod tests {
         );
         assert_eq!(
             cfg.profiles.get("flagship").map(String::as_str),
-            Some("gemini-4-hydrogen")
+            Some("gemini-4-neon")
         );
         assert_eq!(
             cfg.profiles.get("standard").map(String::as_str),
@@ -503,7 +503,7 @@ mod tests {
         );
         assert_eq!(
             cfg.profiles.get("mini").map(String::as_str),
-            Some("gpt-6.2-mini")
+            Some("gpt-6-luna")
         );
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);

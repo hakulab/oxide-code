@@ -78,7 +78,7 @@ impl FromStr for ModelTier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogModel {
-    /// Unique wire model identifier (for example `gemini-4-hydrogen`).
+    /// Unique wire model identifier (for example `gemini-4-neon`).
     pub id: String,
     /// Provider wire protocol used to talk to this model.
     #[serde(rename = "provider_wire")]
@@ -203,23 +203,23 @@ mod tests {
     fn builtin_catalog_loads_expected_models_and_tiers() {
         let catalog = ModelCatalog::builtin();
 
-        let hydrogen = catalog.get("gemini-4-hydrogen").unwrap();
-        assert_eq!(hydrogen.wire, ProviderWire::Google);
-        assert_eq!(hydrogen.tier, ModelTier::Flagship);
-        assert!(hydrogen.supports_reasoning);
+        let neon = catalog.get("gemini-4-neon").unwrap();
+        assert_eq!(neon.wire, ProviderWire::Google);
+        assert_eq!(neon.tier, ModelTier::Flagship);
+        assert!(neon.supports_reasoning);
 
-        let gpt = catalog.get("gpt-6.2").unwrap();
-        assert_eq!(gpt.wire, ProviderWire::OpenAi);
-        assert_eq!(gpt.tier, ModelTier::Flagship);
+        let astra = catalog.get("gpt-6.2-astra").unwrap();
+        assert_eq!(astra.wire, ProviderWire::OpenAi);
+        assert_eq!(astra.tier, ModelTier::Flagship);
 
         let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
         assert_eq!(sonnet.wire, ProviderWire::Anthropic);
         assert_eq!(sonnet.tier, ModelTier::Standard);
 
         assert_eq!(catalog.by_tier(ModelTier::Flagship).len(), 3);
-        assert_eq!(catalog.by_tier(ModelTier::Standard).len(), 2);
+        assert_eq!(catalog.by_tier(ModelTier::Standard).len(), 3);
         assert_eq!(catalog.by_tier(ModelTier::Mini).len(), 3);
-        assert_eq!(catalog.models().count(), 8);
+        assert_eq!(catalog.models().count(), 9);
     }
 
     #[test]
@@ -320,11 +320,11 @@ mod tests {
         assert_eq!(default_flagship.tier, ModelTier::Flagship);
 
         let mut overrides = BTreeMap::new();
-        overrides.insert("flagship".into(), "gpt-6.2".into());
+        overrides.insert("flagship".into(), "gpt-6.2-astra".into());
         let chosen = catalog
             .resolve_tier(ModelTier::Flagship, &overrides)
             .unwrap();
-        assert_eq!(chosen.id, "gpt-6.2");
+        assert_eq!(chosen.id, "gpt-6.2-astra");
 
         overrides.insert("mini".into(), "missing-model".into());
         assert!(catalog.resolve_tier(ModelTier::Mini, &overrides).is_none());
