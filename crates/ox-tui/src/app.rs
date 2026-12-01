@@ -5,6 +5,11 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::Usage;
 use ox_core::message::Message;
 
+use crate::command::{CommandEffect, CommandRegistry};
+use crate::keymap::{CommandId, Keymap};
+use crate::overlay::{Overlay, OverlayOutcome};
+use crate::theme::Theme;
+
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
 
@@ -26,7 +31,7 @@ pub enum TranscriptEntry {
     User(String),
     /// Reasoning / thinking text streamed by the model.
     Thinking(String),
-    /// Plain text response streamed by the model.
+    /// Markdown response streamed by the model.
     Assistant(String),
     /// Tool invocation and its current status.
     ToolCall {
@@ -34,6 +39,8 @@ pub enum TranscriptEntry {
         id: String,
         /// Tool name.
         name: String,
+        /// Serialized tool arguments shown when expanded.
+        arguments: String,
         /// Current execution status.
         status: ToolCallStatus,
     },
@@ -74,6 +81,12 @@ pub struct App {
     scroll: u16,
     status: AppStatus,
     usage: Usage,
+    expanded: bool,
+    theme: Theme,
+    keymap: Keymap,
+    commands: CommandRegistry,
+    overlay: Option<Overlay>,
+    last_overlay_outcome: Option<OverlayOutcome>,
     should_quit: bool,
 }
 
@@ -89,6 +102,12 @@ impl App {
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
+            expanded: false,
+            theme: Theme::default(),
+            keymap: Keymap::default(),
+            commands: CommandRegistry::with_builtins(),
+            overlay: None,
+            last_overlay_outcome: None,
             should_quit: false,
         }
     }
@@ -131,6 +150,41 @@ impl App {
     /// Returns the cumulative token usage across turns.
     pub const fn usage(&self) -> Usage {
         self.usage
+    }
+
+    /// Returns `true` when collapsible tool outputs are expanded.
+    pub const fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// Returns the active semantic [`Theme`].
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// Returns a mutable reference to the active [`Keymap`] for user overrides.
+    pub const fn keymap_mut(&mut self) -> &mut Keymap {
+        &mut self.keymap
+    }
+
+    /// Returns a mutable reference to the slash [`CommandRegistry`].
+    pub const fn commands_mut(&mut self) -> &mut CommandRegistry {
+        &mut self.commands
+    }
+
+    /// Returns the active inline [`Overlay`], if any.
+    pub const fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref()
+    }
+
+    /// Opens an inline [`Overlay`] above the input box.
+    pub fn open_overlay(&mut self, overlay: Overlay) {
+        self.overlay = Some(overlay);
+    }
+
+    /// Returns the most recent [`OverlayOutcome`], if any.
+    pub const fn last_overlay_outcome(&self) -> Option<&OverlayOutcome> {
+        self.last_overlay_outcome.as_ref()
     }
 
     /// Returns `true` once the user has requested to quit.
@@ -180,11 +234,16 @@ impl App {
                 }
             }
 
-            AgentEvent::ToolCallStart { id, name, .. } => {
+            AgentEvent::ToolCallStart {
+                id,
+                name,
+                arguments,
+            } => {
                 self.status = AppStatus::RunningTool(name.clone());
                 self.entries.push(TranscriptEntry::ToolCall {
                     id,
                     name,
+                    arguments: arguments.to_string(),
                     status: ToolCallStatus::Running,
                 });
             }
@@ -210,6 +269,7 @@ impl App {
                     self.entries.push(TranscriptEntry::ToolCall {
                         id: call_id,
                         name,
+                        arguments: String::new(),
                         status: next_status,
                     });
                 }
@@ -262,99 +322,166 @@ impl App {
             return None;
         }
 
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('c') => {
-                    self.should_quit = true;
-                    return Some(AppAction::Quit);
-                }
-
-                KeyCode::Char('d') if self.input.is_empty() => {
-                    self.should_quit = true;
-                    return Some(AppAction::Quit);
-                }
-
-                _ => return None,
-            }
+        if self.keymap.resolve(&key) == Some(CommandId::Quit) {
+            self.should_quit = true;
+            return Some(AppAction::Quit);
         }
 
-        match key.code {
-            KeyCode::Esc => {
+        if let Some(overlay) = self.overlay.as_mut() {
+            if let Some(outcome) = overlay.handle_key(key) {
+                self.overlay = None;
+                self.last_overlay_outcome = Some(outcome);
+            }
+            return None;
+        }
+
+        if let Some(command) = self.keymap.resolve(&key) {
+            return self.execute_command_id(command);
+        }
+
+        if let KeyCode::Char(ch) = key.code
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            self.insert_char(ch);
+        }
+
+        None
+    }
+
+    fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
+        match command {
+            CommandId::Quit => {
                 self.should_quit = true;
                 Some(AppAction::Quit)
             }
 
-            KeyCode::Enter => {
-                if key.modifiers.contains(KeyModifiers::SHIFT)
-                    || key.modifiers.contains(KeyModifiers::ALT)
-                {
-                    self.insert_char('\n');
-                    return None;
+            CommandId::QuitIfEmpty => {
+                if self.input.is_empty() {
+                    self.should_quit = true;
+                    Some(AppAction::Quit)
+                } else {
+                    None
                 }
-                if self.is_busy() || self.input.trim().is_empty() {
-                    return None;
-                }
-                let text = std::mem::take(&mut self.input);
-                self.cursor = 0;
-                Some(AppAction::Submit(text))
             }
 
-            KeyCode::Backspace => {
+            CommandId::DismissOverlay => {
+                if self.overlay.take().is_some() {
+                    self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
+                }
+                None
+            }
+
+            CommandId::ToggleExpand => {
+                self.expanded = !self.expanded;
+                None
+            }
+
+            CommandId::Submit => self.handle_submit(),
+
+            CommandId::InsertNewline => {
+                self.insert_char('\n');
+                None
+            }
+
+            CommandId::Backspace => {
                 self.delete_char_before_cursor();
                 None
             }
 
-            KeyCode::Delete => {
+            CommandId::Delete => {
                 self.delete_char_at_cursor();
                 None
             }
 
-            KeyCode::Left => {
+            CommandId::MoveCursorLeft => {
                 self.move_cursor_left();
                 None
             }
 
-            KeyCode::Right => {
+            CommandId::MoveCursorRight => {
                 self.move_cursor_right();
                 None
             }
 
-            KeyCode::Home => {
+            CommandId::MoveCursorHome => {
                 self.cursor = 0;
                 None
             }
 
-            KeyCode::End => {
+            CommandId::MoveCursorEnd => {
                 self.cursor = self.input.len();
                 None
             }
 
-            KeyCode::Up => {
+            CommandId::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(1);
                 None
             }
 
-            KeyCode::Down => {
+            CommandId::ScrollDown => {
                 self.scroll = self.scroll.saturating_sub(1);
                 None
             }
 
-            KeyCode::PageUp => {
+            CommandId::PageUp => {
                 self.scroll = self.scroll.saturating_add(PAGE_SCROLL_STEP);
                 None
             }
 
-            KeyCode::PageDown => {
+            CommandId::PageDown => {
                 self.scroll = self.scroll.saturating_sub(PAGE_SCROLL_STEP);
                 None
             }
+        }
+    }
 
-            KeyCode::Char(ch) => {
-                self.insert_char(ch);
+    fn handle_submit(&mut self) -> Option<AppAction> {
+        if self.input.trim().is_empty() {
+            return None;
+        }
+
+        if self.input.trim_start().starts_with('/') {
+            let text = std::mem::take(&mut self.input);
+            self.cursor = 0;
+            if let Some(effect) = self.commands.dispatch(&text) {
+                return self.apply_command_effect(effect);
+            }
+            return None;
+        }
+
+        if self.is_busy() {
+            return None;
+        }
+
+        let text = std::mem::take(&mut self.input);
+        self.cursor = 0;
+        Some(AppAction::Submit(text))
+    }
+
+    fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
+        match effect {
+            CommandEffect::Quit => {
+                self.should_quit = true;
+                Some(AppAction::Quit)
+            }
+
+            CommandEffect::ClearTranscript => {
+                self.entries.clear();
+                self.messages.clear();
+                self.scroll = 0;
                 None
             }
 
-            _ => None,
+            CommandEffect::SystemMessage(msg) => {
+                self.entries.push(TranscriptEntry::System(msg));
+                self.scroll = 0;
+                None
+            }
+
+            CommandEffect::OpenOverlay(overlay) => {
+                self.overlay = Some(overlay);
+                None
+            }
         }
     }
 
@@ -410,10 +537,20 @@ mod tests {
     use ox_core::client::{StopReason, Usage};
     use ox_core::message::Message;
 
+    use crate::command::CommandEffect;
+    use crate::keymap::{CommandId, KeyChord};
+    use crate::overlay::{Overlay, OverlayOutcome};
+
     use super::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
     }
 
     #[test]
@@ -427,13 +564,16 @@ mod tests {
         assert_eq!(app.scroll(), 0);
         assert_eq!(app.status(), &AppStatus::Idle);
         assert_eq!(app.usage(), Usage::default());
+        assert!(!app.expanded());
+        assert!(app.overlay().is_none());
+        assert!(app.last_overlay_outcome().is_none());
         assert!(!app.should_quit());
         assert!(!app.is_busy());
     }
 
     #[test]
     fn submit_user_message_records_entry_and_sets_thinking() {
-        let mut app = App::new("gpt-6.2");
+        let mut app = App::new("gemini-4-hydrogen");
         app.handle_key(key(KeyCode::PageUp));
         assert!(app.scroll() > 0);
 
@@ -447,7 +587,7 @@ mod tests {
 
     #[test]
     fn apply_agent_event_handles_streaming_tools_usage_and_done() {
-        let mut app = App::new("claude-sonnet-5-5");
+        let mut app = App::new("gemini-4-hydrogen");
 
         app.apply_agent_event(AgentEvent::ThinkingDelta(String::new()));
         app.apply_agent_event(AgentEvent::ThinkingDelta("plan ".into()));
@@ -520,11 +660,13 @@ mod tests {
                 TranscriptEntry::ToolCall {
                     id: "c1".into(),
                     name: "read".into(),
+                    arguments: r#"{"path":"a.txt"}"#.into(),
                     status: ToolCallStatus::Ok("contents".into()),
                 },
                 TranscriptEntry::ToolCall {
                     id: "orphan".into(),
                     name: "bash".into(),
+                    arguments: String::new(),
                     status: ToolCallStatus::Error("boom".into()),
                 },
                 TranscriptEntry::Assistant("Hello world".into()),
@@ -555,9 +697,9 @@ mod tests {
 
     #[test]
     fn handle_key_edits_input_and_submits() {
-        let mut app = App::new("gpt-6.2");
+        let mut app = App::new("gemini-4-hydrogen");
 
-        // Ignores non-press events.
+        // Ignore non-press events
         let release = KeyEvent {
             code: KeyCode::Char('x'),
             modifiers: KeyModifiers::NONE,
@@ -567,7 +709,7 @@ mod tests {
         assert_eq!(app.handle_key(release), None);
         assert_eq!(app.input(), "");
 
-        // Type "hé" + move left + insert "!" + backspace + delete.
+        // Edit UTF-8 input
         app.handle_key(key(KeyCode::Char('h')));
         app.handle_key(key(KeyCode::Char('é')));
         app.handle_key(key(KeyCode::Left));
@@ -587,7 +729,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('2')));
         assert_eq!(app.input(), "é\n2");
 
-        // Submit clears input and returns Submit action.
+        // Submit clears input and returns Submit action
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit("é\n2".into()))
@@ -595,19 +737,19 @@ mod tests {
         assert_eq!(app.input(), "");
         assert_eq!(app.cursor(), 0);
 
-        // Empty or whitespace-only input does not submit.
+        // Empty or whitespace-only input does not submit
         app.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-        // Cannot submit while busy.
+        // Cannot submit while busy
         app.submit_user_message("hi".into());
         app.handle_key(key(KeyCode::Char('a')));
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     }
 
     #[test]
-    fn handle_key_scrolls_and_quits() {
-        let mut app = App::new("claude-sonnet-5-5");
+    fn handle_key_scrolls_toggles_expand_and_quits_safely() {
+        let mut app = App::new("gemini-4-hydrogen");
 
         app.handle_key(key(KeyCode::Up));
         assert_eq!(app.scroll(), 1);
@@ -620,7 +762,17 @@ mod tests {
         app.handle_key(key(KeyCode::Down));
         assert_eq!(app.scroll(), 0);
 
-        // Ctrl+D quits only when input is empty.
+        // Ctrl+O toggles expanded tool output
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(app.expanded());
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert!(!app.expanded());
+
+        // Esc does not quit
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert!(!app.should_quit());
+
+        // Ctrl+D quits only when input is empty
         app.handle_key(key(KeyCode::Char('a')));
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
@@ -628,24 +780,82 @@ mod tests {
         );
         assert!(!app.should_quit());
 
-        // Ctrl+C always quits.
+        // Ctrl+C always quits
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Some(AppAction::Quit)
         );
         assert!(app.should_quit());
 
-        // Esc also quits.
+        // Ctrl+D on empty input quits
         let mut app2 = App::new("gemini-4-hydrogen");
-        assert_eq!(app2.handle_key(key(KeyCode::Esc)), Some(AppAction::Quit));
-        assert!(app2.should_quit());
-
-        // Ctrl+D on empty input quits.
-        let mut app3 = App::new("gpt-6.2");
         assert_eq!(
-            app3.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            app2.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
             Some(AppAction::Quit)
         );
-        assert!(app3.should_quit());
+        assert!(app2.should_quit());
+
+        // User keymap override
+        let mut app3 = App::new("gemini-4-hydrogen");
+        app3.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
+        assert_eq!(
+            app3.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
+            Some(AppAction::Quit)
+        );
+    }
+
+    #[test]
+    fn handle_key_routes_slash_commands_and_overlays() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("hello".into());
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![Message::user("hello")],
+        });
+
+        // /help adds system message
+        type_text(&mut app, "/help");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("/clear")
+        ));
+
+        // /clear resets transcript and messages
+        type_text(&mut app, "/clear");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(app.entries(), []);
+        assert_eq!(app.messages(), []);
+
+        // Custom command opens overlay and Esc dismisses it
+        app.commands_mut().register("pick", "Pick an option", |_| {
+            CommandEffect::OpenOverlay(Overlay::select(
+                "Options",
+                vec!["alpha".into(), "beta".into()],
+            ))
+        });
+        type_text(&mut app, "/pick");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(app.overlay().is_some());
+
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert!(app.overlay().is_none());
+        assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
+
+        // Open overlay directly and select an item
+        app.open_overlay(Overlay::select("Pick", vec!["one".into(), "two".into()]));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.overlay().is_none());
+        assert_eq!(
+            app.last_overlay_outcome(),
+            Some(&OverlayOutcome::Selected("two".into()))
+        );
+
+        // /quit exits cleanly
+        type_text(&mut app, "/quit");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
+        assert!(app.should_quit());
     }
 }

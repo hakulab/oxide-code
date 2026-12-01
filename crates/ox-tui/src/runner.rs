@@ -202,13 +202,13 @@ mod tests {
 
         let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-        // Spawn a task to send Esc shortly after the agent finishes.
+        // Spawn a task to send Ctrl+C shortly after the agent finishes
         let quit_tx = tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Esc,
-                KeyModifiers::NONE,
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
             ))));
         });
 
@@ -255,8 +255,8 @@ mod tests {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Esc,
-                KeyModifiers::NONE,
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
             ))));
         });
 

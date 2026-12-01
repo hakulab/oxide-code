@@ -1524,6 +1524,7 @@ dependencies = [
  "async-trait",
  "crossterm",
  "futures-util",
+ "indoc",
  "ox-core",
  "ratatui",
  "serde_json",
