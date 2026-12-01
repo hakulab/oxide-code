@@ -15,8 +15,10 @@ nixpkgs
 nocapture
 oxalica
 pkgs
+pname
 RRGGBB
 rusqlite
+rustc
 rustls
 serde
 shfmt
