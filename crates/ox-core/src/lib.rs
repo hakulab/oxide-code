@@ -7,4 +7,5 @@ pub mod hooks;
 pub mod message;
 pub mod plugin;
 pub mod session;
+pub mod skills;
 pub mod tools;
