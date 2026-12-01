@@ -17,6 +17,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 | Document                                    | Topic                                                              |
 | ------------------------------------------- | ------------------------------------------------------------------ |
+| [ACP](reference/acp.md)                     | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates   |
 | [CLI](reference/cli.md)                     | Shipped subcommands, flags, session storage, and TUI keybindings   |
 | [Configuration](reference/configuration.md) | `config.toml` schema for providers, credentials, and model entries |
 | [Hooks](reference/hooks.md)                 | Out-of-process command hooks, lifecycle events, and error policy   |

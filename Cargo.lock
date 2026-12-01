@@ -1486,12 +1486,27 @@ dependencies = [
  "clap",
  "futures-util",
  "indoc",
+ "ox-acp",
  "ox-core",
  "ox-tui",
  "serde_json",
  "tempfile",
  "tokio",
  "wiremock",
+]
+
+[[package]]
+name = "ox-acp"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures-util",
+ "ox-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -99,6 +99,8 @@ struct ChatArgs {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Serve Agent Client Protocol (ACP) clients over stdio.
+    Acp(ChatArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
@@ -187,6 +189,8 @@ pub async fn run() -> Result<()> {
 
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
+        Some(Command::Acp(acp)) => run_acp(acp).await,
+
         Some(Command::Chat(chat)) => run_chat(chat).await,
 
         Some(Command::Complete { common }) => {
@@ -325,6 +329,45 @@ fn resolve_session_mode(
     } else {
         SessionMode::New
     }
+}
+
+async fn run_acp(acp: ChatArgs) -> Result<()> {
+    let default_workdir = resolve_workdir(acp.cwd)?;
+    let runtime = resolve_provider(
+        acp.provider.config,
+        acp.provider.model.as_deref(),
+        acp.provider.base_url,
+        acp.provider.api_key,
+    )
+    .await?;
+    let wire = build_wire(runtime.provider)?;
+    let agent_cfg = AgentConfig {
+        model: runtime.wire_model,
+        system: acp.provider.system,
+        max_output_tokens: runtime.max_output_tokens,
+        reasoning_effort: acp.provider.reasoning_effort.or(runtime.reasoning_effort),
+        max_turns: acp.max_turns,
+    };
+    let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
+    let hooks = runtime.hooks;
+
+    let result = ox_acp::run_stdio(move |session_cwd| {
+        let workdir = match session_cwd {
+            Some(dir) => resolve_workdir(Some(dir))?,
+            None => default_workdir.clone(),
+        };
+        Ok(Agent::new(
+            Arc::clone(&wire),
+            Arc::clone(&tools),
+            ToolContext::new(workdir),
+            agent_cfg.clone(),
+        )
+        .with_hooks(HookRunner::new(hooks.clone())))
+    })
+    .await;
+
+    shutdown_plugins(&plugins).await;
+    result
 }
 
 async fn run_chat(chat: ChatArgs) -> Result<()> {
@@ -841,6 +884,30 @@ mod tests {
                 .pop_front()
                 .expect("scripted response available");
             Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    #[test]
+    fn cli_parses_acp_subcommand() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "acp",
+            "-m",
+            "gemini-4-neon",
+            "-C",
+            "/tmp",
+            "--max-turns",
+            "8",
+        ])
+        .expect("parse ox acp");
+        match cli.command {
+            Some(Command::Acp(acp)) => {
+                assert_eq!(acp.provider.model.as_deref(), Some("gemini-4-neon"));
+                assert_eq!(acp.cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(acp.max_turns, 8);
+            }
+
+            other => panic!("expected Acp command, got {other:?}"),
         }
     }
 
