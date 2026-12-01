@@ -125,6 +125,6 @@ ox sessions delete <id>
 
 ## Next Steps
 
-- [Documentation Index](../README.md) — full layout of guides, references, and architecture docs
-- [Architecture Overview](../architecture/overview.md) — workspace crates and dependency boundaries
-- [Testing](../testing.md) — offline test suites and opt-in live provider tests
+- [Documentation Index](../README.md): full layout of guides, references, and architecture docs.
+- [Architecture Overview](../architecture/overview.md): workspace crates and dependency boundaries.
+- [Testing](../testing.md): offline test suites and opt-in live provider tests.
