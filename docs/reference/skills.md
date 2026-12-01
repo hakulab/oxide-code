@@ -1,6 +1,6 @@
 # Skills
 
-`ox-core` discovers `SKILL.md` skill files from ordered search roots and exposes them to the model through progressive disclosure: a compact system-prompt index plus the on-demand `load_skill` tool.
+`ox-core` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure, deterministic auto-loading, and agent role metadata.
 
 ## Search Roots
 
@@ -15,12 +15,17 @@
 
 ## Skill File Format
 
-Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` YAML frontmatter block defining `name` and `description`:
+Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` YAML frontmatter block defining `name`, `description`, and optional activation, matcher, and role fields:
 
 ```markdown
 ---
 name: rust-review
 description: Check Rust changes for idioms, error handling, and test coverage.
+activation: on_demand
+on_files: *.rs, Cargo.toml
+on_tools: edit, write
+model: claude-sonnet-5-5
+tools: read, grep, glob
 ---
 
 # Rust Review
@@ -28,14 +33,21 @@ description: Check Rust changes for idioms, error handling, and test coverage.
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field         | Required | Notes                                                    |
-| ------------- | -------- | -------------------------------------------------------- |
-| `name`        | Yes      | Unique skill identifier (single-line, quoted / unquoted) |
-| `description` | Yes      | Short summary rendered in the system prompt index        |
+| Field         | Required | Default     | Notes                                                                    |
+| ------------- | -------- | ----------- | ------------------------------------------------------------------------ |
+| `name`        | Yes      |             | Unique skill identifier (single-line, quoted / unquoted)                 |
+| `description` | Yes      |             | Short summary rendered in the system prompt index                        |
+| `activation`  | No       | `on_demand` | `on_demand` or `always` (auto-injected into the system prompt at start)  |
+| `on_files`    | No       | empty       | Comma-separated file globs matched against `path` / `file_path` tool arg |
+| `on_tools`    | No       | empty       | Comma-separated tool name globs matched before tool execution            |
+| `model`       | No       | unset       | Optional model / profile hint for agent roles                            |
+| `tools`       | No       | unset       | Optional comma-separated tool allowlist for agent roles                  |
 
-Unknown frontmatter keys and `#` comment lines are ignored.
+Unknown frontmatter keys and `#` comment lines are ignored. Invalid `activation` values fail parsing.
 
-## Progressive Disclosure
+## Progressive Disclosure and Auto-Loading
 
 - **Prompt index**: `SkillRegistry::prompt_index` returns `None` when no skills are registered, or a deterministic `- <name>: <description>` list for system prompt injection without embedding full skill bodies.
 - **On-demand loading**: `LoadSkillTool` implements `Tool` under the name `load_skill` with schema `{ "name": string }`. Calling it reads the matching `SKILL.md` file from disk, strips its frontmatter, and returns the Markdown body. Unknown skill names return a tool error.
+- **Session-start injection**: When a `SkillRegistry` is attached via `Agent::with_skills`, all skills with `activation: always` are injected into the system prompt at session start and marked loaded.
+- **Matcher-driven injection**: Before each tool executes, `Agent` evaluates `on_files` against the tool call's `path` / `file_path` argument and `on_tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.

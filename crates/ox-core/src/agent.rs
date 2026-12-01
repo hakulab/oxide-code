@@ -1,5 +1,6 @@
 //! Multi-turn streaming agent loop coordinating a [`Wire`] and [`ToolRegistry`].
 
+use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -11,6 +12,7 @@ use tokio::sync::mpsc;
 use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::{ContentBlock, Message, Role};
+use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
@@ -105,6 +107,7 @@ pub struct Agent {
     tool_ctx: ToolContext,
     config: AgentConfig,
     hooks: HookRunner,
+    skills: Arc<SkillRegistry>,
 }
 
 impl Agent {
@@ -121,6 +124,7 @@ impl Agent {
             tool_ctx,
             config,
             hooks: HookRunner::default(),
+            skills: Arc::new(SkillRegistry::new()),
         }
     }
 
@@ -131,21 +135,41 @@ impl Agent {
         self
     }
 
+    /// Attaches a [`SkillRegistry`] for automatic session-start and matcher-driven skill loading.
+    #[must_use]
+    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
+        self.skills = skills;
+        self
+    }
+
     /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
     pub fn run(&self, messages: Vec<Message>) -> AgentEventStream {
         let (tx, rx) = mpsc::unbounded_channel();
-        let wire = Arc::clone(&self.wire);
-        let tools = Arc::clone(&self.tools);
-        let tool_ctx = self.tool_ctx.clone();
+        let ctx = RunContext {
+            wire: Arc::clone(&self.wire),
+            tools: Arc::clone(&self.tools),
+            tool_ctx: self.tool_ctx.clone(),
+            hooks: self.hooks.clone(),
+            skills: Arc::clone(&self.skills),
+            tx,
+        };
         let config = self.config.clone();
-        let hooks = self.hooks.clone();
 
         tokio::spawn(async move {
-            run_loop(wire, tools, tool_ctx, config, hooks, messages, tx).await;
+            run_loop(ctx, config, messages).await;
         });
 
         Box::pin(ReceiverStream(rx))
     }
+}
+
+struct RunContext {
+    wire: Arc<dyn Wire>,
+    tools: Arc<ToolRegistry>,
+    tool_ctx: ToolContext,
+    hooks: HookRunner,
+    skills: Arc<SkillRegistry>,
+    tx: mpsc::UnboundedSender<AgentEvent>,
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -164,55 +188,15 @@ struct TurnOutput {
     stop_reason: StopReason,
 }
 
-async fn run_loop(
-    wire: Arc<dyn Wire>,
-    tools: Arc<ToolRegistry>,
-    tool_ctx: ToolContext,
-    mut config: AgentConfig,
-    hooks: HookRunner,
-    mut messages: Vec<Message>,
-    tx: mpsc::UnboundedSender<AgentEvent>,
-) {
-    let specs = tools.specs();
+async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Message>) {
+    let specs = ctx.tools.specs();
     let mut turns = 0;
+    let mut loaded_skills = HashSet::new();
 
-    if !hooks.is_empty() {
-        if let HookOutcome::Allow {
-            system_message: Some(msg),
-            ..
-        } = hooks.run(&HookInput::session_start(&tool_ctx.cwd)).await
-        {
-            append_system_context(&mut config.system, &msg);
-        }
+    inject_always_active_skills(&ctx.skills, &mut config.system, &mut loaded_skills);
 
-        if let Some(prompt) = last_user_prompt(&messages) {
-            match hooks
-                .run(&HookInput::user_prompt_submit(&tool_ctx.cwd, prompt))
-                .await
-            {
-                HookOutcome::Block { reason } => {
-                    _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
-                    _ = tx.send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
-                    return;
-                }
-
-                HookOutcome::Allow {
-                    system_message: Some(msg),
-                    ..
-                } => {
-                    if let Some(user_msg) = messages.iter_mut().rev().find(|m| m.role == Role::User)
-                    {
-                        user_msg.content.push(ContentBlock::Text { text: msg });
-                    }
-                }
-
-                HookOutcome::Allow {
-                    system_message: None,
-                    ..
-                }
-                | HookOutcome::Error { .. } => {}
-            }
-        }
+    if !run_session_start_hooks(&ctx, &mut config, &mut messages).await {
+        return;
     }
 
     while turns < config.max_turns {
@@ -227,9 +211,12 @@ async fn run_loop(
             reasoning_effort: config.reasoning_effort,
         };
 
-        let Some(turn) = run_turn(&*wire, req, &tx).await else {
-            if !hooks.is_empty() {
-                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+        let Some(turn) = run_turn(&*ctx.wire, req, &ctx.tx).await else {
+            if !ctx.hooks.is_empty() {
+                _ = ctx
+                    .hooks
+                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+                    .await;
             }
             return;
         };
@@ -241,16 +228,22 @@ async fn run_loop(
             });
         }
 
-        if !hooks.is_empty() {
-            _ = hooks.run(&HookInput::turn_end(&tool_ctx.cwd, turns)).await;
+        if !ctx.hooks.is_empty() {
+            _ = ctx
+                .hooks
+                .run(&HookInput::turn_end(&ctx.tool_ctx.cwd, turns))
+                .await;
         }
 
         if turn.tool_calls.is_empty() {
-            if !hooks.is_empty() {
-                _ = hooks.run(&HookInput::stop(&tool_ctx.cwd)).await;
-                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+            if !ctx.hooks.is_empty() {
+                _ = ctx.hooks.run(&HookInput::stop(&ctx.tool_ctx.cwd)).await;
+                _ = ctx
+                    .hooks
+                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+                    .await;
             }
-            _ = tx.send(AgentEvent::Done {
+            _ = ctx.tx.send(AgentEvent::Done {
                 reason: AgentStopReason::Completed(turn.stop_reason),
                 turns,
                 messages,
@@ -258,11 +251,13 @@ async fn run_loop(
             return;
         }
 
-        let Some(tool_results) =
-            execute_tools(&tools, &tool_ctx, &hooks, turn.tool_calls, &tx).await
+        let Some(tool_results) = execute_tools(&ctx, &mut loaded_skills, turn.tool_calls).await
         else {
-            if !hooks.is_empty() {
-                _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+            if !ctx.hooks.is_empty() {
+                _ = ctx
+                    .hooks
+                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+                    .await;
             }
             return;
         };
@@ -273,15 +268,89 @@ async fn run_loop(
         });
     }
 
-    if !hooks.is_empty() {
-        _ = hooks.run(&HookInput::stop(&tool_ctx.cwd)).await;
-        _ = hooks.run(&HookInput::session_end(&tool_ctx.cwd)).await;
+    if !ctx.hooks.is_empty() {
+        _ = ctx.hooks.run(&HookInput::stop(&ctx.tool_ctx.cwd)).await;
+        _ = ctx
+            .hooks
+            .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+            .await;
     }
-    _ = tx.send(AgentEvent::Done {
+    _ = ctx.tx.send(AgentEvent::Done {
         reason: AgentStopReason::MaxTurnsReached,
         turns,
         messages,
     });
+}
+
+fn inject_always_active_skills(
+    skills: &SkillRegistry,
+    system: &mut Option<String>,
+    loaded_skills: &mut HashSet<String>,
+) {
+    for skill in skills.always_active() {
+        if let Ok(body) = skills.load_body(&skill.name) {
+            let formatted = format_loaded_skill(&skill.name, &body);
+            append_system_context(system, &formatted);
+            loaded_skills.insert(skill.name.clone());
+        }
+    }
+}
+
+async fn run_session_start_hooks(
+    ctx: &RunContext,
+    config: &mut AgentConfig,
+    messages: &mut [Message],
+) -> bool {
+    if ctx.hooks.is_empty() {
+        return true;
+    }
+
+    if let HookOutcome::Allow {
+        system_message: Some(msg),
+        ..
+    } = ctx
+        .hooks
+        .run(&HookInput::session_start(&ctx.tool_ctx.cwd))
+        .await
+    {
+        append_system_context(&mut config.system, &msg);
+    }
+
+    if let Some(prompt) = last_user_prompt(messages) {
+        match ctx
+            .hooks
+            .run(&HookInput::user_prompt_submit(&ctx.tool_ctx.cwd, prompt))
+            .await
+        {
+            HookOutcome::Block { reason } => {
+                _ = ctx
+                    .hooks
+                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+                    .await;
+                _ = ctx
+                    .tx
+                    .send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
+                return false;
+            }
+
+            HookOutcome::Allow {
+                system_message: Some(msg),
+                ..
+            } => {
+                if let Some(user_msg) = messages.iter_mut().rev().find(|m| m.role == Role::User) {
+                    user_msg.content.push(ContentBlock::Text { text: msg });
+                }
+            }
+
+            HookOutcome::Allow {
+                system_message: None,
+                ..
+            }
+            | HookOutcome::Error { .. } => {}
+        }
+    }
+
+    true
 }
 
 async fn run_turn(
@@ -397,16 +466,15 @@ async fn run_turn(
 }
 
 async fn execute_tools(
-    tools: &ToolRegistry,
-    tool_ctx: &ToolContext,
-    hooks: &HookRunner,
+    ctx: &RunContext,
+    loaded_skills: &mut HashSet<String>,
     tool_calls: Vec<(String, String, Value)>,
-    tx: &mpsc::UnboundedSender<AgentEvent>,
 ) -> Option<Vec<ContentBlock>> {
     let mut tool_results = Vec::with_capacity(tool_calls.len());
 
     for (id, name, mut arguments) in tool_calls {
-        if tx
+        if ctx
+            .tx
             .send(AgentEvent::ToolCallStart {
                 id: id.clone(),
                 name: name.clone(),
@@ -417,15 +485,12 @@ async fn execute_tools(
             return None;
         }
 
-        let output = if hooks.is_empty() {
-            match tools.execute(tool_ctx, &name, arguments).await {
-                Ok(out) => out,
-                Err(err) => ToolOutput::error(err.to_string()),
-            }
+        let mut pre_context = None;
+        let blocked = if ctx.hooks.is_empty() {
+            None
         } else {
-            let pre_input = HookInput::pre_tool_use(&tool_ctx.cwd, &name, arguments.clone());
-            let mut pre_context = None;
-            let blocked = match hooks.run(&pre_input).await {
+            let pre_input = HookInput::pre_tool_use(&ctx.tool_ctx.cwd, &name, arguments.clone());
+            match ctx.hooks.run(&pre_input).await {
                 HookOutcome::Block { reason } => {
                     Some(ToolOutput::error(format!("Blocked by hook: {reason}")))
                 }
@@ -442,37 +507,55 @@ async fn execute_tools(
                 }
 
                 HookOutcome::Error { .. } => None,
-            };
+            }
+        };
 
-            if let Some(out) = blocked {
-                out
+        let output = if let Some(out) = blocked {
+            out
+        } else {
+            let injected_skills =
+                collect_matching_skills(&ctx.skills, loaded_skills, &name, &arguments);
+
+            let mut out = match ctx
+                .tools
+                .execute(&ctx.tool_ctx, &name, arguments.clone())
+                .await
+            {
+                Ok(out) => out,
+                Err(err) => ToolOutput::error(err.to_string()),
+            };
+            record_explicit_skill_load(loaded_skills, &name, &arguments, out.is_error);
+
+            let post_context = if ctx.hooks.is_empty() {
+                None
             } else {
-                let mut out = match tools.execute(tool_ctx, &name, arguments.clone()).await {
-                    Ok(out) => out,
-                    Err(err) => ToolOutput::error(err.to_string()),
-                };
                 let post_input = HookInput::post_tool_use(
-                    &tool_ctx.cwd,
+                    &ctx.tool_ctx.cwd,
                     &name,
                     arguments,
                     &out.content,
                     out.is_error,
                 );
-                let post_context = match hooks.run(&post_input).await {
+                match ctx.hooks.run(&post_input).await {
                     HookOutcome::Allow { system_message, .. } => system_message,
                     HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-                };
-                if let Some(ctx) = pre_context {
-                    append_tool_context(&mut out.content, &ctx);
                 }
-                if let Some(ctx) = post_context {
-                    append_tool_context(&mut out.content, &ctx);
-                }
-                out
+            };
+
+            if let Some(pre) = pre_context {
+                append_tool_context(&mut out.content, &pre);
             }
+            if let Some(post) = post_context {
+                append_tool_context(&mut out.content, &post);
+            }
+            for skill_ctx in injected_skills {
+                append_tool_context(&mut out.content, &skill_ctx);
+            }
+            out
         };
 
-        if tx
+        if ctx
+            .tx
             .send(AgentEvent::ToolResult {
                 call_id: id.clone(),
                 name,
@@ -510,6 +593,59 @@ fn append_tool_context(content: &mut String, ctx: &str) {
         content.push_str("\n\n");
     }
     content.push_str(ctx);
+}
+
+fn record_explicit_skill_load(
+    loaded_skills: &mut HashSet<String>,
+    tool_name: &str,
+    arguments: &Value,
+    is_error: bool,
+) {
+    if tool_name == "load_skill"
+        && !is_error
+        && let Some(loaded_name) = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        loaded_skills.insert(loaded_name.to_owned());
+    }
+}
+
+fn collect_matching_skills(
+    skills: &SkillRegistry,
+    loaded_skills: &mut HashSet<String>,
+    tool_name: &str,
+    arguments: &Value,
+) -> Vec<String> {
+    if skills.is_empty() {
+        return Vec::new();
+    }
+
+    let file_path = extract_file_path(arguments);
+    let mut injected = Vec::new();
+    for skill in skills.matching_skills(tool_name, file_path) {
+        if loaded_skills.contains(&skill.name) {
+            continue;
+        }
+        if let Ok(body) = skills.load_body(&skill.name) {
+            loaded_skills.insert(skill.name.clone());
+            injected.push(format_loaded_skill(&skill.name, &body));
+        }
+    }
+    injected
+}
+
+fn extract_file_path(arguments: &Value) -> Option<&str> {
+    arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .or_else(|| arguments.get("file_path").and_then(Value::as_str))
+}
+
+fn format_loaded_skill(name: &str, body: &str) -> String {
+    format!("<skill name=\"{name}\">\n{}\n</skill>", body.trim_end())
 }
 
 fn last_user_prompt(messages: &[Message]) -> Option<String> {
@@ -1322,5 +1458,156 @@ mod tests {
             std::fs::read_to_string(&end_marker).expect("read end marker"),
             "ended"
         );
+    }
+
+    fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillRegistry> {
+        for (subdir, contents) in [
+            (
+                "always-policy",
+                indoc::indoc! {"
+                    ---
+                    name: always-policy
+                    description: Always active session rules
+                    activation: always
+                    on_tools: read
+                    ---
+
+                    Always verify outputs.
+                "},
+            ),
+            (
+                "rust-files",
+                indoc::indoc! {"
+                    ---
+                    name: rust-files
+                    description: Rust file rules
+                    on_files: *.rs
+                    ---
+
+                    Follow clippy lints.
+                "},
+            ),
+            (
+                "read-tool",
+                indoc::indoc! {"
+                    ---
+                    name: read-tool
+                    description: Read tool guidance
+                    on_tools: read
+                    ---
+
+                    Inspect context around matches.
+                "},
+            ),
+            (
+                "manual-first",
+                indoc::indoc! {"
+                    ---
+                    name: manual-first
+                    description: Loaded explicitly before matcher runs
+                    on_tools: read
+                    ---
+
+                    Manual guidance.
+                "},
+            ),
+        ] {
+            let skill_dir = skills_root.join(subdir);
+            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+            std::fs::write(skill_dir.join("SKILL.md"), contents).expect("write SKILL.md");
+        }
+        Arc::new(crate::skills::SkillRegistry::discover(&[
+            skills_root.to_path_buf()
+        ]))
+    }
+
+    #[tokio::test]
+    async fn skills_inject_always_on_start_and_matchers_once_per_session() {
+        let dir = tempdir().expect("create tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+        let skills = write_test_skills(&dir.path().join("skills"));
+        let mut registry = ToolRegistry::with_defaults();
+        registry.register(Arc::new(crate::skills::LoadSkillTool::new(Arc::clone(
+            &skills,
+        ))));
+
+        let wire = Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_0".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "manual-first" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "lib.rs" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_2".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "lib.rs" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("done".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut config = AgentConfig::new("claude-sonnet-5-5");
+        config.system = Some("Base system.".into());
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(registry),
+            ToolContext::new(dir.path()),
+            config,
+        )
+        .with_skills(skills);
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("check lib.rs")])
+            .collect()
+            .await;
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 4);
+        let system = requests[0].system.as_deref().expect("system prompt");
+        assert!(system.contains("Base system."));
+        assert!(system.contains("<skill name=\"always-policy\">"));
+        assert!(system.contains("Always verify outputs."));
+
+        let tool_results: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolResult { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_results.len(), 3);
+        assert!(tool_results[0].contains("Manual guidance."));
+
+        // First read injects matching skills not already loaded at session start or via load_skill.
+        assert!(tool_results[1].contains("<skill name=\"read-tool\">"));
+        assert!(tool_results[1].contains("Inspect context around matches."));
+        assert!(tool_results[1].contains("<skill name=\"rust-files\">"));
+        assert!(tool_results[1].contains("Follow clippy lints."));
+        assert!(!tool_results[1].contains("always-policy"));
+        assert!(!tool_results[1].contains("manual-first"));
+
+        // Second read does not re-inject already loaded skills.
+        assert!(!tool_results[2].contains("<skill name="));
     }
 }

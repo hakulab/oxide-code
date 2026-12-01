@@ -84,7 +84,7 @@ impl HookConfig {
     }
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
     let pat_bytes = pattern.as_bytes();
     let text_bytes = text.as_bytes();
     let (mut p_idx, mut t_idx) = (0, 0);
