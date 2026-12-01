@@ -91,6 +91,15 @@ pub struct ProviderConfig {
     /// Disable system and environment HTTP proxies when talking to this provider.
     #[serde(default)]
     pub no_proxy: bool,
+    /// Optional per-request HTTP timeout in milliseconds.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// Maximum number of retry attempts for transient HTTP or transport errors.
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    /// Base backoff delay in milliseconds between retry attempts.
+    #[serde(default)]
+    pub retry_base_delay_ms: Option<u64>,
 }
 
 impl ProviderConfig {
@@ -180,6 +189,9 @@ impl fmt::Debug for ProviderConfig {
             .field("extra_headers", &redacted_headers)
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_retries", &self.max_retries)
+            .field("retry_base_delay_ms", &self.retry_base_delay_ms)
             .finish()
     }
 }
@@ -248,6 +260,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         };
 
         let key = cfg.resolve_api_key().await.unwrap();
@@ -265,6 +280,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         };
         assert_eq!(
             cfg.resolve_api_key().await.unwrap().as_deref(),
@@ -298,6 +316,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         };
 
         let ok_cfg = ProviderConfig {
@@ -374,6 +395,9 @@ mod tests {
             extra_headers,
             extra_ca_certs: Vec::new(),
             no_proxy: true,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         };
 
         let rendered = format!("{cfg:?}");
@@ -395,6 +419,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         };
 
         let prog_only = ProviderConfig {
@@ -422,6 +449,9 @@ mod tests {
             wire = "google"
             base_url = "https://generativelanguage.googleapis.com/v1beta"
             no_proxy = true
+            timeout_ms = 15000
+            max_retries = 3
+            retry_base_delay_ms = 500
 
             [models.fast]
             provider = "google"
@@ -446,6 +476,9 @@ mod tests {
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
         assert_eq!(cfg.theme.as_deref(), Some("catppuccin-mocha"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
+        assert_eq!(cfg.providers["google"].timeout_ms, Some(15000));
+        assert_eq!(cfg.providers["google"].max_retries, Some(3));
+        assert_eq!(cfg.providers["google"].retry_base_delay_ms, Some(500));
         assert_eq!(cfg.models["fast"].model, "gemini-4-hydrogen");
         assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));
         assert_eq!(

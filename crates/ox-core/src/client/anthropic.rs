@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    StopReason, Usage, Wire, build_http_client, has_extra_header,
+    StopReason, Usage, Wire, build_http_client, has_extra_header, send_with_retry,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -72,33 +72,34 @@ impl Wire for AnthropicWire {
         let url = self.endpoint();
         let body = AnthropicRequest::from_request(&req);
 
-        let mut request = self.http.post(url).json(&body);
-
-        if !has_extra_header(&self.config, "anthropic-version") {
-            request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
-        }
-
+        let add_version = !has_extra_header(&self.config, "anthropic-version");
         let has_auth_header = has_extra_header(&self.config, "authorization")
             || has_extra_header(&self.config, "x-api-key");
 
-        if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
+        let auth_header = if !has_auth_header
+            && let Some(credential) = self.resolve_credential().await?
+        {
             let value =
                 HeaderValue::from_str(&credential).map_err(|err| ClientError::InvalidHeader {
                     name: "x-api-key".into(),
                     message: err.to_string(),
                 })?;
-            request = request.header("x-api-key", value);
-        }
+            Some(value)
+        } else {
+            None
+        };
 
-        let response = request.send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ClientError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
+        let response = send_with_retry(&self.config, || {
+            let mut request = self.http.post(&url).json(&body);
+            if add_version {
+                request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
+            }
+            if let Some(value) = &auth_header {
+                request = request.header("x-api-key", value.clone());
+            }
+            request
+        })
+        .await?;
 
         let byte_stream = response.bytes_stream();
         let state = SseStreamState {
@@ -723,6 +724,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: true,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         }
     }
 
