@@ -218,6 +218,9 @@ pub struct Config {
     /// Named model definitions.
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
+    /// Optional tier-to-model overrides mapping `"flagship"`, `"standard"`, or `"mini"` to a model ID.
+    #[serde(default)]
+    pub profiles: BTreeMap<String, String>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
@@ -459,6 +462,11 @@ mod tests {
             max_output_tokens = 4096
             reasoning_effort = "high"
 
+            [profiles]
+            flagship = "gemini-4-hydrogen"
+            standard = "claude-sonnet-5-5"
+            mini = "gpt-6.2-mini"
+
             [[hooks]]
             event = "PreToolUse"
             matcher = "bash"
@@ -484,6 +492,18 @@ mod tests {
         assert_eq!(
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            cfg.profiles.get("flagship").map(String::as_str),
+            Some("gemini-4-hydrogen")
+        );
+        assert_eq!(
+            cfg.profiles.get("standard").map(String::as_str),
+            Some("claude-sonnet-5-5")
+        );
+        assert_eq!(
+            cfg.profiles.get("mini").map(String::as_str),
+            Some("gpt-6.2-mini")
         );
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
