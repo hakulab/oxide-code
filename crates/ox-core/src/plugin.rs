@@ -384,7 +384,7 @@ async fn send_request_locked(
 
             let msg: Value = serde_json::from_str(trimmed)?;
 
-            // Plugin-initiated request or notification.
+            // Plugin-initiated request or notification
             if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
                 let req_params = msg.get("params").cloned().unwrap_or(Value::Null);
                 if let Some(req_id) = msg.get("id").cloned() {
@@ -406,7 +406,7 @@ async fn send_request_locked(
                 continue;
             }
 
-            // Response to our pending request.
+            // Response to our pending request
             let resp_id = msg.get("id").ok_or_else(|| {
                 PluginError::Protocol("JSON-RPC message missing both `method` and `id`".into())
             })?;
@@ -626,7 +626,7 @@ mod tests {
 
     #[tokio::test]
     async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
-        // Empty command.
+        // Empty command
         let empty = PluginConfig {
             name: "empty".into(),
             command: Vec::new(),
@@ -638,7 +638,7 @@ mod tests {
             Err(PluginError::EmptyCommand)
         ));
 
-        // Spawn failure.
+        // Spawn failure
         let missing = PluginConfig {
             name: "missing".into(),
             command: vec!["/nonexistent/ox-plugin-binary".into()],
@@ -650,7 +650,7 @@ mod tests {
             Err(PluginError::Spawn { .. })
         ));
 
-        // RPC error response.
+        // RPC error response
         let rpc_err_cfg = shell_plugin_config(
             "rpc-err",
             r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}\n'"#,
@@ -661,7 +661,7 @@ mod tests {
             Err(PluginError::Rpc { code: -32000, ref message }) if message == "boom"
         ));
 
-        // Invalid JSON response.
+        // Invalid JSON response
         let bad_json_cfg = shell_plugin_config(
             "bad-json",
             r"IFS= read -r _; printf 'not-json\n'",
@@ -672,14 +672,14 @@ mod tests {
             Err(PluginError::Serialize(_))
         ));
 
-        // Unexpected EOF.
+        // Unexpected EOF
         let eof_cfg = shell_plugin_config("eof", "IFS= read -r _; exit 0", Some(5_000));
         assert!(matches!(
             PluginClient::spawn(&eof_cfg, Arc::new(NoopHostCallback)).await,
             Err(PluginError::Closed)
         ));
 
-        // Protocol error: mismatched response id.
+        // Protocol error: mismatched response id
         let bad_id_cfg = shell_plugin_config(
             "bad-id",
             r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":99,"result":{}}\n'"#,
@@ -690,7 +690,7 @@ mod tests {
             Err(PluginError::Protocol(_))
         ));
 
-        // Timeout.
+        // Timeout
         let timeout_cfg = shell_plugin_config("timeout", "sleep 5", Some(100));
         assert!(matches!(
             PluginClient::spawn(&timeout_cfg, Arc::new(NoopHostCallback)).await,
