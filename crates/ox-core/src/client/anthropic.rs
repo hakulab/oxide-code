@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, Request, ResponseEvent, StopReason, Usage, Wire,
-    build_http_client, has_extra_header,
+    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
+    StopReason, Usage, Wire, build_http_client, has_extra_header,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -107,6 +107,8 @@ impl Wire for AnthropicWire {
             pending: VecDeque::new(),
             finished: false,
             input_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             stop_reason: None,
             active_block: None,
         };
@@ -162,6 +164,8 @@ struct SseStreamState<S> {
     pending: VecDeque<Result<ResponseEvent, ClientError>>,
     finished: bool,
     input_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
     stop_reason: Option<StopReason>,
     active_block: Option<ActiveBlock>,
 }
@@ -240,7 +244,9 @@ impl<S> SseStreamState<S> {
         match event {
             AnthropicSseEvent::MessageStart { message } => {
                 if let Some(usage) = message.and_then(|m| m.usage) {
-                    self.input_tokens = usage.input_tokens.unwrap_or(0);
+                    self.input_tokens = usage.input.unwrap_or(0);
+                    self.cache_read_tokens = usage.cache_read.unwrap_or(0);
+                    self.cache_write_tokens = usage.cache_creation.unwrap_or(0);
                 }
             }
 
@@ -266,9 +272,14 @@ impl<S> SseStreamState<S> {
                 }
                 if let Some(usage) = usage {
                     self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                        input_tokens: usage.input_tokens.unwrap_or(self.input_tokens),
-                        output_tokens: usage.output_tokens.unwrap_or(0),
-                        reasoning_tokens: 0,
+                        input_tokens: usage.input.unwrap_or(self.input_tokens),
+                        output_tokens: usage.output.unwrap_or(0),
+                        reasoning_tokens: usage
+                            .output_tokens_details
+                            .and_then(|d| d.thinking_tokens)
+                            .unwrap_or(0),
+                        cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
+                        cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
                     })));
                 }
             }
@@ -310,6 +321,14 @@ impl<S> SseStreamState<S> {
                 if !text.is_empty() || signature.is_some() {
                     self.pending
                         .push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
+                }
+            }
+
+            AnthropicStartBlock::RedactedThinking { data } => {
+                self.active_block = Some(ActiveBlock::Other);
+                if !data.is_empty() {
+                    self.pending
+                        .push_back(Ok(ResponseEvent::RedactedReasoning(data)));
                 }
             }
 
@@ -386,6 +405,7 @@ impl<S> SseStreamState<S> {
                         id,
                         name,
                         arguments,
+                        thought_signature: None,
                     }));
                 }
 
@@ -404,11 +424,61 @@ struct AnthropicRequest {
     messages: Vec<AnthropicMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<AnthropicTool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<AnthropicThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<AnthropicOutputConfig>,
+    cache_control: AnthropicCacheControl,
     stream: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicThinking {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicOutputConfig {
+    effort: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct AnthropicCacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 impl AnthropicRequest {
     fn from_request(req: &Request) -> Self {
+        let thinking = req.reasoning_effort.map(|effort| match effort {
+            ReasoningEffort::Off => AnthropicThinking {
+                kind: "disabled",
+                display: None,
+            },
+
+            _ => AnthropicThinking {
+                kind: "adaptive",
+                display: Some("summarized"),
+            },
+        });
+        let output_config = req.reasoning_effort.and_then(|effort| match effort {
+            ReasoningEffort::Off => None,
+
+            other => Some(AnthropicOutputConfig {
+                effort: match other {
+                    ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+                    ReasoningEffort::Medium => "medium",
+                    ReasoningEffort::High => "high",
+                    ReasoningEffort::Xhigh => "xhigh",
+                    ReasoningEffort::Max => "max",
+                    ReasoningEffort::Off => unreachable!(),
+                },
+            }),
+        });
+
         Self {
             model: req.model.clone(),
             max_tokens: req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
@@ -419,6 +489,9 @@ impl AnthropicRequest {
                 .map(AnthropicMessage::from_message)
                 .collect(),
             tools: req.tools.iter().map(AnthropicTool::from_spec).collect(),
+            thinking,
+            output_config,
+            cache_control: AnthropicCacheControl { kind: "ephemeral" },
             stream: true,
         }
     }
@@ -456,6 +529,9 @@ enum AnthropicContentBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
+    RedactedThinking {
+        data: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -479,10 +555,15 @@ impl AnthropicContentBlock {
                 signature: signature.clone(),
             },
 
+            ContentBlock::RedactedReasoning { data } => {
+                Self::RedactedThinking { data: data.clone() }
+            }
+
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
+                thought_signature: _,
             } => Self::ToolUse {
                 id: id.clone(),
                 name: name.clone(),
@@ -552,8 +633,20 @@ struct AnthropicMessageStart {
 
 #[derive(Debug, Deserialize)]
 struct AnthropicUsage {
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
+    #[serde(rename = "input_tokens")]
+    input: Option<u64>,
+    #[serde(rename = "output_tokens")]
+    output: Option<u64>,
+    #[serde(rename = "cache_read_input_tokens")]
+    cache_read: Option<u64>,
+    #[serde(rename = "cache_creation_input_tokens")]
+    cache_creation: Option<u64>,
+    output_tokens_details: Option<AnthropicOutputTokensDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicOutputTokensDetails {
+    thinking_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -565,6 +658,9 @@ enum AnthropicStartBlock {
     Thinking {
         thinking: Option<String>,
         signature: Option<String>,
+    },
+    RedactedThinking {
+        data: String,
     },
     ToolUse {
         id: String,
@@ -636,7 +732,7 @@ mod tests {
 
         let sse_body = indoc! {r#"
             event: message_start
-            data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"output_tokens":1}}}
+            data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","usage":{"input_tokens":25,"cache_read_input_tokens":12,"cache_creation_input_tokens":8,"output_tokens":1}}}
 
             event: content_block_start
             data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
@@ -651,28 +747,34 @@ mod tests {
             data: {"type":"content_block_stop","index":0}
 
             event: content_block_start
-            data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
-
-            event: content_block_delta
-            data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading file."}}
+            data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted-blob"}}
 
             event: content_block_stop
             data: {"type":"content_block_stop","index":1}
 
             event: content_block_start
-            data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tool_use_01","name":"read_file","input":{}}}
+            data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
 
             event: content_block_delta
-            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
-
-            event: content_block_delta
-            data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"README.md\"}"}}
+            data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Reading file."}}
 
             event: content_block_stop
             data: {"type":"content_block_stop","index":2}
 
+            event: content_block_start
+            data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tool_use_01","name":"read_file","input":{}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"\"README.md\"}"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":3}
+
             event: message_delta
-            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19}}
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19,"output_tokens_details":{"thinking_tokens":7}}}
 
             event: message_stop
             data: {"type":"message_stop"}
@@ -704,6 +806,7 @@ mod tests {
                 input_schema: serde_json::json!({"type": "object"}),
             }],
             max_output_tokens: Some(1024),
+            reasoning_effort: Some(ReasoningEffort::High),
         };
 
         let mut stream = wire.stream(req).await.expect("stream should open");
@@ -723,16 +826,20 @@ mod tests {
                     text: String::new(),
                     signature: Some("sig-xyz".into()),
                 },
+                ResponseEvent::RedactedReasoning("redacted-blob".into()),
                 ResponseEvent::TextDelta("Reading file.".into()),
                 ResponseEvent::ToolCall {
                     id: "tool_use_01".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "README.md"}),
+                    thought_signature: None,
                 },
                 ResponseEvent::Usage(Usage {
                     input_tokens: 25,
                     output_tokens: 19,
-                    reasoning_tokens: 0,
+                    reasoning_tokens: 7,
+                    cache_read_tokens: 12,
+                    cache_write_tokens: 8,
                 }),
                 ResponseEvent::Done(StopReason::ToolUse),
             ]
@@ -753,10 +860,14 @@ mod tests {
                             text: "Need to inspect Cargo.toml".into(),
                             signature: Some("sig-replay".into()),
                         },
+                        ContentBlock::RedactedReasoning {
+                            data: "redacted-replay-blob".into(),
+                        },
                         ContentBlock::ToolCall {
                             id: "tool_use_99".into(),
                             name: "read_file".into(),
                             arguments: serde_json::json!({"path": "Cargo.toml"}),
+                            thought_signature: None,
                         },
                     ],
                 },
@@ -775,12 +886,17 @@ mod tests {
                 input_schema: serde_json::json!({"type": "object"}),
             }],
             max_output_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::Max),
         };
 
         let encoded = serde_json::to_value(AnthropicRequest::from_request(&req)).unwrap();
         assert_eq!(encoded["model"], "claude-sonnet-5-5");
         assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(encoded["system"], "You are helpful.");
+        assert_eq!(encoded["thinking"]["type"], "adaptive");
+        assert_eq!(encoded["thinking"]["display"], "summarized");
+        assert_eq!(encoded["output_config"]["effort"], "max");
+        assert_eq!(encoded["cache_control"]["type"], "ephemeral");
         assert_eq!(encoded["stream"], true);
 
         let thinking = &encoded["messages"][1]["content"][0];
@@ -788,7 +904,11 @@ mod tests {
         assert_eq!(thinking["thinking"], "Need to inspect Cargo.toml");
         assert_eq!(thinking["signature"], "sig-replay");
 
-        let tool_use = &encoded["messages"][1]["content"][1];
+        let redacted = &encoded["messages"][1]["content"][1];
+        assert_eq!(redacted["type"], "redacted_thinking");
+        assert_eq!(redacted["data"], "redacted-replay-blob");
+
+        let tool_use = &encoded["messages"][1]["content"][2];
         assert_eq!(tool_use["type"], "tool_use");
         assert_eq!(tool_use["id"], "tool_use_99");
         assert_eq!(tool_use["name"], "read_file");
@@ -802,6 +922,19 @@ mod tests {
 
         assert_eq!(encoded["tools"][0]["name"], "read_file");
         assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
+
+        let mut xhigh_req = req.clone();
+        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
+        let xhigh_encoded =
+            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req)).unwrap();
+        assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
+
+        let mut off_req = req;
+        off_req.reasoning_effort = Some(ReasoningEffort::Off);
+        let off_encoded = serde_json::to_value(AnthropicRequest::from_request(&off_req)).unwrap();
+        assert_eq!(off_encoded["thinking"]["type"], "disabled");
+        assert!(off_encoded["thinking"].get("display").is_none());
+        assert!(off_encoded.get("output_config").is_none());
     }
 
     #[test]
@@ -819,6 +952,8 @@ mod tests {
             pending: VecDeque::new(),
             finished: false,
             input_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             stop_reason: None,
             active_block: Some(ActiveBlock::Text),
         };
@@ -879,6 +1014,7 @@ mod tests {
             messages: vec![Message::user("Write a lot")],
             tools: Vec::new(),
             max_output_tokens: Some(64),
+            reasoning_effort: None,
         };
 
         let mut stream = wire.stream(req).await.expect("stream should open");
@@ -895,6 +1031,8 @@ mod tests {
                     input_tokens: 10,
                     output_tokens: 64,
                     reasoning_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
                 }),
                 ResponseEvent::Done(StopReason::MaxTokens),
             ]
@@ -923,6 +1061,7 @@ mod tests {
             messages: vec![Message::user("hi")],
             tools: Vec::new(),
             max_output_tokens: None,
+            reasoning_effort: None,
         };
 
         let Err(err) = wire.stream(req).await else {
@@ -951,6 +1090,8 @@ mod tests {
             pending: VecDeque::new(),
             finished: false,
             input_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             stop_reason: None,
             active_block: None,
         };
@@ -965,6 +1106,7 @@ mod tests {
                 id: "tool_1".into(),
                 name: "get_weather".into(),
                 arguments: serde_json::json!({"city": "Tokyo"}),
+                thought_signature: None,
             }]
         );
     }
@@ -982,6 +1124,8 @@ mod tests {
             pending: VecDeque::new(),
             finished: false,
             input_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
             stop_reason: None,
             active_block: None,
         };

@@ -4,13 +4,16 @@ pub mod anthropic;
 pub mod google;
 pub mod openai;
 
+use std::fmt;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::Stream;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -79,6 +82,64 @@ pub struct Usage {
     pub output_tokens: u64,
     /// Reasoning / thought tokens generated, if reported separately.
     pub reasoning_tokens: u64,
+    /// Prompt tokens served from provider cache, if reported.
+    pub cache_read_tokens: u64,
+    /// Prompt tokens written into provider cache, if reported.
+    pub cache_write_tokens: u64,
+}
+
+/// Wire-neutral reasoning effort level requested from a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// Disable reasoning / thinking.
+    Off,
+    /// Minimal reasoning budget for ultra-fast responses.
+    Minimal,
+    /// Low reasoning budget for fast responses.
+    Low,
+    /// Balanced reasoning budget.
+    Medium,
+    /// Deep reasoning budget.
+    High,
+    /// Extra-high reasoning budget.
+    Xhigh,
+    /// Maximum reasoning budget supported by the provider.
+    Max,
+}
+
+impl fmt::Display for ReasoningEffort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        };
+        f.write_str(label)
+    }
+}
+
+impl FromStr for ReasoningEffort {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Ok(Self::Off),
+            "minimal" => Ok(Self::Minimal),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            other => Err(format!(
+                "invalid reasoning effort `{other}`: expected one of off, minimal, low, medium, high, xhigh, max"
+            )),
+        }
+    }
 }
 
 /// Incremental event emitted by a streaming [`Wire`] implementation.
@@ -93,6 +154,8 @@ pub enum ResponseEvent {
         /// Optional opaque signature for multi-turn replay.
         signature: Option<String>,
     },
+    /// Opaque or redacted reasoning payload to preserve verbatim for multi-turn replay.
+    RedactedReasoning(String),
     /// A complete tool call emitted by the model.
     ToolCall {
         /// Call identifier.
@@ -101,6 +164,8 @@ pub enum ResponseEvent {
         name: String,
         /// Parsed JSON arguments.
         arguments: Value,
+        /// Optional opaque signature required to replay the tool call on subsequent turns.
+        thought_signature: Option<String>,
     },
     /// Token usage update.
     Usage(Usage),
@@ -121,6 +186,8 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     /// Optional maximum output tokens.
     pub max_output_tokens: Option<u32>,
+    /// Optional reasoning effort level.
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Boxed stream of [`ResponseEvent`] items.
@@ -202,7 +269,7 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::{ClientError, build_http_client};
+    use super::{ClientError, ReasoningEffort, build_http_client};
     use crate::config::{ProviderConfig, ProviderWire};
 
     const TEST_CA_PEM: &str = indoc! {"
@@ -255,5 +322,33 @@ mod tests {
 
         let err = build_http_client(&cfg).expect_err("missing cert must fail");
         assert!(matches!(err, ClientError::CaCert { .. }));
+    }
+
+    #[test]
+    fn reasoning_effort_parses_and_formats() {
+        let cases = [
+            ("off", ReasoningEffort::Off),
+            ("minimal", ReasoningEffort::Minimal),
+            ("low", ReasoningEffort::Low),
+            ("medium", ReasoningEffort::Medium),
+            ("high", ReasoningEffort::High),
+            ("xhigh", ReasoningEffort::Xhigh),
+            ("max", ReasoningEffort::Max),
+        ];
+
+        for (label, expected) in cases {
+            assert_eq!(label.parse::<ReasoningEffort>().unwrap(), expected);
+            assert_eq!(expected.to_string(), label);
+        }
+
+        assert_eq!(
+            "none".parse::<ReasoningEffort>().unwrap(),
+            ReasoningEffort::Off
+        );
+        assert_eq!(
+            "  XHIGH \n".parse::<ReasoningEffort>().unwrap(),
+            ReasoningEffort::Xhigh
+        );
+        assert!("invalid".parse::<ReasoningEffort>().is_err());
     }
 }

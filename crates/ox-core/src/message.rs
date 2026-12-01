@@ -30,6 +30,11 @@ pub enum ContentBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
+    /// Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.
+    RedactedReasoning {
+        /// Provider-specific opaque payload.
+        data: String,
+    },
     /// A tool invocation requested by the model.
     ToolCall {
         /// Unique identifier for correlating the matching [`ContentBlock::ToolResult`].
@@ -38,6 +43,9 @@ pub enum ContentBlock {
         name: String,
         /// JSON arguments passed to the tool.
         arguments: Value,
+        /// Optional opaque signature required to replay the tool call on subsequent turns.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
     },
     /// The result of executing a [`ContentBlock::ToolCall`].
     ToolResult {
@@ -104,6 +112,9 @@ mod tests {
                     text: "checking inputs".into(),
                     signature: Some("sig-123".into()),
                 },
+                ContentBlock::RedactedReasoning {
+                    data: "opaque-blob".into(),
+                },
                 ContentBlock::Text {
                     text: "Calling tool.".into(),
                 },
@@ -111,6 +122,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({"path": "Cargo.toml"}),
+                    thought_signature: Some("sig-call".into()),
                 },
             ],
         };

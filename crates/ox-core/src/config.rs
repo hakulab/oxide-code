@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::process::Command;
 
+use crate::client::ReasoningEffort;
+
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -189,6 +191,8 @@ pub struct ModelConfig {
     pub model: String,
     /// Optional default output token cap.
     pub max_output_tokens: Option<u32>,
+    /// Optional default reasoning effort level.
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Top-level `oxide-code` configuration.
@@ -258,15 +262,20 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-neon"
+            model = "gemini-4-hydrogen"
             max_output_tokens = 4096
+            reasoning_effort = "high"
         "#};
 
         let cfg = Config::from_toml(raw).unwrap();
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
-        assert_eq!(cfg.models["fast"].model, "gemini-4-neon");
+        assert_eq!(cfg.models["fast"].model, "gemini-4-hydrogen");
         assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));
+        assert_eq!(
+            cfg.models["fast"].reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
     }
 
     #[tokio::test]

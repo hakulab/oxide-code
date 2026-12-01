@@ -8,7 +8,7 @@ use futures_util::{Stream, StreamExt as _};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
+use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::message::{ContentBlock, Message, Role};
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
 
@@ -24,6 +24,8 @@ pub struct AgentConfig {
     pub system: Option<String>,
     /// Optional maximum output tokens per turn.
     pub max_output_tokens: Option<u32>,
+    /// Optional reasoning effort level per turn.
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
 }
@@ -35,6 +37,7 @@ impl AgentConfig {
             model: model.into(),
             system: None,
             max_output_tokens: None,
+            reasoning_effort: None,
             max_turns: DEFAULT_MAX_TURNS,
         }
     }
@@ -170,6 +173,7 @@ async fn run_loop(
             messages: messages.clone(),
             tools: specs.clone(),
             max_output_tokens: config.max_output_tokens,
+            reasoning_effort: config.reasoning_effort,
         };
 
         let Some(turn) = run_turn(&*wire, req, &tx).await else {
@@ -265,10 +269,21 @@ async fn run_turn(
                 }
             }
 
+            ResponseEvent::RedactedReasoning(data) => {
+                flush_reasoning(
+                    &mut reasoning_buf,
+                    &mut reasoning_sig,
+                    &mut assistant_blocks,
+                );
+                flush_text(&mut text_buf, &mut assistant_blocks);
+                assistant_blocks.push(ContentBlock::RedactedReasoning { data });
+            }
+
             ResponseEvent::ToolCall {
                 id,
                 name,
                 arguments,
+                thought_signature,
             } => {
                 flush_reasoning(
                     &mut reasoning_buf,
@@ -280,6 +295,7 @@ async fn run_turn(
                     id: id.clone(),
                     name: name.clone(),
                     arguments: arguments.clone(),
+                    thought_signature,
                 });
                 tool_calls.push((id, name, arguments));
             }
@@ -390,7 +406,7 @@ mod tests {
 
     use super::{Agent, AgentConfig, AgentEvent, AgentStopReason};
     use crate::client::{
-        ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
+        ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use crate::message::{ContentBlock, Message, Role};
     use crate::tools::{ToolContext, ToolRegistry};
@@ -442,6 +458,8 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 5,
                 reasoning_tokens: 2,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })),
             Ok(ResponseEvent::Done(StopReason::EndTurn)),
         ])]));
@@ -465,6 +483,8 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 5,
                 reasoning_tokens: 2,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
             })
         );
 
@@ -505,6 +525,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "write".into(),
                     arguments: json!({ "path": "note.txt", "content": "hello\n" }),
+                    thought_signature: Some("sig-call-1".into()),
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -568,6 +589,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preserves_redacted_reasoning_thought_signature_and_effort() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::RedactedReasoning("opaque-blob".into())),
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_sig".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
+                    thought_signature: Some("sig-call-1".into()),
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("Done.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.reasoning_effort = Some(ReasoningEffort::High);
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            cfg,
+        );
+
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("go")]).collect().await;
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(requests[1].reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(
+            requests[1].messages[1].content,
+            vec![
+                ContentBlock::RedactedReasoning {
+                    data: "opaque-blob".into(),
+                },
+                ContentBlock::ToolCall {
+                    id: "call_sig".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
+                    thought_signature: Some("sig-call-1".into()),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn tool_error_is_returned_to_model_without_crashing() {
         let dir = tempdir().expect("create tempdir");
         let wire = Arc::new(MockWire::new(vec![
@@ -576,6 +657,7 @@ mod tests {
                     id: "call_missing".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -622,6 +704,7 @@ mod tests {
                     id: "call_1".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
@@ -630,6 +713,7 @@ mod tests {
                     id: "call_2".into(),
                     name: "nonexistent".into(),
                     arguments: json!({}),
+                    thought_signature: None,
                 }),
                 Ok(ResponseEvent::Done(StopReason::ToolUse)),
             ]),
