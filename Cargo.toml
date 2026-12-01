@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ox-core", "crates/ox-tui", "crates/ox", "plugins/ox-plugin-mcp"]
+members = ["crates/ox-core", "crates/ox-acp", "crates/ox-tui", "crates/ox", "plugins/ox-plugin-mcp"]
 resolver = "3"
 
 [workspace.package]
@@ -37,6 +37,7 @@ clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = "0.3"
 indoc = "2"
+ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-tui = { path = "crates/ox-tui" }
 ratatui = "0.30"
