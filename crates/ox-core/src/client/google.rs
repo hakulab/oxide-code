@@ -631,7 +631,9 @@ mod tests {
         "#};
 
         Mock::given(method("POST"))
-            .and(path("/v1beta/models/gemini-3.5-pro:streamGenerateContent"))
+            .and(path(
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+            ))
             .and(query_param("alt", "sse"))
             .and(header("x-goog-api-key", "test-key"))
             .respond_with(
@@ -655,7 +657,7 @@ mod tests {
         .unwrap();
 
         let req = Request {
-            model: "gemini-3.5-pro".into(),
+            model: "gemini-4-hydrogen".into(),
             system: Some("You are concise.".into()),
             messages: vec![Message::user("Hi")],
             tools: vec![ToolSpec {
@@ -786,7 +788,7 @@ mod tests {
     #[test]
     fn tool_result_resolves_originating_tool_name() {
         let req = Request {
-            model: "gemini-3.5-pro".into(),
+            model: "gemini-4-hydrogen".into(),
             system: None,
             messages: vec![
                 Message::user("Read Cargo.toml"),

@@ -346,7 +346,7 @@ mod tests {
     use clap::Parser as _;
     use futures_util::stream;
     use ox_core::agent::{AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
-    use ox_core::client::{StopReason, Usage};
+    use ox_core::client::{ReasoningEffort, StopReason, Usage};
 
     use super::{Cli, Command, render_agent_stream};
 
@@ -363,6 +363,8 @@ mod tests {
             "/tmp",
             "--max-turns",
             "5",
+            "--reasoning-effort",
+            "high",
         ])
         .expect("parse ox run");
 
@@ -374,6 +376,7 @@ mod tests {
             }) => {
                 assert_eq!(common.prompt, "hello");
                 assert_eq!(common.model.as_deref(), Some("gemini"));
+                assert_eq!(common.reasoning_effort, Some(ReasoningEffort::High));
                 assert_eq!(cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(max_turns, 5);
             }

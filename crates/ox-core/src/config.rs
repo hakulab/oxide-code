@@ -262,7 +262,7 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-3.5-pro"
+            model = "gemini-4-hydrogen"
             max_output_tokens = 4096
             reasoning_effort = "high"
         "#};
@@ -270,7 +270,7 @@ mod tests {
         let cfg = Config::from_toml(raw).unwrap();
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
-        assert_eq!(cfg.models["fast"].model, "gemini-3.5-pro");
+        assert_eq!(cfg.models["fast"].model, "gemini-4-hydrogen");
         assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));
         assert_eq!(
             cfg.models["fast"].reasoning_effort,

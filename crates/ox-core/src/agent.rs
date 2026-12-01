@@ -406,7 +406,7 @@ mod tests {
 
     use super::{Agent, AgentConfig, AgentEvent, AgentStopReason};
     use crate::client::{
-        ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
+        ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use crate::message::{ContentBlock, Message, Role};
     use crate::tools::{ToolContext, ToolRegistry};
@@ -585,6 +585,66 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("note.txt")).expect("read written file"),
             "hello\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn preserves_redacted_reasoning_thought_signature_and_effort() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::RedactedReasoning("opaque-blob".into())),
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_sig".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
+                    thought_signature: Some("sig-call-1".into()),
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("Done.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.reasoning_effort = Some(ReasoningEffort::High);
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            cfg,
+        );
+
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("go")]).collect().await;
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(requests[1].reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(
+            requests[1].messages[1].content,
+            vec![
+                ContentBlock::RedactedReasoning {
+                    data: "opaque-blob".into(),
+                },
+                ContentBlock::ToolCall {
+                    id: "call_sig".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
+                    thought_signature: Some("sig-call-1".into()),
+                },
+            ]
         );
     }
 
