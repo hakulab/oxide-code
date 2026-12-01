@@ -1,0 +1,87 @@
+# Catppuccin Latte palette for oxide-code.
+# Copy this file and customize any section to create your own theme.
+
+[border]
+fg = "#bcc0cc"
+
+[border_focused]
+fg = "#7287fd"
+
+[muted]
+fg = "#9ca0b0"
+
+[user_prefix]
+fg = "#209fb5"
+bold = true
+
+[user_body]
+fg = "#4c4f69"
+
+[thinking_prefix]
+fg = "#9ca0b0"
+italic = true
+
+[thinking_body]
+fg = "#9ca0b0"
+italic = true
+
+[assistant_prefix]
+fg = "#40a02b"
+bold = true
+
+[assistant_body]
+fg = "#4c4f69"
+
+[tool_running]
+fg = "#df8e1d"
+
+[tool_ok]
+fg = "#1e66f5"
+
+[tool_error]
+fg = "#d20f39"
+
+[tool_body]
+fg = "#6c6f85"
+
+[system]
+fg = "#8839ef"
+
+[md_heading]
+fg = "#1e66f5"
+bold = true
+
+[md_bullet]
+fg = "#1e66f5"
+
+[md_inline_code]
+fg = "#df8e1d"
+
+[md_code_block]
+fg = "#6c6f85"
+
+[md_code_fence]
+fg = "#9ca0b0"
+
+[md_blockquote]
+fg = "#6c6f85"
+italic = true
+
+[md_rule]
+fg = "#9ca0b0"
+
+[overlay_title]
+fg = "#1e66f5"
+bold = true
+
+[overlay_selected]
+fg = "#eff1f5"
+bg = "#7287fd"
+bold = true
+
+[overlay_item]
+fg = "#4c4f69"
+
+[status_bar]
+fg = "#4c4f69"
+bg = "#ccd0da"

@@ -457,7 +457,8 @@ mod tests {
     #[test]
     fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
         let default_theme = Theme::default();
-        let mocha_theme = Theme::catppuccin_mocha();
+        let mocha_theme =
+            Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha palette should load");
         let mut cache = MarkdownCache::new();
 
         let first = "# One\nTwo";

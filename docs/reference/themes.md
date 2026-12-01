@@ -1,0 +1,77 @@
+# Themes
+
+`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../crates/ox-tui/themes/catppuccin-mocha.toml).
+
+## Built-in Palettes
+
+| Name               | Description                               | Source                                                                      |
+| ------------------ | ----------------------------------------- | --------------------------------------------------------------------------- |
+| `default`          | ANSI terminal default palette             | Built in                                                                    |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette  | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
+
+## Writing a Custom Theme
+
+Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected.
+
+```toml
+base = "catppuccin-mocha"
+
+[user_prefix]
+fg = "#74c7ec"
+bold = true
+
+[status_bar]
+fg = "white"
+bg = "#313244"
+```
+
+### Style Fields
+
+Each slot table accepts any subset of these fields:
+
+| Field        | Type    | Description                                         |
+| ------------ | ------- | --------------------------------------------------- |
+| `fg`         | string  | Foreground color (`#RRGGBB` hex or ANSI color name) |
+| `bg`         | string  | Background color (`#RRGGBB` hex or ANSI color name) |
+| `bold`       | boolean | Add (`true`) or remove (`false`) bold modifier      |
+| `italic`     | boolean | Add (`true`) or remove (`false`) italic modifier    |
+| `dim`        | boolean | Add (`true`) or remove (`false`) dim modifier       |
+| `underlined` | boolean | Add (`true`) or remove (`false`) underline modifier |
+
+### Color Values
+
+- **True-color hex**: 6-digit `#RRGGBB` (for example `#b4befe`).
+- **Named ANSI**: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `gray` / `grey`, `dark-gray` (`dark_gray`, `darkgray`), `light-red` (`light_red`), `light-green` (`light_green`), `light-yellow` (`light_yellow`), `light-blue` (`light_blue`), `light-magenta` (`light_magenta`), `light-cyan` (`light_cyan`), `white`, `reset`.
+
+## Semantic Slots
+
+| Slot               | Usage                                           |
+| ------------------ | ----------------------------------------------- |
+| `border`           | Unfocused pane and card borders                 |
+| `border_focused`   | Active input or overlay borders                 |
+| `muted`            | Placeholders and secondary metadata             |
+| `user_prefix`      | Prefix label for user prompts                   |
+| `user_body`        | Body text for user prompts                      |
+| `thinking_prefix`  | Prefix label for model reasoning                |
+| `thinking_body`    | Body text for model reasoning                   |
+| `assistant_prefix` | Prefix label for assistant responses            |
+| `assistant_body`   | Body text for assistant responses               |
+| `tool_running`     | Running tool status label                       |
+| `tool_ok`          | Successful tool status label                    |
+| `tool_error`       | Failed tool status label                        |
+| `tool_body`        | Indented tool arguments and output              |
+| `system`           | System notices and harness errors               |
+| `md_heading`       | Markdown heading lines                          |
+| `md_bullet`        | Markdown list bullet markers                    |
+| `md_inline_code`   | Markdown inline code spans                      |
+| `md_code_block`    | Markdown fenced code block body                 |
+| `md_code_fence`    | Markdown fenced code block borders and language |
+| `md_blockquote`    | Markdown blockquote prefix and text             |
+| `md_rule`          | Markdown thematic break horizontal rule         |
+| `overlay_title`    | Overlay title and prompt text                   |
+| `overlay_selected` | Highlighted overlay list or confirmation item   |
+| `overlay_item`     | Unselected overlay list or confirmation item    |
+| `status_bar`       | Status bar foreground and background            |
+
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 25 slots.

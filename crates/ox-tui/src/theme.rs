@@ -8,6 +8,8 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
+const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../themes/catppuccin-mocha.toml");
+const CATPPUCCIN_LATTE_TOML: &str = include_str!("../themes/catppuccin-latte.toml");
 
 /// Semantic styles used across the TUI transcript, overlays, input box, and status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,106 +125,14 @@ impl Theme {
     pub fn by_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "default" => Some(Self::default()),
-            "catppuccin-mocha" => Some(Self::catppuccin_mocha()),
-            "catppuccin-latte" => Some(Self::catppuccin_latte()),
+            "catppuccin-mocha" => Some(Self::load_builtin(CATPPUCCIN_MOCHA_TOML)),
+            "catppuccin-latte" => Some(Self::load_builtin(CATPPUCCIN_LATTE_TOML)),
             _ => None,
         }
     }
 
-    /// Returns the Catppuccin Mocha dark palette.
-    pub fn catppuccin_mocha() -> Self {
-        let base = Color::Rgb(0x1e, 0x1e, 0x2e);
-        let surface0 = Color::Rgb(0x31, 0x32, 0x44);
-        let surface1 = Color::Rgb(0x45, 0x47, 0x5a);
-        let overlay0 = Color::Rgb(0x6c, 0x70, 0x86);
-        let subtext0 = Color::Rgb(0xa6, 0xad, 0xc8);
-        let text = Color::Rgb(0xcd, 0xd6, 0xf4);
-        let lavender = Color::Rgb(0xb4, 0xbe, 0xfe);
-        let blue = Color::Rgb(0x89, 0xb4, 0xfa);
-        let sapphire = Color::Rgb(0x74, 0xc7, 0xec);
-        let green = Color::Rgb(0xa6, 0xe3, 0xa1);
-        let yellow = Color::Rgb(0xf9, 0xe2, 0xaf);
-        let red = Color::Rgb(0xf3, 0x8b, 0xa8);
-        let mauve = Color::Rgb(0xcb, 0xa6, 0xf7);
-
-        Self {
-            border: Style::default().fg(surface1),
-            border_focused: Style::default().fg(lavender),
-            muted: Style::default().fg(overlay0),
-            user_prefix: Style::default().fg(sapphire).add_modifier(Modifier::BOLD),
-            user_body: Style::default().fg(text),
-            thinking_prefix: Style::default().fg(overlay0).add_modifier(Modifier::ITALIC),
-            thinking_body: Style::default().fg(overlay0).add_modifier(Modifier::ITALIC),
-            assistant_prefix: Style::default().fg(green).add_modifier(Modifier::BOLD),
-            assistant_body: Style::default().fg(text),
-            tool_running: Style::default().fg(yellow),
-            tool_ok: Style::default().fg(blue),
-            tool_error: Style::default().fg(red),
-            tool_body: Style::default().fg(subtext0),
-            system: Style::default().fg(mauve),
-            md_heading: Style::default().fg(blue).add_modifier(Modifier::BOLD),
-            md_bullet: Style::default().fg(blue),
-            md_inline_code: Style::default().fg(yellow),
-            md_code_block: Style::default().fg(subtext0),
-            md_code_fence: Style::default().fg(overlay0),
-            md_blockquote: Style::default().fg(subtext0).add_modifier(Modifier::ITALIC),
-            md_rule: Style::default().fg(overlay0),
-            overlay_title: Style::default().fg(blue).add_modifier(Modifier::BOLD),
-            overlay_selected: Style::default()
-                .fg(base)
-                .bg(lavender)
-                .add_modifier(Modifier::BOLD),
-            overlay_item: Style::default().fg(text),
-            status_bar: Style::default().fg(text).bg(surface0),
-        }
-    }
-
-    /// Returns the Catppuccin Latte light palette.
-    pub fn catppuccin_latte() -> Self {
-        let base = Color::Rgb(0xef, 0xf1, 0xf5);
-        let surface0 = Color::Rgb(0xcc, 0xd0, 0xda);
-        let surface1 = Color::Rgb(0xbc, 0xc0, 0xcc);
-        let overlay0 = Color::Rgb(0x9c, 0xa0, 0xb0);
-        let subtext0 = Color::Rgb(0x6c, 0x6f, 0x85);
-        let text = Color::Rgb(0x4c, 0x4f, 0x69);
-        let lavender = Color::Rgb(0x72, 0x87, 0xfd);
-        let blue = Color::Rgb(0x1e, 0x66, 0xf5);
-        let sapphire = Color::Rgb(0x20, 0x9f, 0xb5);
-        let green = Color::Rgb(0x40, 0xa0, 0x2b);
-        let yellow = Color::Rgb(0xdf, 0x8e, 0x1d);
-        let red = Color::Rgb(0xd2, 0x0f, 0x39);
-        let mauve = Color::Rgb(0x88, 0x39, 0xef);
-
-        Self {
-            border: Style::default().fg(surface1),
-            border_focused: Style::default().fg(lavender),
-            muted: Style::default().fg(overlay0),
-            user_prefix: Style::default().fg(sapphire).add_modifier(Modifier::BOLD),
-            user_body: Style::default().fg(text),
-            thinking_prefix: Style::default().fg(overlay0).add_modifier(Modifier::ITALIC),
-            thinking_body: Style::default().fg(overlay0).add_modifier(Modifier::ITALIC),
-            assistant_prefix: Style::default().fg(green).add_modifier(Modifier::BOLD),
-            assistant_body: Style::default().fg(text),
-            tool_running: Style::default().fg(yellow),
-            tool_ok: Style::default().fg(blue),
-            tool_error: Style::default().fg(red),
-            tool_body: Style::default().fg(subtext0),
-            system: Style::default().fg(mauve),
-            md_heading: Style::default().fg(blue).add_modifier(Modifier::BOLD),
-            md_bullet: Style::default().fg(blue),
-            md_inline_code: Style::default().fg(yellow),
-            md_code_block: Style::default().fg(subtext0),
-            md_code_fence: Style::default().fg(overlay0),
-            md_blockquote: Style::default().fg(subtext0).add_modifier(Modifier::ITALIC),
-            md_rule: Style::default().fg(overlay0),
-            overlay_title: Style::default().fg(blue).add_modifier(Modifier::BOLD),
-            overlay_selected: Style::default()
-                .fg(base)
-                .bg(lavender)
-                .add_modifier(Modifier::BOLD),
-            overlay_item: Style::default().fg(text),
-            status_bar: Style::default().fg(text).bg(surface0),
-        }
+    fn load_builtin(toml: &str) -> Self {
+        Self::from_toml(toml).expect("bundled built-in theme TOML must be valid")
     }
 
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
@@ -458,27 +368,16 @@ mod tests {
     #[test]
     fn by_name_resolves_builtin_palettes_and_rejects_unknown() {
         assert_eq!(Theme::by_name("default"), Some(Theme::default()));
-        assert_eq!(
-            Theme::by_name("catppuccin-mocha"),
-            Some(Theme::catppuccin_mocha())
-        );
-        assert_eq!(
-            Theme::by_name("Catppuccin-Latte"),
-            Some(Theme::catppuccin_latte())
-        );
-        assert_eq!(Theme::by_name("unknown-palette"), None);
-    }
 
-    #[test]
-    fn catppuccin_palettes_use_distinct_rgb_colors() {
-        let mocha = Theme::catppuccin_mocha();
-        let latte = Theme::catppuccin_latte();
+        let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+        let latte = Theme::by_name("Catppuccin-Latte").expect("catppuccin-latte should load");
 
         assert_eq!(mocha.border_focused.fg, Some(Color::Rgb(0xb4, 0xbe, 0xfe)));
         assert_eq!(mocha.status_bar.bg, Some(Color::Rgb(0x31, 0x32, 0x44)));
         assert_eq!(latte.border_focused.fg, Some(Color::Rgb(0x72, 0x87, 0xfd)));
         assert_eq!(latte.status_bar.bg, Some(Color::Rgb(0xcc, 0xd0, 0xda)));
         assert_ne!(mocha, latte);
+        assert_eq!(Theme::by_name("unknown-palette"), None);
     }
 
     #[test]
@@ -498,7 +397,7 @@ mod tests {
         "##};
 
         let theme = Theme::from_toml(toml).expect("valid TOML theme should parse");
-        let mocha = Theme::catppuccin_mocha();
+        let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
 
         // Overridden fields
         assert_eq!(theme.user_prefix.fg, Some(Color::Rgb(0xff, 0x00, 0xaa)));
@@ -557,9 +456,10 @@ mod tests {
         std::fs::write(&path, toml).expect("theme file should be written");
 
         let theme = Theme::load_file(&path).expect("theme file should load");
+        let latte = Theme::by_name("catppuccin-latte").expect("catppuccin-latte should load");
         assert_eq!(theme.md_blockquote.fg, Some(Color::Rgb(0x12, 0x34, 0x56)));
         assert!(theme.md_blockquote.add_modifier.contains(Modifier::DIM));
-        assert_eq!(theme.border, Theme::catppuccin_latte().border);
+        assert_eq!(theme.border, latte.border);
     }
 
     #[test]
