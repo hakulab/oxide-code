@@ -1,0 +1,1233 @@
+//! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
+
+mod sessions;
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use clap::{Args, Parser, Subcommand};
+use futures_util::StreamExt as _;
+
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+use ox_core::client::anthropic::AnthropicWire;
+use ox_core::client::google::GoogleWire;
+use ox_core::client::openai::OpenAiWire;
+use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
+use ox_core::config::{Config, ProviderConfig, ProviderWire};
+use ox_core::message::Message;
+use ox_core::session::SessionStore;
+use ox_core::tools::{ToolContext, ToolRegistry};
+
+use crate::sessions::{
+    SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
+    run_sessions_delete, run_sessions_list,
+};
+
+/// Terminal-based AI coding assistant.
+#[derive(Debug, Parser)]
+#[command(name = "ox", version, about)]
+struct Cli {
+    /// Optional subcommand (defaults to interactive chat TUI).
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// Interactive chat flags used when no subcommand is specified.
+    #[command(flatten)]
+    chat: ChatArgs,
+}
+
+/// Shared provider and model selection flags.
+#[derive(Debug, Args)]
+struct ProviderArgs {
+    /// Path to a TOML configuration file.
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// Model name or key in the configuration file.
+    #[arg(short, long)]
+    model: Option<String>,
+    /// Optional system instruction.
+    #[arg(short, long)]
+    system: Option<String>,
+    /// Optional base URL override for the provider.
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Optional API key (prefer provider environment variables or config file).
+    #[arg(long)]
+    api_key: Option<String>,
+    /// Optional reasoning effort level (off, minimal, low, medium, high, xhigh, max).
+    #[arg(long)]
+    reasoning_effort: Option<ReasoningEffort>,
+}
+
+/// Shared prompt and provider selection flags.
+#[derive(Debug, Args)]
+struct PromptArgs {
+    /// Prompt text to send to the model.
+    #[arg(short, long)]
+    prompt: String,
+    /// Provider and model flags.
+    #[command(flatten)]
+    provider: ProviderArgs,
+}
+
+/// Interactive chat TUI flags.
+#[derive(Debug, Args)]
+struct ChatArgs {
+    /// Provider and model flags.
+    #[command(flatten)]
+    provider: ProviderArgs,
+    /// Working directory for built-in tools (defaults to current directory).
+    #[arg(short = 'C', long)]
+    cwd: Option<PathBuf>,
+    /// Maximum number of model turns per prompt.
+    #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
+    max_turns: usize,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Launch the interactive terminal UI.
+    Chat(ChatArgs),
+    /// Send a single prompt to a configured provider and stream the response.
+    Complete {
+        /// Prompt and provider flags.
+        #[command(flatten)]
+        common: PromptArgs,
+    },
+    /// Run the multi-turn agent with built-in tools and stream output.
+    Run {
+        /// Prompt and provider flags.
+        #[command(flatten)]
+        common: PromptArgs,
+        /// Working directory for built-in tools (defaults to current directory).
+        #[arg(short = 'C', long)]
+        cwd: Option<PathBuf>,
+        /// Maximum number of model turns.
+        #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
+        max_turns: usize,
+        /// Resume an existing session by identifier.
+        #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
+        session: Option<String>,
+        /// Resume the most recently updated session.
+        #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
+        continue_session: bool,
+        /// Run without reading or persisting session state.
+        #[arg(long, conflicts_with_all = ["session", "continue_session"])]
+        no_session: bool,
+        /// Override the SQLite session database path.
+        #[arg(long)]
+        session_db: Option<PathBuf>,
+    },
+    /// Manage persisted conversation sessions.
+    Sessions {
+        /// Session management action.
+        #[command(subcommand)]
+        action: SessionsCommand,
+        /// Override the SQLite session database path.
+        #[arg(long, global = true)]
+        session_db: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionsCommand {
+    /// List persisted sessions ordered by last update time.
+    List,
+    /// Delete a persisted session and its messages.
+    Delete {
+        /// Identifier of the session to delete.
+        id: String,
+    },
+}
+
+/// Parses CLI arguments from the process environment and dispatches the selected command.
+pub async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    dispatch(cli).await
+}
+
+async fn dispatch(cli: Cli) -> Result<()> {
+    match cli.command {
+        Some(Command::Chat(chat)) => run_chat(chat).await,
+
+        Some(Command::Complete { common }) => {
+            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
+                resolve_provider(
+                    common.provider.config,
+                    common.provider.model.as_deref(),
+                    common.provider.base_url,
+                    common.provider.api_key,
+                )
+                .await?;
+            let wire = build_wire(provider_cfg)?;
+            run_complete(
+                &*wire,
+                wire_model,
+                common.provider.system,
+                common.prompt,
+                max_output_tokens,
+                common.provider.reasoning_effort.or(cfg_reasoning_effort),
+            )
+            .await
+        }
+
+        Some(Command::Run {
+            common,
+            cwd,
+            max_turns,
+            session,
+            continue_session,
+            no_session,
+            session_db,
+        }) => {
+            let workdir = resolve_workdir(cwd)?;
+            let session_mode = resolve_session_mode(session, continue_session, no_session);
+            let store = open_session_store(&session_mode, session_db)?;
+            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
+                resolve_provider(
+                    common.provider.config,
+                    common.provider.model.as_deref(),
+                    common.provider.base_url,
+                    common.provider.api_key,
+                )
+                .await?;
+            let wire = build_wire(provider_cfg)?;
+            let agent_cfg = AgentConfig {
+                model: wire_model,
+                system: common.provider.system,
+                max_output_tokens,
+                reasoning_effort: common.provider.reasoning_effort.or(cfg_reasoning_effort),
+                max_turns,
+            };
+            run_agent(
+                wire,
+                workdir,
+                agent_cfg,
+                common.prompt,
+                store.as_ref(),
+                &session_mode,
+            )
+            .await
+        }
+
+        Some(Command::Sessions { action, session_db }) => {
+            run_sessions_command(action, session_db, std::io::stdout())
+        }
+
+        None => run_chat(cli.chat).await,
+    }
+}
+
+fn open_session_store(
+    session_mode: &SessionMode,
+    session_db: Option<PathBuf>,
+) -> Result<Option<SessionStore>> {
+    if *session_mode == SessionMode::Ephemeral {
+        return Ok(None);
+    }
+
+    let db_path = resolve_session_db_path(session_db)?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    Ok(Some(store))
+}
+
+fn run_sessions_command(
+    action: SessionsCommand,
+    session_db: Option<PathBuf>,
+    stdout: impl std::io::Write,
+) -> Result<()> {
+    let db_path = resolve_session_db_path(session_db)?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    match action {
+        SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
+    }
+}
+
+fn resolve_session_mode(
+    session: Option<String>,
+    continue_session: bool,
+    no_session: bool,
+) -> SessionMode {
+    if no_session {
+        SessionMode::Ephemeral
+    } else if continue_session {
+        SessionMode::Continue
+    } else if let Some(id) = session {
+        SessionMode::Resume(id)
+    } else {
+        SessionMode::New
+    }
+}
+
+async fn run_chat(chat: ChatArgs) -> Result<()> {
+    let (agent, wire_model) = build_chat_agent(chat).await?;
+    ox_tui::run_tui(agent, wire_model).await
+}
+
+async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, String)> {
+    let workdir = resolve_workdir(chat.cwd)?;
+    let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) = resolve_provider(
+        chat.provider.config,
+        chat.provider.model.as_deref(),
+        chat.provider.base_url,
+        chat.provider.api_key,
+    )
+    .await?;
+    let wire = build_wire(provider_cfg)?;
+    let agent_cfg = AgentConfig {
+        model: wire_model.clone(),
+        system: chat.provider.system,
+        max_output_tokens,
+        reasoning_effort: chat.provider.reasoning_effort.or(cfg_reasoning_effort),
+        max_turns: chat.max_turns,
+    };
+    let tool_ctx = ToolContext::new(workdir);
+    let tools = Arc::new(ToolRegistry::with_defaults());
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
+    Ok((agent, wire_model))
+}
+
+fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
+    let workdir = match cwd {
+        Some(dir) => dir,
+        None => std::env::current_dir().context("failed to determine current directory")?,
+    };
+    if !workdir.is_dir() {
+        bail!(
+            "working directory does not exist or is not a directory: {}",
+            workdir.display()
+        );
+    }
+    Ok(workdir)
+}
+
+async fn run_complete(
+    wire: &dyn Wire,
+    model: String,
+    system: Option<String>,
+    prompt: String,
+    max_output_tokens: Option<u32>,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> Result<()> {
+    let req = Request {
+        model,
+        system,
+        messages: vec![Message::user(prompt)],
+        tools: Vec::new(),
+        max_output_tokens,
+        reasoning_effort,
+    };
+
+    let mut stream = wire.stream(req).await?;
+    while let Some(event) = stream.next().await {
+        if let ResponseEvent::TextDelta(text) = event? {
+            let mut stdout = std::io::stdout().lock();
+            write!(stdout, "{text}")?;
+            stdout.flush()?;
+        }
+    }
+    writeln!(std::io::stdout().lock())?;
+    Ok(())
+}
+
+async fn run_agent(
+    wire: Arc<dyn Wire>,
+    workdir: PathBuf,
+    agent_cfg: AgentConfig,
+    prompt: String,
+    store: Option<&SessionStore>,
+    session_mode: &SessionMode,
+) -> Result<()> {
+    run_agent_with_io(
+        wire,
+        workdir,
+        agent_cfg,
+        prompt,
+        store,
+        session_mode,
+        std::io::stdout(),
+        std::io::stderr(),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper injecting store and I/O streams for unit tests"
+)]
+async fn run_agent_with_io(
+    wire: Arc<dyn Wire>,
+    workdir: PathBuf,
+    agent_cfg: AgentConfig,
+    prompt: String,
+    store: Option<&SessionStore>,
+    session_mode: &SessionMode,
+    stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
+) -> Result<()> {
+    let active_session = match (store, session_mode) {
+        (Some(store), mode) if *mode != SessionMode::Ephemeral => Some(prepare_session(
+            store,
+            mode,
+            &agent_cfg.model,
+            &workdir,
+            &prompt,
+            &mut stderr,
+        )?),
+
+        _ => None,
+    };
+
+    let (mut messages, prior_count, session_id) = match active_session {
+        Some(session) => {
+            let count = session.prior_messages.len();
+            (session.prior_messages, count, Some(session.id))
+        }
+
+        None => (Vec::new(), 0, None),
+    };
+    messages.push(Message::user(prompt));
+
+    let tool_ctx = ToolContext::new(workdir);
+    let tools = Arc::new(ToolRegistry::with_defaults());
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
+    let stream = agent.run(messages);
+    let final_messages = render_agent_stream(stream, stdout, stderr).await?;
+
+    if let (Some(store), Some(id)) = (store, session_id)
+        && let Some(new_messages) = final_messages.get(prior_count..)
+    {
+        persist_new_messages(store, &id, new_messages)?;
+    }
+
+    Ok(())
+}
+
+async fn render_agent_stream(
+    mut stream: ox_core::agent::AgentEventStream,
+    mut stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
+) -> Result<Vec<Message>> {
+    let mut wrote_text = false;
+    let mut ends_with_newline = false;
+    let mut final_messages = None;
+
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                if !text.is_empty() {
+                    write!(stdout, "{text}")?;
+                    stdout.flush()?;
+                    wrote_text = true;
+                    ends_with_newline = text.ends_with('\n');
+                }
+            }
+
+            AgentEvent::ToolCallStart { name, .. } => {
+                if wrote_text && !ends_with_newline {
+                    writeln!(stdout)?;
+                    ends_with_newline = true;
+                }
+                writeln!(stderr, "[tool] {name}")?;
+            }
+
+            AgentEvent::ToolResult {
+                name,
+                content,
+                is_error,
+                ..
+            } => {
+                if is_error {
+                    writeln!(stderr, "[tool:error] {name}: {content}")?;
+                }
+            }
+
+            AgentEvent::Done {
+                reason,
+                turns,
+                messages,
+            } => {
+                final_messages = Some(messages);
+                if wrote_text && !ends_with_newline {
+                    writeln!(stdout)?;
+                }
+                if matches!(reason, AgentStopReason::MaxTurnsReached) {
+                    writeln!(stderr, "warning: max turns ({turns}) reached")?;
+                }
+            }
+
+            AgentEvent::Error(err) => {
+                if wrote_text && !ends_with_newline {
+                    writeln!(stdout)?;
+                }
+                return Err(anyhow!("{err}"));
+            }
+
+            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => {}
+        }
+    }
+
+    final_messages.context("agent stream ended unexpectedly without completing")
+}
+
+fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
+    let wire: Arc<dyn Wire> = match provider_cfg.wire {
+        ProviderWire::Anthropic => Arc::new(AnthropicWire::new(provider_cfg)?),
+        ProviderWire::Google => Arc::new(GoogleWire::new(provider_cfg)?),
+        ProviderWire::OpenAi => Arc::new(OpenAiWire::new(provider_cfg)?),
+    };
+    Ok(wire)
+}
+
+async fn resolve_provider(
+    config_path: Option<PathBuf>,
+    model_arg: Option<&str>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
+    if let Some(path) = config_path {
+        let raw = tokio::fs::read_to_string(&path)
+            .await
+            .with_context(|| format!("failed to read config {}", path.display()))?;
+        let cfg = Config::from_toml(&raw)?;
+
+        let model_key = match model_arg {
+            Some(name) => name,
+
+            None => cfg.default_model.as_deref().with_context(|| {
+                format!(
+                    "no --model specified and no default_model set in {}",
+                    path.display()
+                )
+            })?,
+        };
+
+        let model_cfg = cfg
+            .models
+            .get(model_key)
+            .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
+        let mut provider_cfg = cfg
+            .providers
+            .get(&model_cfg.provider)
+            .with_context(|| {
+                format!(
+                    "provider `{}` not found in {}",
+                    model_cfg.provider,
+                    path.display()
+                )
+            })?
+            .clone();
+
+        if let Some(url) = base_url {
+            provider_cfg.base_url = Some(url);
+        }
+        let has_config_credentials = provider_cfg.api_key.is_some()
+            || provider_cfg.api_key_file.is_some()
+            || provider_cfg.auth_command.is_some();
+        if !has_config_credentials && let Some(key) = api_key {
+            provider_cfg.api_key = Some(key);
+        }
+
+        return Ok((
+            provider_cfg,
+            model_cfg.model.clone(),
+            model_cfg.max_output_tokens,
+            model_cfg.reasoning_effort,
+        ));
+    }
+
+    let model = model_arg
+        .context("pass --model <id> or --config <path> with default_model")?
+        .to_owned();
+
+    Ok((
+        ProviderConfig {
+            wire: ProviderWire::Google,
+            base_url,
+            api_key,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+        },
+        model,
+        None,
+        None,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use clap::Parser as _;
+    use futures_util::stream;
+    use indoc::indoc;
+    use tempfile::{NamedTempFile, TempDir};
+
+    use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+    use ox_core::client::{
+        ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
+    };
+    use ox_core::config::{ProviderConfig, ProviderWire};
+    use ox_core::session::SessionStore;
+
+    use super::{
+        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand, build_chat_agent, build_wire,
+        open_session_store, render_agent_stream, resolve_provider, resolve_session_mode,
+        resolve_workdir, run_agent_with_io, run_sessions_command,
+    };
+    use crate::sessions::SessionMode;
+
+    struct ScriptedWire {
+        requests: Mutex<Vec<Request>>,
+        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
+    }
+
+    impl ScriptedWire {
+        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<Request> {
+            self.requests.lock().expect("lock requests").clone()
+        }
+    }
+
+    #[async_trait]
+    impl Wire for ScriptedWire {
+        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+            self.requests.lock().expect("lock requests").push(req);
+            let events = self
+                .responses
+                .lock()
+                .expect("lock responses")
+                .pop_front()
+                .expect("scripted response available");
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    #[test]
+    fn cli_parses_chat_subcommand() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "chat",
+            "-m",
+            "gemini-4-hydrogen",
+            "-C",
+            "/tmp",
+            "--max-turns",
+            "8",
+        ])
+        .expect("parse ox chat");
+        match cli.command {
+            Some(Command::Chat(chat)) => {
+                assert_eq!(chat.provider.model.as_deref(), Some("gemini-4-hydrogen"));
+                assert_eq!(chat.cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(chat.max_turns, 8);
+            }
+
+            other => panic!("expected Chat command, got {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["ox", "-m", "gpt-6.2"]).expect("parse default interactive");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.chat.provider.model.as_deref(), Some("gpt-6.2"));
+        assert_eq!(cli.chat.max_turns, DEFAULT_MAX_TURNS);
+    }
+
+    #[test]
+    fn cli_parses_run_and_complete_subcommands() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "run",
+            "-p",
+            "hello",
+            "-m",
+            "gemini",
+            "-C",
+            "/tmp",
+            "--max-turns",
+            "5",
+            "--reasoning-effort",
+            "high",
+            "--session",
+            "session-123",
+            "--session-db",
+            "/tmp/test.db",
+        ])
+        .expect("parse ox run");
+
+        match cli.command {
+            Some(Command::Run {
+                common,
+                cwd,
+                max_turns,
+                session,
+                continue_session,
+                no_session,
+                session_db,
+            }) => {
+                assert_eq!(common.prompt, "hello");
+                assert_eq!(common.provider.model.as_deref(), Some("gemini"));
+                assert_eq!(
+                    common.provider.reasoning_effort,
+                    Some(ReasoningEffort::High)
+                );
+                assert_eq!(cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(max_turns, 5);
+                assert_eq!(session.as_deref(), Some("session-123"));
+                assert!(!continue_session);
+                assert!(!no_session);
+                assert_eq!(session_db, Some(PathBuf::from("/tmp/test.db")));
+            }
+
+            other => panic!("expected Run command, got {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                max_turns: DEFAULT_MAX_TURNS,
+                cwd: None,
+                session: None,
+                continue_session: false,
+                no_session: false,
+                session_db: None,
+                ..
+            })
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
+            .expect("parse ox run --continue");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                continue_session: true,
+                ..
+            })
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
+            .expect("parse ox run --no-session");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                no_session: true,
+                ..
+            })
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--continue"])
+                .is_err(),
+            "--session and --continue must conflict"
+        );
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue", "--no-session"]).is_err(),
+            "--continue and --no-session must conflict"
+        );
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--no-session"])
+                .is_err(),
+            "--session and --no-session must conflict"
+        );
+
+        let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
+        assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[test]
+    fn cli_parses_sessions_subcommands() {
+        let cli = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
+            .expect("parse ox sessions list");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::List,
+                session_db: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/ox.db")
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "sessions", "delete", "session-42"])
+            .expect("parse ox sessions delete");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Delete { ref id },
+                session_db: None,
+            }) if id == "session-42"
+        ));
+    }
+
+    #[test]
+    fn open_session_store_handles_ephemeral_and_persistent_modes() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("sessions.db");
+
+        assert!(
+            open_session_store(&SessionMode::Ephemeral, Some(db_path.clone()))
+                .expect("ephemeral mode should succeed")
+                .is_none()
+        );
+        assert!(!db_path.exists());
+
+        let store = open_session_store(&SessionMode::New, Some(db_path.clone()))
+            .expect("persistent mode should open store");
+        assert!(store.is_some());
+        assert!(db_path.exists());
+    }
+
+    #[test]
+    fn run_sessions_command_lists_and_deletes_from_db_path() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open store");
+        store
+            .create_session("session-99", "CLI test", "gpt-6.2", "/tmp")
+            .expect("create session");
+        drop(store);
+
+        let mut stdout = Vec::new();
+        run_sessions_command(SessionsCommand::List, Some(db_path.clone()), &mut stdout)
+            .expect("list sessions");
+        let listed = String::from_utf8(stdout).expect("utf8");
+        assert!(listed.contains("session-99"));
+        assert!(listed.contains("gpt-6.2"));
+
+        let mut stdout = Vec::new();
+        run_sessions_command(
+            SessionsCommand::Delete {
+                id: "session-99".into(),
+            },
+            Some(db_path),
+            &mut stdout,
+        )
+        .expect("delete session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Deleted session session-99\n"
+        );
+    }
+
+    #[test]
+    fn resolve_session_mode_selects_expected_variant() {
+        assert_eq!(
+            resolve_session_mode(None, false, true),
+            SessionMode::Ephemeral
+        );
+        assert_eq!(
+            resolve_session_mode(None, true, false),
+            SessionMode::Continue
+        );
+        assert_eq!(
+            resolve_session_mode(Some("s1".into()), false, false),
+            SessionMode::Resume("s1".into())
+        );
+        assert_eq!(resolve_session_mode(None, false, false), SessionMode::New);
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_constructs_agent_and_validates_args() {
+        let (_agent, model) = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: Some("gemini-4-hydrogen".into()),
+                system: Some("be concise".into()),
+                base_url: None,
+                api_key: Some("test-key".into()),
+                reasoning_effort: Some(ReasoningEffort::Low),
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .expect("build_chat_agent should succeed");
+        assert_eq!(model, "gemini-4-hydrogen");
+
+        let err = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: None,
+                system: None,
+                base_url: None,
+                api_key: None,
+                reasoning_effort: None,
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .err()
+        .expect("missing model should fail");
+        assert!(err.to_string().contains("pass --model"));
+    }
+
+    #[test]
+    fn resolve_workdir_validates_directory() {
+        let dir = resolve_workdir(None).expect("default cwd should resolve");
+        assert!(dir.is_dir());
+
+        let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
+            .expect_err("nonexistent directory must fail");
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_persists_resumes_and_respects_ephemeral_mode() {
+        let dir = TempDir::new().expect("create temp dir");
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let wire = Arc::new(ScriptedWire::new(vec![
+            vec![
+                ResponseEvent::TextDelta("First answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+            vec![
+                ResponseEvent::TextDelta("Second answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+            vec![
+                ResponseEvent::TextDelta("Ephemeral answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ]));
+        let cfg = AgentConfig::new("gemini-4-hydrogen");
+
+        // Turn 1: create a new session and persist user + assistant messages.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg.clone(),
+            "hello".into(),
+            Some(&store),
+            &SessionMode::New,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("first run should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "First answer\n");
+
+        let sessions = store.list_sessions().expect("list sessions");
+        assert_eq!(sessions.len(), 1);
+        let session_id = sessions[0].id.clone();
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            format!("[session] created {session_id}\n")
+        );
+        let stored = store.load_messages(&session_id).expect("load messages");
+        assert_eq!(stored.len(), 2);
+
+        // Turn 2: resume the session and verify prior history is sent and only new messages append.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg.clone(),
+            "follow up".into(),
+            Some(&store),
+            &SessionMode::Resume(session_id.clone()),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("resumed run should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Second answer\n");
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            format!("[session] resumed {session_id}\n")
+        );
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[1].messages.len(), 3);
+        let stored = store.load_messages(&session_id).expect("load messages");
+        assert_eq!(stored.len(), 4);
+
+        // Turn 3: ephemeral mode writes nothing to the store.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg,
+            "throwaway".into(),
+            None,
+            &SessionMode::Ephemeral,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("ephemeral run should succeed");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Ephemeral answer\n"
+        );
+        assert_eq!(stderr, b"");
+        assert_eq!(store.list_sessions().expect("list sessions").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_formats_text_tools_and_max_turns() {
+        let events = vec![
+            AgentEvent::ThinkingDelta("plan".into()),
+            AgentEvent::TextDelta("Working".into()),
+            AgentEvent::TextDelta(String::new()),
+            AgentEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "a.txt"}),
+            },
+            AgentEvent::ToolResult {
+                call_id: "c1".into(),
+                name: "read".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+            AgentEvent::ToolCallStart {
+                id: "c2".into(),
+                name: "edit".into(),
+                arguments: serde_json::json!({}),
+            },
+            AgentEvent::ToolResult {
+                call_id: "c2".into(),
+                name: "edit".into(),
+                content: "boom".into(),
+                is_error: true,
+            },
+            AgentEvent::TurnUsage(Usage::default()),
+            AgentEvent::TextDelta("Done".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 2,
+                messages: Vec::new(),
+            },
+        ];
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr)
+            .await
+            .expect("render should succeed");
+
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Working\nDone\n");
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            "[tool] read\n[tool] edit\n[tool:error] edit: boom\nwarning: max turns (2) reached\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_handles_error_and_unexpected_close() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = render_agent_stream(
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("partial".into()),
+                AgentEvent::Error("wire failed".into()),
+            ])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("error event must fail");
+        assert_eq!(err.to_string(), "wire failed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "partial\n");
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = render_agent_stream(
+            Box::pin(stream::iter(vec![AgentEvent::TextDelta("hi\n".into())])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("stream closing without Done must fail");
+        assert!(err.to_string().contains("ended unexpectedly"));
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "hi\n");
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        render_agent_stream(
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("ok\n".into()),
+                AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: Vec::new(),
+                },
+            ])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("completed stream should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "ok\n");
+        assert_eq!(stderr, b"");
+    }
+
+    #[test]
+    fn build_wire_constructs_all_provider_wires() {
+        for wire in [
+            ProviderWire::Anthropic,
+            ProviderWire::Google,
+            ProviderWire::OpenAi,
+        ] {
+            let cfg = ProviderConfig {
+                wire,
+                base_url: None,
+                api_key: None,
+                api_key_file: None,
+                auth_command: None,
+                extra_headers: BTreeMap::new(),
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+            };
+            build_wire(cfg).expect("wire should construct");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_loads_config_and_applies_overrides() {
+        let file = NamedTempFile::new().expect("create temp config");
+        let toml = indoc! {r#"
+            default_model = "fast"
+
+            [providers.anthropic]
+            wire = "anthropic"
+            api_key = "from-config"
+
+            [providers.google]
+            wire = "google"
+            base_url = "https://default.invalid"
+
+            [models.claude]
+            provider = "anthropic"
+            model = "claude-sonnet-5-5"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+            max_output_tokens = 2048
+
+            [models.orphan]
+            provider = "missing-provider"
+            model = "x"
+        "#};
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+
+        // Uses default_model, overrides base_url, and applies fallback api_key when config has none.
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            Some(file.path().to_path_buf()),
+            None,
+            Some("https://override.invalid".into()),
+            Some("cli-key".into()),
+        )
+        .await
+        .expect("resolve default model");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("https://override.invalid")
+        );
+        assert_eq!(provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(max_tokens, Some(2048));
+        assert_eq!(reasoning_effort, None);
+
+        // Explicit model with existing config credentials does not get overwritten by cli api_key.
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            Some(file.path().to_path_buf()),
+            Some("claude"),
+            None,
+            Some("cli-key".into()),
+        )
+        .await
+        .expect("resolve explicit model");
+        assert_eq!(provider.wire, ProviderWire::Anthropic);
+        assert_eq!(provider.api_key.as_deref(), Some("from-config"));
+        assert_eq!(model, "claude-sonnet-5-5");
+        assert_eq!(max_tokens, None);
+        assert_eq!(reasoning_effort, None);
+
+        // Unknown model and unknown provider return descriptive errors.
+        let err = resolve_provider(Some(file.path().to_path_buf()), Some("unknown"), None, None)
+            .await
+            .expect_err("unknown model must fail");
+        assert!(err.to_string().contains("model `unknown` not found"));
+
+        let err = resolve_provider(Some(file.path().to_path_buf()), Some("orphan"), None, None)
+            .await
+            .expect_err("unknown provider must fail");
+        assert!(
+            err.to_string()
+                .contains("provider `missing-provider` not found")
+        );
+
+        // Missing config file fails with context.
+        let err = resolve_provider(
+            Some(PathBuf::from("/nonexistent/ox-config.toml")),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing config file must fail");
+        assert!(err.to_string().contains("failed to read config"));
+
+        // Config without default_model fails when --model is omitted.
+        let no_default = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(no_default.path(), "")
+            .await
+            .expect("write empty config");
+        let err = resolve_provider(Some(no_default.path().to_path_buf()), None, None, None)
+            .await
+            .expect_err("missing default_model must fail");
+        assert!(err.to_string().contains("no default_model set"));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_without_config_uses_google_and_requires_model() {
+        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+            None,
+            Some("gemini-4-hydrogen"),
+            Some("https://example.invalid".into()),
+            Some("key".into()),
+        )
+        .await
+        .expect("resolve without config");
+        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("https://example.invalid")
+        );
+        assert_eq!(provider.api_key.as_deref(), Some("key"));
+        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(max_tokens, None);
+        assert_eq!(reasoning_effort, None);
+
+        let err = resolve_provider(None, None, None, None)
+            .await
+            .expect_err("missing model without config must fail");
+        assert!(err.to_string().contains("pass --model"));
+    }
+}
