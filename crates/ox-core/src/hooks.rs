@@ -17,7 +17,7 @@ pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
 /// Lifecycle event at which a command hook executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HookEvent {
-    /// Fired before a tool call executes; may block or modify input.
+    /// Fired before a tool call executes. May block or modify input.
     PreToolUse,
     /// Fired after a tool call finishes executing.
     PostToolUse,
@@ -249,7 +249,9 @@ impl HookRunner {
                     system_message,
                     updated_input,
                 }) => {
-                    if let Some(updated) = updated_input {
+                    if current_input.event == HookEvent::PreToolUse
+                        && let Some(updated) = updated_input
+                    {
                         current_input.tool_input = Some(updated.clone());
                         merged_updated_input = Some(updated);
                     }
@@ -302,29 +304,38 @@ async fn execute_hook(hook: &HookConfig, input: &HookInput) -> Result<HookOutcom
             source,
         })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(source) = stdin.write_all(&payload).await
-            && source.kind() != ErrorKind::BrokenPipe
-        {
-            return Err(HookError::Io {
-                program: program.clone(),
-                source,
-            });
-        }
-        drop(stdin);
-    }
-
+    let stdin = child.stdin.take();
     let timeout_ms = hook.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS);
-    let output = tokio::time::timeout(hook.timeout(), child.wait_with_output())
-        .await
-        .map_err(|_| HookError::Timeout {
-            program: program.clone(),
-            timeout_ms,
-        })?
-        .map_err(|source| HookError::Io {
-            program: program.clone(),
-            source,
-        })?;
+    let write_stdin = async move {
+        if let Some(mut stdin) = stdin {
+            if let Err(source) = stdin.write_all(&payload).await
+                && source.kind() != ErrorKind::BrokenPipe
+            {
+                return Err(source);
+            }
+            drop(stdin);
+        }
+        Ok(())
+    };
+
+    let (write_res, output_res) = tokio::time::timeout(hook.timeout(), async {
+        tokio::join!(write_stdin, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| HookError::Timeout {
+        program: program.clone(),
+        timeout_ms,
+    })?;
+
+    write_res.map_err(|source| HookError::Io {
+        program: program.clone(),
+        source,
+    })?;
+
+    let output = output_res.map_err(|source| HookError::Io {
+        program: program.clone(),
+        source,
+    })?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
