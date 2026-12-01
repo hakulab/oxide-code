@@ -22,6 +22,8 @@ pub enum CommandEffect {
     Quit,
     /// Clear the transcript and conversation history.
     ClearTranscript,
+    /// Redraw the screen and hide earlier turns, keeping an optional number of recent turns.
+    ClearScreen(Option<usize>),
     /// Append a system message to the transcript.
     SystemMessage(String),
     /// Open an inline [`Overlay`] primitive.
@@ -58,6 +60,21 @@ impl CommandRegistry {
         registry.register("clear", "Clear transcript and conversation history", |_| {
             CommandEffect::ClearTranscript
         });
+        registry.register(
+            "clear-screen",
+            "Redraw screen and hide earlier turns (keeps history)",
+            |args| {
+                if args.is_empty() {
+                    CommandEffect::ClearScreen(None)
+                } else if let Ok(keep) = args.parse::<usize>() {
+                    CommandEffect::ClearScreen(Some(keep))
+                } else {
+                    CommandEffect::SystemMessage(format!(
+                        "invalid turn count for /clear-screen: {args}"
+                    ))
+                }
+            },
+        );
         registry.register(
             "help",
             "Show available slash commands and keybindings",
@@ -137,6 +154,7 @@ impl CommandRegistry {
     fn format_help(&self) -> String {
         const KEYBINDINGS: &[(&str, &str)] = &[
             ("Ctrl+C", "Quit"),
+            ("Ctrl+L", "Clear screen (keep recent turns)"),
             ("Ctrl+O", "Toggle tool output"),
             ("Esc", "Dismiss overlay"),
         ];
@@ -198,6 +216,20 @@ mod tests {
             registry.dispatch("/clear"),
             Some(CommandEffect::ClearTranscript)
         );
+        assert_eq!(
+            registry.dispatch("/clear-screen"),
+            Some(CommandEffect::ClearScreen(None))
+        );
+        assert_eq!(
+            registry.dispatch("/clear-screen 3"),
+            Some(CommandEffect::ClearScreen(Some(3)))
+        );
+        assert_eq!(
+            registry.dispatch("/clear-screen nope"),
+            Some(CommandEffect::SystemMessage(
+                "invalid turn count for /clear-screen: nope".into()
+            ))
+        );
 
         let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/help") else {
             panic!("expected help system message");
@@ -207,11 +239,13 @@ mod tests {
             indoc::indoc! {"
                 Commands:
                   /clear             Clear transcript and conversation history
+                  /clear-screen      Redraw screen and hide earlier turns (keeps history)
                   /help              Show available slash commands and keybindings
                   /quit (/exit, /q)  Exit the TUI
 
                 Keybindings:
                   Ctrl+C             Quit
+                  Ctrl+L             Clear screen (keep recent turns)
                   Ctrl+O             Toggle tool output
                   Esc                Dismiss overlay"
             }

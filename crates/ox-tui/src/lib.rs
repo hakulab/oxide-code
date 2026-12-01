@@ -10,7 +10,9 @@ mod statusline;
 mod theme;
 mod ui;
 
-pub use app::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
+pub use app::{
+    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ToolCallStatus, TranscriptEntry,
+};
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};

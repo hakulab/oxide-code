@@ -15,6 +15,8 @@ use crate::theme::Theme;
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
+/// Default number of recent turns kept visible when clearing the screen.
+pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
 /// Execution status of a tool call displayed in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +71,8 @@ pub enum AppStatus {
 pub enum AppAction {
     /// Submit a user prompt to the agent.
     Submit(String),
+    /// Clear and force a full terminal redraw.
+    ClearScreen,
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -78,6 +82,9 @@ pub enum AppAction {
 pub struct App {
     model: String,
     entries: Vec<TranscriptEntry>,
+    visible_start: usize,
+    hidden_turns: usize,
+    clear_keep_turns: usize,
     messages: Vec<Message>,
     input: String,
     cursor: usize,
@@ -103,6 +110,9 @@ impl App {
         Self {
             model: model.into(),
             entries: Vec::new(),
+            visible_start: 0,
+            hidden_turns: 0,
+            clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
             messages: Vec::new(),
             input: String::new(),
             cursor: 0,
@@ -151,6 +161,13 @@ impl App {
         self
     }
 
+    /// Sets the default number of recent turns kept visible when clearing the screen.
+    #[must_use]
+    pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
+        self.clear_keep_turns = turns;
+        self
+    }
+
     /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.model
@@ -159,6 +176,21 @@ impl App {
     /// Returns the transcript entries in chronological order.
     pub fn entries(&self) -> &[TranscriptEntry] {
         &self.entries
+    }
+
+    /// Returns the currently visible slice of transcript entries.
+    pub fn visible_entries(&self) -> &[TranscriptEntry] {
+        &self.entries[self.visible_start.min(self.entries.len())..]
+    }
+
+    /// Returns the number of earlier turns hidden above the visible transcript window.
+    pub const fn hidden_turns(&self) -> usize {
+        self.hidden_turns
+    }
+
+    /// Returns the configured default number of recent turns kept visible on clear-screen.
+    pub const fn clear_keep_turns(&self) -> usize {
+        self.clear_keep_turns
     }
 
     /// Returns the full conversation history passed to the agent.
@@ -411,6 +443,35 @@ impl App {
         }
     }
 
+    /// Hides earlier turns above a visual divider without mutating session history.
+    ///
+    /// Keeps the most recent `keep_turns` user turns visible (or [`Self::clear_keep_turns`] when
+    /// `None`) and resets the transcript scroll offset to the bottom.
+    pub fn clear_screen(&mut self, keep_turns: Option<usize>) {
+        let keep = keep_turns.unwrap_or(self.clear_keep_turns);
+        let turn_starts: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| matches!(entry, TranscriptEntry::User(_)).then_some(idx))
+            .collect();
+        let total_turns = turn_starts.len();
+
+        if keep == 0 {
+            self.visible_start = self.entries.len();
+            self.hidden_turns = total_turns;
+        } else if total_turns > keep {
+            let hidden = total_turns - keep;
+            self.visible_start = turn_starts[hidden];
+            self.hidden_turns = hidden;
+        } else {
+            self.visible_start = 0;
+            self.hidden_turns = 0;
+        }
+
+        self.scroll = 0;
+    }
+
     /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         if key.kind != KeyEventKind::Press {
@@ -469,6 +530,11 @@ impl App {
             CommandId::ToggleExpand => {
                 self.expanded = !self.expanded;
                 None
+            }
+
+            CommandId::ClearScreen => {
+                self.clear_screen(None);
+                Some(AppAction::ClearScreen)
             }
 
             CommandId::Submit => self.handle_submit(),
@@ -562,9 +628,16 @@ impl App {
 
             CommandEffect::ClearTranscript => {
                 self.entries.clear();
+                self.visible_start = 0;
+                self.hidden_turns = 0;
                 self.messages.clear();
                 self.scroll = 0;
                 None
+            }
+
+            CommandEffect::ClearScreen(keep_turns) => {
+                self.clear_screen(keep_turns);
+                Some(AppAction::ClearScreen)
             }
 
             CommandEffect::SystemMessage(msg) => {
@@ -796,6 +869,79 @@ mod tests {
                 TranscriptEntry::System("error: wire timeout".into()),
             ]
         );
+    }
+
+    #[test]
+    fn clear_screen_hides_earlier_turns_without_mutating_history() {
+        let mut app = App::new("gemini-4-hydrogen").with_clear_keep_turns(2);
+        assert_eq!(app.clear_keep_turns(), 2);
+
+        let mut history = Vec::new();
+        for i in 1..=4 {
+            let prompt = format!("turn-{i}");
+            let reply = format!("reply-{i}");
+            app.submit_user_message(prompt.clone());
+            app.apply_agent_event(AgentEvent::TextDelta(reply.clone()));
+            history.push(Message::user(prompt));
+            history.push(Message::assistant(reply));
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: history.clone(),
+            });
+        }
+
+        // Scroll up, then trigger Ctrl+L.
+        app.handle_key(key(KeyCode::PageUp));
+        assert!(app.scroll() > 0);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+            Some(AppAction::ClearScreen)
+        );
+        assert_eq!(app.scroll(), 0);
+        assert_eq!(app.hidden_turns(), 2);
+        assert_eq!(app.entries().len(), 8);
+        assert_eq!(app.messages().len(), 8);
+        assert_eq!(
+            app.visible_entries(),
+            &[
+                TranscriptEntry::User("turn-3".into()),
+                TranscriptEntry::Assistant("reply-3".into()),
+                TranscriptEntry::User("turn-4".into()),
+                TranscriptEntry::Assistant("reply-4".into()),
+            ]
+        );
+
+        // /clear-screen 1 keeps only the latest turn.
+        type_text(&mut app, "/clear-screen 1");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::ClearScreen)
+        );
+        assert_eq!(app.hidden_turns(), 3);
+        assert_eq!(
+            app.visible_entries(),
+            &[
+                TranscriptEntry::User("turn-4".into()),
+                TranscriptEntry::Assistant("reply-4".into()),
+            ]
+        );
+
+        // /clear-screen 0 hides all turns while keeping history intact.
+        type_text(&mut app, "/clear-screen 0");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::ClearScreen)
+        );
+        assert_eq!(app.hidden_turns(), 4);
+        assert_eq!(app.visible_entries(), []);
+        assert_eq!(app.messages().len(), 8);
+
+        // Keeping more turns than exist shows everything.
+        app.clear_screen(Some(10));
+        assert_eq!(app.hidden_turns(), 0);
+        assert_eq!(app.visible_entries().len(), 8);
     }
 
     #[test]
