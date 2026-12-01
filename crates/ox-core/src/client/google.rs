@@ -368,9 +368,11 @@ impl GeminiRequest {
 
         let thinking_config = req.reasoning_effort.map(|effort| GeminiThinkingConfig {
             thinking_level: match effort {
+                ReasoningEffort::Minimal => "MINIMAL",
                 ReasoningEffort::Low => "LOW",
                 ReasoningEffort::Medium => "MEDIUM",
-                ReasoningEffort::High | ReasoningEffort::Xhigh | ReasoningEffort::Max => "HIGH",
+                ReasoningEffort::High => "HIGH",
+                ReasoningEffort::Xhigh | ReasoningEffort::Max => "XHIGH",
             },
             include_thoughts: true,
         });
@@ -843,7 +845,7 @@ mod tests {
         let xhigh_encoded = serde_json::to_value(GeminiRequest::from_request(&xhigh_req)).unwrap();
         assert_eq!(
             xhigh_encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "HIGH"
+            "XHIGH"
         );
     }
 

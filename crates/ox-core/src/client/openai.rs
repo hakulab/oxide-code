@@ -394,10 +394,12 @@ impl ResponsesRequest {
         let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
         let reasoning = req.reasoning_effort.map(|effort| ResponsesReasoning {
             effort: match effort {
+                ReasoningEffort::Minimal => "minimal",
                 ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",
-                ReasoningEffort::Xhigh | ReasoningEffort::Max => "xhigh",
+                ReasoningEffort::Xhigh => "xhigh",
+                ReasoningEffort::Max => "max",
             },
             summary: "auto",
         });
@@ -725,7 +727,7 @@ mod tests {
         assert_eq!(encoded["model"], "gpt-6.2");
         assert_eq!(encoded["instructions"], "Use tools when needed.");
         assert_eq!(encoded["max_output_tokens"], 512);
-        assert_eq!(encoded["reasoning"]["effort"], "xhigh");
+        assert_eq!(encoded["reasoning"]["effort"], "max");
         assert_eq!(encoded["reasoning"]["summary"], "auto");
         assert_eq!(encoded["include"][0], "reasoning.encrypted_content");
         assert_eq!(encoded["stream"], true);

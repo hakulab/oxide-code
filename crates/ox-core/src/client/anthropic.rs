@@ -453,9 +453,10 @@ impl AnthropicRequest {
             .map(|_| AnthropicThinking { kind: "adaptive" });
         let output_config = req.reasoning_effort.map(|effort| AnthropicOutputConfig {
             effort: match effort {
-                ReasoningEffort::Low => "low",
+                ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High | ReasoningEffort::Xhigh => "high",
+                ReasoningEffort::High => "high",
+                ReasoningEffort::Xhigh => "xhigh",
                 ReasoningEffort::Max => "max",
             },
         });
@@ -901,7 +902,7 @@ mod tests {
         xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
         let xhigh_encoded =
             serde_json::to_value(AnthropicRequest::from_request(&xhigh_req)).unwrap();
-        assert_eq!(xhigh_encoded["output_config"]["effort"], "high");
+        assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
     }
 
     #[test]
