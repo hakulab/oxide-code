@@ -475,7 +475,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done!", 12, 8))]));
         let tools = Arc::new(ToolRegistry::with_defaults());
-        let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-4-6");
+        let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5");
 
         let spec = SpawnSpec::new("summarize repo", dir.path());
         let result = spawn_agent(&spawner, spec).await.unwrap();
@@ -492,7 +492,7 @@ mod tests {
 
         let requests = wire.recorded_requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].model, "claude-sonnet-4-6");
+        assert_eq!(requests[0].model, "claude-sonnet-5-5");
         assert_eq!(requests[0].messages.len(), 1);
     }
 
@@ -501,14 +501,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("continued", 20, 10))]));
         let tools = Arc::new(ToolRegistry::with_defaults());
-        let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-4-6")
+        let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5")
             .with_max_turns(4)
             .with_hooks(HookRunner::default());
 
         let mut spec = SpawnSpec::new("next step", dir.path());
         spec.context = SpawnContext::Fork(vec![Message::user("prior turn")]);
         spec.lifecycle = SpawnLifecycle::Persistent;
-        spec.model = Some("gpt-5.4".to_owned());
+        spec.model = Some("gpt-6.2-sol".to_owned());
         spec.system_prompt = Some("be concise".to_owned());
         spec.allowed_tools = Some(vec!["read".to_owned()]);
         spec.max_turns = Some(2);
@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(result.messages.len(), 3);
 
         let requests = wire.recorded_requests();
-        assert_eq!(requests[0].model, "gpt-5.4");
+        assert_eq!(requests[0].model, "gpt-6.2-sol");
         assert_eq!(requests[0].system.as_deref(), Some("be concise"));
         let tool_names: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tool_names, vec!["read"]);
@@ -530,7 +530,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let wire = Arc::new(ScriptedWire::new(vec![]));
         let tools = Arc::new(ToolRegistry::new());
-        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-4-6")
+        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5")
             .with_max_depth(2)
             .with_depth(2);
 
@@ -554,7 +554,7 @@ mod tests {
             "boom".to_owned(),
         ))]));
         let tools = Arc::new(ToolRegistry::new());
-        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-4-6");
+        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5");
 
         let err = spawner
             .spawn(SpawnSpec::new("fail", dir.path()))
@@ -583,13 +583,13 @@ mod tests {
         let spawner = AgentSpawner::new(
             wire.clone(),
             Arc::new(ToolRegistry::with_defaults()),
-            "claude-sonnet-4-6",
+            "claude-sonnet-5-5",
         )
         .with_max_depth(1);
         base_tools.register(Arc::new(InvokeSubagentTool::new(spawner)));
 
         let root_spawner =
-            AgentSpawner::new(wire, Arc::new(base_tools), "claude-sonnet-4-6").with_max_depth(1);
+            AgentSpawner::new(wire, Arc::new(base_tools), "claude-sonnet-5-5").with_max_depth(1);
         let tool = InvokeSubagentTool::new(root_spawner);
 
         assert_eq!(tool.spec().name, INVOKE_SUBAGENT_TOOL_NAME);
@@ -600,7 +600,7 @@ mod tests {
                 &ctx,
                 json!({
                     "prompt": "outer task",
-                    "model": "claude-sonnet-4-6",
+                    "model": "claude-sonnet-5-5",
                     "system_prompt": "delegate if needed",
                     "allowed_tools": ["invoke_subagent", "read"],
                     "max_turns": 3
@@ -618,7 +618,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let wire = Arc::new(ScriptedWire::new(vec![]));
         let tools = Arc::new(ToolRegistry::new());
-        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-4-6")
+        let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5")
             .with_max_depth(1)
             .with_depth(1);
         let tool = InvokeSubagentTool::new(spawner);
@@ -674,12 +674,12 @@ mod tests {
         let placeholder = AgentSpawner::new(
             wire.clone(),
             Arc::new(ToolRegistry::with_defaults()),
-            "claude-sonnet-4-6",
+            "claude-sonnet-5-5",
         );
         base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
         let root_spawner =
-            AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-4-6")
+            AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-5-5")
                 .with_max_depth(3);
 
         let mut spec = SpawnSpec::new("child task", dir.path());
