@@ -69,14 +69,24 @@ By default, `ox run` and `ox sessions` resolve the SQLite database path in this 
 
 ## TUI Keybindings
 
-| Key                        | Action                        |
-| -------------------------- | ----------------------------- |
-| `Enter`                    | Submit prompt (when idle)     |
-| `Shift+Enter`, `Alt+Enter` | Insert newline                |
-| `Left`, `Right`            | Move cursor left or right     |
-| `Home`, `End`              | Jump to start or end of input |
-| `Backspace`, `Delete`      | Delete character              |
-| `Up`, `Down`               | Scroll transcript by 1 line   |
-| `PageUp`, `PageDown`       | Scroll transcript by 5 lines  |
-| `Ctrl+C`, `Esc`            | Quit                          |
-| `Ctrl+D`                   | Quit when input is empty      |
+| Key                        | Action                            |
+| -------------------------- | --------------------------------- |
+| `Enter`                    | Submit prompt or slash command    |
+| `Shift+Enter`, `Alt+Enter` | Insert newline                    |
+| `Left`, `Right`            | Move cursor left or right         |
+| `Home`, `End`              | Jump to start or end of input     |
+| `Backspace`, `Delete`      | Delete character                  |
+| `Up`, `Down`               | Scroll transcript by 1 line       |
+| `PageUp`, `PageDown`       | Scroll transcript by 5 lines      |
+| `Ctrl+O`                   | Toggle expanded tool call details |
+| `Esc`                      | Dismiss active overlay            |
+| `Ctrl+C`                   | Quit                              |
+| `Ctrl+D`                   | Quit when input is empty          |
+
+## TUI Slash Commands
+
+| Command  | Action                                     |
+| -------- | ------------------------------------------ |
+| `/help`  | Show available slash commands and bindings |
+| `/clear` | Clear transcript and conversation history  |
+| `/quit`  | Exit the TUI                               |

@@ -1,11 +1,21 @@
 //! Terminal user interface for `oxide-code`.
 
 mod app;
+mod command;
+mod keymap;
+mod markdown;
+mod overlay;
 mod runner;
+mod theme;
 mod ui;
 
 pub use app::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
+pub use command::{CommandEffect, CommandRegistry, CommandSpec};
+pub use keymap::{CommandId, KeyChord, Keymap};
+pub use markdown::render_markdown;
+pub use overlay::{Overlay, OverlayOutcome};
 pub use runner::run_tui;
+pub use theme::{RenderCtx, Theme};
 pub use ui::render;
 
 /// Returns the crate version.

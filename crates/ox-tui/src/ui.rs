@@ -2,70 +2,103 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::app::{App, AppStatus, ToolCallStatus, TranscriptEntry};
+use crate::markdown::render_markdown;
+use crate::overlay::Overlay;
+use crate::theme::RenderCtx;
 
 /// Minimum height of the input box (including top and bottom borders).
 const MIN_INPUT_HEIGHT: u16 = 3;
 /// Maximum height of the input box (including top and bottom borders).
 const MAX_INPUT_HEIGHT: u16 = 6;
+/// Maximum visible rows inside a select overlay.
+const MAX_OVERLAY_ITEMS: u16 = 6;
 
-/// Renders the transcript pane, input box, and status bar into `frame`.
+/// Renders the transcript pane, optional inline overlay, input box, and status bar into `frame`.
 pub fn render(app: &App, frame: &mut Frame) {
+    let ctx = RenderCtx {
+        width: frame.area().width,
+        theme: app.theme(),
+        expanded: app.expanded(),
+    };
+
     let input_lines = u16::try_from(app.input().split('\n').count()).unwrap_or(MAX_INPUT_HEIGHT);
     let input_height = input_lines
         .saturating_add(2)
         .clamp(MIN_INPUT_HEIGHT, MAX_INPUT_HEIGHT);
 
-    let [transcript_area, input_area, status_area] = Layout::vertical([
-        Constraint::Min(3),
-        Constraint::Length(input_height),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
+    if let Some(overlay) = app.overlay() {
+        let overlay_height = overlay_height(overlay);
+        let [transcript_area, overlay_area, input_area, status_area] = Layout::vertical([
+            Constraint::Min(3),
+            Constraint::Length(overlay_height),
+            Constraint::Length(input_height),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
 
-    render_transcript(app, frame, transcript_area);
-    render_input(app, frame, input_area);
-    render_status(app, frame, status_area);
+        render_transcript(app, ctx, frame, transcript_area);
+        render_overlay(overlay, ctx, frame, overlay_area);
+        render_input(app, ctx, frame, input_area);
+        render_status(app, ctx, frame, status_area);
+    } else {
+        let [transcript_area, input_area, status_area] = Layout::vertical([
+            Constraint::Min(3),
+            Constraint::Length(input_height),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+
+        render_transcript(app, ctx, frame, transcript_area);
+        render_input(app, ctx, frame, input_area);
+        render_status(app, ctx, frame, status_area);
+    }
 }
 
-fn render_transcript(app: &App, frame: &mut Frame, area: Rect) {
-    let lines = build_transcript_lines(app.entries());
+fn render_transcript(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
+    let lines = build_transcript_lines(app.entries(), ctx);
     let inner_height = area.height.saturating_sub(2);
     let total_lines = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let max_scroll = total_lines.saturating_sub(inner_height);
     let scroll_y = max_scroll.saturating_sub(app.scroll().min(max_scroll));
 
     let widget = Paragraph::new(lines)
-        .block(Block::bordered().title(" Transcript "))
+        .block(
+            Block::bordered()
+                .title(" Transcript ")
+                .border_style(ctx.theme.border),
+        )
         .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0));
     frame.render_widget(widget, area);
 }
 
-fn build_transcript_lines(entries: &[TranscriptEntry]) -> Vec<Line<'static>> {
+fn build_transcript_lines(entries: &[TranscriptEntry], ctx: RenderCtx<'_>) -> Vec<Line<'static>> {
     if entries.is_empty() {
         return vec![Line::from(Span::styled(
-            "Type a prompt below and press Enter to begin.",
-            Style::default().fg(Color::DarkGray),
+            "Type a prompt below and press Enter to begin (/help for commands).",
+            ctx.theme.muted,
         ))];
     }
 
     let mut lines = Vec::new();
-    for entry in entries {
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            lines.push(Line::default());
+        }
+
         match entry {
             TranscriptEntry::User(text) => {
                 push_prefixed_lines(
                     &mut lines,
                     "you> ",
                     text,
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                    Style::default(),
+                    ctx.theme.user_prefix,
+                    ctx.theme.user_body,
                 );
             }
 
@@ -74,53 +107,111 @@ fn build_transcript_lines(entries: &[TranscriptEntry]) -> Vec<Line<'static>> {
                     &mut lines,
                     "thinking> ",
                     text,
-                    Style::default()
-                        .fg(Color::DarkGray)
-                        .add_modifier(Modifier::ITALIC),
-                    Style::default().fg(Color::DarkGray),
+                    ctx.theme.thinking_prefix,
+                    ctx.theme.thinking_body,
                 );
             }
 
             TranscriptEntry::Assistant(text) => {
-                push_prefixed_lines(
-                    &mut lines,
-                    "ox> ",
+                lines.extend(render_markdown(
                     text,
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                    Style::default(),
-                );
+                    Some(("ox> ", ctx.theme.assistant_prefix)),
+                    ctx.theme,
+                ));
             }
 
-            TranscriptEntry::ToolCall { name, status, .. } => {
-                let (label, color) = match status {
-                    ToolCallStatus::Running => {
-                        (format!("[tool] {name} (running...)"), Color::Yellow)
-                    }
-
-                    ToolCallStatus::Ok(output) => {
-                        let summary = first_line_preview(output);
-                        (format!("[tool] {name}: {summary}"), Color::Blue)
-                    }
-
-                    ToolCallStatus::Error(err) => {
-                        let summary = first_line_preview(err);
-                        (format!("[tool:error] {name}: {summary}"), Color::Red)
-                    }
-                };
-                lines.push(Line::from(Span::styled(label, Style::default().fg(color))));
+            TranscriptEntry::ToolCall {
+                name,
+                arguments,
+                status,
+                ..
+            } => {
+                render_tool_call(&mut lines, name, arguments, status, ctx);
             }
 
             TranscriptEntry::System(text) => {
-                lines.push(Line::from(Span::styled(
-                    format!("[system] {text}"),
-                    Style::default().fg(Color::Magenta),
-                )));
+                push_prefixed_lines(
+                    &mut lines,
+                    "[system] ",
+                    text,
+                    ctx.theme.system,
+                    ctx.theme.system,
+                );
             }
         }
     }
     lines
+}
+
+fn render_tool_call(
+    out: &mut Vec<Line<'static>>,
+    name: &str,
+    arguments: &str,
+    status: &ToolCallStatus,
+    ctx: RenderCtx<'_>,
+) {
+    let marker = if ctx.expanded { "▾" } else { "▸" };
+    match status {
+        ToolCallStatus::Running => {
+            out.push(Line::from(Span::styled(
+                format!("{marker} [tool] {name} (running...)"),
+                ctx.theme.tool_running,
+            )));
+            if ctx.expanded && !arguments.is_empty() {
+                push_tool_body(out, "args", arguments, ctx.theme.tool_body);
+            }
+        }
+
+        ToolCallStatus::Ok(output) => {
+            if ctx.expanded {
+                out.push(Line::from(Span::styled(
+                    format!("{marker} [tool] {name}"),
+                    ctx.theme.tool_ok,
+                )));
+                if !arguments.is_empty() {
+                    push_tool_body(out, "args", arguments, ctx.theme.tool_body);
+                }
+                push_tool_body(out, "out", output, ctx.theme.tool_body);
+            } else {
+                let summary = first_line_preview(output);
+                out.push(Line::from(Span::styled(
+                    format!("{marker} [tool] {name}: {summary}"),
+                    ctx.theme.tool_ok,
+                )));
+            }
+        }
+
+        ToolCallStatus::Error(err) => {
+            if ctx.expanded {
+                out.push(Line::from(Span::styled(
+                    format!("{marker} [tool:error] {name}"),
+                    ctx.theme.tool_error,
+                )));
+                if !arguments.is_empty() {
+                    push_tool_body(out, "args", arguments, ctx.theme.tool_body);
+                }
+                push_tool_body(out, "err", err, ctx.theme.tool_error);
+            } else {
+                let summary = first_line_preview(err);
+                out.push(Line::from(Span::styled(
+                    format!("{marker} [tool:error] {name}: {summary}"),
+                    ctx.theme.tool_error,
+                )));
+            }
+        }
+    }
+}
+
+fn push_tool_body(out: &mut Vec<Line<'static>>, label: &str, text: &str, style: Style) {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default();
+    out.push(Line::from(Span::styled(
+        format!("  │ {label}: {first}"),
+        style,
+    )));
+    for rest in lines {
+        out.push(Line::from(Span::styled(format!("  │ {rest}"), style)));
+    }
 }
 
 fn push_prefixed_lines(
@@ -155,18 +246,120 @@ fn first_line_preview(text: &str) -> String {
     }
 }
 
-fn render_input(app: &App, frame: &mut Frame, area: Rect) {
+fn overlay_height(overlay: &Overlay) -> u16 {
+    match overlay {
+        Overlay::Select { .. } => {
+            let count = u16::try_from(overlay.filtered_items().len())
+                .unwrap_or(MAX_OVERLAY_ITEMS)
+                .clamp(1, MAX_OVERLAY_ITEMS);
+            // Borders (2) + filter line (1) + items
+            count.saturating_add(3)
+        }
+
+        Overlay::Confirm { .. } => 4,
+
+        Overlay::Input { .. } => 3,
+    }
+}
+
+fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
+    match overlay {
+        Overlay::Select {
+            title,
+            selected,
+            filter,
+            ..
+        } => {
+            let mut lines = vec![Line::from(Span::styled(
+                format!("filter: {filter}"),
+                ctx.theme.muted,
+            ))];
+            let items = overlay.filtered_items();
+            if items.is_empty() {
+                lines.push(Line::from(Span::styled("(no matches)", ctx.theme.muted)));
+            } else {
+                for (idx, item) in items
+                    .iter()
+                    .take(usize::from(MAX_OVERLAY_ITEMS))
+                    .enumerate()
+                {
+                    let is_selected = idx == *selected;
+                    let prefix = if is_selected { "> " } else { "  " };
+                    let style = if is_selected {
+                        ctx.theme.overlay_selected
+                    } else {
+                        ctx.theme.overlay_item
+                    };
+                    lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
+                }
+            }
+            let widget = Paragraph::new(lines).block(
+                Block::bordered()
+                    .title(format!(" {title} (Enter select, Esc cancel) "))
+                    .border_style(ctx.theme.border_focused),
+            );
+            frame.render_widget(widget, area);
+        }
+
+        Overlay::Confirm {
+            title,
+            message,
+            selected,
+        } => {
+            let yes_style = if *selected {
+                ctx.theme.overlay_selected
+            } else {
+                ctx.theme.overlay_item
+            };
+            let no_style = if *selected {
+                ctx.theme.overlay_item
+            } else {
+                ctx.theme.overlay_selected
+            };
+            let lines = vec![
+                Line::from(Span::styled(message.clone(), ctx.theme.overlay_title)),
+                Line::from(vec![
+                    Span::styled(" [Yes] ", yes_style),
+                    Span::raw("  "),
+                    Span::styled(" [No] ", no_style),
+                ]),
+            ];
+            let widget = Paragraph::new(lines).block(
+                Block::bordered()
+                    .title(format!(" {title} (y/n, Esc cancel) "))
+                    .border_style(ctx.theme.border_focused),
+            );
+            frame.render_widget(widget, area);
+        }
+
+        Overlay::Input { title, value, .. } => {
+            let widget = Paragraph::new(value.as_str()).block(
+                Block::bordered()
+                    .title(format!(" {title} (Enter confirm, Esc cancel) "))
+                    .border_style(ctx.theme.border_focused),
+            );
+            frame.render_widget(widget, area);
+        }
+    }
+}
+
+fn render_input(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let title = if app.is_busy() {
         " Input (busy...) "
     } else {
-        " Input (Enter to send, Esc/Ctrl+C to quit) "
+        " Input (Enter send, /help commands, Ctrl+C quit) "
+    };
+    let border_style = if app.overlay().is_none() && !app.is_busy() {
+        ctx.theme.border_focused
+    } else {
+        ctx.theme.border
     };
     let widget = Paragraph::new(app.input())
-        .block(Block::bordered().title(title))
+        .block(Block::bordered().title(title).border_style(border_style))
         .wrap(Wrap { trim: false });
     frame.render_widget(widget, area);
 
-    if !app.is_busy() && area.width > 2 && area.height > 2 {
+    if app.overlay().is_none() && !app.is_busy() && area.width > 2 && area.height > 2 {
         let prefix = &app.input()[..app.cursor().min(app.input().len())];
         let row = u16::try_from(prefix.matches('\n').count()).unwrap_or(0);
         let col_str = prefix.split('\n').next_back().unwrap_or_default();
@@ -179,25 +372,24 @@ fn render_input(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-fn render_status(app: &App, frame: &mut Frame, area: Rect) {
+fn render_status(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let state_label = match app.status() {
         AppStatus::Idle => "idle".to_owned(),
         AppStatus::Thinking => "thinking...".to_owned(),
         AppStatus::Streaming => "streaming...".to_owned(),
         AppStatus::RunningTool(name) => format!("tool: {name}"),
     };
+    let tools_mode = if ctx.expanded { "expanded" } else { "compact" };
     let usage = app.usage();
     let text = format!(
-        " model: {} | status: {} | tokens: in {} / out {}",
+        " model: {} | status: {} | tools: {} | tokens: in {} / out {}",
         app.model(),
         state_label,
+        tools_mode,
         usage.input_tokens,
         usage.output_tokens,
     );
-    let widget = Paragraph::new(Line::from(Span::styled(
-        text,
-        Style::default().fg(Color::Black).bg(Color::Gray),
-    )));
+    let widget = Paragraph::new(Line::from(Span::styled(text, ctx.theme.status_bar)));
     frame.render_widget(widget, area);
 }
 
@@ -210,6 +402,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use crate::app::App;
+    use crate::overlay::Overlay;
 
     use super::render;
 
@@ -233,18 +426,19 @@ mod tests {
     #[test]
     fn render_shows_empty_placeholder_and_status_bar() {
         let app = App::new("gemini-4-hydrogen");
-        let screen = render_to_string(&app, 80, 12);
+        let screen = render_to_string(&app, 90, 12);
 
         assert!(screen.contains("Transcript"));
         assert!(screen.contains("Type a prompt below"));
         assert!(screen.contains("model: gemini-4-hydrogen"));
         assert!(screen.contains("status: idle"));
+        assert!(screen.contains("tools: compact"));
         assert!(screen.contains("tokens: in 0 / out 0"));
     }
 
     #[test]
-    fn render_displays_transcript_entries_and_usage() {
-        let mut app = App::new("claude-sonnet-5-5");
+    fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
+        let mut app = App::new("gemini-4-hydrogen");
         app.submit_user_message("check files".into());
         app.apply_agent_event(AgentEvent::ThinkingDelta("reading repo".into()));
         app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -253,15 +447,15 @@ mod tests {
             arguments: serde_json::json!({"path": "Cargo.toml"}),
         });
 
-        let running_screen = render_to_string(&app, 80, 16);
-        assert!(running_screen.contains("[tool] read (running...)"));
+        let running_screen = render_to_string(&app, 90, 16);
+        assert!(running_screen.contains("▸ [tool] read (running...)"));
         assert!(running_screen.contains("status: tool: read"));
         assert!(running_screen.contains("Input (busy...)"));
 
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c1".into(),
             name: "read".into(),
-            content: "x".repeat(80),
+            content: "first line\nsecond line".into(),
             is_error: false,
         });
         app.apply_agent_event(AgentEvent::ToolResult {
@@ -270,7 +464,7 @@ mod tests {
             content: "permission denied".into(),
             is_error: true,
         });
-        app.apply_agent_event(AgentEvent::TextDelta("line 1\nline 2".into()));
+        app.apply_agent_event(AgentEvent::TextDelta("# Done\n- item `ok`".into()));
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
             input_tokens: 120,
             output_tokens: 45,
@@ -282,22 +476,51 @@ mod tests {
             messages: Vec::new(),
         });
 
-        let done_screen = render_to_string(&app, 80, 18);
-        assert!(done_screen.contains("you> check files"));
-        assert!(done_screen.contains("thinking> reading repo"));
-        assert!(done_screen.contains("[tool] read:"));
-        assert!(done_screen.contains("..."));
-        assert!(done_screen.contains("[tool:error] bash: permission denied"));
-        assert!(done_screen.contains("ox> line 1"));
-        assert!(done_screen.contains("line 2"));
-        assert!(done_screen.contains("[system] max turns (2) reached"));
-        assert!(done_screen.contains("tokens: in 120 / out 45"));
-        assert!(done_screen.contains("status: idle"));
+        let compact_screen = render_to_string(&app, 90, 22);
+        assert!(compact_screen.contains("you> check files"));
+        assert!(compact_screen.contains("thinking> reading repo"));
+        assert!(compact_screen.contains("▸ [tool] read: first line"));
+        assert!(!compact_screen.contains("second line"));
+        assert!(compact_screen.contains("▸ [tool:error] bash: permission denied"));
+        assert!(compact_screen.contains("ox> Done"));
+        assert!(compact_screen.contains("• item ok"));
+        assert!(compact_screen.contains("[system] max turns (2) reached"));
+        assert!(compact_screen.contains("tokens: in 120 / out 45"));
+
+        // Toggle Ctrl+O to expand tool arguments and full output
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let expanded_screen = render_to_string(&app, 90, 28);
+        assert!(expanded_screen.contains("tools: expanded"));
+        assert!(expanded_screen.contains("▾ [tool] read"));
+        assert!(expanded_screen.contains(r#"args: {"path":"Cargo.toml"}"#));
+        assert!(expanded_screen.contains("second line"));
+    }
+
+    #[test]
+    fn render_displays_inline_overlays_between_transcript_and_input() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.open_overlay(Overlay::select(
+            "Model",
+            vec!["gemini-4-hydrogen".into(), "gpt-6.2".into()],
+        ));
+        let select_screen = render_to_string(&app, 90, 16);
+        assert!(select_screen.contains("Model (Enter select, Esc cancel)"));
+        assert!(select_screen.contains("> gemini-4-hydrogen"));
+
+        app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+        let confirm_screen = render_to_string(&app, 90, 16);
+        assert!(confirm_screen.contains("Discard history?"));
+        assert!(confirm_screen.contains("[Yes]"));
+        assert!(confirm_screen.contains("[No]"));
+
+        app.open_overlay(Overlay::input("Tag"));
+        let input_screen = render_to_string(&app, 90, 16);
+        assert!(input_screen.contains("Tag (Enter confirm, Esc cancel)"));
     }
 
     #[test]
     fn render_reflects_input_and_scroll_offset() {
-        let mut app = App::new("gpt-6.2");
+        let mut app = App::new("gemini-4-hydrogen");
         for i in 0..10 {
             app.submit_user_message(format!("msg-{i}"));
             app.apply_agent_event(AgentEvent::Done {
@@ -313,6 +536,8 @@ mod tests {
         assert!(bottom_screen.contains("msg-9"));
         assert!(bottom_screen.contains("hi"));
 
+        app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
         let top_screen = render_to_string(&app, 80, 10);
