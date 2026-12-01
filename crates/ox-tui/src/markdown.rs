@@ -518,7 +518,8 @@ mod tests {
             ```rust
             fn main() {}
             ```
-            tail"}
+            tail
+        "}
         .trim_end();
         assert_eq!(complete_blocks_len(closed_with_tail), closed_prefix.len());
     }
