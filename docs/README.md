@@ -29,6 +29,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [Subagents](reference/subagents.md)             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`     |
 | [System Prompt](reference/system-prompt.md)     | Named system prompt sections and declarative Markdown overrides    |
 | [Themes](reference/themes.md)                   | Built-in palettes and custom TOML theme file schema                |
+| [Trust](reference/trust.md)                     | Project root trust store (`trusted.toml`) and extension gating     |
 
 ## Architecture
 
