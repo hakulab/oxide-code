@@ -172,7 +172,15 @@ async fn run_agent(
     let tool_ctx = ToolContext::new(workdir);
     let tools = Arc::new(ToolRegistry::with_defaults());
     let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
-    let mut stream = agent.run(vec![Message::user(prompt)]);
+    let stream = agent.run(vec![Message::user(prompt)]);
+    render_agent_stream(stream, std::io::stdout(), std::io::stderr()).await
+}
+
+async fn render_agent_stream(
+    mut stream: ox_core::agent::AgentEventStream,
+    mut stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
+) -> Result<()> {
     let mut wrote_text = false;
     let mut ends_with_newline = false;
     let mut saw_done = false;
@@ -181,7 +189,6 @@ async fn run_agent(
         match event {
             AgentEvent::TextDelta(text) => {
                 if !text.is_empty() {
-                    let mut stdout = std::io::stdout().lock();
                     write!(stdout, "{text}")?;
                     stdout.flush()?;
                     wrote_text = true;
@@ -191,10 +198,10 @@ async fn run_agent(
 
             AgentEvent::ToolCallStart { name, .. } => {
                 if wrote_text && !ends_with_newline {
-                    writeln!(std::io::stdout().lock())?;
+                    writeln!(stdout)?;
                     ends_with_newline = true;
                 }
-                writeln!(std::io::stderr().lock(), "[tool] {name}")?;
+                writeln!(stderr, "[tool] {name}")?;
             }
 
             AgentEvent::ToolResult {
@@ -204,26 +211,23 @@ async fn run_agent(
                 ..
             } => {
                 if is_error {
-                    writeln!(std::io::stderr().lock(), "[tool:error] {name}: {content}")?;
+                    writeln!(stderr, "[tool:error] {name}: {content}")?;
                 }
             }
 
             AgentEvent::Done { reason, turns, .. } => {
                 saw_done = true;
                 if wrote_text && !ends_with_newline {
-                    writeln!(std::io::stdout().lock())?;
+                    writeln!(stdout)?;
                 }
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
-                    writeln!(
-                        std::io::stderr().lock(),
-                        "warning: max turns ({turns}) reached"
-                    )?;
+                    writeln!(stderr, "warning: max turns ({turns}) reached")?;
                 }
             }
 
             AgentEvent::Error(err) => {
                 if wrote_text && !ends_with_newline {
-                    writeln!(std::io::stdout().lock())?;
+                    writeln!(stdout)?;
                 }
                 return Err(anyhow!("{err}"));
             }
@@ -322,4 +326,160 @@ async fn resolve_provider(
         model,
         None,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use clap::Parser as _;
+    use futures_util::stream;
+    use ox_core::agent::{AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+    use ox_core::client::{StopReason, Usage};
+
+    use super::{Cli, Command, render_agent_stream};
+
+    #[test]
+    fn cli_parses_run_and_complete_subcommands() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "run",
+            "-p",
+            "hello",
+            "-m",
+            "gemini",
+            "-C",
+            "/tmp",
+            "--max-turns",
+            "5",
+        ])
+        .expect("parse ox run");
+
+        match cli.command {
+            Some(Command::Run {
+                common,
+                cwd,
+                max_turns,
+            }) => {
+                assert_eq!(common.prompt, "hello");
+                assert_eq!(common.model.as_deref(), Some("gemini"));
+                assert_eq!(cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(max_turns, 5);
+            }
+
+            other => panic!("expected Run command, got {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                max_turns: DEFAULT_MAX_TURNS,
+                cwd: None,
+                ..
+            })
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
+        assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_formats_text_tools_and_max_turns() {
+        let events = vec![
+            AgentEvent::ThinkingDelta("plan".into()),
+            AgentEvent::TextDelta("Working".into()),
+            AgentEvent::TextDelta(String::new()),
+            AgentEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "a.txt"}),
+            },
+            AgentEvent::ToolResult {
+                call_id: "c1".into(),
+                name: "read".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+            AgentEvent::ToolCallStart {
+                id: "c2".into(),
+                name: "edit".into(),
+                arguments: serde_json::json!({}),
+            },
+            AgentEvent::ToolResult {
+                call_id: "c2".into(),
+                name: "edit".into(),
+                content: "boom".into(),
+                is_error: true,
+            },
+            AgentEvent::TurnUsage(Usage::default()),
+            AgentEvent::TextDelta("Done".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 2,
+                messages: Vec::new(),
+            },
+        ];
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr)
+            .await
+            .expect("render should succeed");
+
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Working\nDone\n");
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            "[tool] read\n[tool] edit\n[tool:error] edit: boom\nwarning: max turns (2) reached\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_handles_error_and_unexpected_close() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = render_agent_stream(
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("partial".into()),
+                AgentEvent::Error("wire failed".into()),
+            ])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("error event must fail");
+        assert_eq!(err.to_string(), "wire failed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "partial\n");
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = render_agent_stream(
+            Box::pin(stream::iter(vec![AgentEvent::TextDelta("hi\n".into())])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("stream closing without Done must fail");
+        assert!(err.to_string().contains("ended unexpectedly"));
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "hi\n");
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        render_agent_stream(
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("ok\n".into()),
+                AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: Vec::new(),
+                },
+            ])),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("completed stream should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "ok\n");
+        assert_eq!(stderr, b"");
+    }
 }

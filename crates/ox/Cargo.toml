@@ -16,3 +16,6 @@ clap.workspace = true
 futures-util.workspace = true
 ox-core.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

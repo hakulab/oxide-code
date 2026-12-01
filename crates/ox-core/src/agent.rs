@@ -725,4 +725,58 @@ mod tests {
             other => panic!("expected Done event, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn zero_max_turns_and_signature_only_reasoning() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(MockWire::new(Vec::new()));
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.max_turns = 0;
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            cfg,
+        );
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+        assert!(matches!(
+            &events[0],
+            AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 0,
+                ..
+            }
+        ));
+        assert_eq!(wire.recorded_requests(), []);
+
+        let sig_wire = Arc::new(MockWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-only".into()),
+            }),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+        let agent = Agent::new(
+            sig_wire,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("mock-model"),
+        );
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AgentEvent::Done { messages, .. } => {
+                assert_eq!(
+                    messages[1].content,
+                    vec![ContentBlock::Reasoning {
+                        text: String::new(),
+                        signature: Some("sig-only".into()),
+                    }]
+                );
+            }
+
+            other => panic!("expected Done event, got {other:?}"),
+        }
+    }
 }
