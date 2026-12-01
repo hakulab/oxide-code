@@ -1,21 +1,27 @@
 //! Plugin JSON-RPC 2.0 server loop bridging `oxide-code` to MCP servers.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::Mutex;
 
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{
     PluginManifest, RPC_INTERNAL_ERROR, RPC_INVALID_PARAMS, RPC_PARSE_ERROR, RpcError, RpcRequest,
-    RpcResponse, ToolCallParams, split_tool_name,
+    RpcResponse, ToolCallParams, ToolDefinition, split_tool_name,
 };
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
 pub struct McpBridge {
     config: McpConfig,
     clients: BTreeMap<String, McpClient>,
+    tools: Vec<ToolDefinition>,
+    initialized: bool,
 }
 
 impl McpBridge {
@@ -24,6 +30,8 @@ impl McpBridge {
         Self {
             config,
             clients: BTreeMap::new(),
+            tools: Vec::new(),
+            initialized: false,
         }
     }
 
@@ -37,6 +45,7 @@ impl McpBridge {
             "initialize" => match self.initialize().await {
                 Ok(manifest) => match serde_json::to_value(manifest) {
                     Ok(val) => (Some(RpcResponse::ok(id, val)), false),
+
                     Err(err) => (
                         Some(RpcResponse::err(
                             id,
@@ -45,15 +54,47 @@ impl McpBridge {
                         false,
                     ),
                 },
+
                 Err(err) => (
                     Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
                     false,
                 ),
             },
 
+            "tools/list" => {
+                if !self.initialized
+                    && let Err(err) = self.initialize().await
+                {
+                    return (
+                        Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
+                        false,
+                    );
+                }
+                match serde_json::to_value(&self.tools) {
+                    Ok(tools) => (Some(RpcResponse::ok(id, json!({ "tools": tools }))), false),
+
+                    Err(err) => (
+                        Some(RpcResponse::err(
+                            id,
+                            RpcError::new(RPC_INTERNAL_ERROR, err.to_string()),
+                        )),
+                        false,
+                    ),
+                }
+            }
+
             "tool/call" => {
+                if !self.initialized
+                    && let Err(err) = self.initialize().await
+                {
+                    return (
+                        Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
+                        false,
+                    );
+                }
                 let params: ToolCallParams = match serde_json::from_value(req.params) {
                     Ok(parsed) => parsed,
+
                     Err(err) => {
                         return (
                             Some(RpcResponse::err(
@@ -70,6 +111,7 @@ impl McpBridge {
                 match self.call_tool(params).await {
                     Ok(result) => match serde_json::to_value(result) {
                         Ok(val) => (Some(RpcResponse::ok(id, val)), false),
+
                         Err(err) => (
                             Some(RpcResponse::err(
                                 id,
@@ -78,6 +120,7 @@ impl McpBridge {
                             false,
                         ),
                     },
+
                     Err(err) => (Some(RpcResponse::err(id, err)), false),
                 }
             }
@@ -109,6 +152,9 @@ impl McpBridge {
             tools.extend(server_tools);
             self.clients.insert(name.clone(), client);
         }
+
+        self.tools.clone_from(&tools);
+        self.initialized = true;
 
         Ok(PluginManifest {
             name: env!("CARGO_PKG_NAME").to_owned(),
@@ -147,6 +193,8 @@ impl McpBridge {
 
     /// Shuts down all connected MCP servers cleanly.
     pub async fn shutdown(&mut self) {
+        self.initialized = false;
+        self.tools.clear();
         let clients = std::mem::take(&mut self.clients);
         for (_, client) in clients {
             client.shutdown().await;
@@ -154,13 +202,82 @@ impl McpBridge {
     }
 }
 
-/// Runs the NDJSON JSON-RPC 2.0 plugin loop until `shutdown` or EOF.
-pub async fn serve<R, W>(reader: R, mut writer: W, config: McpConfig) -> std::io::Result<()>
+/// Removes a Unix domain socket file when dropped.
+struct SocketGuard(PathBuf);
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _: std::io::Result<()> = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio until `shutdown` or EOF.
+pub async fn serve<R, W>(reader: R, writer: W, config: McpConfig) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut bridge = McpBridge::new(config);
+    serve_with_socket(reader, writer, config, None).await
+}
+
+/// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
+pub async fn serve_with_socket<R, W>(
+    reader: R,
+    writer: W,
+    config: McpConfig,
+    listen_path: Option<PathBuf>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
+    let mut socket_guard = None;
+    let mut accept_task = None;
+
+    if let Some(path) = listen_path {
+        if path.exists() {
+            let _: std::io::Result<()> = std::fs::remove_file(&path);
+        }
+        let listener = UnixListener::bind(&path)?;
+        socket_guard = Some(SocketGuard(path));
+        let socket_bridge = Arc::clone(&bridge);
+        accept_task = Some(tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_bridge = Arc::clone(&socket_bridge);
+                tokio::spawn(async move {
+                    let (read_half, write_half) = stream.into_split();
+                    let _: std::io::Result<()> =
+                        serve_connection(read_half, write_half, conn_bridge, false).await;
+                });
+            }
+        }));
+    }
+
+    let stdio_result = serve_connection(reader, writer, Arc::clone(&bridge), true).await;
+
+    if let Some(handle) = accept_task {
+        handle.abort();
+    }
+    bridge.lock().await.shutdown().await;
+    drop(socket_guard);
+
+    stdio_result
+}
+
+async fn serve_connection<R, W>(
+    reader: R,
+    mut writer: W,
+    bridge: Arc<Mutex<McpBridge>>,
+    allow_shutdown: bool,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut lines = BufReader::new(reader).lines();
 
     while let Some(line) = lines.next_line().await? {
@@ -170,7 +287,8 @@ where
         }
 
         let (response, should_exit) = match serde_json::from_str::<RpcRequest>(trimmed) {
-            Ok(req) => bridge.handle_request(req).await,
+            Ok(req) => bridge.lock().await.handle_request(req).await,
+
             Err(err) => (
                 Some(RpcResponse::err(
                     Value::Null,
@@ -188,12 +306,11 @@ where
             writer.flush().await?;
         }
 
-        if should_exit {
+        if should_exit && allow_shutdown {
             return Ok(());
         }
     }
 
-    bridge.shutdown().await;
     Ok(())
 }
 
@@ -247,5 +364,64 @@ mod tests {
         assert_eq!(lines[0]["error"]["code"], json!(RPC_PARSE_ERROR));
         assert_eq!(lines[1]["error"]["code"], json!(RPC_INVALID_PARAMS));
         assert_eq!(lines[2]["error"]["code"], json!(RPC_INVALID_PARAMS));
+    }
+
+    #[tokio::test]
+    async fn serve_with_socket_handles_tools_list_and_cleans_up_socket() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::UnixStream;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("mcp.sock");
+
+        let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
+        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
+
+        let sock_for_server = sock_path.clone();
+        let server_task = tokio::spawn(async move {
+            serve_with_socket(
+                stdio_server,
+                stdio_out_server,
+                McpConfig::default(),
+                Some(sock_for_server),
+            )
+            .await
+        });
+
+        // Wait briefly for the Unix socket listener to bind.
+        let mut stream = None;
+        for _ in 0..20 {
+            if let Ok(conn) = UnixStream::connect(&sock_path).await {
+                stream = Some(conn);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let mut stream = stream.expect("connect to Unix socket");
+
+        stream
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n")
+            .await
+            .expect("write tools/list");
+        stream.flush().await.expect("flush");
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read response");
+        let resp: Value = serde_json::from_str(line.trim()).expect("parse response");
+        assert_eq!(resp["result"]["tools"], json!([]));
+
+        // Trigger clean shutdown over stdio and verify socket file removal.
+        stdio_client
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\",\"params\":{}}\n")
+            .await
+            .expect("write shutdown");
+        drop(stdio_client);
+
+        server_task
+            .await
+            .expect("server task")
+            .expect("serve_with_socket succeeds");
+        assert!(!sock_path.exists(), "socket file should be removed on exit");
     }
 }

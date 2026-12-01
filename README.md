@@ -15,6 +15,7 @@ A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire 
 - **Minimal Rust core**: Single-binary core (`ox-core`, `ox-tui`, `ox`) with strict crate boundaries and no Node / JS runtime overhead.
 - **Multi-wire and custom gateways**: Native Google, OpenAI Responses, and Anthropic wires with custom gateways, headers, CA certs, and external auth commands.
 - **Out-of-process extensions**: Language-agnostic stdio JSON-RPC 2.0 plugins (`ox-plugin-mcp`) and subprocess command hooks with no crate dependency on `ox-core`.
+- **Composable MCP in shell and scripts**: Call and pipe MCP tools directly from bash or Python via `ox mcp call` over a local Unix socket.
 - **Extensible Elm / TEA TUI**: Pure `ratatui` interface with semantic themes, data-driven keymaps, pluggable commands, and inline `Overlay` primitives.
 - **Declarative and local-first**: XDG config auto-discovery, Nix-friendly setup, and local SQLite session persistence.
 

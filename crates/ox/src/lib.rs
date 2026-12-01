@@ -1,5 +1,6 @@
 //! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
 
+mod mcp;
 mod sessions;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ use ox_core::message::Message;
 use ox_core::session::SessionStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 
+use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::sessions::{
     SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
     run_sessions_delete, run_sessions_list,
@@ -133,6 +135,32 @@ enum Command {
         #[arg(long, global = true)]
         session_db: Option<PathBuf>,
     },
+    /// Call and inspect MCP tools over a local Unix socket.
+    Mcp {
+        /// MCP subcommand action.
+        #[command(subcommand)]
+        action: McpCommand,
+        /// Path to the `ox-plugin-mcp` Unix domain socket.
+        #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
+        socket: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCommand {
+    /// List available MCP tools.
+    List {
+        /// Emit raw JSON instead of a tab-separated list.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Call an MCP tool with JSON arguments from the command line or stdin.
+    Call {
+        /// Qualified tool name (`<server>__<tool>`).
+        tool: String,
+        /// JSON arguments object (reads from stdin when omitted or `-`).
+        arguments: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -218,6 +246,26 @@ async fn dispatch(cli: Cli) -> Result<()> {
 
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
+        }
+
+        Some(Command::Mcp { action, socket }) => {
+            let socket_path = resolve_socket_path(socket)?;
+            match action {
+                McpCommand::List { json } => {
+                    run_mcp_list(&socket_path, json, std::io::stdout()).await
+                }
+
+                McpCommand::Call { tool, arguments } => {
+                    run_mcp_call(
+                        &socket_path,
+                        &tool,
+                        arguments.as_deref(),
+                        std::io::stdin(),
+                        std::io::stdout(),
+                    )
+                    .await
+                }
+            }
         }
 
         None => run_chat(cli.chat).await,

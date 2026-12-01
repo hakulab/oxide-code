@@ -16,11 +16,11 @@ clap.workspace = true
 futures-util.workspace = true
 ox-core.workspace = true
 ox-tui.workspace = true
-tokio.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 indoc.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true
