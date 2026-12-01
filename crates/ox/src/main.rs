@@ -48,7 +48,7 @@ struct PromptArgs {
     /// Optional API key (prefer provider environment variables or config file).
     #[arg(long)]
     api_key: Option<String>,
-    /// Optional reasoning effort level (low, medium, high, max).
+    /// Optional reasoning effort level (low, medium, high, xhigh, max).
     #[arg(long)]
     reasoning_effort: Option<ReasoningEffort>,
 }

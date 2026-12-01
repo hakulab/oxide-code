@@ -397,7 +397,7 @@ impl ResponsesRequest {
                 ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",
-                ReasoningEffort::Max => "xhigh",
+                ReasoningEffort::Xhigh | ReasoningEffort::Max => "xhigh",
             },
             summary: "auto",
         });
@@ -748,6 +748,12 @@ mod tests {
         assert_eq!(encoded["input"][3]["type"], "function_call_output");
         assert_eq!(encoded["input"][3]["call_id"], "call_99");
         assert_eq!(encoded["input"][3]["output"], "[workspace]");
+
+        let mut xhigh_req = req;
+        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
+        let xhigh_encoded =
+            serde_json::to_value(ResponsesRequest::from_request(&xhigh_req)).unwrap();
+        assert_eq!(xhigh_encoded["reasoning"]["effort"], "xhigh");
     }
 
     #[test]

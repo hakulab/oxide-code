@@ -455,7 +455,7 @@ impl AnthropicRequest {
             effort: match effort {
                 ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
+                ReasoningEffort::High | ReasoningEffort::Xhigh => "high",
                 ReasoningEffort::Max => "max",
             },
         });
@@ -896,6 +896,12 @@ mod tests {
 
         assert_eq!(encoded["tools"][0]["name"], "read_file");
         assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
+
+        let mut xhigh_req = req;
+        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
+        let xhigh_encoded =
+            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req)).unwrap();
+        assert_eq!(xhigh_encoded["output_config"]["effort"], "high");
     }
 
     #[test]

@@ -370,7 +370,7 @@ impl GeminiRequest {
             thinking_level: match effort {
                 ReasoningEffort::Low => "LOW",
                 ReasoningEffort::Medium => "MEDIUM",
-                ReasoningEffort::High | ReasoningEffort::Max => "HIGH",
+                ReasoningEffort::High | ReasoningEffort::Xhigh | ReasoningEffort::Max => "HIGH",
             },
             include_thoughts: true,
         });
@@ -837,6 +837,14 @@ mod tests {
         let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
         assert_eq!(func_resp["id"], "call_99");
         assert_eq!(func_resp["name"], "read_file");
+
+        let mut xhigh_req = req;
+        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
+        let xhigh_encoded = serde_json::to_value(GeminiRequest::from_request(&xhigh_req)).unwrap();
+        assert_eq!(
+            xhigh_encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
     }
 
     #[test]

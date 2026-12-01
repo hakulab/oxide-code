@@ -98,6 +98,8 @@ pub enum ReasoningEffort {
     Medium,
     /// Deep reasoning budget.
     High,
+    /// Extra-high reasoning budget.
+    Xhigh,
     /// Maximum reasoning budget supported by the provider.
     Max,
 }
@@ -108,6 +110,7 @@ impl fmt::Display for ReasoningEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Xhigh => "xhigh",
             Self::Max => "max",
         };
         f.write_str(label)
@@ -122,9 +125,10 @@ impl FromStr for ReasoningEffort {
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
             "max" => Ok(Self::Max),
             other => Err(format!(
-                "invalid reasoning effort `{other}`: expected one of low, medium, high, max"
+                "invalid reasoning effort `{other}`: expected one of low, medium, high, xhigh, max"
             )),
         }
     }
@@ -318,6 +322,7 @@ mod tests {
             ("low", ReasoningEffort::Low),
             ("medium", ReasoningEffort::Medium),
             ("high", ReasoningEffort::High),
+            ("xhigh", ReasoningEffort::Xhigh),
             ("max", ReasoningEffort::Max),
         ];
 
@@ -327,8 +332,8 @@ mod tests {
         }
 
         assert_eq!(
-            "  HIGH \n".parse::<ReasoningEffort>().unwrap(),
-            ReasoningEffort::High
+            "  XHIGH \n".parse::<ReasoningEffort>().unwrap(),
+            ReasoningEffort::Xhigh
         );
         assert!("invalid".parse::<ReasoningEffort>().is_err());
     }
