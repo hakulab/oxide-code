@@ -9,6 +9,7 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use crate::client::ReasoningEffort;
+use crate::hooks::HookConfig;
 
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
@@ -206,6 +207,9 @@ pub struct Config {
     pub models: BTreeMap<String, ModelConfig>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
+    /// Optional out-of-process command hooks.
+    #[serde(default)]
+    pub hooks: Vec<HookConfig>,
 }
 
 impl Config {
@@ -417,6 +421,12 @@ mod tests {
             model = "gemini-4-hydrogen"
             max_output_tokens = 4096
             reasoning_effort = "high"
+
+            [[hooks]]
+            event = "PreToolUse"
+            matcher = "bash"
+            command = ["/bin/sh", "-c", "exit 0"]
+            timeout_ms = 5000
         "#};
 
         let cfg = Config::from_toml(raw).unwrap();
@@ -428,5 +438,9 @@ mod tests {
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
         );
+        assert_eq!(cfg.hooks.len(), 1);
+        assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
+        assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
+        assert_eq!(cfg.hooks[0].timeout_ms, Some(5000));
     }
 }
