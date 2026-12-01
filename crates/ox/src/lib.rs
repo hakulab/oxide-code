@@ -766,6 +766,9 @@ async fn resolve_provider_with_default(
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         },
         wire_model: model,
         max_output_tokens: None,
@@ -1493,6 +1496,9 @@ mod tests {
                 extra_headers: BTreeMap::new(),
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
+                timeout_ms: None,
+                max_retries: None,
+                retry_base_delay_ms: None,
             };
             build_wire(cfg).expect("wire should construct");
         }

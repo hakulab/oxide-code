@@ -200,9 +200,17 @@ pub trait Wire: Send + Sync {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError>;
 }
 
-/// Builds a [`reqwest::Client`] honoring `extra_ca_certs`, `no_proxy`, and `extra_headers`.
+/// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
+/// `extra_headers`.
 pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder().connect_timeout(DEFAULT_CONNECT_TIMEOUT);
+
+    if let Some(timeout_ms) = config.timeout_ms {
+        let timeout = Duration::from_millis(timeout_ms);
+        builder = builder
+            .timeout(timeout)
+            .connect_timeout(timeout.min(DEFAULT_CONNECT_TIMEOUT));
+    }
 
     if config.no_proxy {
         builder = builder.no_proxy();
@@ -247,11 +255,20 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
     Ok(builder.build()?)
 }
 
+/// Default maximum number of retry attempts for transient failures.
+pub const DEFAULT_MAX_RETRIES: u32 = 2;
+
+/// Default base backoff delay in milliseconds between retry attempts.
+pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
+
 /// Maximum allowed byte length of a single SSE line before failing with [`ClientError::StreamParse`].
 pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default TCP/TLS connection timeout applied by [`build_http_client`].
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum backoff delay capped to avoid excessively long sleeps.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Returns `true` if `config.extra_headers` already defines `name` (case-insensitive).
 pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
@@ -261,15 +278,110 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .any(|k| k.eq_ignore_ascii_case(name))
 }
 
+/// Returns `true` if `status` is a transient HTTP error that should be retried.
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+}
+
+/// Returns `true` if `err` is a transient transport error (connection or timeout).
+fn is_retryable_error(err: &reqwest::Error) -> bool {
+    err.is_timeout() || err.is_connect()
+}
+
+/// Parses a numeric `Retry-After` header value in seconds, if present.
+fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let secs: u64 = value.parse().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff,
+/// preferring `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
+fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
+    let delay = retry_after.unwrap_or_else(|| {
+        let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
+        Duration::from_millis(base_delay_ms.saturating_mul(factor))
+    });
+    delay.min(MAX_RETRY_DELAY)
+}
+
+/// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses
+/// (`429`, `500`, `502`, `503`, `504`) and connection/timeout errors with exponential backoff.
+pub(crate) async fn send_with_retry<F>(
+    config: &ProviderConfig,
+    mut build_request: F,
+) -> Result<reqwest::Response, ClientError>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    let max_retries = config.max_retries.unwrap_or(DEFAULT_MAX_RETRIES);
+    let base_delay_ms = config
+        .retry_base_delay_ms
+        .unwrap_or(DEFAULT_RETRY_BASE_DELAY_MS);
+
+    let mut attempt: u32 = 0;
+    loop {
+        match build_request().send().await {
+            Ok(response) => {
+                let status = response.status();
+                if status.is_success() {
+                    return Ok(response);
+                }
+
+                if attempt < max_retries && is_retryable_status(status) {
+                    let delay = retry_delay(
+                        base_delay_ms,
+                        attempt,
+                        parse_retry_after(response.headers()),
+                    );
+                    drop(response);
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                    continue;
+                }
+
+                let body = response.text().await.unwrap_or_default();
+                return Err(ClientError::HttpStatus {
+                    status: status.as_u16(),
+                    body,
+                });
+            }
+
+            Err(err) => {
+                if attempt < max_retries && is_retryable_error(&err) {
+                    let delay = retry_delay(base_delay_ms, attempt, None);
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                    continue;
+                }
+                return Err(ClientError::Http(err));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Write as _;
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use indoc::indoc;
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
-    use super::{ClientError, ReasoningEffort, build_http_client};
+    use super::{
+        ClientError, MAX_RETRY_DELAY, ReasoningEffort, build_http_client, parse_retry_after,
+        retry_delay, send_with_retry,
+    };
     use crate::config::{ProviderConfig, ProviderWire};
 
     const TEST_CA_PEM: &str = indoc! {"
@@ -299,6 +411,9 @@ mod tests {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             auth_command: None,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         }
     }
 
@@ -382,5 +497,155 @@ mod tests {
             .insert("X-Test".into(), "line1\r\nline2".into());
         let err = build_http_client(&bad_value).expect_err("invalid header value must fail");
         assert!(matches!(err, ClientError::InvalidHeader { .. }));
+    }
+
+    struct SequenceResponder {
+        responses: Vec<ResponseTemplate>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Respond for SequenceResponder {
+        fn respond(&self, _request: &WiremockRequest) -> ResponseTemplate {
+            let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.responses
+                .get(idx)
+                .or_else(|| self.responses.last())
+                .cloned()
+                .unwrap_or_else(|| ResponseTemplate::new(500))
+        }
+    }
+
+    #[test]
+    fn parse_retry_after_and_retry_delay_compute_backoff() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_retry_after(&headers), None);
+
+        headers.insert(RETRY_AFTER, HeaderValue::from_static(" 2 "));
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(2)));
+
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("not-a-number"));
+        assert_eq!(parse_retry_after(&headers), None);
+
+        assert_eq!(retry_delay(100, 0, None), Duration::from_millis(100));
+        assert_eq!(retry_delay(100, 1, None), Duration::from_millis(200));
+        assert_eq!(retry_delay(100, 2, None), Duration::from_millis(400));
+        assert_eq!(
+            retry_delay(100, 0, Some(Duration::from_secs(2))),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            retry_delay(100, 0, Some(Duration::from_secs(120))),
+            MAX_RETRY_DELAY
+        );
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_retries_transient_429_and_503_until_success() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder {
+                responses: vec![
+                    ResponseTemplate::new(429).insert_header("retry-after", "0"),
+                    ResponseTemplate::new(503),
+                    ResponseTemplate::new(200).set_body_string("ok"),
+                ],
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let mut cfg = base_provider_config();
+        cfg.max_retries = Some(3);
+        cfg.retry_base_delay_ms = Some(1);
+        let http = build_http_client(&cfg).unwrap();
+
+        let response = send_with_retry(&cfg, || http.post(server.uri()))
+            .await
+            .expect("transient 429 and 503 should succeed on retry");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "ok");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_does_not_retry_non_retryable_status() {
+        for status in [400u16, 401] {
+            let server = MockServer::start().await;
+            let calls = Arc::new(AtomicUsize::new(0));
+            Mock::given(method("POST"))
+                .respond_with(SequenceResponder {
+                    responses: vec![ResponseTemplate::new(status).set_body_string("bad")],
+                    calls: Arc::clone(&calls),
+                })
+                .mount(&server)
+                .await;
+
+            let mut cfg = base_provider_config();
+            cfg.max_retries = Some(3);
+            cfg.retry_base_delay_ms = Some(1);
+            let http = build_http_client(&cfg).unwrap();
+
+            let err = send_with_retry(&cfg, || http.post(server.uri()))
+                .await
+                .expect_err("non-retryable status must fail immediately");
+            assert!(matches!(
+                err,
+                ClientError::HttpStatus { status: code, .. } if code == status
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_returns_error_when_retries_exhausted() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder {
+                responses: vec![ResponseTemplate::new(503).set_body_string("unavailable")],
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let mut cfg = base_provider_config();
+        cfg.max_retries = Some(2);
+        cfg.retry_base_delay_ms = Some(1);
+        let http = build_http_client(&cfg).unwrap();
+
+        let err = send_with_retry(&cfg, || http.post(server.uri()))
+            .await
+            .expect_err("exhausted retries must return error");
+        assert!(matches!(
+            err,
+            ClientError::HttpStatus { status: 503, ref body } if body == "unavailable"
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn send_with_retry_triggers_timeout_cleanly() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder {
+                responses: vec![ResponseTemplate::new(200).set_delay(Duration::from_millis(200))],
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let mut cfg = base_provider_config();
+        cfg.timeout_ms = Some(40);
+        cfg.max_retries = Some(1);
+        cfg.retry_base_delay_ms = Some(1);
+        let http = build_http_client(&cfg).unwrap();
+
+        let err = send_with_retry(&cfg, || http.post(server.uri()))
+            .await
+            .expect_err("request exceeding timeout_ms must time out");
+        assert!(matches!(err, ClientError::Http(ref e) if e.is_timeout()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

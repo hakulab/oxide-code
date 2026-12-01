@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    StopReason, Usage, Wire, build_http_client, has_extra_header,
+    StopReason, Usage, Wire, build_http_client, has_extra_header, send_with_retry,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -98,45 +98,43 @@ impl Wire for GoogleWire {
         let url = self.endpoint(&req.model);
         let body = GeminiRequest::from_request(&req);
 
-        let mut request = self.http.post(url).json(&body);
-
         let has_auth_header = has_extra_header(&self.config, "authorization")
             || has_extra_header(&self.config, "x-goog-api-key");
 
-        if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
-            match self.auth_style {
-                GoogleAuthStyle::ApiKeyHeader => {
-                    let value = HeaderValue::from_str(&credential).map_err(|err| {
-                        ClientError::InvalidHeader {
-                            name: "x-goog-api-key".into(),
-                            message: err.to_string(),
-                        }
-                    })?;
-                    request = request.header("x-goog-api-key", value);
-                }
-
-                GoogleAuthStyle::Bearer => {
-                    let value =
-                        HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
+        let auth_header =
+            if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
+                match self.auth_style {
+                    GoogleAuthStyle::ApiKeyHeader => {
+                        let value = HeaderValue::from_str(&credential).map_err(|err| {
                             ClientError::InvalidHeader {
-                                name: AUTHORIZATION.to_string(),
+                                name: "x-goog-api-key".into(),
                                 message: err.to_string(),
                             }
                         })?;
-                    request = request.header(AUTHORIZATION, value);
-                }
-            }
-        }
+                        Some(("x-goog-api-key", value))
+                    }
 
-        let response = request.send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(ClientError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
+                    GoogleAuthStyle::Bearer => {
+                        let value = HeaderValue::from_str(&format!("Bearer {credential}"))
+                            .map_err(|err| ClientError::InvalidHeader {
+                                name: AUTHORIZATION.to_string(),
+                                message: err.to_string(),
+                            })?;
+                        Some((AUTHORIZATION.as_str(), value))
+                    }
+                }
+            } else {
+                None
+            };
+
+        let response = send_with_retry(&self.config, || {
+            let mut request = self.http.post(&url).json(&body);
+            if let Some((name, value)) = &auth_header {
+                request = request.header(*name, value.clone());
+            }
+            request
+        })
+        .await?;
 
         let byte_stream = response.bytes_stream();
         let state = SseStreamState {
@@ -674,6 +672,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: true,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         })
         .unwrap();
 
@@ -753,6 +754,9 @@ mod tests {
             extra_headers: BTreeMap::new(),
             extra_ca_certs: Vec::new(),
             no_proxy: true,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         })
         .unwrap()
         .with_auth_style(GoogleAuthStyle::Bearer);
@@ -988,6 +992,9 @@ mod tests {
             extra_headers,
             extra_ca_certs: Vec::new(),
             no_proxy: true,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         })
         .unwrap();
 
