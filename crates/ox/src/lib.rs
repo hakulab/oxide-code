@@ -795,7 +795,7 @@ mod tests {
         ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use ox_core::config::{ProviderConfig, ProviderWire};
-    use ox_core::hooks::{HookConfig, HookEvent};
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_tui::Theme;
@@ -1295,6 +1295,7 @@ mod tests {
                 format!("touch '{}'", hook_marker.display()),
             ],
             timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
         }];
         let plugins = vec![PluginConfig {
             name: "demo".into(),

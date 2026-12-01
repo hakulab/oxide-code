@@ -18,6 +18,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | ------------------------------------------- | ------------------------------------------------------------------ |
 | [CLI](reference/cli.md)                     | Shipped subcommands, flags, session storage, and TUI keybindings   |
 | [Configuration](reference/configuration.md) | `config.toml` schema for providers, credentials, and model entries |
+| [Hooks](reference/hooks.md)                 | Out-of-process command hooks, lifecycle events, and error policy   |
 | [MCP Plugin](reference/mcp-plugin.md)       | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
 | [Skills](reference/skills.md)               | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
 | [Themes](reference/themes.md)               | Built-in palettes and custom TOML theme file schema                |
