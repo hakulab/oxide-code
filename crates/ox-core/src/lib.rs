@@ -7,6 +7,7 @@ pub mod frontmatter;
 pub mod hooks;
 pub mod message;
 pub mod plugin;
+pub mod prompt;
 pub mod session;
 pub mod skills;
 pub mod tools;
