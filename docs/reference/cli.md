@@ -85,8 +85,8 @@ By default, `ox run` and `ox sessions` resolve the SQLite database path in this 
 
 ## TUI Slash Commands
 
-| Command  | Action                                     |
-| -------- | ------------------------------------------ |
-| `/help`  | Show available slash commands and bindings |
-| `/clear` | Clear transcript and conversation history  |
-| `/quit`  | Exit the TUI                               |
+| Command                | Action                                     |
+| ---------------------- | ------------------------------------------ |
+| `/help`                | Show available slash commands and bindings |
+| `/clear`               | Clear transcript and conversation history  |
+| `/quit`, `/exit`, `/q` | Exit the TUI                               |

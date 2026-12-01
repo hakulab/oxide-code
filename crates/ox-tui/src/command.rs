@@ -48,10 +48,11 @@ impl fmt::Debug for RegisteredCommand {
 #[derive(Debug, Clone, Default)]
 pub struct CommandRegistry {
     commands: BTreeMap<String, RegisteredCommand>,
+    aliases: BTreeMap<String, String>,
 }
 
 impl CommandRegistry {
-    /// Creates a registry pre-populated with built-in slash commands.
+    /// Creates a registry pre-populated with built-in slash commands and aliases.
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
         registry.register("clear", "Clear transcript and conversation history", |_| {
@@ -63,6 +64,8 @@ impl CommandRegistry {
             |_| CommandEffect::SystemMessage(String::new()),
         );
         registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
+        registry.register_alias("exit", "quit");
+        registry.register_alias("q", "quit");
         registry
     }
 
@@ -89,6 +92,19 @@ impl CommandRegistry {
         );
     }
 
+    /// Registers or replaces an alias pointing to a canonical command name.
+    pub fn register_alias(&mut self, alias: impl Into<String>, target: impl Into<String>) {
+        self.aliases.insert(alias.into(), target.into());
+    }
+
+    /// Returns all aliases targeting `target` in alphabetical order.
+    pub fn aliases_for(&self, target: &str) -> Vec<&str> {
+        self.aliases
+            .iter()
+            .filter_map(|(alias, canonical)| (canonical == target).then_some(alias.as_str()))
+            .collect()
+    }
+
     /// Returns all registered command specifications in alphabetical order.
     pub fn specs(&self) -> Vec<&CommandSpec> {
         self.commands.values().map(|cmd| &cmd.spec).collect()
@@ -103,12 +119,13 @@ impl CommandRegistry {
         let (name, args) = rest
             .split_once(char::is_whitespace)
             .map_or((rest, ""), |(cmd, tail)| (cmd, tail.trim()));
+        let canonical = self.aliases.get(name).map_or(name, String::as_str);
 
-        if name == "help" {
+        if canonical == "help" {
             return Some(CommandEffect::SystemMessage(self.format_help()));
         }
 
-        if let Some(cmd) = self.commands.get(name) {
+        if let Some(cmd) = self.commands.get(canonical) {
             Some((cmd.handler)(args))
         } else {
             Some(CommandEffect::SystemMessage(format!(
@@ -118,9 +135,34 @@ impl CommandRegistry {
     }
 
     fn format_help(&self) -> String {
+        let rows: Vec<(String, &str)> = self
+            .commands
+            .values()
+            .map(|cmd| {
+                let aliases = self.aliases_for(&cmd.spec.name);
+                let label = if aliases.is_empty() {
+                    format!("/{}", cmd.spec.name)
+                } else {
+                    let formatted = aliases
+                        .into_iter()
+                        .map(|alias| format!("/{alias}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("/{} ({formatted})", cmd.spec.name)
+                };
+                (label, cmd.spec.description.as_str())
+            })
+            .collect();
+        let width = rows
+            .iter()
+            .map(|(label, _)| label.len())
+            .max()
+            .unwrap_or(0)
+            .max(8);
+
         let mut lines = vec!["Commands:".to_owned()];
-        for cmd in self.commands.values() {
-            lines.push(format!("  /{:<8} {}", cmd.spec.name, cmd.spec.description));
+        for (label, description) in rows {
+            lines.push(format!("  {label:<width$}  {description}"));
         }
         lines.push(
             "Keybindings: Ctrl+O toggle tool output, Esc dismiss overlay, Ctrl+C quit".to_owned(),
@@ -136,11 +178,13 @@ mod tests {
     use super::{CommandEffect, CommandRegistry};
 
     #[test]
-    fn with_builtins_dispatches_help_clear_quit_and_unknown() {
+    fn with_builtins_dispatches_help_clear_quit_aliases_and_unknown() {
         let registry = CommandRegistry::with_builtins();
 
         assert_eq!(registry.dispatch("hello"), None);
         assert_eq!(registry.dispatch("/quit"), Some(CommandEffect::Quit));
+        assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
+        assert_eq!(registry.dispatch("/q"), Some(CommandEffect::Quit));
         assert_eq!(
             registry.dispatch("/clear"),
             Some(CommandEffect::ClearTranscript)
@@ -151,8 +195,9 @@ mod tests {
         };
         assert!(help.contains("/clear"));
         assert!(help.contains("/help"));
-        assert!(help.contains("/quit"));
+        assert!(help.contains("/quit (/exit, /q)"));
         assert!(help.contains("Ctrl+O"));
+        assert_eq!(help.matches("Exit the TUI").count(), 1);
 
         assert_eq!(
             registry.dispatch("/nope"),
@@ -177,5 +222,42 @@ mod tests {
             )))
         );
         assert!(registry.specs().iter().any(|spec| spec.name == "pick"));
+    }
+
+    #[test]
+    fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
+        let mut registry = CommandRegistry::with_builtins();
+        registry.register("pick", "Open a selector overlay", |args| {
+            CommandEffect::OpenOverlay(Overlay::select(args, vec!["one".into(), "two".into()]))
+        });
+        registry.register_alias("p", "pick");
+        registry.register_alias("choose", "pick");
+        registry.register_alias("h", "help");
+        registry.register_alias("dangling", "missing");
+
+        assert_eq!(registry.aliases_for("quit"), vec!["exit", "q"]);
+        assert_eq!(registry.aliases_for("pick"), vec!["choose", "p"]);
+        assert_eq!(registry.aliases_for("clear"), [] as [&str; 0]);
+
+        assert_eq!(
+            registry.dispatch("/p Choose"),
+            Some(CommandEffect::OpenOverlay(Overlay::select(
+                "Choose",
+                vec!["one".into(), "two".into()]
+            )))
+        );
+
+        let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/h") else {
+            panic!("expected help system message");
+        };
+        assert!(help.contains("/help (/h)"));
+        assert!(help.contains("/pick (/choose, /p)"));
+
+        assert_eq!(
+            registry.dispatch("/dangling"),
+            Some(CommandEffect::SystemMessage(
+                "unknown command: /dangling (try /help)".into()
+            ))
+        );
     }
 }
