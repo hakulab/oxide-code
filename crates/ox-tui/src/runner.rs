@@ -1,0 +1,213 @@
+//! Async terminal runner driving [`App`] with Crossterm events and [`Agent`].
+
+use std::io;
+
+use anyhow::Result;
+use crossterm::event::{Event, EventStream};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use futures_util::{Stream, StreamExt as _};
+use ox_core::agent::{Agent, AgentEventStream};
+use ratatui::Terminal;
+use ratatui::backend::{Backend, CrosstermBackend};
+
+use crate::app::{App, AppAction};
+use crate::ui::render;
+
+/// Runs the interactive terminal UI until the user quits.
+pub async fn run_tui(agent: Agent, model: impl Into<String>) -> Result<()> {
+    let mut guard = TerminalGuard::enter()?;
+    let mut app = App::new(model);
+    let mut events = EventStream::new();
+    run_loop(guard.terminal_mut(), &mut app, &mut events, &agent).await
+}
+
+async fn run_loop<B, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    agent: &Agent,
+) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+{
+    let mut active_stream: Option<AgentEventStream> = None;
+
+    loop {
+        terminal.draw(|frame| render(app, frame))?;
+        if app.should_quit() {
+            break;
+        }
+
+        tokio::select! {
+            maybe_event = events.next() => {
+                match maybe_event {
+                    Some(Ok(Event::Key(key))) => {
+                        match app.handle_key(key) {
+                            Some(AppAction::Submit(prompt)) => {
+                                let messages = app.submit_user_message(prompt);
+                                active_stream = Some(agent.run(messages));
+                            }
+
+                            Some(AppAction::Quit) => break,
+
+                            None => {}
+                        }
+                    }
+
+                    Some(Ok(_)) => {}
+
+                    Some(Err(err)) => return Err(err.into()),
+
+                    None => break,
+                }
+            }
+
+            maybe_agent = next_agent_event(&mut active_stream), if active_stream.is_some() => {
+                match maybe_agent {
+                    Some(event) => app.apply_agent_event(event),
+
+                    None => active_stream = None,
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn next_agent_event(
+    stream: &mut Option<AgentEventStream>,
+) -> Option<ox_core::agent::AgentEvent> {
+    match stream {
+        Some(inner) => inner.next().await,
+        None => None,
+    }
+}
+
+struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+}
+
+impl TerminalGuard {
+    fn enter() -> Result<Self> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let backend = CrosstermBackend::new(stdout);
+        let terminal = Terminal::new(backend)?;
+        Ok(Self { terminal })
+    }
+
+    fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<io::Stdout>> {
+        &mut self.terminal
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _: io::Result<()> = disable_raw_mode();
+        let _: io::Result<()> = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _: io::Result<()> = self.terminal.show_cursor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use futures_util::stream;
+    use ox_core::agent::{Agent, AgentConfig};
+    use ox_core::client::{
+        ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage,
+        Wire,
+    };
+    use ox_core::tools::{ToolContext, ToolRegistry};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use tokio::sync::mpsc;
+
+    use crate::app::{App, AppStatus, TranscriptEntry};
+
+    use super::run_loop;
+
+    struct StaticWire;
+
+    #[async_trait]
+    impl Wire for StaticWire {
+        async fn stream(&self, _req: Request) -> Result<WireEventStream, ClientError> {
+            let events = vec![
+                Ok(ResponseEvent::TextDelta("pong".into())),
+                Ok(ResponseEvent::Usage(Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Usage::default()
+                })),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn run_loop_submits_prompt_streams_response_and_quits() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        let agent = Agent::new(
+            Arc::new(StaticWire),
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(PathBuf::from(".")),
+            AgentConfig::new("gemini-4-hydrogen"),
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::NONE,
+        ))))
+        .expect("send key");
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))))
+        .expect("send enter");
+
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        // Spawn a task to send Esc shortly after the agent finishes.
+        let quit_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            ))));
+        });
+
+        run_loop(&mut terminal, &mut app, &mut events, &agent)
+            .await
+            .expect("run_loop should succeed");
+
+        assert!(app.should_quit());
+        assert_eq!(app.status(), &AppStatus::Idle);
+        assert_eq!(
+            app.entries(),
+            &[
+                TranscriptEntry::User("p".into()),
+                TranscriptEntry::Assistant("pong".into()),
+            ]
+        );
+        assert_eq!(app.usage().input_tokens, 10);
+        assert_eq!(app.usage().output_tokens, 5);
+    }
+}
