@@ -21,6 +21,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [Configuration](reference/configuration.md) | `config.toml` schema for providers, credentials, and model entries |
 | [Hooks](reference/hooks.md)                 | Out-of-process command hooks, lifecycle events, and error policy   |
 | [MCP Plugin](reference/mcp-plugin.md)       | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
+| [Models](reference/models.md)               | Data-driven model catalog TOML schema and tier profiles            |
 | [Skills](reference/skills.md)               | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
 | [Statusline](reference/statusline.md)       | Built-in statusline segments and external ANSI command protocol    |
 | [System Prompt](reference/system-prompt.md) | Named system prompt sections and declarative Markdown overrides    |
