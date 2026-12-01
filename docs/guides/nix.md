@@ -51,7 +51,12 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
       inputs.oxide-code.packages.${pkgs.stdenv.hostPlatform.system}.ox-plugin-mcp
     ];
     settings = {
-      default_model = "claude-sonnet";
+      default_model = "gemini-4-neon";
+      providers.google.kind = "google";
+      models.gemini-4-neon = {
+        provider = "google";
+        model = "gemini-4-neon";
+      };
     };
   };
 }

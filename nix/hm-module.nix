@@ -1,3 +1,7 @@
+# ==================================================================================================
+# oxide-code Home Manager Module
+# ==================================================================================================
+
 self:
 {
   config,
@@ -10,6 +14,9 @@ let
   toml = pkgs.formats.toml { };
 in
 {
+  # ------------------------------------------------------------------------------------------------
+  # Options
+  # ------------------------------------------------------------------------------------------------
   options.programs.oxide-code = {
     enable = lib.mkEnableOption "oxide-code (ox)";
 
@@ -32,13 +39,21 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          default_model = "claude-sonnet";
+          default_model = "gemini-4-neon";
+          providers.google.kind = "google";
+          models.gemini-4-neon = {
+            provider = "google";
+            model = "gemini-4-neon";
+          };
         }
       '';
       description = "Configuration written to `$XDG_CONFIG_HOME/ox/config.toml`.";
     };
   };
 
+  # ------------------------------------------------------------------------------------------------
+  # Config
+  # ------------------------------------------------------------------------------------------------
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ] ++ cfg.plugins;
 
