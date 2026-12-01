@@ -6,6 +6,7 @@ mod keymap;
 mod markdown;
 mod overlay;
 mod runner;
+mod statusline;
 mod theme;
 mod ui;
 
@@ -15,6 +16,11 @@ pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
 pub use overlay::{Overlay, OverlayOutcome};
 pub use runner::{run_tui, run_tui_with_theme};
+pub use statusline::{
+    CommandStatusLine, ContextInput, ContextThresholds, ModelInput, SegmentStatusLine,
+    StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusSegment,
+    WorkspaceInput, build_statusline, parse_ansi_line, render_statusline, run_statusline_command,
+};
 pub use theme::{RenderCtx, StyleSpec, Theme, ThemeFile};
 pub use ui::render;
 
