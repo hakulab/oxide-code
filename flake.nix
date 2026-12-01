@@ -32,18 +32,71 @@
   # ------------------------------------------------------------------------------------------------
   outputs =
     {
+      self,
       nixpkgs,
       rust-overlay,
       devkit,
       ...
     }:
-    devkit.lib.eachSystem devkit.lib.systems (
+    let
+      cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+      inherit (cargoToml.workspace.package) version;
+    in
+    (devkit.lib.eachSystem devkit.lib.systems (
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
         rustBin = rust-overlay.lib.mkRustBin { } pkgs;
         rustToolchain = rustBin.fromRustupToolchainFile ./rust-toolchain.toml;
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
+
+        # ------------------------------------------------------------------------------------------
+        # Packages
+        # ------------------------------------------------------------------------------------------
+        commonArgs = {
+          inherit version;
+          src = pkgs.lib.cleanSource ./.;
+          cargoLock.lockFile = ./Cargo.lock;
+          doCheck = false;
+        };
+
+        ox = rustPlatform.buildRustPackage (
+          commonArgs
+          // {
+            pname = "ox";
+            cargoBuildFlags = [
+              "-p"
+              "ox"
+            ];
+            meta = {
+              description = "Minimal Rust core AI coding agent harness";
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "ox";
+            };
+          }
+        );
+
+        ox-plugin-mcp = rustPlatform.buildRustPackage (
+          commonArgs
+          // {
+            pname = "ox-plugin-mcp";
+            cargoBuildFlags = [
+              "-p"
+              "ox-plugin-mcp"
+            ];
+            meta = {
+              description = "MCP client plugin for oxide-code";
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "ox-plugin-mcp";
+            };
+          }
+        );
 
         # ------------------------------------------------------------------------------------------
         # Pre-commit Hooks
@@ -83,6 +136,14 @@
       in
       {
         # ------------------------------------------------------------------------------------------
+        # Packages
+        # ------------------------------------------------------------------------------------------
+        packages = {
+          default = ox;
+          inherit ox ox-plugin-mcp;
+        };
+
+        # ------------------------------------------------------------------------------------------
         # Dev Shells
         # ------------------------------------------------------------------------------------------
         devShells.default = pkgs.mkShell {
@@ -106,5 +167,13 @@
         # ------------------------------------------------------------------------------------------
         formatter = pkgs.nixfmt-tree;
       }
-    );
+    ))
+    // {
+      # --------------------------------------------------------------------------------------------
+      # Overlays
+      # --------------------------------------------------------------------------------------------
+      overlays.default = _final: prev: {
+        inherit (self.packages.${prev.stdenv.hostPlatform.system}) ox ox-plugin-mcp;
+      };
+    };
 }
