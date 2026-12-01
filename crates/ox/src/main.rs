@@ -1,5 +1,7 @@
 //! CLI entry point for `oxide-code`.
 
+mod sessions;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -16,7 +18,13 @@ use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderConfig, ProviderWire};
 use ox_core::message::Message;
+use ox_core::session::SessionStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
+
+use crate::sessions::{
+    SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
+    run_sessions_delete, run_sessions_list,
+};
 
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]
@@ -72,6 +80,38 @@ enum Command {
         /// Maximum number of model turns.
         #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
         max_turns: usize,
+        /// Resume an existing session by identifier.
+        #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
+        session: Option<String>,
+        /// Resume the most recently updated session.
+        #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
+        continue_session: bool,
+        /// Run without reading or persisting session state.
+        #[arg(long, conflicts_with_all = ["session", "continue_session"])]
+        no_session: bool,
+        /// Override the SQLite session database path.
+        #[arg(long)]
+        session_db: Option<PathBuf>,
+    },
+    /// Manage persisted conversation sessions.
+    Sessions {
+        /// Session management action.
+        #[command(subcommand)]
+        action: SessionsCommand,
+        /// Override the SQLite session database path.
+        #[arg(long, global = true)]
+        session_db: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionsCommand {
+    /// List persisted sessions ordered by last update time.
+    List,
+    /// Delete a persisted session and its messages.
+    Delete {
+        /// Identifier of the session to delete.
+        id: String,
     },
 }
 
@@ -105,6 +145,10 @@ async fn main() -> Result<()> {
             common,
             cwd,
             max_turns,
+            session,
+            continue_session,
+            no_session,
+            session_db,
         }) => {
             let workdir = match cwd {
                 Some(dir) => dir,
@@ -116,6 +160,16 @@ async fn main() -> Result<()> {
                     workdir.display()
                 );
             }
+
+            let session_mode = resolve_session_mode(session, continue_session, no_session);
+            let store = if session_mode == SessionMode::Ephemeral {
+                None
+            } else {
+                let db_path = resolve_session_db_path(session_db)?;
+                Some(SessionStore::open(&db_path).with_context(|| {
+                    format!("failed to open session database {}", db_path.display())
+                })?)
+            };
 
             let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
                 resolve_provider(
@@ -133,13 +187,50 @@ async fn main() -> Result<()> {
                 reasoning_effort: common.reasoning_effort.or(cfg_reasoning_effort),
                 max_turns,
             };
-            run_agent(wire, workdir, agent_cfg, common.prompt).await
+            run_agent(
+                wire,
+                workdir,
+                agent_cfg,
+                common.prompt,
+                store.as_ref(),
+                &session_mode,
+            )
+            .await
+        }
+
+        Some(Command::Sessions { action, session_db }) => {
+            let db_path = resolve_session_db_path(session_db)?;
+            let store = SessionStore::open(&db_path).with_context(|| {
+                format!("failed to open session database {}", db_path.display())
+            })?;
+            match action {
+                SessionsCommand::List => run_sessions_list(&store, std::io::stdout()),
+                SessionsCommand::Delete { id } => {
+                    run_sessions_delete(&store, &id, std::io::stdout())
+                }
+            }
         }
 
         None => {
             println!("ox {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+    }
+}
+
+fn resolve_session_mode(
+    session: Option<String>,
+    continue_session: bool,
+    no_session: bool,
+) -> SessionMode {
+    if no_session {
+        SessionMode::Ephemeral
+    } else if continue_session {
+        SessionMode::Continue
+    } else if let Some(id) = session {
+        SessionMode::Resume(id)
+    } else {
+        SessionMode::New
     }
 }
 
@@ -177,22 +268,82 @@ async fn run_agent(
     workdir: PathBuf,
     agent_cfg: AgentConfig,
     prompt: String,
+    store: Option<&SessionStore>,
+    session_mode: &SessionMode,
 ) -> Result<()> {
+    run_agent_with_io(
+        wire,
+        workdir,
+        agent_cfg,
+        prompt,
+        store,
+        session_mode,
+        std::io::stdout(),
+        std::io::stderr(),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper injecting store and I/O streams for unit tests"
+)]
+async fn run_agent_with_io(
+    wire: Arc<dyn Wire>,
+    workdir: PathBuf,
+    agent_cfg: AgentConfig,
+    prompt: String,
+    store: Option<&SessionStore>,
+    session_mode: &SessionMode,
+    stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
+) -> Result<()> {
+    let active_session = match (store, session_mode) {
+        (Some(store), mode) if *mode != SessionMode::Ephemeral => Some(prepare_session(
+            store,
+            mode,
+            &agent_cfg.model,
+            &workdir,
+            &prompt,
+            &mut stderr,
+        )?),
+
+        _ => None,
+    };
+
+    let (mut messages, prior_count, session_id) = match active_session {
+        Some(session) => {
+            let count = session.prior_messages.len();
+            (session.prior_messages, count, Some(session.id))
+        }
+
+        None => (Vec::new(), 0, None),
+    };
+    messages.push(Message::user(prompt));
+
     let tool_ctx = ToolContext::new(workdir);
     let tools = Arc::new(ToolRegistry::with_defaults());
     let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
-    let stream = agent.run(vec![Message::user(prompt)]);
-    render_agent_stream(stream, std::io::stdout(), std::io::stderr()).await
+    let stream = agent.run(messages);
+    let final_messages = render_agent_stream(stream, stdout, stderr).await?;
+
+    if let (Some(store), Some(id)) = (store, session_id)
+        && let Some(new_messages) = final_messages.get(prior_count..)
+    {
+        persist_new_messages(store, &id, new_messages)?;
+    }
+
+    Ok(())
 }
 
 async fn render_agent_stream(
     mut stream: ox_core::agent::AgentEventStream,
     mut stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
-) -> Result<()> {
+) -> Result<Vec<Message>> {
     let mut wrote_text = false;
     let mut ends_with_newline = false;
-    let mut saw_done = false;
+    let mut final_messages = None;
 
     while let Some(event) = stream.next().await {
         match event {
@@ -224,8 +375,12 @@ async fn render_agent_stream(
                 }
             }
 
-            AgentEvent::Done { reason, turns, .. } => {
-                saw_done = true;
+            AgentEvent::Done {
+                reason,
+                turns,
+                messages,
+            } => {
+                final_messages = Some(messages);
                 if wrote_text && !ends_with_newline {
                     writeln!(stdout)?;
                 }
@@ -245,11 +400,7 @@ async fn render_agent_stream(
         }
     }
 
-    if !saw_done {
-        bail!("agent stream ended unexpectedly without completing");
-    }
-
-    Ok(())
+    final_messages.context("agent stream ended unexpectedly without completing")
 }
 
 fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
@@ -341,22 +492,63 @@ async fn resolve_provider(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
+    use async_trait::async_trait;
     use clap::Parser as _;
     use futures_util::stream;
     use indoc::indoc;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
-    use ox_core::agent::{AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
-    use ox_core::client::{ReasoningEffort, StopReason, Usage};
+    use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+    use ox_core::client::{
+        ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
+    };
     use ox_core::config::{ProviderConfig, ProviderWire};
+    use ox_core::session::SessionStore;
 
-    use super::{Cli, Command, build_wire, render_agent_stream, resolve_provider};
+    use super::{
+        Cli, Command, SessionsCommand, build_wire, render_agent_stream, resolve_provider,
+        resolve_session_mode, run_agent_with_io,
+    };
+    use crate::sessions::SessionMode;
+
+    struct ScriptedWire {
+        requests: Mutex<Vec<Request>>,
+        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
+    }
+
+    impl ScriptedWire {
+        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<Request> {
+            self.requests.lock().expect("lock requests").clone()
+        }
+    }
+
+    #[async_trait]
+    impl Wire for ScriptedWire {
+        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+            self.requests.lock().expect("lock requests").push(req);
+            let events = self
+                .responses
+                .lock()
+                .expect("lock responses")
+                .pop_front()
+                .expect("scripted response available");
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
 
     #[test]
-    fn cli_parses_run_and_complete_subcommands() {
+    fn cli_parses_run_complete_and_sessions_subcommands() {
         let cli = Cli::try_parse_from([
             "ox",
             "run",
@@ -370,6 +562,10 @@ mod tests {
             "5",
             "--reasoning-effort",
             "high",
+            "--session",
+            "session-123",
+            "--session-db",
+            "/tmp/test.db",
         ])
         .expect("parse ox run");
 
@@ -378,12 +574,20 @@ mod tests {
                 common,
                 cwd,
                 max_turns,
+                session,
+                continue_session,
+                no_session,
+                session_db,
             }) => {
                 assert_eq!(common.prompt, "hello");
                 assert_eq!(common.model.as_deref(), Some("gemini"));
                 assert_eq!(common.reasoning_effort, Some(ReasoningEffort::High));
                 assert_eq!(cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(max_turns, 5);
+                assert_eq!(session.as_deref(), Some("session-123"));
+                assert!(!continue_session);
+                assert!(!no_session);
+                assert_eq!(session_db, Some(PathBuf::from("/tmp/test.db")));
             }
 
             other => panic!("expected Run command, got {other:?}"),
@@ -395,12 +599,183 @@ mod tests {
             Some(Command::Run {
                 max_turns: DEFAULT_MAX_TURNS,
                 cwd: None,
+                session: None,
+                continue_session: false,
+                no_session: false,
+                session_db: None,
                 ..
             })
         ));
 
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
+            .expect("parse ox run --continue");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                continue_session: true,
+                ..
+            })
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
+            .expect("parse ox run --no-session");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Run {
+                no_session: true,
+                ..
+            })
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--continue"])
+                .is_err(),
+            "--session and --continue must conflict"
+        );
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue", "--no-session"]).is_err(),
+            "--continue and --no-session must conflict"
+        );
+
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[test]
+    fn cli_parses_sessions_subcommands() {
+        let cli = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
+            .expect("parse ox sessions list");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::List,
+                session_db: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/ox.db")
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "sessions", "delete", "session-42"])
+            .expect("parse ox sessions delete");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Delete { ref id },
+                session_db: None,
+            }) if id == "session-42"
+        ));
+    }
+
+    #[test]
+    fn resolve_session_mode_selects_expected_variant() {
+        assert_eq!(
+            resolve_session_mode(None, false, true),
+            SessionMode::Ephemeral
+        );
+        assert_eq!(
+            resolve_session_mode(None, true, false),
+            SessionMode::Continue
+        );
+        assert_eq!(
+            resolve_session_mode(Some("s1".into()), false, false),
+            SessionMode::Resume("s1".into())
+        );
+        assert_eq!(resolve_session_mode(None, false, false), SessionMode::New);
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_persists_resumes_and_respects_ephemeral_mode() {
+        let dir = TempDir::new().expect("create temp dir");
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let wire = Arc::new(ScriptedWire::new(vec![
+            vec![
+                ResponseEvent::TextDelta("First answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+            vec![
+                ResponseEvent::TextDelta("Second answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+            vec![
+                ResponseEvent::TextDelta("Ephemeral answer".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ]));
+        let cfg = AgentConfig::new("gemini-4-hydrogen");
+
+        // Turn 1: create a new session and persist user + assistant messages.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg.clone(),
+            "hello".into(),
+            Some(&store),
+            &SessionMode::New,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("first run should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "First answer\n");
+
+        let sessions = store.list_sessions().expect("list sessions");
+        assert_eq!(sessions.len(), 1);
+        let session_id = sessions[0].id.clone();
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            format!("[session] created {session_id}\n")
+        );
+        let stored = store.load_messages(&session_id).expect("load messages");
+        assert_eq!(stored.len(), 2);
+
+        // Turn 2: resume the session and verify prior history is sent and only new messages append.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg.clone(),
+            "follow up".into(),
+            Some(&store),
+            &SessionMode::Resume(session_id.clone()),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("resumed run should succeed");
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Second answer\n");
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            format!("[session] resumed {session_id}\n")
+        );
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[1].messages.len(), 3);
+        let stored = store.load_messages(&session_id).expect("load messages");
+        assert_eq!(stored.len(), 4);
+
+        // Turn 3: ephemeral mode writes nothing to the store.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            cfg,
+            "throwaway".into(),
+            None,
+            &SessionMode::Ephemeral,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("ephemeral run should succeed");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Ephemeral answer\n"
+        );
+        assert_eq!(stderr, b"");
+        assert_eq!(store.list_sessions().expect("list sessions").len(), 1);
     }
 
     #[tokio::test]
