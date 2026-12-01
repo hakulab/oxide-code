@@ -274,7 +274,10 @@ impl<S> SseStreamState<S> {
                     self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
                         input_tokens: usage.input.unwrap_or(self.input_tokens),
                         output_tokens: usage.output.unwrap_or(0),
-                        reasoning_tokens: 0,
+                        reasoning_tokens: usage
+                            .output_tokens_details
+                            .and_then(|d| d.thinking_tokens)
+                            .unwrap_or(0),
                         cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
                         cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
                     })));
@@ -433,6 +436,8 @@ struct AnthropicRequest {
 struct AnthropicThinking {
     #[serde(rename = "type")]
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -448,17 +453,30 @@ struct AnthropicCacheControl {
 
 impl AnthropicRequest {
     fn from_request(req: &Request) -> Self {
-        let thinking = req
-            .reasoning_effort
-            .map(|_| AnthropicThinking { kind: "adaptive" });
-        let output_config = req.reasoning_effort.map(|effort| AnthropicOutputConfig {
-            effort: match effort {
-                ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                ReasoningEffort::Xhigh => "xhigh",
-                ReasoningEffort::Max => "max",
+        let thinking = req.reasoning_effort.map(|effort| match effort {
+            ReasoningEffort::Off => AnthropicThinking {
+                kind: "disabled",
+                display: None,
             },
+
+            _ => AnthropicThinking {
+                kind: "adaptive",
+                display: Some("summarized"),
+            },
+        });
+        let output_config = req.reasoning_effort.and_then(|effort| match effort {
+            ReasoningEffort::Off => None,
+
+            other => Some(AnthropicOutputConfig {
+                effort: match other {
+                    ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+                    ReasoningEffort::Medium => "medium",
+                    ReasoningEffort::High => "high",
+                    ReasoningEffort::Xhigh => "xhigh",
+                    ReasoningEffort::Max => "max",
+                    ReasoningEffort::Off => unreachable!(),
+                },
+            }),
         });
 
         Self {
@@ -623,6 +641,12 @@ struct AnthropicUsage {
     cache_read: Option<u64>,
     #[serde(rename = "cache_creation_input_tokens")]
     cache_creation: Option<u64>,
+    output_tokens_details: Option<AnthropicOutputTokensDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AnthropicOutputTokensDetails {
+    thinking_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -750,7 +774,7 @@ mod tests {
             data: {"type":"content_block_stop","index":3}
 
             event: message_delta
-            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19}}
+            data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":19,"output_tokens_details":{"thinking_tokens":7}}}
 
             event: message_stop
             data: {"type":"message_stop"}
@@ -813,7 +837,7 @@ mod tests {
                 ResponseEvent::Usage(Usage {
                     input_tokens: 25,
                     output_tokens: 19,
-                    reasoning_tokens: 0,
+                    reasoning_tokens: 7,
                     cache_read_tokens: 12,
                     cache_write_tokens: 8,
                 }),
@@ -870,6 +894,7 @@ mod tests {
         assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(encoded["system"], "You are helpful.");
         assert_eq!(encoded["thinking"]["type"], "adaptive");
+        assert_eq!(encoded["thinking"]["display"], "summarized");
         assert_eq!(encoded["output_config"]["effort"], "max");
         assert_eq!(encoded["cache_control"]["type"], "ephemeral");
         assert_eq!(encoded["stream"], true);
@@ -898,11 +923,18 @@ mod tests {
         assert_eq!(encoded["tools"][0]["name"], "read_file");
         assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
 
-        let mut xhigh_req = req;
+        let mut xhigh_req = req.clone();
         xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
         let xhigh_encoded =
             serde_json::to_value(AnthropicRequest::from_request(&xhigh_req)).unwrap();
         assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
+
+        let mut off_req = req;
+        off_req.reasoning_effort = Some(ReasoningEffort::Off);
+        let off_encoded = serde_json::to_value(AnthropicRequest::from_request(&off_req)).unwrap();
+        assert_eq!(off_encoded["thinking"]["type"], "disabled");
+        assert!(off_encoded["thinking"].get("display").is_none());
+        assert!(off_encoded.get("output_config").is_none());
     }
 
     #[test]

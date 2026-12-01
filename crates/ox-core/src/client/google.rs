@@ -276,7 +276,9 @@ impl<S> SseStreamState<S> {
                                 .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
                             thought_signature: part.thought_signature,
                         }));
-                    } else if part.thought.unwrap_or(false) || part.thought_signature.is_some() {
+                    } else if part.thought.unwrap_or(false)
+                        || (part.text.is_none() && part.thought_signature.is_some())
+                    {
                         let text = part.text.unwrap_or_default();
                         if !text.is_empty() || part.thought_signature.is_some() {
                             self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
@@ -298,11 +300,12 @@ impl<S> SseStreamState<S> {
         }
 
         if let Some(usage) = chunk.usage_metadata {
+            let cache_read_tokens = usage.cached_content.unwrap_or(0);
             self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                input_tokens: usage.prompt.unwrap_or(0),
+                input_tokens: usage.prompt.unwrap_or(0).saturating_sub(cache_read_tokens),
                 output_tokens: usage.candidates.unwrap_or(0),
                 reasoning_tokens: usage.thoughts.unwrap_or(0),
-                cache_read_tokens: usage.cached_content.unwrap_or(0),
+                cache_read_tokens,
                 cache_write_tokens: 0,
             })));
         }
@@ -366,15 +369,25 @@ impl GeminiRequest {
             }]
         };
 
-        let thinking_config = req.reasoning_effort.map(|effort| GeminiThinkingConfig {
-            thinking_level: match effort {
-                ReasoningEffort::Minimal => "MINIMAL",
-                ReasoningEffort::Low => "LOW",
-                ReasoningEffort::Medium => "MEDIUM",
-                ReasoningEffort::High => "HIGH",
-                ReasoningEffort::Xhigh | ReasoningEffort::Max => "XHIGH",
+        let thinking_config = req.reasoning_effort.map(|effort| match effort {
+            ReasoningEffort::Off => GeminiThinkingConfig {
+                thinking_level: None,
+                thinking_budget: Some(0),
+                include_thoughts: None,
             },
-            include_thoughts: true,
+
+            other => GeminiThinkingConfig {
+                thinking_level: Some(match other {
+                    ReasoningEffort::Minimal => "MINIMAL",
+                    ReasoningEffort::Low => "LOW",
+                    ReasoningEffort::Medium => "MEDIUM",
+                    ReasoningEffort::High => "HIGH",
+                    ReasoningEffort::Xhigh | ReasoningEffort::Max => "XHIGH",
+                    ReasoningEffort::Off => unreachable!(),
+                }),
+                thinking_budget: None,
+                include_thoughts: Some(true),
+            },
         });
         let generation_config = if req.max_output_tokens.is_some() || thinking_config.is_some() {
             Some(GeminiGenerationConfig {
@@ -487,6 +500,11 @@ impl GeminiPart {
                     .copied()
                     .unwrap_or(call_id.as_str())
                     .to_owned();
+                let response = if *is_error {
+                    serde_json::json!({ "error": content })
+                } else {
+                    serde_json::json!({ "output": content })
+                };
                 Some(Self {
                     text: None,
                     thought: None,
@@ -495,10 +513,7 @@ impl GeminiPart {
                     function_response: Some(GeminiFunctionResponseOut {
                         id: Some(call_id.clone()),
                         name,
-                        response: serde_json::json!({
-                            "content": content,
-                            "is_error": is_error,
-                        }),
+                        response,
                     }),
                 })
             }
@@ -557,8 +572,12 @@ struct GeminiGenerationConfig {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GeminiThinkingConfig {
-    thinking_level: &'static str,
-    include_thoughts: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_level: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_budget: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_thoughts: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -626,7 +645,7 @@ mod tests {
         let sse_body = indoc! {r#"
             data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
 
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello "}]}}]}
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ","thoughtSignature":"sig-text"}]}}]}
 
             data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
 
@@ -693,7 +712,7 @@ mod tests {
                     thought_signature: Some("sig-call-42".into()),
                 },
                 ResponseEvent::Usage(Usage {
-                    input_tokens: 12,
+                    input_tokens: 6,
                     output_tokens: 8,
                     reasoning_tokens: 4,
                     cache_read_tokens: 6,
@@ -839,13 +858,27 @@ mod tests {
         let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
         assert_eq!(func_resp["id"], "call_99");
         assert_eq!(func_resp["name"], "read_file");
+        assert_eq!(func_resp["response"]["output"], "[workspace]");
 
-        let mut xhigh_req = req;
+        let mut xhigh_req = req.clone();
         xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
         let xhigh_encoded = serde_json::to_value(GeminiRequest::from_request(&xhigh_req)).unwrap();
         assert_eq!(
             xhigh_encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "XHIGH"
+        );
+
+        let mut off_req = req;
+        off_req.reasoning_effort = Some(ReasoningEffort::Off);
+        let off_encoded = serde_json::to_value(GeminiRequest::from_request(&off_req)).unwrap();
+        assert_eq!(
+            off_encoded["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            0
+        );
+        assert!(
+            off_encoded["generationConfig"]["thinkingConfig"]
+                .get("thinkingLevel")
+                .is_none()
         );
     }
 

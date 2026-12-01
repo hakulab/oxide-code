@@ -344,17 +344,21 @@ impl<S> SseStreamState<S> {
 
     fn emit_usage(&mut self, usage: Option<ResponsesUsage>) {
         if let Some(usage) = usage {
+            let cache_read_tokens = usage
+                .input_tokens_details
+                .and_then(|d| d.cached_tokens)
+                .unwrap_or(0);
             self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                input_tokens: usage.input_tokens.unwrap_or(0),
+                input_tokens: usage
+                    .input_tokens
+                    .unwrap_or(0)
+                    .saturating_sub(cache_read_tokens),
                 output_tokens: usage.output_tokens.unwrap_or(0),
                 reasoning_tokens: usage
                     .output_tokens_details
                     .and_then(|d| d.reasoning_tokens)
                     .unwrap_or(0),
-                cache_read_tokens: usage
-                    .input_tokens_details
-                    .and_then(|d| d.cached_tokens)
-                    .unwrap_or(0),
+                cache_read_tokens,
                 cache_write_tokens: 0,
             })));
         }
@@ -375,13 +379,15 @@ struct ResponsesRequest {
     reasoning: Option<ResponsesReasoning>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     include: Vec<&'static str>,
+    store: bool,
     stream: bool,
 }
 
 #[derive(Debug, Serialize)]
 struct ResponsesReasoning {
     effort: &'static str,
-    summary: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'static str>,
 }
 
 impl ResponsesRequest {
@@ -392,21 +398,31 @@ impl ResponsesRequest {
         }
 
         let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
-        let reasoning = req.reasoning_effort.map(|effort| ResponsesReasoning {
-            effort: match effort {
-                ReasoningEffort::Minimal => "minimal",
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                ReasoningEffort::Xhigh => "xhigh",
-                ReasoningEffort::Max => "max",
+        let reasoning = req.reasoning_effort.map(|effort| match effort {
+            ReasoningEffort::Off => ResponsesReasoning {
+                effort: "none",
+                summary: None,
             },
-            summary: "auto",
+
+            other => ResponsesReasoning {
+                effort: match other {
+                    ReasoningEffort::Minimal => "minimal",
+                    ReasoningEffort::Low => "low",
+                    ReasoningEffort::Medium => "medium",
+                    ReasoningEffort::High => "high",
+                    ReasoningEffort::Xhigh => "xhigh",
+                    ReasoningEffort::Max => "max",
+                    ReasoningEffort::Off => unreachable!(),
+                },
+                summary: Some("auto"),
+            },
         });
-        let include = if reasoning.is_some() {
-            vec!["reasoning.encrypted_content"]
-        } else {
-            Vec::new()
+        let include = match req.reasoning_effort {
+            Some(effort) if effort != ReasoningEffort::Off => {
+                vec!["reasoning.encrypted_content"]
+            }
+
+            _ => Vec::new(),
         };
 
         Self {
@@ -417,6 +433,7 @@ impl ResponsesRequest {
             max_output_tokens: req.max_output_tokens,
             reasoning,
             include,
+            store: false,
             stream: true,
         }
     }
@@ -456,6 +473,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
                     call_id: id.clone(),
                     name: name.clone(),
                     arguments: arguments.to_string(),
+                    status: "completed",
                 });
             }
 
@@ -488,6 +506,7 @@ enum ResponsesInputItem {
         call_id: String,
         name: String,
         arguments: String,
+        status: &'static str,
     },
     FunctionCallOutput {
         call_id: String,
@@ -669,7 +688,7 @@ mod tests {
                     thought_signature: None,
                 },
                 ResponseEvent::Usage(Usage {
-                    input_tokens: 15,
+                    input_tokens: 5,
                     output_tokens: 9,
                     reasoning_tokens: 3,
                     cache_read_tokens: 10,
@@ -730,6 +749,7 @@ mod tests {
         assert_eq!(encoded["reasoning"]["effort"], "max");
         assert_eq!(encoded["reasoning"]["summary"], "auto");
         assert_eq!(encoded["include"][0], "reasoning.encrypted_content");
+        assert_eq!(encoded["store"], false);
         assert_eq!(encoded["stream"], true);
         assert_eq!(encoded["tools"][0]["type"], "function");
         assert_eq!(encoded["tools"][0]["name"], "read_file");
@@ -746,16 +766,18 @@ mod tests {
         assert_eq!(encoded["input"][2]["call_id"], "call_99");
         assert_eq!(encoded["input"][2]["name"], "read_file");
         assert_eq!(encoded["input"][2]["arguments"], r#"{"path":"Cargo.toml"}"#);
+        assert_eq!(encoded["input"][2]["status"], "completed");
 
         assert_eq!(encoded["input"][3]["type"], "function_call_output");
         assert_eq!(encoded["input"][3]["call_id"], "call_99");
         assert_eq!(encoded["input"][3]["output"], "[workspace]");
 
-        let mut xhigh_req = req;
-        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
-        let xhigh_encoded =
-            serde_json::to_value(ResponsesRequest::from_request(&xhigh_req)).unwrap();
-        assert_eq!(xhigh_encoded["reasoning"]["effort"], "xhigh");
+        let mut off_req = req;
+        off_req.reasoning_effort = Some(ReasoningEffort::Off);
+        let off_encoded = serde_json::to_value(ResponsesRequest::from_request(&off_req)).unwrap();
+        assert_eq!(off_encoded["reasoning"]["effort"], "none");
+        assert!(off_encoded["reasoning"].get("summary").is_none());
+        assert!(off_encoded.get("include").is_none());
     }
 
     #[test]

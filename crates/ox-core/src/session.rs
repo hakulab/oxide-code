@@ -446,6 +446,7 @@ mod tests {
                     id: "call-1".into(),
                     name: "read_file".into(),
                     arguments: serde_json::json!({ "path": "Cargo.toml" }),
+                    thought_signature: None,
                 },
             ],
         };

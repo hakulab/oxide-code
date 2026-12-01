@@ -92,6 +92,8 @@ pub struct Usage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
+    /// Disable reasoning / thinking.
+    Off,
     /// Minimal reasoning budget for ultra-fast responses.
     Minimal,
     /// Low reasoning budget for fast responses.
@@ -109,6 +111,7 @@ pub enum ReasoningEffort {
 impl fmt::Display for ReasoningEffort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let label = match self {
+            Self::Off => "off",
             Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
@@ -125,6 +128,7 @@ impl FromStr for ReasoningEffort {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Ok(Self::Off),
             "minimal" => Ok(Self::Minimal),
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),
@@ -132,7 +136,7 @@ impl FromStr for ReasoningEffort {
             "xhigh" => Ok(Self::Xhigh),
             "max" => Ok(Self::Max),
             other => Err(format!(
-                "invalid reasoning effort `{other}`: expected one of minimal, low, medium, high, xhigh, max"
+                "invalid reasoning effort `{other}`: expected one of off, minimal, low, medium, high, xhigh, max"
             )),
         }
     }
@@ -323,6 +327,7 @@ mod tests {
     #[test]
     fn reasoning_effort_parses_and_formats() {
         let cases = [
+            ("off", ReasoningEffort::Off),
             ("minimal", ReasoningEffort::Minimal),
             ("low", ReasoningEffort::Low),
             ("medium", ReasoningEffort::Medium),
@@ -336,6 +341,10 @@ mod tests {
             assert_eq!(expected.to_string(), label);
         }
 
+        assert_eq!(
+            "none".parse::<ReasoningEffort>().unwrap(),
+            ReasoningEffort::Off
+        );
         assert_eq!(
             "  XHIGH \n".parse::<ReasoningEffort>().unwrap(),
             ReasoningEffort::Xhigh
