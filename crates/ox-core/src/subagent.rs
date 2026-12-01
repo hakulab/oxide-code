@@ -50,15 +50,15 @@ pub struct SpawnSpec {
     pub lifecycle: SpawnLifecycle,
     /// Working directory for tool execution.
     pub cwd: PathBuf,
-    /// Optional model override; falls back to the spawner's default model.
+    /// Optional model override. Falls back to the spawner's default model.
     pub model: Option<String>,
     /// Optional system instruction override.
     pub system_prompt: Option<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
-    /// Optional turn cap override; falls back to the spawner's default turn cap.
+    /// Optional turn cap override. Falls back to the spawner's default turn cap.
     pub max_turns: Option<usize>,
-    /// Optional nesting depth cap override; falls back to the spawner's default depth cap.
+    /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
 }
 
@@ -247,6 +247,7 @@ impl AgentSpawner {
         let allowed_set: Option<HashSet<&str>> =
             allowed_tools.map(|list| list.iter().map(String::as_str).collect());
         let mut child = ToolRegistry::new();
+        let mut include_invoke = false;
 
         for tool_spec in self.tools.specs() {
             if let Some(allowed) = &allowed_set
@@ -256,14 +257,29 @@ impl AgentSpawner {
             }
 
             if tool_spec.name == INVOKE_SUBAGENT_TOOL_NAME {
-                let child_spawner = self
-                    .clone()
-                    .with_depth(self.current_depth + 1)
-                    .with_max_depth(max_depth);
-                child.register(Arc::new(InvokeSubagentTool::new(child_spawner)));
+                include_invoke = true;
             } else if let Some(tool) = self.tools.get(&tool_spec.name) {
                 child.register(tool);
             }
+        }
+
+        if include_invoke {
+            let mut narrowed = ToolRegistry::new();
+            for tool_spec in child.specs() {
+                if let Some(tool) = child.get(&tool_spec.name) {
+                    narrowed.register(tool);
+                }
+            }
+            if let Some(parent_invoke) = self.tools.get(INVOKE_SUBAGENT_TOOL_NAME) {
+                narrowed.register(parent_invoke);
+            }
+
+            let mut child_spawner = self
+                .clone()
+                .with_depth(self.current_depth + 1)
+                .with_max_depth(max_depth);
+            child_spawner.tools = Arc::new(narrowed);
+            child.register(Arc::new(InvokeSubagentTool::new(child_spawner)));
         }
 
         Arc::new(child)
@@ -294,6 +310,7 @@ impl InvokeSubagentTool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InvokeSubagentArgs {
     prompt: String,
     model: Option<String>,
@@ -619,11 +636,65 @@ mod tests {
             .unwrap_err();
         assert!(matches!(zero_turns_err, ToolError::InvalidArgs(_)));
 
+        let unknown_field_err = tool
+            .execute(&ctx, json!({ "prompt": "hi", "extra": true }))
+            .await
+            .unwrap_err();
+        assert!(matches!(unknown_field_err, ToolError::InvalidArgs(_)));
+
         let depth_out = tool
             .execute(&ctx, json!({ "prompt": "blocked" }))
             .await
             .unwrap();
         assert!(depth_out.is_error);
         assert!(depth_out.content.contains("depth limit reached"));
+    }
+
+    #[tokio::test]
+    async fn nested_subagent_cannot_widen_allowed_tools() {
+        let dir = tempdir().unwrap();
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_grandchild".to_owned(),
+                    name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+                    arguments: json!({
+                        "prompt": "grandchild task",
+                        "allowed_tools": ["bash", "read"]
+                    }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(text_turn("grandchild done", 4, 2)),
+            Ok(text_turn("child done", 6, 3)),
+        ]));
+
+        let mut base_tools = ToolRegistry::with_defaults();
+        let placeholder = AgentSpawner::new(
+            wire.clone(),
+            Arc::new(ToolRegistry::with_defaults()),
+            "claude-sonnet-4-6",
+        );
+        base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+        let root_spawner =
+            AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-4-6")
+                .with_max_depth(3);
+
+        let mut spec = SpawnSpec::new("child task", dir.path());
+        spec.allowed_tools = Some(vec![
+            INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+            "read".to_owned(),
+        ]);
+
+        let result = root_spawner.spawn(spec).await.unwrap();
+        assert_eq!(result.text, "child done");
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 3);
+        let grandchild_tools: Vec<&str> =
+            requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(grandchild_tools, vec!["read"]);
     }
 }

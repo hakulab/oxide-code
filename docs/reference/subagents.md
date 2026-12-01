@@ -15,8 +15,8 @@
 | `model`         | `Option<String>`      | Spawner default           | Wire model identifier override                                     |
 | `system_prompt` | `Option<String>`      | `None`                    | Optional system instruction override                               |
 | `allowed_tools` | `Option<Vec<String>>` | All registered tools      | Optional allowlist of tool names exposed to the child agent        |
-| `max_turns`     | Optional integer      | Spawner default (`32`)    | Maximum model turns before the child loop stops                    |
-| `max_depth`     | Optional integer      | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                     |
+| `max_turns`     | `Option<usize>`       | Spawner default (`32`)    | Maximum model turns before the child loop stops                    |
+| `max_depth`     | `Option<usize>`       | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                     |
 
 ## Depth Enforcement and Tool Filtering
 
