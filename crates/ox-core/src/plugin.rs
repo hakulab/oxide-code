@@ -439,6 +439,7 @@ async fn send_request_locked(
 mod tests {
     use std::sync::Mutex as StdMutex;
 
+    use indoc::indoc;
     use tempfile::tempdir;
 
     use super::*;
@@ -503,25 +504,25 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_initialize_call_tool_execute_command_and_shutdown() {
-        let script = r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"demo","version":"0.1.0","tools":[{"name":"echo_tool","description":"Echo input","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello","default_keybinding":"ctrl+h"}]}}\n'
-      ;;
-    *'"method":"tool/call"'*)
-      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"tool ok","is_error":false}}\n'
-      ;;
-    *'"method":"command/execute"'*)
-      printf '{"jsonrpc":"2.0","id":3,"result":{"status":"ran","env":"%s"}}\n' "$PLUGIN_TEST_ENV"
-      ;;
-    *'"method":"shutdown"'*)
-      printf '{"jsonrpc":"2.0","id":4,"result":{}}\n'
-      exit 0
-      ;;
-  esac
-done
-"#;
+        let script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"demo","version":"0.1.0","tools":[{"name":"echo_tool","description":"Echo input","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello","default_keybinding":"ctrl+h"}]}}\n'
+                  ;;
+                *'"method":"tool/call"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"result":{"content":"tool ok","is_error":false}}\n'
+                  ;;
+                *'"method":"command/execute"'*)
+                  printf '{"jsonrpc":"2.0","id":3,"result":{"status":"ran","env":"%s"}}\n' "$PLUGIN_TEST_ENV"
+                  ;;
+                *'"method":"shutdown"'*)
+                  printf '{"jsonrpc":"2.0","id":4,"result":{}}\n'
+                  exit 0
+                  ;;
+              esac
+            done
+        "#};
         let mut cfg = shell_plugin_config("demo", script, Some(5_000));
         cfg.env.insert("PLUGIN_TEST_ENV".into(), "from-env".into());
 
@@ -551,30 +552,30 @@ done
 
     #[tokio::test]
     async fn bidirectional_host_callback_during_tool_call() {
-        let script = r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"cb","version":"0.1.0"}}\n'
-      ;;
-    *'"method":"tool/call"'*)
-      printf '{"jsonrpc":"2.0","id":"cb-1","method":"ui/confirm","params":{"prompt":"proceed?"}}\n'
-      IFS= read -r cb_reply
-      printf '{"jsonrpc":"2.0","id":"cb-2","method":"ui/unknown","params":{}}\n'
-      IFS= read -r err_reply
-      printf '{"jsonrpc":"2.0","method":"log/notify","params":{"msg":"ignored"}}\n'
-      case "$cb_reply:$err_reply" in
-        *'"confirmed":true'*'-32601'*)
-          printf '{"jsonrpc":"2.0","id":2,"result":{"content":"confirmed","is_error":false}}\n'
-          ;;
-        *)
-          printf '{"jsonrpc":"2.0","id":2,"result":{"content":"unexpected","is_error":true}}\n'
-          ;;
-      esac
-      ;;
-  esac
-done
-"#;
+        let script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"cb","version":"0.1.0"}}\n'
+                  ;;
+                *'"method":"tool/call"'*)
+                  printf '{"jsonrpc":"2.0","id":"cb-1","method":"ui/confirm","params":{"prompt":"proceed?"}}\n'
+                  IFS= read -r cb_reply
+                  printf '{"jsonrpc":"2.0","id":"cb-2","method":"ui/unknown","params":{}}\n'
+                  IFS= read -r err_reply
+                  printf '{"jsonrpc":"2.0","method":"log/notify","params":{"msg":"ignored"}}\n'
+                  case "$cb_reply:$err_reply" in
+                    *'"confirmed":true'*'-32601'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"confirmed","is_error":false}}\n'
+                      ;;
+                    *)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"unexpected","is_error":true}}\n'
+                      ;;
+                  esac
+                  ;;
+              esac
+            done
+        "#};
         let cfg = shell_plugin_config("cb", script, Some(5_000));
         let callback = Arc::new(RecordingCallback::new());
         let client = PluginClient::spawn(&cfg, callback.clone()).await.unwrap();
@@ -591,18 +592,18 @@ done
 
     #[tokio::test]
     async fn plugin_tool_registers_and_executes_via_tool_registry() {
-        let script = r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"tools","version":"0.1.0","tools":[{"name":"greet","description":"Greet user","input_schema":{"type":"object"}}]}}\n'
-      ;;
-    *'"method":"tool/call"'*)
-      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"hello from plugin"}}\n'
-      ;;
-  esac
-done
-"#;
+        let script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"tools","version":"0.1.0","tools":[{"name":"greet","description":"Greet user","input_schema":{"type":"object"}}]}}\n'
+                  ;;
+                *'"method":"tool/call"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"result":{"content":"hello from plugin"}}\n'
+                  ;;
+              esac
+            done
+        "#};
         let cfg = shell_plugin_config("tools", script, Some(5_000));
         let client = Arc::new(
             PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
