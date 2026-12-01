@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::frontmatter::{self, FrontmatterError};
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -287,117 +288,39 @@ fn parse_skill_file(path: &Path) -> Result<Skill, SkillError> {
 }
 
 fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), SkillError> {
-    let normalized = content.replace("\r\n", "\n");
-    let Some(rest) = normalized.strip_prefix("---\n") else {
-        return Err(SkillError::MissingFrontmatter {
+    let parsed = frontmatter::parse(content).map_err(|err| match err {
+        FrontmatterError::Missing => SkillError::MissingFrontmatter {
             path: path.to_path_buf(),
-        });
-    };
+        },
 
-    let mut name: Option<String> = None;
-    let mut description: Option<String> = None;
-    let mut body_offset: Option<usize> = None;
-    let mut cursor = 0usize;
-
-    for line in rest.split_inclusive('\n') {
-        cursor += line.len();
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            body_offset = Some(cursor);
-            break;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        let Some((key, raw_value)) = trimmed.split_once(':') else {
-            return Err(SkillError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason: format!("expected `key: value`, got `{trimmed}`"),
-            });
-        };
-
-        let key = key.trim();
-        let value = parse_yaml_scalar(raw_value.trim()).map_err(|reason| {
-            SkillError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason,
-            }
-        })?;
-
-        match key {
-            "name" => name = Some(value),
-            "description" => description = Some(value),
-            _ => {}
-        }
-    }
-
-    let Some(offset) = body_offset else {
-        return Err(SkillError::MalformedFrontmatter {
+        FrontmatterError::Malformed(reason) => SkillError::MalformedFrontmatter {
             path: path.to_path_buf(),
-            reason: "unclosed frontmatter block".into(),
-        });
-    };
+            reason,
+        },
+    })?;
 
-    let name = name
-        .filter(|value| !value.is_empty())
+    let name = parsed
+        .get("name")
         .ok_or_else(|| SkillError::MissingField {
             path: path.to_path_buf(),
             field: "name",
-        })?;
-    let description = description
-        .filter(|value| !value.is_empty())
+        })?
+        .to_owned();
+    let description = parsed
+        .get("description")
         .ok_or_else(|| SkillError::MissingField {
             path: path.to_path_buf(),
             field: "description",
-        })?;
+        })?
+        .to_owned();
 
-    let body = rest[offset..].trim_start_matches('\n').to_owned();
+    let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {
         name,
         description,
         path: path.to_path_buf(),
     };
     Ok((skill, body))
-}
-
-fn parse_yaml_scalar(raw: &str) -> Result<String, String> {
-    if let Some(inner) = raw.strip_prefix('"') {
-        let Some(inner) = inner.strip_suffix('"') else {
-            return Err("unclosed double-quoted string".into());
-        };
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-
-                    None => return Err("trailing escape in double-quoted string".into()),
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        return Ok(out);
-    }
-
-    if let Some(inner) = raw.strip_prefix('\'') {
-        let Some(inner) = inner.strip_suffix('\'') else {
-            return Err("unclosed single-quoted string".into());
-        };
-        return Ok(inner.replace("''", "'"));
-    }
-
-    Ok(raw.to_owned())
 }
 
 #[cfg(test)]
@@ -660,33 +583,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_skill_content_handles_quotes_crlf_and_error_cases() {
+    fn parse_skill_content_validates_required_fields_and_maps_errors() {
         let path = Path::new("/skills/demo/SKILL.md");
-
-        let crlf = indoc! {"
-            ---
-            name: \"demo\"
-            description: 'It''s a \"demo\"'
-            ---
-
-            Body
-        "}
-        .replace('\n', "\r\n");
-        let (skill, body) = parse_skill_content(path, &crlf).expect("parse crlf");
-        assert_eq!(skill.name, "demo");
-        assert_eq!(skill.description, "It's a \"demo\"");
-        assert_eq!(body, "Body\n");
-
-        let escaped = indoc! {r#"
-            ---
-            name: "a\\b"
-            description: "line1\n\t\"ok\""
-            ---
-            Body
-        "#};
-        let (skill, _) = parse_skill_content(path, escaped).expect("parse escapes");
-        assert_eq!(skill.name, "a\\b");
-        assert_eq!(skill.description, "line1\n\t\"ok\"");
 
         assert!(matches!(
             parse_skill_content(path, "no frontmatter"),
@@ -698,41 +596,6 @@ mod tests {
                 indoc! {"
                     ---
                     name: demo
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    not-a-pair
-                    ---
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: \"unclosed
-                    description: ok
-                    ---
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: 'unclosed
-                    description: ok
-                    ---
                 "}
             ),
             Err(SkillError::MalformedFrontmatter { .. })
