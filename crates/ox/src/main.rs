@@ -262,6 +262,11 @@ fn resolve_session_mode(
 }
 
 async fn run_chat(chat: ChatArgs) -> Result<()> {
+    let (agent, wire_model) = build_chat_agent(chat).await?;
+    ox_tui::run_tui(agent, wire_model).await
+}
+
+async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, String)> {
     let workdir = resolve_workdir(chat.cwd)?;
     let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) = resolve_provider(
         chat.provider.config,
@@ -281,7 +286,7 @@ async fn run_chat(chat: ChatArgs) -> Result<()> {
     let tool_ctx = ToolContext::new(workdir);
     let tools = Arc::new(ToolRegistry::with_defaults());
     let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
-    ox_tui::run_tui(agent, wire_model).await
+    Ok((agent, wire_model))
 }
 
 fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
@@ -574,9 +579,9 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        Cli, Command, SessionsCommand, build_wire, open_session_store, render_agent_stream,
-        resolve_provider, resolve_session_mode, resolve_workdir, run_agent_with_io,
-        run_sessions_command,
+        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand, build_chat_agent, build_wire,
+        open_session_store, render_agent_stream, resolve_provider, resolve_session_mode,
+        resolve_workdir, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -613,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_chat_run_and_complete_subcommands() {
+    fn cli_parses_chat_subcommand() {
         let cli = Cli::try_parse_from([
             "ox",
             "chat",
@@ -639,6 +644,10 @@ mod tests {
         assert!(cli.command.is_none());
         assert_eq!(cli.chat.provider.model.as_deref(), Some("gpt-6.2"));
         assert_eq!(cli.chat.max_turns, DEFAULT_MAX_TURNS);
+    }
+
+    #[test]
+    fn cli_parses_run_and_complete_subcommands() {
         let cli = Cli::try_parse_from([
             "ox",
             "run",
@@ -737,6 +746,42 @@ mod tests {
 
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_constructs_agent_and_validates_args() {
+        let (_agent, model) = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: Some("gemini-4-hydrogen".into()),
+                system: Some("be concise".into()),
+                base_url: None,
+                api_key: Some("test-key".into()),
+                reasoning_effort: Some(ReasoningEffort::Low),
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .expect("build_chat_agent should succeed");
+        assert_eq!(model, "gemini-4-hydrogen");
+
+        let err = build_chat_agent(ChatArgs {
+            provider: ProviderArgs {
+                config: None,
+                model: None,
+                system: None,
+                base_url: None,
+                api_key: None,
+                reasoning_effort: None,
+            },
+            cwd: None,
+            max_turns: DEFAULT_MAX_TURNS,
+        })
+        .await
+        .err()
+        .expect("missing model should fail");
+        assert!(err.to_string().contains("pass --model"));
     }
 
     #[test]

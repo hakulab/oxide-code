@@ -276,4 +276,26 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn run_loop_handles_non_key_eof_and_event_errors() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("claude-sonnet-5-5");
+
+        let mut events = Box::pin(stream::iter(vec![Ok(Event::Resize(80, 12))]));
+        run_loop(&mut terminal, &mut app, &mut events, |_| {
+            Box::pin(stream::empty())
+        })
+        .await
+        .expect("EOF on event stream should exit cleanly");
+
+        let mut err_events = Box::pin(stream::iter(vec![Err(io::Error::other("tty closed"))]));
+        let err = run_loop(&mut terminal, &mut app, &mut err_events, |_| {
+            Box::pin(stream::empty())
+        })
+        .await
+        .expect_err("event stream error should propagate");
+        assert!(err.to_string().contains("tty closed"));
+    }
 }
