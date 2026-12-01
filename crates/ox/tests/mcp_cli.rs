@@ -95,7 +95,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     if !plugin_bin.exists() {
         // Ensure `ox-plugin-mcp` is built when running `cargo test -p ox` standalone.
         let status = Command::new("cargo")
-            .args(["build", "--bin", "ox-plugin-mcp"])
+            .args(["build", "-p", "ox-plugin-mcp", "--bin", "ox-plugin-mcp"])
             .status()
             .expect("build ox-plugin-mcp");
         assert!(status.success(), "building ox-plugin-mcp failed");
