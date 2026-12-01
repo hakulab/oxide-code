@@ -10,6 +10,14 @@ A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire 
 > [!NOTE]
 > `oxide-code` is under active v0.2 development. The previous v0.1 codebase is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1).
 
+## Highlights
+
+- **Minimal Rust core**: Single-binary workspace (`ox-core`, `ox-tui`, `ox`) with strict crate boundaries and no Node/JS runtime overhead.
+- **First-class custom gateways and multi-wire protocol**: Native Google Gemini, OpenAI Responses, and Anthropic Messages wires with 7-level reasoning effort, encrypted/redacted reasoning replay, custom headers, extra CA certs, and external `auth_command`.
+- **Language-agnostic out-of-process extensions**: Long-lived stdio JSON-RPC 2.0 plugin host (`plugins/ox-plugin-mcp` as the first official plugin) and one-shot subprocess command hooks with no Rust crate dependency on `ox-core`.
+- **Extensible Elm/TEA TUI**: Pure `ratatui` state machine with semantic themes, data-driven `Keymap`, pluggable `CommandRegistry`, and non-blocking inline `Overlay` primitives.
+- **Declarative and local-first**: XDG config auto-discovery, Nix-friendly setup, and local SQLite session persistence.
+
 ## Documentation
 
 Start with the [Getting Started guide](docs/guides/getting-started.md), or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
