@@ -135,6 +135,12 @@ impl CommandRegistry {
     }
 
     fn format_help(&self) -> String {
+        const KEYBINDINGS: &[(&str, &str)] = &[
+            ("Ctrl+C", "Quit"),
+            ("Ctrl+O", "Toggle tool output"),
+            ("Esc", "Dismiss overlay"),
+        ];
+
         let rows: Vec<(String, &str)> = self
             .commands
             .values()
@@ -156,6 +162,7 @@ impl CommandRegistry {
         let width = rows
             .iter()
             .map(|(label, _)| label.len())
+            .chain(KEYBINDINGS.iter().map(|(label, _)| label.len()))
             .max()
             .unwrap_or(0)
             .max(8);
@@ -164,9 +171,11 @@ impl CommandRegistry {
         for (label, description) in rows {
             lines.push(format!("  {label:<width$}  {description}"));
         }
-        lines.push(
-            "Keybindings: Ctrl+O toggle tool output, Esc dismiss overlay, Ctrl+C quit".to_owned(),
-        );
+        lines.push(String::new());
+        lines.push("Keybindings:".to_owned());
+        for (label, description) in KEYBINDINGS {
+            lines.push(format!("  {label:<width$}  {description}"));
+        }
         lines.join("\n")
     }
 }
@@ -193,11 +202,20 @@ mod tests {
         let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/help") else {
             panic!("expected help system message");
         };
-        assert!(help.contains("/clear"));
-        assert!(help.contains("/help"));
-        assert!(help.contains("/quit (/exit, /q)"));
-        assert!(help.contains("Ctrl+O"));
-        assert_eq!(help.matches("Exit the TUI").count(), 1);
+        assert_eq!(
+            help,
+            indoc::indoc! {"
+                Commands:
+                  /clear             Clear transcript and conversation history
+                  /help              Show available slash commands and keybindings
+                  /quit (/exit, /q)  Exit the TUI
+
+                Keybindings:
+                  Ctrl+C             Quit
+                  Ctrl+O             Toggle tool output
+                  Esc                Dismiss overlay"
+            }
+        );
 
         assert_eq!(
             registry.dispatch("/nope"),

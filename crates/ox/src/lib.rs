@@ -19,9 +19,14 @@ use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderConfig, ProviderWire};
+use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::message::Message;
+use ox_core::plugin::{
+    HostCallback, NoopHostCallback, PluginClient, PluginConfig, register_plugin_tools,
+};
 use ox_core::session::SessionStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_tui::Theme;
 
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::sessions::{
@@ -185,22 +190,24 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Chat(chat)) => run_chat(chat).await,
 
         Some(Command::Complete { common }) => {
-            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
-                resolve_provider(
-                    common.provider.config,
-                    common.provider.model.as_deref(),
-                    common.provider.base_url,
-                    common.provider.api_key,
-                )
-                .await?;
-            let wire = build_wire(provider_cfg)?;
+            let runtime = resolve_provider(
+                common.provider.config,
+                common.provider.model.as_deref(),
+                common.provider.base_url,
+                common.provider.api_key,
+            )
+            .await?;
+            let wire = build_wire(runtime.provider)?;
             run_complete(
                 &*wire,
-                wire_model,
+                runtime.wire_model,
                 common.provider.system,
                 common.prompt,
-                max_output_tokens,
-                common.provider.reasoning_effort.or(cfg_reasoning_effort),
+                runtime.max_output_tokens,
+                common
+                    .provider
+                    .reasoning_effort
+                    .or(runtime.reasoning_effort),
             )
             .await
         }
@@ -217,20 +224,22 @@ async fn dispatch(cli: Cli) -> Result<()> {
             let workdir = resolve_workdir(cwd)?;
             let session_mode = resolve_session_mode(session, continue_session, no_session);
             let store = open_session_store(&session_mode, session_db)?;
-            let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
-                resolve_provider(
-                    common.provider.config,
-                    common.provider.model.as_deref(),
-                    common.provider.base_url,
-                    common.provider.api_key,
-                )
-                .await?;
-            let wire = build_wire(provider_cfg)?;
+            let runtime = resolve_provider(
+                common.provider.config,
+                common.provider.model.as_deref(),
+                common.provider.base_url,
+                common.provider.api_key,
+            )
+            .await?;
+            let wire = build_wire(runtime.provider)?;
             let agent_cfg = AgentConfig {
-                model: wire_model,
+                model: runtime.wire_model,
                 system: common.provider.system,
-                max_output_tokens,
-                reasoning_effort: common.provider.reasoning_effort.or(cfg_reasoning_effort),
+                max_output_tokens: runtime.max_output_tokens,
+                reasoning_effort: common
+                    .provider
+                    .reasoning_effort
+                    .or(runtime.reasoning_effort),
                 max_turns,
             };
             run_agent(
@@ -240,6 +249,8 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 common.prompt,
                 store.as_ref(),
                 &session_mode,
+                runtime.hooks,
+                runtime.plugins,
             )
             .await
         }
@@ -317,40 +328,45 @@ fn resolve_session_mode(
 }
 
 async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, wire_model) = build_chat_agent(chat).await?;
-    ox_tui::run_tui(agent, wire_model).await
+    let (agent, wire_model, theme, plugins) = build_chat_agent(chat).await?;
+    let result = ox_tui::run_tui_with_theme(agent, wire_model, theme).await;
+    shutdown_plugins(&plugins).await;
+    result
 }
 
-async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, String)> {
+async fn build_chat_agent(
+    chat: ChatArgs,
+) -> Result<(Agent, String, Theme, Vec<Arc<PluginClient>>)> {
     build_chat_agent_with_default_config(chat, resolve_default_config_path()).await
 }
 
 async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
-) -> Result<(Agent, String)> {
+) -> Result<(Agent, String, Theme, Vec<Arc<PluginClient>>)> {
     let workdir = resolve_workdir(chat.cwd)?;
-    let (provider_cfg, wire_model, max_output_tokens, cfg_reasoning_effort) =
-        resolve_provider_with_default(
-            chat.provider.config,
-            default_config_path,
-            chat.provider.model.as_deref(),
-            chat.provider.base_url,
-            chat.provider.api_key,
-        )
-        .await?;
-    let wire = build_wire(provider_cfg)?;
+    let runtime = resolve_provider_with_default(
+        chat.provider.config,
+        default_config_path,
+        chat.provider.model.as_deref(),
+        chat.provider.base_url,
+        chat.provider.api_key,
+    )
+    .await?;
+    let theme = resolve_theme(runtime.theme.as_deref())?;
+    let wire = build_wire(runtime.provider)?;
     let agent_cfg = AgentConfig {
-        model: wire_model.clone(),
+        model: runtime.wire_model.clone(),
         system: chat.provider.system,
-        max_output_tokens,
-        reasoning_effort: chat.provider.reasoning_effort.or(cfg_reasoning_effort),
+        max_output_tokens: runtime.max_output_tokens,
+        reasoning_effort: chat.provider.reasoning_effort.or(runtime.reasoning_effort),
         max_turns: chat.max_turns,
     };
     let tool_ctx = ToolContext::new(workdir);
-    let tools = Arc::new(ToolRegistry::with_defaults());
-    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
-    Ok((agent, wire_model))
+    let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
+    let agent =
+        Agent::new(wire, tools, tool_ctx, agent_cfg).with_hooks(HookRunner::new(runtime.hooks));
+    Ok((agent, runtime.wire_model, theme, plugins))
 }
 
 fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
@@ -396,6 +412,10 @@ async fn run_complete(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal command entry point forwarding resolved CLI and config state"
+)]
 async fn run_agent(
     wire: Arc<dyn Wire>,
     workdir: PathBuf,
@@ -403,6 +423,8 @@ async fn run_agent(
     prompt: String,
     store: Option<&SessionStore>,
     session_mode: &SessionMode,
+    hooks: Vec<HookConfig>,
+    plugins: Vec<PluginConfig>,
 ) -> Result<()> {
     run_agent_with_io(
         wire,
@@ -411,6 +433,8 @@ async fn run_agent(
         prompt,
         store,
         session_mode,
+        hooks,
+        plugins,
         std::io::stdout(),
         std::io::stderr(),
     )
@@ -419,7 +443,7 @@ async fn run_agent(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal helper injecting store and I/O streams for unit tests"
+    reason = "internal helper injecting store, hooks, plugins, and I/O streams for unit tests"
 )]
 async fn run_agent_with_io(
     wire: Arc<dyn Wire>,
@@ -428,6 +452,8 @@ async fn run_agent_with_io(
     prompt: String,
     store: Option<&SessionStore>,
     session_mode: &SessionMode,
+    hooks: Vec<HookConfig>,
+    plugins: Vec<PluginConfig>,
     stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
 ) -> Result<()> {
@@ -455,10 +481,12 @@ async fn run_agent_with_io(
     messages.push(Message::user(prompt));
 
     let tool_ctx = ToolContext::new(workdir);
-    let tools = Arc::new(ToolRegistry::with_defaults());
-    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg);
+    let (tools, plugin_clients) = build_tools_and_plugins(&plugins).await?;
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg).with_hooks(HookRunner::new(hooks));
     let stream = agent.run(messages);
-    let final_messages = render_agent_stream(stream, stdout, stderr).await?;
+    let run_result = render_agent_stream(stream, stdout, stderr).await;
+    shutdown_plugins(&plugin_clients).await;
+    let final_messages = run_result?;
 
     if let (Some(store), Some(id)) = (store, session_id)
         && let Some(new_messages) = final_messages.get(prior_count..)
@@ -467,6 +495,45 @@ async fn run_agent_with_io(
     }
 
     Ok(())
+}
+
+async fn build_tools_and_plugins(
+    plugins: &[PluginConfig],
+) -> Result<(Arc<ToolRegistry>, Vec<Arc<PluginClient>>)> {
+    let mut registry = ToolRegistry::with_defaults();
+    let mut clients = Vec::with_capacity(plugins.len());
+    let callback: Arc<dyn HostCallback> = Arc::new(NoopHostCallback);
+
+    for plugin_cfg in plugins {
+        let client = PluginClient::spawn(plugin_cfg, Arc::clone(&callback))
+            .await
+            .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name))?;
+        let client = Arc::new(client);
+        register_plugin_tools(&mut registry, &client);
+        clients.push(client);
+    }
+
+    Ok((Arc::new(registry), clients))
+}
+
+async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
+    for client in clients {
+        _ = client.shutdown().await;
+    }
+}
+
+fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
+    match theme {
+        Some(spec) => {
+            if let Some(builtin) = Theme::by_name(spec) {
+                Ok(builtin)
+            } else {
+                Theme::load_file(spec).with_context(|| format!("failed to load theme `{spec}`"))
+            }
+        }
+
+        None => Ok(Theme::default()),
+    }
 }
 
 async fn render_agent_stream(
@@ -576,12 +643,23 @@ fn resolve_default_config_path_from(
     None
 }
 
+#[derive(Debug)]
+struct ResolvedRuntime {
+    provider: ProviderConfig,
+    wire_model: String,
+    max_output_tokens: Option<u32>,
+    reasoning_effort: Option<ReasoningEffort>,
+    hooks: Vec<HookConfig>,
+    plugins: Vec<PluginConfig>,
+    theme: Option<String>,
+}
+
 async fn resolve_provider(
     config_path: Option<PathBuf>,
     model_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
-) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
+) -> Result<ResolvedRuntime> {
     resolve_provider_with_default(
         config_path,
         resolve_default_config_path(),
@@ -598,7 +676,7 @@ async fn resolve_provider_with_default(
     model_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
-) -> Result<(ProviderConfig, String, Option<u32>, Option<ReasoningEffort>)> {
+) -> Result<ResolvedRuntime> {
     let loaded = match config_path {
         Some(path) => {
             let raw = tokio::fs::read_to_string(&path)
@@ -663,20 +741,23 @@ async fn resolve_provider_with_default(
             provider_cfg.api_key = Some(key);
         }
 
-        return Ok((
-            provider_cfg,
-            model_cfg.model.clone(),
-            model_cfg.max_output_tokens,
-            model_cfg.reasoning_effort,
-        ));
+        return Ok(ResolvedRuntime {
+            provider: provider_cfg,
+            wire_model: model_cfg.model.clone(),
+            max_output_tokens: model_cfg.max_output_tokens,
+            reasoning_effort: model_cfg.reasoning_effort,
+            hooks: cfg.hooks,
+            plugins: cfg.plugins,
+            theme: cfg.theme,
+        });
     }
 
     let model = model_arg
         .context("pass --model <id> or --config <path> with default_model")?
         .to_owned();
 
-    Ok((
-        ProviderConfig {
+    Ok(ResolvedRuntime {
+        provider: ProviderConfig {
             wire: ProviderWire::Google,
             base_url,
             api_key,
@@ -686,13 +767,17 @@ async fn resolve_provider_with_default(
             extra_ca_certs: Vec::new(),
             no_proxy: false,
         },
-        model,
-        None,
-        None,
-    ))
+        wire_model: model,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        hooks: Vec::new(),
+        plugins: Vec::new(),
+        theme: None,
+    })
 }
 
 #[cfg(test)]
+// cspell:ignore esac
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::ffi::OsString;
@@ -710,13 +795,17 @@ mod tests {
         ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use ox_core::config::{ProviderConfig, ProviderWire};
+    use ox_core::hooks::{HookConfig, HookEvent};
+    use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
+    use ox_tui::Theme;
 
     use super::{
         ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
         build_chat_agent_with_default_config, build_wire, open_session_store, render_agent_stream,
         resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
-        resolve_session_mode, resolve_workdir, run_agent_with_io, run_sessions_command,
+        resolve_session_mode, resolve_theme, resolve_workdir, run_agent_with_io,
+        run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -975,7 +1064,7 @@ mod tests {
 
     #[tokio::test]
     async fn build_chat_agent_constructs_agent_and_validates_args() {
-        let (_agent, model) = build_chat_agent_with_default_config(
+        let (_agent, model, theme, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 provider: ProviderArgs {
                     config: None,
@@ -993,6 +1082,48 @@ mod tests {
         .await
         .expect("build_chat_agent should succeed");
         assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(theme, Theme::default());
+        assert!(plugins.is_empty());
+
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let cfg_toml = indoc! {r#"
+            default_model = "fast"
+            theme = "catppuccin-mocha"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+        "#};
+        tokio::fs::write(cfg_file.path(), cfg_toml)
+            .await
+            .expect("write config");
+        let (_agent, model, theme, plugins) = build_chat_agent_with_default_config(
+            ChatArgs {
+                provider: ProviderArgs {
+                    config: Some(cfg_file.path().to_path_buf()),
+                    model: None,
+                    system: None,
+                    base_url: None,
+                    api_key: None,
+                    reasoning_effort: None,
+                },
+                cwd: None,
+                max_turns: DEFAULT_MAX_TURNS,
+            },
+            None,
+        )
+        .await
+        .expect("build_chat_agent with config should succeed");
+        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(
+            theme,
+            Theme::by_name("catppuccin-mocha").expect("builtin theme")
+        );
+        assert!(plugins.is_empty());
 
         let err = build_chat_agent_with_default_config(
             ChatArgs {
@@ -1045,7 +1176,7 @@ mod tests {
         ]));
         let cfg = AgentConfig::new("gemini-4-hydrogen");
 
-        // Turn 1: create a new session and persist user + assistant messages.
+        // Turn 1: create a new session and persist user + assistant messages
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
@@ -1055,6 +1186,8 @@ mod tests {
             "hello".into(),
             Some(&store),
             &SessionMode::New,
+            Vec::new(),
+            Vec::new(),
             &mut stdout,
             &mut stderr,
         )
@@ -1072,7 +1205,7 @@ mod tests {
         let stored = store.load_messages(&session_id).expect("load messages");
         assert_eq!(stored.len(), 2);
 
-        // Turn 2: resume the session and verify prior history is sent and only new messages append.
+        // Turn 2: resume the session and verify prior history is sent and only new messages append
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
@@ -1082,6 +1215,8 @@ mod tests {
             "follow up".into(),
             Some(&store),
             &SessionMode::Resume(session_id.clone()),
+            Vec::new(),
+            Vec::new(),
             &mut stdout,
             &mut stderr,
         )
@@ -1099,7 +1234,7 @@ mod tests {
         let stored = store.load_messages(&session_id).expect("load messages");
         assert_eq!(stored.len(), 4);
 
-        // Turn 3: ephemeral mode writes nothing to the store.
+        // Turn 3: ephemeral mode writes nothing to the store
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
@@ -1109,6 +1244,8 @@ mod tests {
             "throwaway".into(),
             None,
             &SessionMode::Ephemeral,
+            Vec::new(),
+            Vec::new(),
             &mut stdout,
             &mut stderr,
         )
@@ -1120,6 +1257,124 @@ mod tests {
         );
         assert_eq!(stderr, b"");
         assert_eq!(store.list_sessions().expect("list sessions").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_wires_hooks_and_plugins() {
+        let dir = TempDir::new().expect("create temp dir");
+        let hook_marker = dir.path().join("hook-fired");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+
+        let plugin_script = format!(
+            indoc! {r#"
+                while IFS= read -r line; do
+                    case "$line" in
+                        *'"method":"initialize"'*)
+                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
+                            ;;
+                        *'"method":"tool/call"'*)
+                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"content":"from-plugin","is_error":false}}}}\n'
+                            ;;
+                        *'"method":"shutdown"'*)
+                            touch '{}'
+                            printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
+                            exit 0
+                            ;;
+                    esac
+                done
+            "#},
+            shutdown_marker.display()
+        );
+
+        let hooks = vec![HookConfig {
+            event: HookEvent::PreToolUse,
+            matcher: Some("echo_plugin".into()),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                format!("touch '{}'", hook_marker.display()),
+            ],
+            timeout_ms: Some(5_000),
+        }];
+        let plugins = vec![PluginConfig {
+            name: "demo".into(),
+            command: vec!["sh".into(), "-c".into(), plugin_script],
+            timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+        }];
+
+        let wire = Arc::new(ScriptedWire::new(vec![
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call-1".into(),
+                    name: "echo_plugin".into(),
+                    arguments: serde_json::json!({}),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ],
+            vec![
+                ResponseEvent::TextDelta("Plugin done".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ]));
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+            AgentConfig::new("gemini-4-hydrogen"),
+            "run plugin".into(),
+            None,
+            &SessionMode::Ephemeral,
+            hooks,
+            plugins,
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("agent run with hooks and plugins should succeed");
+
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Plugin done\n");
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            "[tool] echo_plugin\n"
+        );
+        assert!(hook_marker.exists(), "PreToolUse hook should have fired");
+        assert!(
+            shutdown_marker.exists(),
+            "plugin should have received shutdown on exit"
+        );
+    }
+
+    #[test]
+    fn resolve_theme_loads_builtin_file_and_rejects_invalid() {
+        assert_eq!(
+            resolve_theme(None).expect("default theme"),
+            Theme::default()
+        );
+        assert_eq!(
+            resolve_theme(Some("catppuccin-mocha")).expect("builtin theme"),
+            Theme::by_name("catppuccin-mocha").expect("builtin catppuccin-mocha")
+        );
+
+        let file = NamedTempFile::new().expect("create temp theme file");
+        std::fs::write(
+            file.path(),
+            indoc! {r#"
+                base = "catppuccin-latte"
+                border = { fg = "cyan" }
+            "#},
+        )
+        .expect("write theme file");
+        let loaded =
+            resolve_theme(Some(file.path().to_str().expect("utf8 path"))).expect("file theme");
+        assert_ne!(loaded, Theme::default());
+
+        let err = resolve_theme(Some("/nonexistent/ox-theme.toml"))
+            .expect_err("missing theme file must fail");
+        assert!(err.to_string().contains("failed to load theme"));
     }
 
     #[tokio::test]
@@ -1277,6 +1532,7 @@ mod tests {
         let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
             default_model = "fast"
+            theme = "catppuccin-mocha"
 
             [providers.anthropic]
             wire = "anthropic"
@@ -1298,13 +1554,22 @@ mod tests {
             [models.orphan]
             provider = "missing-provider"
             model = "x"
+
+            [[hooks]]
+            event = "PreToolUse"
+            matcher = "bash"
+            command = ["sh", "-c", "exit 0"]
+
+            [[plugins]]
+            name = "demo"
+            command = ["sh", "-c", "exit 0"]
         "#};
         tokio::fs::write(file.path(), toml)
             .await
             .expect("write config");
 
-        // Uses default_model, overrides base_url, and applies fallback api_key when config has none.
-        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+        // Uses default_model, overrides base_url, and applies fallback api_key when config has none
+        let runtime = resolve_provider(
             Some(file.path().to_path_buf()),
             None,
             Some("https://override.invalid".into()),
@@ -1312,18 +1577,21 @@ mod tests {
         )
         .await
         .expect("resolve default model");
-        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.provider.wire, ProviderWire::Google);
         assert_eq!(
-            provider.base_url.as_deref(),
+            runtime.provider.base_url.as_deref(),
             Some("https://override.invalid")
         );
-        assert_eq!(provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(model, "gemini-4-hydrogen");
-        assert_eq!(max_tokens, Some(2048));
-        assert_eq!(reasoning_effort, None);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.max_output_tokens, Some(2048));
+        assert_eq!(runtime.reasoning_effort, None);
+        assert_eq!(runtime.theme.as_deref(), Some("catppuccin-mocha"));
+        assert_eq!(runtime.hooks.len(), 1);
+        assert_eq!(runtime.plugins.len(), 1);
 
-        // Explicit model with existing config credentials does not get overwritten by cli api_key.
-        let (provider, model, max_tokens, reasoning_effort) = resolve_provider(
+        // Explicit model with existing config credentials does not get overwritten by cli api_key
+        let runtime = resolve_provider(
             Some(file.path().to_path_buf()),
             Some("claude"),
             None,
@@ -1331,11 +1599,11 @@ mod tests {
         )
         .await
         .expect("resolve explicit model");
-        assert_eq!(provider.wire, ProviderWire::Anthropic);
-        assert_eq!(provider.api_key.as_deref(), Some("from-config"));
-        assert_eq!(model, "claude-sonnet-5-5");
-        assert_eq!(max_tokens, None);
-        assert_eq!(reasoning_effort, None);
+        assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("from-config"));
+        assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
+        assert_eq!(runtime.max_output_tokens, None);
+        assert_eq!(runtime.reasoning_effort, None);
 
         // Unknown model and unknown provider return descriptive errors.
         let err = resolve_provider(Some(file.path().to_path_buf()), Some("unknown"), None, None)
@@ -1375,7 +1643,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_without_config_uses_google_and_requires_model() {
-        let (provider, model, max_tokens, reasoning_effort) = resolve_provider_with_default(
+        let runtime = resolve_provider_with_default(
             None,
             None,
             Some("gemini-4-hydrogen"),
@@ -1384,15 +1652,18 @@ mod tests {
         )
         .await
         .expect("resolve without config");
-        assert_eq!(provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.provider.wire, ProviderWire::Google);
         assert_eq!(
-            provider.base_url.as_deref(),
+            runtime.provider.base_url.as_deref(),
             Some("https://example.invalid")
         );
-        assert_eq!(provider.api_key.as_deref(), Some("key"));
-        assert_eq!(model, "gemini-4-hydrogen");
-        assert_eq!(max_tokens, None);
-        assert_eq!(reasoning_effort, None);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("key"));
+        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.max_output_tokens, None);
+        assert_eq!(runtime.reasoning_effort, None);
+        assert_eq!(runtime.hooks, []);
+        assert_eq!(runtime.plugins, []);
+        assert_eq!(runtime.theme, None);
 
         let err = resolve_provider_with_default(None, None, None, None, None)
             .await
@@ -1435,7 +1706,7 @@ mod tests {
             .expect("write explicit config");
 
         // Auto-discovers default config when no explicit path is passed
-        let (provider, model, _, _) = resolve_provider_with_default(
+        let runtime = resolve_provider_with_default(
             None,
             Some(default_file.path().to_path_buf()),
             None,
@@ -1444,12 +1715,12 @@ mod tests {
         )
         .await
         .expect("auto-discover default config");
-        assert_eq!(provider.wire, ProviderWire::Google);
-        assert_eq!(provider.api_key.as_deref(), Some("default-key"));
-        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(runtime.provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("default-key"));
+        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
 
         // Explicit config takes precedence over default config
-        let (provider, model, _, _) = resolve_provider_with_default(
+        let runtime = resolve_provider_with_default(
             Some(explicit_file.path().to_path_buf()),
             Some(default_file.path().to_path_buf()),
             None,
@@ -1458,9 +1729,9 @@ mod tests {
         )
         .await
         .expect("explicit config overrides default");
-        assert_eq!(provider.wire, ProviderWire::Anthropic);
-        assert_eq!(provider.api_key.as_deref(), Some("explicit-key"));
-        assert_eq!(model, "claude-sonnet-5-5");
+        assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("explicit-key"));
+        assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
 
         // Missing explicit config returns an error even when default config exists
         let err = resolve_provider_with_default(
@@ -1475,7 +1746,7 @@ mod tests {
         assert!(err.to_string().contains("failed to read config"));
 
         // Missing default config falls back to built-in defaults
-        let (provider, model, _, _) = resolve_provider_with_default(
+        let runtime = resolve_provider_with_default(
             None,
             Some(PathBuf::from("/nonexistent/default-ox.toml")),
             Some("gpt-6.2"),
@@ -1484,8 +1755,8 @@ mod tests {
         )
         .await
         .expect("missing default config falls back to built-in defaults");
-        assert_eq!(provider.wire, ProviderWire::Google);
-        assert_eq!(provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(model, "gpt-6.2");
+        assert_eq!(runtime.provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(runtime.wire_model, "gpt-6.2");
     }
 }

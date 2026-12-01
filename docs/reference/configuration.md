@@ -6,6 +6,7 @@
 
 ```toml
 default_model = "gemini"
+theme = "catppuccin-mocha"
 
 [providers.google]
 wire = "google"
@@ -32,9 +33,10 @@ reasoning_effort = "medium"
 
 ## Top-Level Fields
 
-| Field           | Type   | Required | Description                                                           |
-| --------------- | ------ | -------- | --------------------------------------------------------------------- |
-| `default_model` | string | No       | Key in `[models.<name>]` used when `--model` is not passed on the CLI |
+| Field           | Type   | Required | Description                                                                                                        |
+| --------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| `default_model` | string | No       | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                              |
+| `theme`         | string | No       | Built-in TUI palette (`"default"`, `"catppuccin-mocha"`, `"catppuccin-latte"`) or path to a custom TOML theme file |
 
 ## `[providers.<name>]`
 
@@ -71,3 +73,25 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 | `model`             | string  | Yes      | Wire-level model identifier                                                            |
 | `max_output_tokens` | integer | No       | Default maximum output token cap                                                       |
 | `reasoning_effort`  | string  | No       | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
+
+## `[[hooks]]`
+
+Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event.
+
+| Field        | Type             | Required | Description                                                             |
+| ------------ | ---------------- | -------- | ----------------------------------------------------------------------- |
+| `event`      | string           | Yes      | Lifecycle event: `"PreToolUse"`, `"PostToolUse"`, or `"Stop"`           |
+| `matcher`    | string           | No       | Optional tool name filter (`"*"` or an exact tool name) for tool events |
+| `command`    | array of strings | Yes      | Executable and arguments invoked when the hook fires                    |
+| `timeout_ms` | integer          | No       | Per-invocation timeout in milliseconds (defaults to `30000`)            |
+
+## `[[plugins]]`
+
+Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit.
+
+| Field        | Type             | Required | Description                                                   |
+| ------------ | ---------------- | -------- | ------------------------------------------------------------- |
+| `name`       | string           | Yes      | Human-readable plugin name                                    |
+| `command`    | array of strings | Yes      | Executable and arguments used to spawn the plugin subprocess  |
+| `timeout_ms` | integer          | No       | Per-request RPC timeout in milliseconds (defaults to `30000`) |
+| `env`        | table of strings | No       | Additional environment variables passed to the plugin         |
