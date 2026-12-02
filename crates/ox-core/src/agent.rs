@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
+use crate::session::{SessionError, SessionStore, is_user_turn};
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
 
@@ -85,6 +86,11 @@ pub enum AgentEvent {
     },
     /// Token usage reported for a turn.
     TurnUsage(Usage),
+    /// A queued mid-stream steering message was injected into the conversation.
+    SteeringInjected {
+        /// Text content of the injected steering message.
+        content: String,
+    },
     /// Agent loop finished cleanly.
     Done {
         /// Why the loop stopped.
@@ -100,6 +106,48 @@ pub enum AgentEvent {
 
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
+
+/// Sender half of a mid-stream steering queue passed to frontends while an [`Agent`] is running.
+#[derive(Debug, Clone)]
+pub struct SteeringSender {
+    tx: mpsc::UnboundedSender<String>,
+}
+
+impl SteeringSender {
+    /// Queues a steering message to be injected at the next agent loop boundary.
+    pub fn send(&self, message: impl Into<String>) -> Result<(), String> {
+        self.tx.send(message.into()).map_err(|err| err.0)
+    }
+
+    /// Returns `true` when the corresponding [`SteeringReceiver`] has been dropped.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+}
+
+/// Receiver half of a mid-stream steering queue consumed by [`Agent::run_with_steering`].
+#[derive(Debug)]
+pub struct SteeringReceiver {
+    rx: mpsc::UnboundedReceiver<String>,
+}
+
+impl SteeringReceiver {
+    fn drain_non_empty(&mut self) -> Vec<String> {
+        let mut drained = Vec::new();
+        while let Ok(message) = self.rx.try_recv() {
+            if !message.trim().is_empty() {
+                drained.push(message);
+            }
+        }
+        drained
+    }
+}
+
+/// Creates a connected [`SteeringSender`] and [`SteeringReceiver`] pair for mid-stream steering.
+pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (SteeringSender { tx }, SteeringReceiver { rx })
+}
 
 /// Fallback permission handler consulted when [`HookEvent::PermissionRequest`] hooks ask for
 /// approval or render no decision.
@@ -125,6 +173,8 @@ pub struct Agent {
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    history: Vec<Message>,
+    session: Option<(Arc<Mutex<SessionStore>>, String)>,
 }
 
 impl Agent {
@@ -143,6 +193,8 @@ impl Agent {
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
             permission_handler: None,
+            history: Vec::new(),
+            session: None,
         }
     }
 
@@ -167,6 +219,74 @@ impl Agent {
         self
     }
 
+    /// Attaches a persistent [`SessionStore`] and session identifier for steering persistence and
+    /// rewind operations.
+    #[must_use]
+    pub fn with_session(
+        mut self,
+        store: Arc<Mutex<SessionStore>>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        self.session = Some((store, session_id.into()));
+        self
+    }
+
+    /// Sets the in-memory conversation history owned by this [`Agent`].
+    #[must_use]
+    pub fn with_history(mut self, history: Vec<Message>) -> Self {
+        self.history = history;
+        self
+    }
+
+    /// Returns the in-memory conversation history owned by this [`Agent`].
+    pub fn history(&self) -> &[Message] {
+        &self.history
+    }
+
+    /// Returns a mutable reference to the in-memory conversation history owned by this [`Agent`].
+    pub fn history_mut(&mut self) -> &mut Vec<Message> {
+        &mut self.history
+    }
+
+    /// Rewinds the conversation to the zero-based `user_turn_index`. When a [`SessionStore`] is
+    /// attached, SQLite is rewound before truncating in-memory history so a storage failure leaves
+    /// [`Agent::history`] unchanged. Returns the number of removed messages.
+    pub fn rewind_to_user_message(
+        &mut self,
+        user_turn_index: usize,
+    ) -> Result<usize, SessionError> {
+        let user_turn_indices: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, message)| is_user_turn(message).then_some(idx))
+            .collect();
+
+        if let Some((store, session_id)) = &self.session {
+            let deleted = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .rewind_to_user_turn(session_id, user_turn_index)?;
+            if let Some(&target_idx) = user_turn_indices.get(user_turn_index) {
+                self.history.truncate(target_idx + 1);
+            }
+            return Ok(deleted);
+        }
+
+        let Some(&target_idx) = user_turn_indices.get(user_turn_index) else {
+            return Err(SessionError::InvalidRewindTarget {
+                session_id: String::new(),
+                user_turn_index,
+                available_turns: user_turn_indices.len(),
+            });
+        };
+
+        let keep_len = target_idx + 1;
+        let removed = self.history.len() - keep_len;
+        self.history.truncate(keep_len);
+        Ok(removed)
+    }
+
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
     /// injected compaction guidance.
     pub async fn run_pre_compact_hooks(&self) -> Option<String> {
@@ -185,6 +305,24 @@ impl Agent {
 
     /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
     pub fn run(&self, messages: Vec<Message>) -> AgentEventStream {
+        self.run_internal(messages, None)
+    }
+
+    /// Starts the multi-turn agent loop with `messages` and a mid-stream [`SteeringReceiver`],
+    /// returning a stream of [`AgentEvent`]s.
+    pub fn run_with_steering(
+        &self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+    ) -> AgentEventStream {
+        self.run_internal(messages, Some(steering))
+    }
+
+    fn run_internal(
+        &self,
+        messages: Vec<Message>,
+        steering: Option<SteeringReceiver>,
+    ) -> AgentEventStream {
         let (tx, rx) = mpsc::unbounded_channel();
         let ctx = RunContext {
             wire: Arc::clone(&self.wire),
@@ -193,12 +331,13 @@ impl Agent {
             hooks: self.hooks.clone(),
             skills: Arc::clone(&self.skills),
             permission_handler: self.permission_handler.clone(),
+            session: self.session.clone(),
             tx,
         };
         let config = self.config.clone();
 
         tokio::spawn(async move {
-            run_loop(ctx, config, messages).await;
+            run_loop(ctx, config, messages, steering).await;
         });
 
         Box::pin(ReceiverStream(rx))
@@ -212,6 +351,7 @@ struct RunContext {
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    session: Option<(Arc<Mutex<SessionStore>>, String)>,
     tx: mpsc::UnboundedSender<AgentEvent>,
 }
 
@@ -231,7 +371,12 @@ struct TurnOutput {
     stop_reason: StopReason,
 }
 
-async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Message>) {
+async fn run_loop(
+    ctx: RunContext,
+    mut config: AgentConfig,
+    mut messages: Vec<Message>,
+    mut steering: Option<SteeringReceiver>,
+) {
     let specs = ctx.tools.specs();
     let mut turns = 0;
     let mut loaded_skills = HashSet::new();
@@ -255,12 +400,7 @@ async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Me
         };
 
         let Some(turn) = run_turn(&*ctx.wire, req, &ctx.tx).await else {
-            if !ctx.hooks.is_empty() {
-                _ = ctx
-                    .hooks
-                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
-                    .await;
-            }
+            run_session_end_hook(&ctx).await;
             return;
         };
 
@@ -279,13 +419,18 @@ async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Me
         }
 
         if turn.tool_calls.is_empty() {
-            if !ctx.hooks.is_empty() {
-                _ = ctx.hooks.run(&HookInput::stop(&ctx.tool_ctx.cwd)).await;
-                _ = ctx
-                    .hooks
-                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
-                    .await;
+            if turns < config.max_turns {
+                match inject_steering(&ctx, &mut steering, &mut messages) {
+                    Ok(injected) if injected > 0 => continue,
+                    Ok(_) => {}
+
+                    Err(()) => {
+                        run_session_end_hook(&ctx).await;
+                        return;
+                    }
+                }
             }
+            finish_run_hooks(&ctx).await;
             _ = ctx.tx.send(AgentEvent::Done {
                 reason: AgentStopReason::Completed(turn.stop_reason),
                 turns,
@@ -296,12 +441,7 @@ async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Me
 
         let Some(tool_results) = execute_tools(&ctx, &mut loaded_skills, turn.tool_calls).await
         else {
-            if !ctx.hooks.is_empty() {
-                _ = ctx
-                    .hooks
-                    .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
-                    .await;
-            }
+            run_session_end_hook(&ctx).await;
             return;
         };
 
@@ -309,8 +449,31 @@ async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Me
             role: Role::User,
             content: tool_results,
         });
+
+        if inject_steering(&ctx, &mut steering, &mut messages).is_err() {
+            run_session_end_hook(&ctx).await;
+            return;
+        }
     }
 
+    finish_run_hooks(&ctx).await;
+    _ = ctx.tx.send(AgentEvent::Done {
+        reason: AgentStopReason::MaxTurnsReached,
+        turns,
+        messages,
+    });
+}
+
+async fn run_session_end_hook(ctx: &RunContext) {
+    if !ctx.hooks.is_empty() {
+        _ = ctx
+            .hooks
+            .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
+            .await;
+    }
+}
+
+async fn finish_run_hooks(ctx: &RunContext) {
     if !ctx.hooks.is_empty() {
         _ = ctx.hooks.run(&HookInput::stop(&ctx.tool_ctx.cwd)).await;
         _ = ctx
@@ -318,11 +481,41 @@ async fn run_loop(ctx: RunContext, mut config: AgentConfig, mut messages: Vec<Me
             .run(&HookInput::session_end(&ctx.tool_ctx.cwd))
             .await;
     }
-    _ = ctx.tx.send(AgentEvent::Done {
-        reason: AgentStopReason::MaxTurnsReached,
-        turns,
-        messages,
-    });
+}
+
+fn inject_steering(
+    ctx: &RunContext,
+    steering: &mut Option<SteeringReceiver>,
+    messages: &mut Vec<Message>,
+) -> Result<usize, ()> {
+    let Some(receiver) = steering.as_mut() else {
+        return Ok(0);
+    };
+
+    let queued = receiver.drain_non_empty();
+    let count = queued.len();
+    for content in queued {
+        let message = Message::user(&content);
+        if let Some((store, session_id)) = &ctx.session
+            && let Err(err) = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append_message(session_id, &message)
+        {
+            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+            return Err(());
+        }
+        messages.push(message);
+        if ctx
+            .tx
+            .send(AgentEvent::SteeringInjected { content })
+            .is_err()
+        {
+            return Err(());
+        }
+    }
+
+    Ok(count)
 }
 
 fn inject_always_active_skills(
@@ -792,17 +985,20 @@ fn flush_reasoning(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
     use futures_util::StreamExt as _;
     use serde_json::{Value, json};
     use tempfile::tempdir;
 
-    use super::{Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler};
+    use super::{
+        Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, steering_channel,
+    };
     use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use crate::message::{ContentBlock, Message, Role};
+    use crate::session::{SessionError, SessionStore};
     use crate::test_support::ScriptedWire;
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -1848,5 +2044,206 @@ mod tests {
             agent.run_pre_compact_hooks().await.as_deref(),
             Some("Keep error traces.")
         );
+    }
+
+    #[tokio::test]
+    async fn steering_injects_at_tool_boundary_and_persists_to_session() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session("session-1", "Steering", "claude-sonnet-5-5", "/work")
+            .expect("create session");
+
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "note.txt", "content": "hi" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("Steered reply.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(Arc::clone(&store), "session-1");
+
+        let (tx, rx) = steering_channel();
+        assert!(!tx.is_closed());
+        tx.send("   ").expect("queue blank steering");
+        tx.send("Also check formatting.")
+            .expect("queue steering message");
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Write note.txt")], rx)
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SteeringInjected { content } if content == "Also check formatting."
+        )));
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].messages.last(),
+            Some(&Message::user("Also check formatting."))
+        );
+
+        let persisted = store
+            .lock()
+            .expect("lock store")
+            .load_messages("session-1")
+            .expect("load persisted messages");
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(
+            persisted[0].message,
+            Message::user("Also check formatting.")
+        );
+    }
+
+    #[tokio::test]
+    async fn steering_injects_before_completion_when_turns_remain() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("First answer.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("Follow-up answer.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        tx.send("Refine the answer.")
+            .expect("queue pre-completion steering");
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Initial prompt")], rx)
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SteeringInjected { content } if content == "Refine the answer."
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn agent_rewind_to_user_message_preserves_history_on_storage_error() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session("session-1", "Rewind", "claude-sonnet-5-5", "/work")
+            .expect("create session");
+
+        let history = vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+            Message::assistant("reply 1"),
+        ];
+        {
+            let guard = store.lock().expect("lock store");
+            for msg in &history {
+                guard
+                    .append_message("session-1", msg)
+                    .expect("append history message");
+            }
+        }
+
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(Arc::clone(&store), "session-1")
+        .with_history(history.clone());
+
+        let err = agent
+            .rewind_to_user_message(5)
+            .expect_err("out of bounds rewind");
+        assert!(matches!(
+            err,
+            SessionError::InvalidRewindTarget {
+                user_turn_index: 5,
+                available_turns: 2,
+                ..
+            }
+        ));
+        assert_eq!(agent.history(), history.as_slice());
+
+        let deleted = agent.rewind_to_user_message(0).expect("rewind to turn 0");
+        assert_eq!(deleted, 3);
+        assert_eq!(agent.history(), &[Message::user("turn 0")]);
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("session-1")
+                .expect("load messages")
+                .len(),
+            1
+        );
+
+        agent.history_mut().push(Message::assistant("new reply"));
+        assert_eq!(agent.history().len(), 2);
+    }
+
+    #[test]
+    fn agent_rewind_without_session_store_truncates_in_memory_history() {
+        let dir = tempdir().expect("create tempdir");
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_history(vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+        ]);
+
+        let removed = agent.rewind_to_user_message(0).expect("rewind in memory");
+        assert_eq!(removed, 2);
+        assert_eq!(agent.history(), &[Message::user("turn 0")]);
     }
 }

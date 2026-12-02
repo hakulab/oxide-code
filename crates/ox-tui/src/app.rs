@@ -498,6 +498,8 @@ impl App {
                 }
             }
 
+            AgentEvent::SteeringInjected { .. } => {}
+
             AgentEvent::Error(err) => {
                 self.status = AppStatus::Idle;
                 self.entries

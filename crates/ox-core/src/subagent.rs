@@ -238,7 +238,8 @@ impl AgentSpawner {
 
                 AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
-                | AgentEvent::ToolResult { .. } => {}
+                | AgentEvent::ToolResult { .. }
+                | AgentEvent::SteeringInjected { .. } => {}
             }
         }
 
