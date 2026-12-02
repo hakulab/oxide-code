@@ -75,16 +75,24 @@ impl SystemPromptBuilder {
     /// Adds a named section, or replaces its content in place if the name already exists.
     #[must_use]
     pub fn with_section(mut self, name: impl Into<String>, content: impl Into<String>) -> Self {
-        let name = name.into();
-        let content = content.into();
-
-        if let Some(existing) = self.sections.iter_mut().find(|s| s.name == name) {
-            existing.content = content;
-        } else {
-            self.sections.push(PromptSection::new(name, content));
-        }
-
+        self.add_section(PromptSection::new(name, content));
         self
+    }
+
+    /// Adds a [`PromptSection`], or replaces its content in place if its name already exists.
+    pub fn add_section(&mut self, section: PromptSection) {
+        if let Some(existing) = self.sections.iter_mut().find(|s| s.name == section.name) {
+            existing.content = section.content;
+        } else {
+            self.sections.push(section);
+        }
+    }
+
+    /// Adds every section from `sections`, replacing existing sections with matching names in place.
+    pub fn extend_sections(&mut self, sections: impl IntoIterator<Item = PromptSection>) {
+        for section in sections {
+            self.add_section(section);
+        }
     }
 
     /// Returns all currently registered sections in render order.

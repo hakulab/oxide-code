@@ -12,25 +12,27 @@ name = "example"
 command = ["/path/to/my-plugin", "--stdio"]
 timeout_ms = 30000
 env = { EXAMPLE_MODE = "strict" }
+config = { mode = "strict", retries = 3 }
 ```
 
-| Field        | Type                  | Default  | Description                                       |
-| ------------ | --------------------- | -------- | ------------------------------------------------- |
-| `name`       | `string`              | Required | Human-readable plugin name                        |
-| `command`    | `string[]`            | Required | Executable and arguments to spawn                 |
-| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds               |
-| `env`        | `map<string, string>` | None     | Extra environment variables for the child process |
+| Field        | Type                  | Default  | Description                                           |
+| ------------ | --------------------- | -------- | ----------------------------------------------------- |
+| `name`       | `string`              | Required | Human-readable plugin name                            |
+| `command`    | `string[]`            | Required | Executable and arguments to spawn                     |
+| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds                   |
+| `env`        | `map<string, string>` | None     | Extra environment variables for the child process     |
+| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize` |
 
 ## Host-to-Plugin Requests
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted). The plugin responds with its `PluginManifest`.
 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"config":{"mode":"strict"}}}
 ```
 
 Response:
@@ -54,6 +56,19 @@ Response:
         "name": "example",
         "description": "Run example command",
         "default_keybinding": "ctrl+e"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "PreToolUse",
+        "matcher": "bash",
+        "on_error": "allow"
+      }
+    ],
+    "prompt_sections": [
+      {
+        "name": "example_guidelines",
+        "content": "Follow example plugin conventions."
       }
     ]
   }
@@ -138,6 +153,38 @@ Response:
 {"jsonrpc":"2.0","id":3,"result":{"status":"ok"}}
 ```
 
+### `hook/invoke`
+
+Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks.
+
+Request:
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"hook/invoke","params":{"event":"PreToolUse","cwd":"/workspace","tool_name":"bash","tool_input":{"command":"ls"}}}
+```
+
+Response:
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"block":false,"systemMessage":"checked","hookSpecificOutput":{"updatedInput":{"command":"ls -la"}}}}
+```
+
+### `prompt/sections`
+
+Optional request that queries dynamic system prompt sections for the current working directory. If a plugin returns `-32601` (`method not found`), the host falls back to the static `prompt_sections` array from `initialize`.
+
+Request:
+
+```json
+{"jsonrpc":"2.0","id":6,"method":"prompt/sections","params":{"cwd":"/workspace"}}
+```
+
+Response:
+
+```json
+{"jsonrpc":"2.0","id":6,"result":{"sections":[{"name":"example_guidelines","content":"Dynamic guidance."}]}}
+```
+
 ### `shutdown`
 
 Requests graceful plugin termination.
@@ -145,17 +192,26 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":7,"method":"shutdown","params":{}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":4,"result":{}}
+{"jsonrpc":"2.0","id":7,"result":{}}
 ```
 
 ## Plugin-to-Host Callbacks
 
-While handling an in-flight host request (such as `tool/call` or `command/execute`), a plugin may send JSON-RPC requests back to the host on stdout (for example, `ui/select`, `ui/confirm`, `ui/input`, `ui/notify`, or `session/list`).
+While handling an in-flight host request (such as `tool/call`, `command/execute`, or `hook/invoke`), a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
-The host dispatches each incoming request to its `HostCallback` implementation, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return standard JSON-RPC error `-32601` (`method not found`). Notifications (messages with `method` and no `id`) are accepted without a reply.
+The host dispatches each incoming request to `HostCallback::handle_request`, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) are dispatched to `HostCallback::handle_notification` without a reply.
+
+Standardized `host/*` callback methods:
+
+| Method                | Params                              | Result                           |
+| --------------------- | ----------------------------------- | -------------------------------- |
+| `host/log`            | `{ level, message, target? }`       | `{}` (or sent as a notification) |
+| `host/ask_permission` | `{ tool_name, arguments, reason? }` | `{ decision, reason? }`          |
+| `host/invoke_tool`    | `{ name, arguments }`               | `{ content, is_error? }`         |
+| `host/complete`       | `{ prompt, system?, max_tokens? }`  | `{ content }`                    |

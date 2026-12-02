@@ -3,6 +3,7 @@
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+
+use crate::plugin::{PluginClient, PluginHookResult};
 
 /// Default execution timeout for a command hook (30 seconds).
 pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
@@ -93,21 +96,20 @@ pub struct HookConfig {
 impl HookConfig {
     /// Returns `true` when this hook applies to `event` and optional `tool_name`.
     pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
-        if self.event != event {
-            return false;
-        }
-
-        match (&self.matcher, tool_name) {
-            (None, _) => true,
-            (Some(pattern), _) if pattern == "*" => true,
-            (Some(pattern), Some(name)) => glob_matches(pattern, name),
-            (Some(_), None) => false,
-        }
+        self.event == event && matches_tool_matcher(self.matcher.as_deref(), tool_name)
     }
 
     /// Returns the effective timeout duration for this hook.
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS))
+    }
+}
+
+pub(crate) fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
+    match (matcher, tool_name) {
+        (None | Some("*"), _) => true,
+        (Some(pattern), Some(name)) => glob_matches(pattern, name),
+        (Some(_), None) => false,
     }
 }
 
@@ -362,24 +364,44 @@ pub enum HookOutcome {
     },
 }
 
-/// Executes configured out-of-process command hooks for agent lifecycle events.
+/// Executes configured command hooks and plugin-subscribed hooks for agent lifecycle events.
 #[derive(Debug, Default, Clone)]
 pub struct HookRunner {
     hooks: Vec<HookConfig>,
+    plugins: Vec<Arc<PluginClient>>,
 }
 
 impl HookRunner {
-    /// Creates a new [`HookRunner`] with the given hook definitions.
+    /// Creates a new [`HookRunner`] with the given command hook definitions.
     pub fn new(hooks: Vec<HookConfig>) -> Self {
-        Self { hooks }
+        Self {
+            hooks,
+            plugins: Vec::new(),
+        }
     }
 
-    /// Returns `true` when no hooks are configured.
+    /// Attaches plugin clients whose manifest hook subscriptions will run after command hooks.
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
+        self.plugins = plugins;
+        self
+    }
+
+    /// Appends a single plugin client to this runner.
+    pub fn add_plugin(&mut self, plugin: Arc<PluginClient>) {
+        self.plugins.push(plugin);
+    }
+
+    /// Returns `true` when neither command hooks nor plugin hook subscriptions are configured.
     pub fn is_empty(&self) -> bool {
         self.hooks.is_empty()
+            && self
+                .plugins
+                .iter()
+                .all(|plugin| plugin.manifest().hooks.is_empty())
     }
 
-    /// Runs all hooks matching `input` in order.
+    /// Runs all hooks matching `input` in order (command hooks first, then plugin hooks).
     ///
     /// Short-circuits on the first [`HookOutcome::Block`] or [`HookOutcome::Error`]. When a
     /// [`HookEvent::PreToolUse`] hook returns `updated_input`, subsequent matching hooks receive
@@ -394,58 +416,38 @@ impl HookRunner {
                 continue;
             }
 
-            match execute_hook(hook, &current_input).await {
-                Ok(ExecutedHook {
-                    outcome:
-                        HookOutcome::Allow {
-                            system_message,
-                            updated_input,
-                        },
-                    ..
-                }) => {
-                    if current_input.event == HookEvent::PreToolUse
-                        && let Some(updated) = updated_input
-                    {
-                        current_input.tool_input = Some(updated.clone());
-                        merged_updated_input = Some(updated);
-                    }
+            if let Some(short_circuit) = apply_executed_outcome(
+                execute_hook(hook, &current_input)
+                    .await
+                    .map_err(|err| err.to_string()),
+                hook.on_error,
+                &mut current_input,
+                &mut merged_system_message,
+                &mut merged_updated_input,
+            ) {
+                return short_circuit;
+            }
+        }
 
-                    if let Some(msg) = system_message {
-                        match &mut merged_system_message {
-                            Some(existing) => {
-                                existing.push('\n');
-                                existing.push_str(&msg);
-                            }
-
-                            None => merged_system_message = Some(msg),
-                        }
-                    }
+        for plugin in &self.plugins {
+            for sub in &plugin.manifest().hooks {
+                if !sub.matches(current_input.event, current_input.tool_name.as_deref()) {
+                    continue;
                 }
 
-                Ok(ExecutedHook {
-                    outcome: outcome @ (HookOutcome::Block { .. } | HookOutcome::Error { .. }),
-                    ..
-                }) => {
-                    return outcome;
-                }
-
-                Err(err) => {
-                    if hook.on_error == HookErrorPolicy::Block
-                        && matches!(
-                            current_input.event,
-                            HookEvent::PreToolUse
-                                | HookEvent::UserPromptSubmit
-                                | HookEvent::PermissionRequest
-                        )
-                    {
-                        return HookOutcome::Block {
-                            reason: err.to_string(),
-                        };
-                    }
-
-                    return HookOutcome::Error {
-                        message: err.to_string(),
-                    };
+                let executed = plugin
+                    .invoke_hook(&current_input)
+                    .await
+                    .map(executed_hook_from_plugin)
+                    .map_err(|err| err.to_string());
+                if let Some(short_circuit) = apply_executed_outcome(
+                    executed,
+                    sub.on_error,
+                    &mut current_input,
+                    &mut merged_system_message,
+                    &mut merged_updated_input,
+                ) {
+                    return short_circuit;
                 }
             }
         }
@@ -456,13 +458,16 @@ impl HookRunner {
         }
     }
 
-    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks in order.
+    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks in order (command hooks first,
+    /// then plugin hooks).
     ///
     /// Returns the first decisive [`PermissionHookOutcome`]:
-    /// - Exit `2` or `permissionDecision: "deny"` yields [`PermissionDecision::Deny`].
+    /// - Exit `2`, plugin `block: true`, or `permissionDecision: "deny"` yields
+    ///   [`PermissionDecision::Deny`].
     /// - `permissionDecision: "allow"` yields [`PermissionDecision::Allow`].
     /// - `permissionDecision: "ask"` yields [`PermissionDecision::Ask`].
-    /// - Exit `0` with no `permissionDecision` has no opinion and falls through to the next hook.
+    /// - Exit `0` or plugin allow with no `permissionDecision` has no opinion and falls through to
+    ///   the next hook.
     /// - Execution errors yield [`PermissionDecision::Deny`] when `on_error = "block"`, otherwise
     ///   fall through.
     ///
@@ -473,39 +478,142 @@ impl HookRunner {
                 continue;
             }
 
-            match execute_hook(hook, input).await {
-                Ok(ExecutedHook {
-                    outcome: HookOutcome::Block { reason },
-                    ..
-                }) => {
-                    return Some(PermissionHookOutcome {
-                        decision: PermissionDecision::Deny,
-                        reason: Some(reason),
-                    });
+            if let Some(decision) = extract_permission_outcome(
+                execute_hook(hook, input)
+                    .await
+                    .map_err(|err| err.to_string()),
+                hook.on_error,
+            ) {
+                return Some(decision);
+            }
+        }
+
+        for plugin in &self.plugins {
+            for sub in &plugin.manifest().hooks {
+                if !sub.matches(input.event, input.tool_name.as_deref()) {
+                    continue;
                 }
 
-                Ok(ExecutedHook {
-                    permission: Some(decision),
-                    ..
-                }) => {
+                let executed = plugin
+                    .invoke_hook(input)
+                    .await
+                    .map(executed_hook_from_plugin)
+                    .map_err(|err| err.to_string());
+                if let Some(decision) = extract_permission_outcome(executed, sub.on_error) {
                     return Some(decision);
-                }
-
-                Ok(ExecutedHook { .. }) => {}
-
-                Err(err) => {
-                    if hook.on_error == HookErrorPolicy::Block {
-                        return Some(PermissionHookOutcome {
-                            decision: PermissionDecision::Deny,
-                            reason: Some(err.to_string()),
-                        });
-                    }
                 }
             }
         }
 
         None
     }
+}
+
+fn apply_executed_outcome(
+    executed: Result<ExecutedHook, String>,
+    on_error: HookErrorPolicy,
+    current_input: &mut HookInput,
+    merged_system_message: &mut Option<String>,
+    merged_updated_input: &mut Option<Value>,
+) -> Option<HookOutcome> {
+    match executed {
+        Ok(ExecutedHook {
+            outcome:
+                HookOutcome::Allow {
+                    system_message,
+                    updated_input,
+                },
+            ..
+        }) => {
+            if current_input.event == HookEvent::PreToolUse
+                && let Some(updated) = updated_input
+            {
+                current_input.tool_input = Some(updated.clone());
+                *merged_updated_input = Some(updated);
+            }
+
+            if let Some(msg) = system_message {
+                match merged_system_message {
+                    Some(existing) => {
+                        existing.push('\n');
+                        existing.push_str(&msg);
+                    }
+
+                    None => *merged_system_message = Some(msg),
+                }
+            }
+
+            None
+        }
+
+        Ok(ExecutedHook {
+            outcome: outcome @ (HookOutcome::Block { .. } | HookOutcome::Error { .. }),
+            ..
+        }) => Some(outcome),
+
+        Err(message) => {
+            if on_error == HookErrorPolicy::Block
+                && matches!(
+                    current_input.event,
+                    HookEvent::PreToolUse
+                        | HookEvent::UserPromptSubmit
+                        | HookEvent::PermissionRequest
+                )
+            {
+                Some(HookOutcome::Block { reason: message })
+            } else {
+                Some(HookOutcome::Error { message })
+            }
+        }
+    }
+}
+
+fn extract_permission_outcome(
+    executed: Result<ExecutedHook, String>,
+    on_error: HookErrorPolicy,
+) -> Option<PermissionHookOutcome> {
+    match executed {
+        Ok(ExecutedHook {
+            outcome: HookOutcome::Block { reason },
+            ..
+        }) => Some(PermissionHookOutcome {
+            decision: PermissionDecision::Deny,
+            reason: Some(reason),
+        }),
+
+        Ok(ExecutedHook {
+            permission: Some(decision),
+            ..
+        }) => Some(decision),
+
+        Ok(ExecutedHook { .. }) => None,
+
+        Err(message) => {
+            if on_error == HookErrorPolicy::Block {
+                Some(PermissionHookOutcome {
+                    decision: PermissionDecision::Deny,
+                    reason: Some(message),
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn executed_hook_from_plugin(result: PluginHookResult) -> ExecutedHook {
+    if result.block {
+        let reason = result
+            .reason
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| "blocked by hook".to_owned());
+        return ExecutedHook {
+            outcome: HookOutcome::Block { reason },
+            permission: None,
+        };
+    }
+
+    executed_hook_from_fields(result.system_message, result.hook_specific_output)
 }
 
 struct ExecutedHook {
@@ -611,7 +719,14 @@ fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
         };
     };
 
-    let (additional_context, updated_input, permission) = match envelope.hook_specific_output {
+    executed_hook_from_fields(envelope.system_message, envelope.hook_specific_output)
+}
+
+fn executed_hook_from_fields(
+    envelope_system_message: Option<String>,
+    hook_specific_output: Option<HookSpecificOutput>,
+) -> ExecutedHook {
+    let (additional_context, updated_input, permission) = match hook_specific_output {
         Some(specific) => {
             let permission = specific
                 .permission_decision
@@ -629,7 +744,7 @@ fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
         None => (None, None, None),
     };
 
-    let system_message = match (envelope.system_message, additional_context) {
+    let system_message = match (envelope_system_message, additional_context) {
         (Some(sys), Some(ctx)) => Some(format!("{sys}\n{ctx}")),
         (Some(sys), None) => Some(sys),
         (None, Some(ctx)) => Some(ctx),
