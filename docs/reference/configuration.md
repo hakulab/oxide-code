@@ -26,7 +26,7 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 2. `config.toml`
 3. `config.d/*.toml` (lexicographical filename order)
 4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`)
-5. CLI flags (`--model`, `--base-url`, `--api-key`)
+5. CLI flags (`--model`, `--base-url`, `--api-key`, `--reasoning-effort`)
 
 Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`, `plugins`) append in order, and scalars (`default_model`, `theme`) take the highest-precedence non-empty value.
 
@@ -50,7 +50,7 @@ Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`,
 └── AGENTS.md              # Package-level instructions
 ```
 
-Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Package roots may contribute only named entries and list items: setting a top-level scalar (`default_model` or `theme`) inside a package root fails with an error naming the package and file.
+Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Package roots may contribute only named entries and list items: setting `default_model`, `theme`, `[memory]`, or `package_roots` inside a package root fails with an error naming the package and file.
 
 ## Example
 
@@ -160,7 +160,7 @@ An optional table mapping user-defined profile names to keys in `[models.<name>]
 
 Optional per-project memory directory settings. See the [Memory](memory.md) reference for layout and prompt injection details.
 
-| Key    | Type     | Default    | Description                                                                                                                                     |
+| Field  | Type     | Default    | Description                                                                                                                                     |
 | ------ | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mode` | `string` | `"global"` | `"global"` (`$XDG_DATA_HOME/ox/memory/<project-key>/` or `~/.local/share/ox/memory/<project-key>/`) or `"local"` (`<project-root>/.ox/memory/`) |
 | `dir`  | `path`   | None       | Explicit directory override (absolute paths are used as-is, and relative paths resolve against the project root)                                |

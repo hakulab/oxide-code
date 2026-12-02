@@ -758,6 +758,33 @@ async fn resolve_provider(
     .await
 }
 
+enum ConfigSource {
+    File(PathBuf),
+    Dir(PathBuf),
+}
+
+fn resolve_config_source(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+) -> Option<ConfigSource> {
+    match config_path {
+        Some(path) => Some(ConfigSource::File(path)),
+
+        None => match default_config_path {
+            Some(path) if std::fs::symlink_metadata(&path).is_ok() => {
+                Some(ConfigSource::File(path))
+            }
+
+            Some(path) => path
+                .parent()
+                .filter(|dir| dir.is_dir())
+                .map(|dir| ConfigSource::Dir(dir.to_path_buf())),
+
+            None => None,
+        },
+    }
+}
+
 async fn resolve_provider_with_default(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
@@ -765,74 +792,78 @@ async fn resolve_provider_with_default(
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<ResolvedRuntime> {
-    let config_file = match config_path {
-        Some(path) => Some(path),
-
-        None => match default_config_path {
-            Some(path) if path.exists() => Some(path),
-            _ => None,
-        },
-    };
-
-    if let Some(path) = config_file {
-        let load_path = path.clone();
-        let loaded = tokio::task::spawn_blocking(move || Config::load_from_file(&load_path))
-            .await
-            .context("config loader task panicked")?
-            .with_context(|| format!("failed to read config {}", path.display()))?;
-        let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
-            loaded
-                .resolve_theme(theme)
-                .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
-        });
-        let cfg = loaded.config;
-
-        let model_key = match model_arg {
-            Some(name) => name,
-
-            None => cfg.default_model.as_deref().with_context(|| {
-                format!(
-                    "no --model specified and no default_model set in {}",
-                    path.display()
-                )
-            })?,
+    if let Some(source) = resolve_config_source(config_path, default_config_path) {
+        let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
+        let path = match &source {
+            ConfigSource::File(path) | ConfigSource::Dir(path) => path.clone(),
         };
+        let loaded = tokio::task::spawn_blocking(move || match source {
+            ConfigSource::File(file) => Config::load_from_file(&file),
+            ConfigSource::Dir(dir) => Config::load_from_dir(&dir),
+        })
+        .await
+        .context("config loader task panicked")?
+        .with_context(|| format!("failed to read config {}", path.display()))?;
 
-        let model_cfg = cfg
-            .models
-            .get(model_key)
-            .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
-        let mut provider_cfg = cfg
-            .providers
-            .get(&model_cfg.provider)
-            .with_context(|| {
-                format!(
-                    "provider `{}` not found in {}",
-                    model_cfg.provider,
-                    path.display()
-                )
-            })?
-            .clone();
+        if !is_dir_fallback
+            || !loaded.sources.is_empty()
+            || !loaded.package_roots.is_empty()
+            || !loaded.themes.is_empty()
+        {
+            let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
+                loaded
+                    .resolve_theme(theme)
+                    .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
+            });
+            let cfg = loaded.config;
 
-        if let Some(url) = base_url {
-            provider_cfg.base_url = Some(url);
+            let model_key = match model_arg {
+                Some(name) => name,
+
+                None => cfg.default_model.as_deref().with_context(|| {
+                    format!(
+                        "no --model specified and no default_model set in {}",
+                        path.display()
+                    )
+                })?,
+            };
+
+            let model_cfg = cfg
+                .models
+                .get(model_key)
+                .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
+            let mut provider_cfg = cfg
+                .providers
+                .get(&model_cfg.provider)
+                .with_context(|| {
+                    format!(
+                        "provider `{}` not found in {}",
+                        model_cfg.provider,
+                        path.display()
+                    )
+                })?
+                .clone();
+
+            if let Some(url) = base_url {
+                provider_cfg.base_url = Some(url);
+            }
+            let has_config_credentials = provider_cfg.api_key.is_some()
+                || provider_cfg.api_key_file.is_some()
+                || provider_cfg.auth_command.is_some();
+            if !has_config_credentials && let Some(key) = api_key {
+                provider_cfg.api_key = Some(key);
+            }
+
+            return Ok(ResolvedRuntime {
+                provider: provider_cfg,
+                wire_model: model_cfg.model.clone(),
+                max_output_tokens: model_cfg.max_output_tokens,
+                reasoning_effort: model_cfg.reasoning_effort,
+                hooks: cfg.hooks,
+                plugins: cfg.plugins,
+                theme: resolved_theme,
+            });
         }
-        let has_config_credentials = provider_cfg.api_key.is_some()
-            || provider_cfg.api_key_file.is_some()
-            || provider_cfg.auth_command.is_some();
-        if !has_config_credentials && let Some(key) = api_key {
-            provider_cfg.api_key = Some(key);
-        }
-
-        return Ok(ResolvedRuntime {
-            provider: provider_cfg,
-            wire_model: model_cfg.model.clone(),
-            max_output_tokens: model_cfg.max_output_tokens,
-            reasoning_effort: model_cfg.reasoning_effort,
-            hooks: cfg.hooks,
-            plugins: cfg.plugins,
-            theme: resolved_theme,
-        });
     }
 
     let model = model_arg
@@ -1941,5 +1972,46 @@ mod tests {
             .unwrap(),
             Some(ReasoningEffort::Medium)
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_with_default_loads_dir_only_config_root() {
+        let dir_only = tempfile::tempdir().expect("create dir-only config root");
+        let root = dir_only.path();
+        tokio::fs::create_dir_all(root.join("config.d"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(root.join("providers"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(root.join("models"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            root.join("config.d/01-main.toml"),
+            "default_model = \"dir\"\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            root.join("providers/openai.toml"),
+            "wire = \"openai\"\napi_key = \"dir-key\"\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            root.join("models/dir.toml"),
+            "provider = \"openai\"\nmodel = \"gpt-dir\"\n",
+        )
+        .await
+        .unwrap();
+
+        let runtime =
+            resolve_provider_with_default(None, Some(root.join("config.toml")), None, None, None)
+                .await
+                .expect("load directory-only default config root");
+        assert_eq!(runtime.provider.wire, ProviderWire::OpenAi);
+        assert_eq!(runtime.provider.api_key.as_deref(), Some("dir-key"));
+        assert_eq!(runtime.wire_model, "gpt-dir");
     }
 }
