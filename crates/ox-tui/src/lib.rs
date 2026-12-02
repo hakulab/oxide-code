@@ -16,9 +16,9 @@ pub use app::{
 };
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig,
-    TuiLayoutPatch, resolve_tui_config,
+    Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
+    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, resolve_tui_config,
 };
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};

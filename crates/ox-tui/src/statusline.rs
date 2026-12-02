@@ -111,6 +111,8 @@ pub struct StatusContext<'a> {
     pub expanded: bool,
     /// Available statusline width in terminal cells.
     pub width: u16,
+    /// Separator placed between adjacent statusline segments.
+    pub separator: &'a str,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
 }
@@ -128,6 +130,7 @@ impl<'a> StatusContext<'a> {
             status: app.status(),
             expanded: ctx.expanded,
             width,
+            separator: app.tui_config().glyphs.status_separator.as_str(),
             external_output: app.external_statusline(),
         }
     }
@@ -284,7 +287,7 @@ fn render_segments(
             continue;
         };
         if !first {
-            out.push(Span::styled(" · ", theme.muted));
+            out.push(Span::styled(ctx.separator.to_owned(), theme.muted));
         }
         out.push(span);
         first = false;

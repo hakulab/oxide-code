@@ -517,7 +517,96 @@ pub struct TuiChromeConfig {
     pub show_dividers: bool,
 }
 
-/// Resolved declarative TUI layout, input, and chrome configuration.
+/// Preset icon set for [`TuiGlyphsConfig`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlyphPreset {
+    /// Clean Unicode box-drawing and geometric symbols.
+    #[default]
+    Unicode,
+    /// Pure 7-bit ASCII symbols for legacy terminals.
+    Ascii,
+    /// Nerd Font glyphs for patched terminal fonts.
+    Nerd,
+}
+
+/// Resolved glyph and icon overrides for the TUI transcript and statusline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiGlyphsConfig {
+    /// Base icon preset (`unicode`, `ascii`, or `nerd`).
+    #[serde(default)]
+    pub preset: GlyphPreset,
+    /// Left accent bar prefix for user and thinking messages.
+    #[serde(default = "default_glyph_accent_bar")]
+    pub accent_bar: String,
+    /// Fold marker for collapsed tool calls.
+    #[serde(default = "default_glyph_tool_collapsed")]
+    pub tool_collapsed: String,
+    /// Fold marker for expanded tool calls.
+    #[serde(default = "default_glyph_tool_expanded")]
+    pub tool_expanded: String,
+    /// Status icon for successful tool calls.
+    #[serde(default = "default_glyph_tool_ok")]
+    pub tool_ok: String,
+    /// Status icon for failed tool calls.
+    #[serde(default = "default_glyph_tool_error")]
+    pub tool_error: String,
+    /// Status icon for running tool calls.
+    #[serde(default = "default_glyph_tool_running")]
+    pub tool_running: String,
+    /// Separator placed between statusline and header segments.
+    #[serde(default = "default_glyph_status_separator")]
+    pub status_separator: String,
+}
+
+impl Default for TuiGlyphsConfig {
+    fn default() -> Self {
+        Self::from_preset(GlyphPreset::Unicode)
+    }
+}
+
+impl TuiGlyphsConfig {
+    /// Constructs a [`TuiGlyphsConfig`] populated with all icons for `preset`.
+    #[must_use]
+    pub fn from_preset(preset: GlyphPreset) -> Self {
+        match preset {
+            GlyphPreset::Unicode => Self {
+                preset,
+                accent_bar: default_glyph_accent_bar(),
+                tool_collapsed: default_glyph_tool_collapsed(),
+                tool_expanded: default_glyph_tool_expanded(),
+                tool_ok: default_glyph_tool_ok(),
+                tool_error: default_glyph_tool_error(),
+                tool_running: default_glyph_tool_running(),
+                status_separator: default_glyph_status_separator(),
+            },
+
+            GlyphPreset::Ascii => Self {
+                preset,
+                accent_bar: "| ".to_owned(),
+                tool_collapsed: ">".to_owned(),
+                tool_expanded: "v".to_owned(),
+                tool_ok: "+".to_owned(),
+                tool_error: "x".to_owned(),
+                tool_running: "...".to_owned(),
+                status_separator: " | ".to_owned(),
+            },
+
+            GlyphPreset::Nerd => Self {
+                preset,
+                accent_bar: "▎ ".to_owned(),
+                tool_collapsed: "\u{f054}".to_owned(),
+                tool_expanded: "\u{f078}".to_owned(),
+                tool_ok: "\u{f00c}".to_owned(),
+                tool_error: "\u{f00d}".to_owned(),
+                tool_running: "\u{f110}".to_owned(),
+                status_separator: " \u{e0b1} ".to_owned(),
+            },
+        }
+    }
+}
+
+/// Resolved declarative TUI layout, input, chrome, and glyph configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TuiConfig {
     /// Vertical slot ordering and horizontal padding.
@@ -529,6 +618,9 @@ pub struct TuiConfig {
     /// Transcript chrome and message presentation.
     #[serde(default)]
     pub chrome: TuiChromeConfig,
+    /// Configurable UI glyphs and separators.
+    #[serde(default)]
+    pub glyphs: TuiGlyphsConfig,
 }
 
 impl TuiConfig {
@@ -581,6 +673,33 @@ impl TuiConfig {
                 self.chrome.show_dividers = show_dividers;
             }
         }
+
+        if let Some(glyphs) = &patch.glyphs {
+            if let Some(preset) = glyphs.preset {
+                self.glyphs = TuiGlyphsConfig::from_preset(preset);
+            }
+            if let Some(accent_bar) = &glyphs.accent_bar {
+                self.glyphs.accent_bar.clone_from(accent_bar);
+            }
+            if let Some(tool_collapsed) = &glyphs.tool_collapsed {
+                self.glyphs.tool_collapsed.clone_from(tool_collapsed);
+            }
+            if let Some(tool_expanded) = &glyphs.tool_expanded {
+                self.glyphs.tool_expanded.clone_from(tool_expanded);
+            }
+            if let Some(tool_ok) = &glyphs.tool_ok {
+                self.glyphs.tool_ok.clone_from(tool_ok);
+            }
+            if let Some(tool_error) = &glyphs.tool_error {
+                self.glyphs.tool_error.clone_from(tool_error);
+            }
+            if let Some(tool_running) = &glyphs.tool_running {
+                self.glyphs.tool_running.clone_from(tool_running);
+            }
+            if let Some(status_separator) = &glyphs.status_separator {
+                self.glyphs.status_separator.clone_from(status_separator);
+            }
+        }
     }
 }
 
@@ -628,6 +747,28 @@ pub struct TuiChromePatch {
     pub show_dividers: Option<bool>,
 }
 
+/// Partial override for [`TuiGlyphsConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiGlyphsPatch {
+    /// Override for the base icon preset (`unicode`, `ascii`, or `nerd`).
+    pub preset: Option<GlyphPreset>,
+    /// Override for left accent bar prefix.
+    pub accent_bar: Option<String>,
+    /// Override for collapsed tool fold marker.
+    pub tool_collapsed: Option<String>,
+    /// Override for expanded tool fold marker.
+    pub tool_expanded: Option<String>,
+    /// Override for successful tool status icon.
+    pub tool_ok: Option<String>,
+    /// Override for failed tool status icon.
+    pub tool_error: Option<String>,
+    /// Override for running tool status icon.
+    pub tool_running: Option<String>,
+    /// Override for statusline and header segment separator.
+    pub status_separator: Option<String>,
+}
+
 /// Partial override for [`TuiConfig`], used in theme files and layered user configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -638,13 +779,18 @@ pub struct TuiConfigPatch {
     pub input: Option<TuiInputPatch>,
     /// Partial chrome overrides (`[tui.chrome]`).
     pub chrome: Option<TuiChromePatch>,
+    /// Partial glyph overrides (`[tui.glyphs]`).
+    pub glyphs: Option<TuiGlyphsPatch>,
 }
 
 impl TuiConfigPatch {
     /// Returns `true` when no override field is set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.layout.is_none() && self.input.is_none() && self.chrome.is_none()
+        self.layout.is_none()
+            && self.input.is_none()
+            && self.chrome.is_none()
+            && self.glyphs.is_none()
     }
 
     /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
@@ -699,6 +845,34 @@ impl TuiConfigPatch {
                 target.show_dividers = overlay_chrome.show_dividers;
             }
         }
+
+        if let Some(overlay_glyphs) = overlay.glyphs {
+            let target = self.glyphs.get_or_insert_with(TuiGlyphsPatch::default);
+            if overlay_glyphs.preset.is_some() {
+                target.preset = overlay_glyphs.preset;
+            }
+            if overlay_glyphs.accent_bar.is_some() {
+                target.accent_bar = overlay_glyphs.accent_bar;
+            }
+            if overlay_glyphs.tool_collapsed.is_some() {
+                target.tool_collapsed = overlay_glyphs.tool_collapsed;
+            }
+            if overlay_glyphs.tool_expanded.is_some() {
+                target.tool_expanded = overlay_glyphs.tool_expanded;
+            }
+            if overlay_glyphs.tool_ok.is_some() {
+                target.tool_ok = overlay_glyphs.tool_ok;
+            }
+            if overlay_glyphs.tool_error.is_some() {
+                target.tool_error = overlay_glyphs.tool_error;
+            }
+            if overlay_glyphs.tool_running.is_some() {
+                target.tool_running = overlay_glyphs.tool_running;
+            }
+            if overlay_glyphs.status_separator.is_some() {
+                target.status_separator = overlay_glyphs.status_separator;
+            }
+        }
     }
 
     /// Resolves this patch onto [`TuiConfig::default`].
@@ -738,6 +912,34 @@ const fn default_input_max_height() -> u16 {
     6
 }
 
+fn default_glyph_accent_bar() -> String {
+    "▎ ".to_owned()
+}
+
+fn default_glyph_tool_collapsed() -> String {
+    "▸".to_owned()
+}
+
+fn default_glyph_tool_expanded() -> String {
+    "▾".to_owned()
+}
+
+fn default_glyph_tool_ok() -> String {
+    "✓".to_owned()
+}
+
+fn default_glyph_tool_error() -> String {
+    "✗".to_owned()
+}
+
+fn default_glyph_tool_running() -> String {
+    "⋯".to_owned()
+}
+
+fn default_glyph_status_separator() -> String {
+    " · ".to_owned()
+}
+
 /// Top-level `oxide-code` configuration.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -755,6 +957,12 @@ pub struct Config {
     pub default_model: Option<String>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,
+    /// Declarative TUI layout, input, chrome, and glyph overrides (`[tui]` in `config.toml`).
+    #[serde(default)]
+    pub tui: TuiConfigPatch,
+    /// TUI statusline configuration (`[statusline]` in `config.toml`).
+    #[serde(default)]
+    pub statusline: StatusLineConfig,
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
@@ -764,12 +972,6 @@ pub struct Config {
     /// Per-project memory directory configuration.
     #[serde(default)]
     pub memory: MemoryConfig,
-    /// TUI statusline configuration (`[statusline]` in `config.toml`).
-    #[serde(default)]
-    pub statusline: StatusLineConfig,
-    /// Declarative TUI layout, input, and chrome overrides (`[tui]` in `config.toml`).
-    #[serde(default)]
-    pub tui: TuiConfigPatch,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
     #[serde(default, alias = "packages")]
@@ -866,13 +1068,13 @@ struct RawConfig {
     profiles: BTreeMap<String, String>,
     default_model: Option<String>,
     theme: Option<String>,
+    tui: Option<TuiConfigPatch>,
+    statusline: Option<StatusLineConfig>,
     #[serde(default)]
     hooks: Vec<HookConfig>,
     #[serde(default)]
     plugins: Vec<PluginConfig>,
     memory: Option<RawMemoryConfig>,
-    statusline: Option<StatusLineConfig>,
-    tui: Option<TuiConfigPatch>,
     #[serde(default, alias = "packages")]
     package_roots: Vec<PathBuf>,
 }
@@ -2023,5 +2225,77 @@ mod tests {
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(err, ConfigError::ReadDir { .. }));
+    }
+
+    #[test]
+    fn tui_config_patch_merge_and_resolve_layer_all_fields() {
+        let base_toml = indoc! {r#"
+            [layout]
+            slots = ["header", "transcript", "input", "statusline"]
+            padding_x = 2
+
+            [input]
+            border = "rounded"
+            prompt = "» "
+            placeholder = "Ask..."
+            padding_x = 2
+            min_height = 2
+            max_height = 8
+
+            [chrome]
+            transcript_border = true
+            message_style = "prompt"
+            tool_style = "card"
+            density = "relaxed"
+            show_dividers = true
+        "#};
+        let overlay_toml = indoc! {r#"
+            [layout]
+            slots = ["statusline", "transcript", "input", "hints"]
+            padding_x = 3
+
+            [input]
+            border = "plain"
+            prompt = "> "
+            placeholder = "Type..."
+            padding_x = 0
+            min_height = 1
+            max_height = 4
+
+            [chrome]
+            transcript_border = false
+            message_style = "box"
+            tool_style = "compact"
+            density = "compact"
+            show_dividers = false
+        "#};
+
+        let mut base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
+        let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
+
+        base.merge(overlay);
+        let resolved = base.resolve();
+
+        assert_eq!(
+            resolved.layout.slots,
+            vec![
+                LayoutSlot::Statusline,
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+                LayoutSlot::Hints,
+            ]
+        );
+        assert_eq!(resolved.layout.padding_x, 3);
+        assert_eq!(resolved.input.border, InputBorderStyle::Plain);
+        assert_eq!(resolved.input.prompt, "> ");
+        assert_eq!(resolved.input.placeholder, "Type...");
+        assert_eq!(resolved.input.padding_x, 0);
+        assert_eq!(resolved.input.min_height, 1);
+        assert_eq!(resolved.input.max_height, 4);
+        assert!(!resolved.chrome.transcript_border);
+        assert_eq!(resolved.chrome.message_style, MessageStyle::Box);
+        assert_eq!(resolved.chrome.tool_style, ToolStyle::Compact);
+        assert_eq!(resolved.chrome.density, Density::Compact);
+        assert!(!resolved.chrome.show_dividers);
     }
 }

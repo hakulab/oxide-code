@@ -1,9 +1,9 @@
 //! Declarative TUI layout, input, and chrome configuration.
 
 pub use ox_core::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig,
-    TuiLayoutPatch,
+    Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
+    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch,
 };
 
 /// Resolves the effective [`TuiConfig`] by layering optional theme `[tui]` defaults underneath
@@ -26,8 +26,8 @@ mod tests {
     use indoc::indoc;
 
     use super::{
-        Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
-        resolve_tui_config,
+        Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
+        TuiConfigPatch, resolve_tui_config,
     };
 
     #[test]
@@ -98,5 +98,25 @@ mod tests {
         assert_eq!(resolved.input.prompt, "> ");
         assert_eq!(resolved.chrome.density, Density::Compact);
         assert_eq!(resolved.chrome.tool_style, ToolStyle::Card);
+    }
+
+    #[test]
+    fn glyph_preset_populates_icons_and_allows_individual_overrides() {
+        let user_toml = indoc! {r#"
+            [glyphs]
+            preset = "ascii"
+            tool_ok = "OK"
+        "#};
+        let patch: TuiConfigPatch = toml::from_str(user_toml).expect("glyph patch should parse");
+        let resolved = resolve_tui_config(None, &patch);
+
+        assert_eq!(resolved.glyphs.preset, GlyphPreset::Ascii);
+        assert_eq!(resolved.glyphs.accent_bar, "| ");
+        assert_eq!(resolved.glyphs.tool_collapsed, ">");
+        assert_eq!(resolved.glyphs.tool_expanded, "v");
+        assert_eq!(resolved.glyphs.tool_ok, "OK");
+        assert_eq!(resolved.glyphs.tool_error, "x");
+        assert_eq!(resolved.glyphs.tool_running, "...");
+        assert_eq!(resolved.glyphs.status_separator, " | ");
     }
 }

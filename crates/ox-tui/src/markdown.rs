@@ -560,4 +560,54 @@ mod tests {
         assert!(!is_thematic_break("-*-"));
         assert!(!is_thematic_break("--- text"));
     }
+
+    #[test]
+    fn render_markdown_with_width_formats_code_fences_and_rules() {
+        let theme = Theme::default();
+        let cases = [
+            (
+                "labeled fence with width",
+                indoc! {"
+                    ```rust
+                    fn main() {}
+                    ```
+                "}
+                .trim_end(),
+                Some(20),
+                "╭─ rust ────────────",
+                "╰───────────────────",
+            ),
+            (
+                "unlabeled fence with width",
+                indoc! {"
+                    ```
+                    plain
+                    ```
+                "}
+                .trim_end(),
+                Some(16),
+                "╭───────────────",
+                "╰───────────────",
+            ),
+        ];
+
+        for (name, md, width, expected_open, expected_close) in cases {
+            let lines = super::render_markdown_with_width(md, None, &theme, width);
+            let rendered: Vec<String> = lines
+                .iter()
+                .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect();
+
+            assert_eq!(
+                rendered.first().map(String::as_str),
+                Some(expected_open),
+                "{name}"
+            );
+            assert_eq!(
+                rendered.last().map(String::as_str),
+                Some(expected_close),
+                "{name}"
+            );
+        }
+    }
 }

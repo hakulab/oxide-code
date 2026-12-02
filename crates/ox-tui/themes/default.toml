@@ -1,5 +1,5 @@
-# Default dark/light-safe ANSI palette for oxide-code.
-# Uses terminal default foreground/background with semantic ANSI accents and modifiers.
+# Default dark / light-safe ANSI palette for oxide-code.
+# Uses terminal default foreground / background with semantic ANSI accents and modifiers.
 
 [border]
 dim = true

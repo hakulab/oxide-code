@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use crate::app::{App, ToolCallStatus, TranscriptEntry};
 use crate::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
-    TuiInputConfig,
+    TuiGlyphsConfig, TuiInputConfig,
 };
 use crate::markdown::{MarkdownCache, render_markdown_incremental_with_width};
 use crate::overlay::Overlay;
@@ -133,13 +133,14 @@ fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {
 
 fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
+    let sep = &config.glyphs.status_separator;
     let mut spans = vec![
         Span::styled("ox", ctx.theme.overlay_title),
-        Span::styled(" · ", ctx.theme.muted),
+        Span::styled(sep.clone(), ctx.theme.muted),
         Span::styled(app.model().to_owned(), ctx.theme.muted),
     ];
     if let Some(cwd) = app.cwd() {
-        spans.push(Span::styled(" · ", ctx.theme.muted));
+        spans.push(Span::styled(sep.clone(), ctx.theme.muted));
         spans.push(Span::styled(cwd.to_owned(), ctx.theme.muted));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -179,6 +180,7 @@ fn render_transcript(
         app.hidden_turns(),
         ctx,
         &config.chrome,
+        &config.glyphs,
         inner_width,
         &mut caches,
     );
@@ -262,6 +264,7 @@ fn build_transcript_lines(
     hidden_turns: usize,
     ctx: RenderCtx<'_>,
     chrome: &TuiChromeConfig,
+    glyphs: &TuiGlyphsConfig,
     inner_width: u16,
     markdown_caches: &mut Vec<MarkdownCache>,
 ) -> Vec<Line<'static>> {
@@ -310,11 +313,11 @@ fn build_transcript_lines(
 
         match entry {
             TranscriptEntry::User(text) => {
-                render_user_entry(&mut lines, text, ctx, chrome.message_style);
+                render_user_entry(&mut lines, text, ctx, chrome.message_style, glyphs);
             }
 
             TranscriptEntry::Thinking(text) => {
-                render_thinking_entry(&mut lines, text, ctx, chrome.message_style);
+                render_thinking_entry(&mut lines, text, ctx, chrome.message_style, glyphs);
             }
 
             TranscriptEntry::Assistant(text) => {
@@ -337,7 +340,15 @@ fn build_transcript_lines(
                 status,
                 ..
             } => {
-                render_tool_call(&mut lines, name, arguments, status, ctx, chrome.tool_style);
+                render_tool_call(
+                    &mut lines,
+                    name,
+                    arguments,
+                    status,
+                    ctx,
+                    chrome.tool_style,
+                    glyphs,
+                );
             }
 
             TranscriptEntry::System(text) => {
@@ -357,10 +368,17 @@ fn render_user_entry(
     text: &str,
     ctx: RenderCtx<'_>,
     style: MessageStyle,
+    glyphs: &TuiGlyphsConfig,
 ) {
     match style {
         MessageStyle::AccentBar => {
-            push_gutter_lines(out, "▎ ", text, ctx.theme.user_prefix, ctx.theme.user_body);
+            push_gutter_lines(
+                out,
+                &glyphs.accent_bar,
+                text,
+                ctx.theme.user_prefix,
+                ctx.theme.user_body,
+            );
         }
 
         MessageStyle::Prompt => {
@@ -397,6 +415,7 @@ fn render_thinking_entry(
     text: &str,
     ctx: RenderCtx<'_>,
     style: MessageStyle,
+    glyphs: &TuiGlyphsConfig,
 ) {
     match style {
         MessageStyle::Prefix => {
@@ -412,7 +431,7 @@ fn render_thinking_entry(
         MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
             push_gutter_lines(
                 out,
-                "▎ ",
+                &glyphs.accent_bar,
                 text,
                 ctx.theme.thinking_prefix,
                 ctx.theme.thinking_body,
@@ -428,11 +447,18 @@ fn render_tool_call(
     status: &ToolCallStatus,
     ctx: RenderCtx<'_>,
     tool_style: ToolStyle,
+    glyphs: &TuiGlyphsConfig,
 ) {
-    let marker = if ctx.expanded { "▾" } else { "▸" };
+    let marker = if ctx.expanded {
+        glyphs.tool_expanded.as_str()
+    } else {
+        glyphs.tool_collapsed.as_str()
+    };
     match tool_style {
-        ToolStyle::Compact => render_tool_call_compact(out, marker, name, arguments, status, ctx),
-        ToolStyle::Card => render_tool_call_card(out, marker, name, arguments, status, ctx),
+        ToolStyle::Compact => {
+            render_tool_call_compact(out, marker, name, arguments, status, ctx, glyphs);
+        }
+        ToolStyle::Card => render_tool_call_card(out, marker, name, arguments, status, ctx, glyphs),
     }
 }
 
@@ -443,11 +469,12 @@ fn render_tool_call_compact(
     arguments: &str,
     status: &ToolCallStatus,
     ctx: RenderCtx<'_>,
+    glyphs: &TuiGlyphsConfig,
 ) {
     match status {
         ToolCallStatus::Running => {
             out.push(Line::from(Span::styled(
-                format!("{marker} ◌ {name}"),
+                format!("{marker} {} {name}", glyphs.tool_running),
                 ctx.theme.tool_running,
             )));
             if ctx.expanded && !arguments.is_empty() {
@@ -458,7 +485,7 @@ fn render_tool_call_compact(
         ToolCallStatus::Ok(output) => {
             if ctx.expanded {
                 out.push(Line::from(Span::styled(
-                    format!("{marker} ✓ {name}"),
+                    format!("{marker} {} {name}", glyphs.tool_ok),
                     ctx.theme.tool_ok,
                 )));
                 if !arguments.is_empty() {
@@ -468,7 +495,10 @@ fn render_tool_call_compact(
             } else {
                 let summary = first_line_preview(output);
                 out.push(Line::from(vec![
-                    Span::styled(format!("{marker} ✓ {name}"), ctx.theme.tool_ok),
+                    Span::styled(
+                        format!("{marker} {} {name}", glyphs.tool_ok),
+                        ctx.theme.tool_ok,
+                    ),
                     Span::styled(format!("  {summary}"), ctx.theme.muted),
                 ]));
             }
@@ -477,7 +507,7 @@ fn render_tool_call_compact(
         ToolCallStatus::Error(err) => {
             if ctx.expanded {
                 out.push(Line::from(Span::styled(
-                    format!("{marker} ✗ {name}"),
+                    format!("{marker} {} {name}", glyphs.tool_error),
                     ctx.theme.tool_error,
                 )));
                 if !arguments.is_empty() {
@@ -487,7 +517,10 @@ fn render_tool_call_compact(
             } else {
                 let summary = first_line_preview(err);
                 out.push(Line::from(vec![
-                    Span::styled(format!("{marker} ✗ {name}"), ctx.theme.tool_error),
+                    Span::styled(
+                        format!("{marker} {} {name}", glyphs.tool_error),
+                        ctx.theme.tool_error,
+                    ),
                     Span::styled(format!("  {summary}"), ctx.theme.tool_error),
                 ]));
             }
@@ -502,11 +535,12 @@ fn render_tool_call_card(
     arguments: &str,
     status: &ToolCallStatus,
     ctx: RenderCtx<'_>,
+    glyphs: &TuiGlyphsConfig,
 ) {
     let (icon, header_style) = match status {
-        ToolCallStatus::Running => ("◌", ctx.theme.tool_running),
-        ToolCallStatus::Ok(_) => ("✓", ctx.theme.tool_ok),
-        ToolCallStatus::Error(_) => ("✗", ctx.theme.tool_error),
+        ToolCallStatus::Running => (glyphs.tool_running.as_str(), ctx.theme.tool_running),
+        ToolCallStatus::Ok(_) => (glyphs.tool_ok.as_str(), ctx.theme.tool_ok),
+        ToolCallStatus::Error(_) => (glyphs.tool_error.as_str(), ctx.theme.tool_error),
     };
     out.push(Line::from(vec![
         Span::styled("╭─ ", ctx.theme.border),
@@ -958,7 +992,7 @@ mod tests {
         });
 
         let running_screen = render_to_string(&app, 90, 16);
-        assert!(running_screen.contains("▸ ◌ read"));
+        assert!(running_screen.contains("▸ ⋯ read"));
         assert!(running_screen.contains("Working..."));
 
         app.apply_agent_event(AgentEvent::ToolResult {
@@ -1204,6 +1238,326 @@ mod tests {
             let lines: Vec<super::Line<'static>> =
                 raw_lines.into_iter().map(super::Line::from).collect();
             assert_eq!(super::wrapped_line_count(&lines, width), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn render_layout_slot_combinations() {
+        let cases = [
+            (
+                "default slots render transcript, input, and bottom statusline",
+                vec![
+                    LayoutSlot::Transcript,
+                    LayoutSlot::Input,
+                    LayoutSlot::Statusline,
+                ],
+                None,
+                false,
+                false,
+                false,
+            ),
+            (
+                "header with cwd and hints render alongside default slots",
+                vec![
+                    LayoutSlot::Header,
+                    LayoutSlot::Transcript,
+                    LayoutSlot::Input,
+                    LayoutSlot::Statusline,
+                    LayoutSlot::Hints,
+                ],
+                Some("/home/u/src/app"),
+                true,
+                true,
+                false,
+            ),
+            (
+                "top statusline renders on first row",
+                vec![
+                    LayoutSlot::Statusline,
+                    LayoutSlot::Transcript,
+                    LayoutSlot::Input,
+                ],
+                None,
+                false,
+                false,
+                true,
+            ),
+        ];
+
+        for (name, slots, cwd, expect_header, expect_hints, expect_top_status) in cases {
+            let mut cfg = TuiConfig::default();
+            cfg.layout.slots = slots;
+
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            if let Some(dir) = cwd {
+                app = app.with_cwd(dir);
+            }
+
+            let screen = render_to_string(&app, 90, 14);
+            let rows: Vec<&str> = screen.lines().collect();
+
+            assert_eq!(
+                screen.contains("ox · gemini-4-hydrogen · /home/u/src/app"),
+                expect_header,
+                "{name}"
+            );
+            assert_eq!(screen.contains("Enter send"), expect_hints, "{name}");
+            if expect_top_status {
+                assert!(rows[0].contains("gemini-4-hydrogen"), "{name}");
+            } else {
+                assert!(!rows[0].contains("Ctx: 0k"), "{name}");
+            }
+        }
+
+        // Overlay still renders when the Input slot is omitted.
+        let mut cfg = TuiConfig::default();
+        cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Statusline];
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
+        let screen = render_to_string(&app, 90, 14);
+        assert!(screen.contains("Exit now?"));
+    }
+
+    #[test]
+    fn render_input_border_styles_and_cursor_positioning() {
+        let cases = [
+            (
+                "top_bottom",
+                InputBorderStyle::TopBottom,
+                "❯ ",
+                1,
+                '─',
+                3,
+                11,
+            ),
+            ("rounded", InputBorderStyle::Rounded, "» ", 2, '╭', 5, 11),
+            ("plain", InputBorderStyle::Plain, "> ", 1, '┌', 4, 11),
+            ("none", InputBorderStyle::None, "$ ", 2, ' ', 4, 12),
+        ];
+
+        for (name, border, prompt, padding_x, border_glyph, base_x, expected_y) in cases {
+            let mut cfg = TuiConfig::default();
+            cfg.input.border = border;
+            cfg.input.prompt = prompt.to_owned();
+            cfg.input.padding_x = padding_x;
+
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+            app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+
+            let (screen, cursor) = render_with_cursor(&app, 60, 14);
+
+            assert!(screen.contains(prompt), "{name}");
+            assert!(screen.contains("bc"), "{name}");
+            if border_glyph != ' ' {
+                assert!(screen.contains(border_glyph), "{name}");
+            }
+            assert_eq!(cursor.x, base_x + 2, "{name}");
+            assert_eq!(cursor.y, expected_y, "{name}");
+        }
+    }
+
+    #[test]
+    fn render_message_styles_cover_all_variants() {
+        let cases = [
+            (
+                "accent_bar",
+                MessageStyle::AccentBar,
+                "▎ hello",
+                "▎ plan",
+                "reply",
+                "· max turns (1) reached",
+            ),
+            (
+                "prompt",
+                MessageStyle::Prompt,
+                "❯ hello",
+                "▎ plan",
+                "reply",
+                "· max turns (1) reached",
+            ),
+            (
+                "prefix",
+                MessageStyle::Prefix,
+                "you> hello",
+                "thinking> plan",
+                "ox> reply",
+                "[system] max turns (1) reached",
+            ),
+            (
+                "box",
+                MessageStyle::Box,
+                "╭───",
+                "▎ plan",
+                "reply",
+                "· max turns (1) reached",
+            ),
+        ];
+
+        for (name, style, expected_user, expected_thinking, expected_asst, expected_sys) in cases {
+            let mut cfg = TuiConfig::default();
+            cfg.chrome.message_style = style;
+
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.submit_user_message("hello\nline two".into());
+            app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
+            app.apply_agent_event(AgentEvent::TextDelta("reply".into()));
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 1,
+                messages: Vec::new(),
+            });
+
+            let screen = render_to_string(&app, 80, 22);
+
+            assert!(screen.contains(expected_user), "{name}");
+            assert!(screen.contains("line two"), "{name}");
+            assert!(screen.contains(expected_thinking), "{name}");
+            assert!(screen.contains(expected_asst), "{name}");
+            assert!(screen.contains(expected_sys), "{name}");
+        }
+    }
+
+    #[test]
+    fn render_tool_styles_cover_compact_and_card_states() {
+        let cases = [
+            (
+                "compact collapsed",
+                ToolStyle::Compact,
+                false,
+                "▸ ⋯ scan",
+                "▸ ✓ read  out1",
+                "▸ ✗ bash  err1",
+            ),
+            (
+                "compact expanded",
+                ToolStyle::Compact,
+                true,
+                "▾ ⋯ scan",
+                "  │ out: out1",
+                "  │ err: err1",
+            ),
+            (
+                "card collapsed",
+                ToolStyle::Card,
+                false,
+                "╭─ ▸ ⋯ scan",
+                "╭─ ▸ ✓ read",
+                "╭─ ▸ ✗ bash",
+            ),
+            (
+                "card expanded",
+                ToolStyle::Card,
+                true,
+                "│ args: {\"k\":1}",
+                "│ out: out1",
+                "│ err: err1",
+            ),
+        ];
+
+        for (name, tool_style, expanded, expect_running, expect_ok, expect_err) in cases {
+            let mut cfg = TuiConfig::default();
+            cfg.chrome.tool_style = tool_style;
+
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.apply_agent_event(AgentEvent::ToolCallStart {
+                id: "c1".into(),
+                name: "scan".into(),
+                arguments: serde_json::json!({"k": 1}),
+            });
+            app.apply_agent_event(AgentEvent::ToolCallStart {
+                id: "c2".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"p": "a"}),
+            });
+            app.apply_agent_event(AgentEvent::ToolResult {
+                call_id: "c2".into(),
+                name: "read".into(),
+                content: "out1\nout2".into(),
+                is_error: false,
+            });
+            app.apply_agent_event(AgentEvent::ToolCallStart {
+                id: "c3".into(),
+                name: "bash".into(),
+                arguments: serde_json::json!({"cmd": "ls"}),
+            });
+            app.apply_agent_event(AgentEvent::ToolResult {
+                call_id: "c3".into(),
+                name: "bash".into(),
+                content: "err1\nerr2".into(),
+                is_error: true,
+            });
+
+            if expanded {
+                app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+            }
+
+            let screen = render_to_string(&app, 80, 32);
+
+            assert!(screen.contains(expect_running), "{name}: {screen}");
+            assert!(screen.contains(expect_ok), "{name}: {screen}");
+            assert!(screen.contains(expect_err), "{name}: {screen}");
+            if expanded {
+                assert!(screen.contains("out2"), "{name}");
+                assert!(screen.contains("err2"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_density_and_dividers_control_entry_spacing() {
+        let cases = [
+            (
+                "compact without dividers",
+                Density::Compact,
+                false,
+                1,
+                false,
+            ),
+            ("normal without dividers", Density::Normal, false, 2, false),
+            (
+                "relaxed without dividers",
+                Density::Relaxed,
+                false,
+                3,
+                false,
+            ),
+            ("normal with dividers", Density::Normal, true, 3, true),
+        ];
+
+        for (name, density, show_dividers, expected_row_delta, expect_divider) in cases {
+            let mut cfg = TuiConfig::default();
+            cfg.chrome.density = density;
+            cfg.chrome.show_dividers = show_dividers;
+
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.submit_user_message("first".into());
+            app.apply_agent_event(AgentEvent::TextDelta("second".into()));
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            });
+
+            let screen = render_to_string(&app, 60, 14);
+            let rows: Vec<&str> = screen.lines().collect();
+            let first_row = rows
+                .iter()
+                .position(|r| r.contains("first"))
+                .expect("first row");
+            let second_row = rows
+                .iter()
+                .position(|r| r.contains("second"))
+                .expect("second row");
+
+            assert_eq!(second_row - first_row, expected_row_delta, "{name}");
+            assert_eq!(
+                rows[first_row + 1].contains("────────"),
+                expect_divider,
+                "{name}"
+            );
         }
     }
 }

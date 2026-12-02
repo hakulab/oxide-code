@@ -219,3 +219,16 @@ Optional declarative TUI layout, input box, and transcript chrome settings. User
 | `tool_style`        | `string`  | `"compact"`    | Tool call presentation: `"compact"` or `"card"`                                   |
 | `density`           | `string`  | `"normal"`     | Vertical spacing between transcript entries: `"compact"`, `"normal"`, `"relaxed"` |
 | `show_dividers`     | `boolean` | `false`        | Draw horizontal divider rules between transcript entries                          |
+
+### `[tui.glyphs]`
+
+| Field              | Type     | Default     | Description                                             |
+| ------------------ | -------- | ----------- | ------------------------------------------------------- |
+| `preset`           | `string` | `"unicode"` | Base icon preset: `"unicode"`, `"ascii"`, or `"nerd"`   |
+| `accent_bar`       | `string` | `"▎ "`      | Left accent bar prefix for user and thinking messages   |
+| `tool_collapsed`   | `string` | `"▸"`       | Fold marker for collapsed tool calls                    |
+| `tool_expanded`    | `string` | `"▾"`       | Fold marker for expanded tool calls                     |
+| `tool_ok`          | `string` | `"✓"`       | Status icon for successful tool calls                   |
+| `tool_error`       | `string` | `"✗"`       | Status icon for failed tool calls                       |
+| `tool_running`     | `string` | `"⋯"`       | Status icon for running tool calls                      |
+| `status_separator` | `string` | `" · "`     | Separator placed between statusline and header segments |

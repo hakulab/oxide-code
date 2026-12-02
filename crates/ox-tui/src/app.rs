@@ -288,6 +288,7 @@ impl App {
             status: &self.status,
             expanded: self.expanded,
             width: 0,
+            separator: self.tui_config.glyphs.status_separator.as_str(),
             external_output: self.external_statusline.as_deref(),
         }
         .to_input()

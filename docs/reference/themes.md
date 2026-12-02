@@ -16,15 +16,15 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                                   | Source                                                                      |
-| ------------------ | --------------------------------------------- | --------------------------------------------------------------------------- |
-| `default`          | Dark/light-safe ANSI terminal default palette | [`default.toml`](../../crates/ox-tui/themes/default.toml)                   |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette      | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette     | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
+| Name               | Description                                     | Source                                                                      |
+| ------------------ | ----------------------------------------------- | --------------------------------------------------------------------------- |
+| `default`          | Dark / light-safe ANSI terminal default palette | [`default.toml`](../../crates/ox-tui/themes/default.toml)                   |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette        | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette       | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
 
 ## Writing a Custom Theme
 
-Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected. A theme file may also include an optional `[tui]` table (`[tui.layout]`, `[tui.input]`, `[tui.chrome]`) to provide layout and chrome defaults, which user `[tui]` settings in `config.toml` or `config.d/` override.
+Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected. A theme file may also include an optional `[tui]` table (`[tui.layout]`, `[tui.input]`, `[tui.chrome]`, `[tui.glyphs]`) to provide layout, chrome, and glyph defaults, which user `[tui]` settings in `config.toml` or `config.d/` override.
 
 ```toml
 base = "catppuccin-mocha"
@@ -90,3 +90,18 @@ Each slot table accepts any subset of these fields:
 | `status_bar`       | Status bar foreground and background            |
 
 See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 25 slots.
+
+## Bundled `[tui.glyphs]` Overrides
+
+Themes and user configuration can select a glyph preset or override individual icons under `[tui.glyphs]`:
+
+| Field              | Type     | Default     | Description                                             |
+| ------------------ | -------- | ----------- | ------------------------------------------------------- |
+| `preset`           | `string` | `"unicode"` | Base icon preset: `"unicode"`, `"ascii"`, or `"nerd"`   |
+| `accent_bar`       | `string` | `"▎ "`      | Left accent bar prefix for user and thinking messages   |
+| `tool_collapsed`   | `string` | `"▸"`       | Fold marker for collapsed tool calls                    |
+| `tool_expanded`    | `string` | `"▾"`       | Fold marker for expanded tool calls                     |
+| `tool_ok`          | `string` | `"✓"`       | Status icon for successful tool calls                   |
+| `tool_error`       | `string` | `"✗"`       | Status icon for failed tool calls                       |
+| `tool_running`     | `string` | `"⋯"`       | Status icon for running tool calls                      |
+| `status_separator` | `string` | `" · "`     | Separator placed between statusline and header segments |

@@ -531,4 +531,60 @@ mod tests {
             Color::Reset
         );
     }
+
+    #[test]
+    fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
+        let theme_toml = indoc! {r#"
+            base = "catppuccin-mocha"
+
+            [tui.layout]
+            slots = ["header", "transcript", "input", "statusline", "hints"]
+            padding_x = 2
+
+            [tui.input]
+            border = "rounded"
+            prompt = "» "
+
+            [tui.chrome]
+            message_style = "box"
+            tool_style = "card"
+            density = "relaxed"
+            show_dividers = true
+        "#};
+        let user_toml = indoc! {r#"
+            [input]
+            border = "none"
+
+            [chrome]
+            density = "compact"
+            show_dividers = false
+        "#};
+
+        let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
+        let user_patch: crate::config::TuiConfigPatch =
+            toml::from_str(user_toml).expect("user tui patch should parse");
+        let resolved = crate::config::resolve_tui_config(theme.tui_overrides(), &user_patch);
+
+        assert!(theme.tui_overrides().is_some());
+        assert_eq!(
+            resolved.layout.slots,
+            vec![
+                crate::config::LayoutSlot::Header,
+                crate::config::LayoutSlot::Transcript,
+                crate::config::LayoutSlot::Input,
+                crate::config::LayoutSlot::Statusline,
+                crate::config::LayoutSlot::Hints,
+            ]
+        );
+        assert_eq!(resolved.layout.padding_x, 2);
+        assert_eq!(resolved.input.border, crate::config::InputBorderStyle::None);
+        assert_eq!(resolved.input.prompt, "» ");
+        assert_eq!(
+            resolved.chrome.message_style,
+            crate::config::MessageStyle::Box
+        );
+        assert_eq!(resolved.chrome.tool_style, crate::config::ToolStyle::Card);
+        assert_eq!(resolved.chrome.density, crate::config::Density::Compact);
+        assert!(!resolved.chrome.show_dividers);
+    }
 }
