@@ -1,4 +1,4 @@
-# CLI Reference
+# CLI
 
 This page documents the shipped `ox` subcommands, flags, session storage, and interactive TUI keybindings.
 
@@ -72,7 +72,7 @@ By default, `ox run` and `ox sessions` resolve the SQLite database path in this 
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
-3. `$HOME/.local/share/ox/sessions.db`
+3. `~/.local/share/ox/sessions.db`
 
 ## TUI Keybindings
 

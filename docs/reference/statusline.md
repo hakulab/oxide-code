@@ -1,4 +1,4 @@
-# Statusline Reference
+# Statusline
 
 The `ox` TUI renders a single-row statusline at the bottom of the screen in one of two modes: built-in configurable segments (the default) or full external command replacement.
 

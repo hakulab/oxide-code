@@ -33,15 +33,15 @@ tools: read, grep, glob
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field         | Required | Default     | Notes                                                                    |
+| Field         | Type     | Default     | Description                                                              |
 | ------------- | -------- | ----------- | ------------------------------------------------------------------------ |
-| `name`        | Yes      |             | Unique skill identifier (single-line, quoted / unquoted)                 |
-| `description` | Yes      |             | Short summary rendered in the system prompt index                        |
-| `activation`  | No       | `on_demand` | `on_demand` or `always` (auto-injected into the system prompt at start)  |
-| `on_files`    | No       | empty       | Comma-separated file globs matched against `path` / `file_path` tool arg |
-| `on_tools`    | No       | empty       | Comma-separated tool name globs matched before tool execution            |
-| `model`       | No       | unset       | Optional model / profile hint for agent roles                            |
-| `tools`       | No       | unset       | Optional comma-separated tool allowlist for agent roles                  |
+| `name`        | `string` | Required    | Unique skill identifier (single-line, quoted / unquoted)                 |
+| `description` | `string` | Required    | Short summary rendered in the system prompt index                        |
+| `activation`  | `string` | `on_demand` | `on_demand` or `always` (auto-injected into the system prompt at start)  |
+| `on_files`    | `string` | None        | Comma-separated file globs matched against `path` / `file_path` tool arg |
+| `on_tools`    | `string` | None        | Comma-separated tool name globs matched before tool execution            |
+| `model`       | `string` | None        | Optional model / profile hint for agent roles                            |
+| `tools`       | `string` | None        | Optional comma-separated tool allowlist for agent roles                  |
 
 Unknown frontmatter keys and `#` comment lines are ignored. Invalid `activation` values fail parsing.
 

@@ -34,8 +34,8 @@ Use `SystemPromptBuilder::apply_overrides_from_dir(dir)` to load `<section-name>
 
 ```text
 .ox/prompts/
-  identity.md      # replaces the `identity` section
-  tools.md         # empty file removes the `tools` section
+├── identity.md      # replaces the `identity` section
+└── tools.md         # empty file removes the `tools` section
 ```
 
 Directory loading follows four rules:
