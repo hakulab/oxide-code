@@ -201,12 +201,13 @@ async fn build_chat_agent_with_default_config(
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_tui::Theme;
 
+    use crate::workspace::shutdown_plugins;
     use crate::{ChatArgs, ProviderArgs};
 
     use super::build_chat_agent_with_default_config;
@@ -303,5 +304,95 @@ mod tests {
         .err()
         .expect("missing model should fail");
         assert!(err.to_string().contains("pass --model"));
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_wires_plugin_prompt_sections_and_shuts_down() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let script_path = dir.path().join("mock-plugin.sh");
+        let plugin_script = format!(
+            indoc! {r#"
+                #!/bin/sh
+                while IFS= read -r line; do
+                    case "$line" in
+                        *'"method":"initialize"'*)
+                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"chat-plugin","version":"0.1.0"}}}}\n'
+                            ;;
+                        *'"method":"prompt/sections"'*)
+                            touch '{}'
+                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"chat_sec","content":"Chat plugin prompt"}}]}}}}\n'
+                            ;;
+                        *'"method":"shutdown"'*)
+                            touch '{}'
+                            printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
+                            exit 0
+                            ;;
+                    esac
+                done
+            "#},
+            prompt_marker.display(),
+            shutdown_marker.display()
+        );
+        std::fs::write(&script_path, plugin_script).expect("write mock plugin script");
+
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let cfg_toml = format!(
+            indoc! {r#"
+                default_model = "fast"
+
+                [providers.google]
+                wire = "google"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "google"
+                model = "gemini-4-hydrogen"
+
+                [[plugins]]
+                name = "chat-plugin"
+                command = ["sh", "{}"]
+                timeout_ms = 5000
+            "#},
+            script_path.display()
+        );
+        tokio::fs::write(cfg_file.path(), cfg_toml)
+            .await
+            .expect("write config");
+
+        let (_agent, _app, plugins) = build_chat_agent_with_default_config(
+            ChatArgs {
+                provider: ProviderArgs {
+                    config: Some(cfg_file.path().to_path_buf()),
+                    model: None,
+                    profile: None,
+                    system: None,
+                    base_url: None,
+                    api_key: None,
+                    reasoning_effort: None,
+                },
+                cwd: Some(dir.path().to_path_buf()),
+                max_turns: DEFAULT_MAX_TURNS,
+                trust: false,
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("build_chat_agent with plugins should succeed");
+
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].manifest().name, "chat-plugin");
+        assert!(
+            prompt_marker.exists(),
+            "build_chat_agent should query plugin prompt/sections"
+        );
+
+        shutdown_plugins(&plugins).await;
+        assert!(
+            shutdown_marker.exists(),
+            "shutdown_plugins should cleanly shut down chat plugins"
+        );
     }
 }

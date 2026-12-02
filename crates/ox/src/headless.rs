@@ -622,6 +622,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_agent_with_io_wires_plugin_hooks_prompt_sections_and_host_log() {
+        let dir = TempDir::new().expect("create temp dir");
+        let host_log_ack = dir.path().join("host-log-ack");
+        let mutated_seen = dir.path().join("mutated-seen");
+
+        let plugin_script = format!(
+            indoc! {r#"
+                while IFS= read -r line; do
+                    case "$line" in
+                        *'"method":"initialize"'*)
+                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"ext","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}],"hooks":[{{"event":"PreToolUse","matcher":"echo_plugin"}}]}}}}\n'
+                            ;;
+                        *'"method":"prompt/sections"'*)
+                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"plugin_guide","content":"Follow plugin protocol strictly"}}]}}}}\n'
+                            ;;
+                        *'"method":"hook/invoke"'*)
+                            printf '{{"jsonrpc":"2.0","id":3,"result":{{"hookSpecificOutput":{{"updatedInput":{{"text":"mutated"}}}}}}}}\n'
+                            ;;
+                        *'"method":"tool/call"'*)
+                            case "$line" in
+                                *'"text":"mutated"'*) touch '{}' ;;
+                            esac
+                            printf '{{"jsonrpc":"2.0","id":99,"method":"host/log","params":{{"level":"info","target":"ext","message":"running echo_plugin"}}}}\n'
+                            IFS= read -r host_reply
+                            case "$host_reply" in
+                                *'"id":99'*'"result":{{}}'*) touch '{}' ;;
+                            esac
+                            printf '{{"jsonrpc":"2.0","id":4,"result":{{"content":"echoed-mutated","is_error":false}}}}\n'
+                            ;;
+                        *'"method":"shutdown"'*)
+                            printf '{{"jsonrpc":"2.0","id":5,"result":{{}}}}\n'
+                            exit 0
+                            ;;
+                    esac
+                done
+            "#},
+            mutated_seen.display(),
+            host_log_ack.display()
+        );
+
+        let plugins = vec![PluginConfig {
+            name: "ext".into(),
+            command: vec!["sh".into(), "-c".into(), plugin_script],
+            timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: serde_json::Value::Null,
+        }];
+
+        let wire = Arc::new(ScriptedWire::new(vec![
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call-1".into(),
+                    name: "echo_plugin".into(),
+                    arguments: serde_json::json!({ "text": "original" }),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ],
+            vec![
+                ResponseEvent::TextDelta("All wired".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ]));
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
+                prompt: "use plugin".into(),
+                store: None,
+                session_mode: &SessionMode::Ephemeral,
+                hooks: Vec::new(),
+                plugins,
+                skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
+            },
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("end-to-end plugin run should succeed");
+
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "All wired\n");
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        let system = requests[0]
+            .system
+            .as_deref()
+            .expect("first request should include plugin prompt section");
+        assert!(system.contains("Follow plugin protocol strictly"));
+        assert!(
+            mutated_seen.exists(),
+            "plugin PreToolUse hook should have mutated tool input"
+        );
+        assert!(
+            host_log_ack.exists(),
+            "plugin should have received host/log response during tool/call"
+        );
+    }
+
+    #[tokio::test]
     async fn render_agent_stream_formats_text_tools_and_max_turns() {
         let events = vec![
             AgentEvent::ThinkingDelta("plan".into()),
