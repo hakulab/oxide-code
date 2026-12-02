@@ -62,8 +62,8 @@ pub struct PermissionHookOutcome {
 
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
 ///
-/// Honored on [`HookEvent::PreToolUse`] and [`HookEvent::UserPromptSubmit`]. Non-blocking events
-/// always report [`HookOutcome::Error`] and continue.
+/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`], and
+/// [`HookEvent::PermissionRequest`]. Other events report [`HookOutcome::Error`] and continue.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookErrorPolicy {
@@ -806,7 +806,7 @@ mod tests {
             })
         );
 
-        // on_error = block maps error to Deny; on_error = allow falls through to None.
+        // on_error = block maps error to Deny, while on_error = allow falls through to None.
         let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
         fail_closed.on_error = HookErrorPolicy::Block;
         assert!(matches!(

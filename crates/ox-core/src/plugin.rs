@@ -691,6 +691,26 @@ mod tests {
         let fallback_cmds = static_client.list_commands().await.unwrap();
         assert_eq!(fallback_cmds.len(), 1);
         assert_eq!(fallback_cmds[0].name, "hello");
+
+        // Non--32601 RPC errors from command/list propagate instead of falling back.
+        let error_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"broken","version":"0.1.0","commands":[{"name":"hello","description":"Say hello"}]}}\n'
+                  ;;
+                *'"method":"command/list"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal failure"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let error_cfg = shell_plugin_config("broken", error_script, Some(5_000));
+        let error_client = PluginClient::spawn(&error_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        let err = error_client.list_commands().await.unwrap_err();
+        assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
     }
 
     #[tokio::test]

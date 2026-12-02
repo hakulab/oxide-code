@@ -101,8 +101,10 @@ pub enum AgentEvent {
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 
-/// Fallback permission handler consulted when [`HookEvent::PermissionRequest`](crate::hooks::HookEvent::PermissionRequest)
-/// hooks ask for approval or render no decision.
+/// Fallback permission handler consulted when [`HookEvent::PermissionRequest`] hooks ask for
+/// approval or render no decision.
+///
+/// [`HookEvent::PermissionRequest`]: crate::hooks::HookEvent::PermissionRequest
 #[async_trait]
 pub trait PermissionHandler: Send + Sync {
     /// Decides whether `tool_name` with `arguments` may execute.
@@ -657,34 +659,20 @@ async fn check_tool_permission(
             Some(ToolOutput::error(msg))
         }
 
-        Some(PermissionDecision::Ask) => {
+        Some(PermissionDecision::Ask) | None => {
             let Some(handler) = &ctx.permission_handler else {
-                let msg = match reason {
-                    Some(r) => format!("Permission denied: approval required ({r})"),
-                    None => "Permission denied: approval required".to_owned(),
-                };
-                return Some(ToolOutput::error(msg));
+                if decision == Some(PermissionDecision::Ask) {
+                    let msg = match reason {
+                        Some(r) => format!("Permission denied: approval required ({r})"),
+                        None => "Permission denied: approval required".to_owned(),
+                    };
+                    return Some(ToolOutput::error(msg));
+                }
+                return None;
             };
             match handler.check(tool_name, arguments, reason.as_deref()).await {
                 PermissionDecision::Allow => None,
-
                 PermissionDecision::Deny => Some(ToolOutput::error("Permission denied")),
-
-                PermissionDecision::Ask => {
-                    Some(ToolOutput::error("Permission denied: approval required"))
-                }
-            }
-        }
-
-        None => {
-            let Some(handler) = &ctx.permission_handler else {
-                return None;
-            };
-            match handler.check(tool_name, arguments, None).await {
-                PermissionDecision::Allow => None,
-
-                PermissionDecision::Deny => Some(ToolOutput::error("Permission denied")),
-
                 PermissionDecision::Ask => {
                     Some(ToolOutput::error("Permission denied: approval required"))
                 }
@@ -1741,101 +1729,134 @@ mod tests {
         }
     }
 
+    fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
+        HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matcher: Some(matcher.into()),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }])
+    }
+
+    fn single_read_tool_wire() -> Arc<dyn Wire> {
+        Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "note.txt" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("ok".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]))
+    }
+
     #[tokio::test]
     async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
         let dir = tempdir().expect("create tempdir");
         std::fs::write(dir.path().join("note.txt"), "hello").expect("write note");
         let registry = Arc::new(ToolRegistry::with_defaults());
 
-        let make_wire = || {
-            Arc::new(MockWire::new(vec![
-                Ok(vec![
-                    Ok(ResponseEvent::ToolCall {
-                        id: "c1".into(),
-                        name: "read".into(),
-                        arguments: json!({ "path": "note.txt" }),
-                        thought_signature: None,
-                    }),
-                    Ok(ResponseEvent::Done(StopReason::ToolUse)),
-                ]),
-                Ok(vec![
-                    Ok(ResponseEvent::TextDelta("ok".into())),
-                    Ok(ResponseEvent::Done(StopReason::EndTurn)),
-                ]),
-            ]))
-        };
+        let allow = r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#;
+        let deny = r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}'"#;
+        let ask = r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check"}}'"#;
 
-        // 1. Permission hook denies the tool call.
-        let deny_hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::PermissionRequest,
-            matcher: Some("read".into()),
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}'"#.into(),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        }]);
-        let agent = Agent::new(
-            make_wire() as Arc<dyn Wire>,
-            Arc::clone(&registry),
-            ToolContext::new(dir.path()),
-            AgentConfig::new("claude-sonnet-5-5"),
-        )
-        .with_hooks(deny_hooks)
-        .with_permission_handler(Arc::new(FixedPermissionHandler(PermissionDecision::Allow)));
+        let cases = [
+            (
+                "hook deny overrides fallback allow",
+                Some(("read", deny)),
+                Some(PermissionDecision::Allow),
+                true,
+                "Permission denied: disallowed",
+            ),
+            (
+                "hook allow short-circuits fallback deny",
+                Some(("read", allow)),
+                Some(PermissionDecision::Deny),
+                false,
+                "hello",
+            ),
+            (
+                "hook ask with fallback allow",
+                Some(("*", ask)),
+                Some(PermissionDecision::Allow),
+                false,
+                "hello",
+            ),
+            (
+                "hook ask with fallback deny",
+                Some(("*", ask)),
+                Some(PermissionDecision::Deny),
+                true,
+                "Permission denied",
+            ),
+            (
+                "hook ask with fallback ask fails closed",
+                Some(("*", ask)),
+                Some(PermissionDecision::Ask),
+                true,
+                "approval required",
+            ),
+            (
+                "hook ask without fallback fails closed",
+                Some(("*", ask)),
+                None,
+                true,
+                "approval required (check)",
+            ),
+            (
+                "no hook with fallback allow",
+                None,
+                Some(PermissionDecision::Allow),
+                false,
+                "hello",
+            ),
+            (
+                "no hook with fallback deny",
+                None,
+                Some(PermissionDecision::Deny),
+                true,
+                "Permission denied",
+            ),
+            (
+                "no hook with fallback ask fails closed",
+                None,
+                Some(PermissionDecision::Ask),
+                true,
+                "approval required",
+            ),
+        ];
 
-        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
-        assert!(events.iter().any(|e| matches!(
-            e,
-            AgentEvent::ToolResult { content, is_error: true, .. }
-            if content.contains("Permission denied: disallowed")
-        )));
+        for (label, hook, handler, expect_error, expect_substr) in cases {
+            let mut agent = Agent::new(
+                single_read_tool_wire(),
+                Arc::clone(&registry),
+                ToolContext::new(dir.path()),
+                AgentConfig::new("claude-sonnet-5-5"),
+            );
+            if let Some((matcher, script)) = hook {
+                agent = agent.with_hooks(permission_hook_runner(matcher, script));
+            }
+            if let Some(decision) = handler {
+                agent = agent.with_permission_handler(Arc::new(FixedPermissionHandler(decision)));
+            }
 
-        // 2. Permission hook asks, fallback handler allows.
-        let ask_hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::PermissionRequest,
-            matcher: Some("*".into()),
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check"}}'"#.into(),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        }]);
-        let agent = Agent::new(
-            make_wire() as Arc<dyn Wire>,
-            Arc::clone(&registry),
-            ToolContext::new(dir.path()),
-            AgentConfig::new("claude-sonnet-5-5"),
-        )
-        .with_hooks(ask_hooks.clone())
-        .with_permission_handler(Arc::new(FixedPermissionHandler(PermissionDecision::Allow)));
-
-        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
-        assert!(events.iter().any(|e| matches!(
-            e,
-            AgentEvent::ToolResult { content, is_error: false, .. }
-            if content.contains("hello")
-        )));
-
-        // 3. Permission hook asks with no fallback handler -> fails closed.
-        let agent = Agent::new(
-            make_wire() as Arc<dyn Wire>,
-            Arc::clone(&registry),
-            ToolContext::new(dir.path()),
-            AgentConfig::new("claude-sonnet-5-5"),
-        )
-        .with_hooks(ask_hooks);
-
-        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
-        assert!(events.iter().any(|e| matches!(
-            e,
-            AgentEvent::ToolResult { content, is_error: true, .. }
-            if content.contains("approval required")
-        )));
+            let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    AgentEvent::ToolResult { content, is_error, .. }
+                    if *is_error == expect_error && content.contains(expect_substr)
+                )),
+                "case `{label}` expected is_error={expect_error} containing `{expect_substr}`"
+            );
+        }
     }
 
     #[tokio::test]

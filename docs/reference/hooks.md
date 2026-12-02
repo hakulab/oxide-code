@@ -25,18 +25,18 @@ on_error = "block"
 
 ## Lifecycle Events
 
-| Event               | When It Fires                                         | Blocking | Context Injection               |
-| ------------------- | ----------------------------------------------------- | -------- | ------------------------------- |
-| `SessionStart`      | Before the first turn of an `Agent::run`              | No       | Appended to system instruction  |
-| `UserPromptSubmit`  | Before the user prompt is sent to the model           | Yes      | Appended to latest user prompt  |
-| `PreToolUse`        | Before a tool call executes                           | Yes      | Appended to tool result         |
-| `PermissionRequest` | Before a tool call executes, to decide allow/deny/ask | Yes      | Ignored                         |
-| `PostToolUse`       | After a tool call finishes executing                  | No       | Appended to tool result         |
-| `PreCompact`        | Before conversation compaction runs                   | No       | Returned as compaction guidance |
-| `SubagentStop`      | When a spawned subagent finishes executing            | No       | Ignored                         |
-| `TurnEnd`           | After each model turn completes                       | No       | Ignored                         |
-| `Stop`              | When the agent loop finishes                          | No       | Ignored                         |
-| `SessionEnd`        | When an `Agent::run` exits (normal or error)          | No       | Ignored                         |
+| Event               | When It Fires                                              | Blocking | Context Injection               |
+| ------------------- | ---------------------------------------------------------- | -------- | ------------------------------- |
+| `SessionStart`      | Before the first turn of an `Agent::run`                   | No       | Appended to system instruction  |
+| `UserPromptSubmit`  | Before the user prompt is sent to the model                | Yes      | Appended to latest user prompt  |
+| `PreToolUse`        | Before a tool call executes                                | Yes      | Appended to tool result         |
+| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask | Yes      | Ignored                         |
+| `PostToolUse`       | After a tool call finishes executing                       | No       | Appended to tool result         |
+| `PreCompact`        | Before conversation compaction runs                        | No       | Returned as compaction guidance |
+| `SubagentStop`      | When a spawned subagent finishes executing                 | No       | Ignored                         |
+| `TurnEnd`           | After each model turn completes                            | No       | Ignored                         |
+| `Stop`              | When the agent loop finishes                               | No       | Ignored                         |
+| `SessionEnd`        | When an `Agent::run` exits (normal or error)               | No       | Ignored                         |
 
 ## Stdin Payload
 
