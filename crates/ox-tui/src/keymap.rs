@@ -50,6 +50,8 @@ pub enum CommandId {
     DismissOverlay,
     /// Toggle expanded/collapsed tool call details.
     ToggleExpand,
+    /// Redraw the terminal and hide earlier turns while preserving history.
+    ClearScreen,
     /// Submit the current input buffer or slash command.
     Submit,
     /// Insert a literal newline in the input buffer.
@@ -87,6 +89,7 @@ impl Default for Keymap {
         let mut bindings = HashMap::new();
         bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
         bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
+        bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
         bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
         bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
         bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
@@ -146,6 +149,10 @@ mod tests {
         assert_eq!(
             keymap.resolve(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
             Some(CommandId::QuitIfEmpty)
+        );
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+            Some(CommandId::ClearScreen)
         );
         assert_eq!(
             keymap.resolve(&KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),

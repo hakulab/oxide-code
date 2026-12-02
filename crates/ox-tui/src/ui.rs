@@ -61,25 +61,35 @@ pub fn render(app: &App, frame: &mut Frame) {
 }
 
 fn render_transcript(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let lines = build_transcript_lines(app.entries(), ctx);
-    let inner_height = area.height.saturating_sub(2);
-    let total_lines = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let lines = build_transcript_lines(app.visible_entries(), app.hidden_turns(), ctx);
+    let inner_height = usize::from(area.height.saturating_sub(2));
+    let total_lines = lines.len();
     let max_scroll = total_lines.saturating_sub(inner_height);
-    let scroll_y = max_scroll.saturating_sub(app.scroll().min(max_scroll));
+    let scroll_offset = usize::from(app.scroll()).min(max_scroll);
+    let start = max_scroll.saturating_sub(scroll_offset);
+    let end = start.saturating_add(inner_height).min(total_lines);
+    let visible_lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
 
-    let widget = Paragraph::new(lines)
+    let widget = Paragraph::new(visible_lines)
         .block(
             Block::bordered()
                 .title(" Transcript ")
                 .border_style(ctx.theme.border),
         )
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y, 0));
+        .wrap(Wrap { trim: false });
     frame.render_widget(widget, area);
 }
 
-fn build_transcript_lines(entries: &[TranscriptEntry], ctx: RenderCtx<'_>) -> Vec<Line<'static>> {
-    if entries.is_empty() {
+fn build_transcript_lines(
+    entries: &[TranscriptEntry],
+    hidden_turns: usize,
+    ctx: RenderCtx<'_>,
+) -> Vec<Line<'static>> {
+    if entries.is_empty() && hidden_turns == 0 {
         return vec![Line::from(Span::styled(
             "Type a prompt below and press Enter to begin (/help for commands).",
             ctx.theme.muted,
@@ -87,6 +97,18 @@ fn build_transcript_lines(entries: &[TranscriptEntry], ctx: RenderCtx<'_>) -> Ve
     }
 
     let mut lines = Vec::new();
+    if hidden_turns > 0 {
+        let label = if hidden_turns == 1 {
+            "-- 1 earlier turn hidden --".to_owned()
+        } else {
+            format!("-- {hidden_turns} earlier turns hidden --")
+        };
+        lines.push(Line::from(Span::styled(label, ctx.theme.muted)));
+        if !entries.is_empty() {
+            lines.push(Line::default());
+        }
+    }
+
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
             lines.push(Line::default());
@@ -525,5 +547,40 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
         let top_screen = render_to_string(&app, 80, 10);
         assert!(top_screen.contains("msg-0"));
+    }
+
+    #[test]
+    fn render_displays_hidden_turns_divider_after_clear_screen() {
+        let mut app = App::new("gemini-4-hydrogen");
+        for i in 1..=3 {
+            app.submit_user_message(format!("turn-{i}"));
+            app.apply_agent_event(AgentEvent::TextDelta(format!("reply-{i}")));
+            app.apply_agent_event(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            });
+        }
+
+        // Default keeps 2 turns, hiding 1 earlier turn.
+        app.clear_screen(None);
+        let one_hidden = render_to_string(&app, 80, 16);
+        assert!(one_hidden.contains("-- 1 earlier turn hidden --"));
+        assert!(!one_hidden.contains("turn-1"));
+        assert!(one_hidden.contains("turn-2"));
+        assert!(one_hidden.contains("turn-3"));
+
+        // Keeping 1 turn hides 2 earlier turns (plural label).
+        app.clear_screen(Some(1));
+        let two_hidden = render_to_string(&app, 80, 16);
+        assert!(two_hidden.contains("-- 2 earlier turns hidden --"));
+        assert!(!two_hidden.contains("turn-2"));
+        assert!(two_hidden.contains("turn-3"));
+
+        // Keeping 0 turns still renders the divider instead of the empty placeholder.
+        app.clear_screen(Some(0));
+        let all_hidden = render_to_string(&app, 80, 16);
+        assert!(all_hidden.contains("-- 3 earlier turns hidden --"));
+        assert!(!all_hidden.contains("Type a prompt below"));
     }
 }

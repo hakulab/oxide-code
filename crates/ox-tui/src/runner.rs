@@ -68,6 +68,10 @@ where
                                 active_stream = Some(start_turn(messages));
                             }
 
+                            Some(AppAction::ClearScreen) => {
+                                terminal.clear()?;
+                            }
+
                             Some(AppAction::Quit) => break,
 
                             None => {}
@@ -307,5 +311,41 @@ mod tests {
         .await
         .expect_err("event stream error should propagate");
         assert!(err.to_string().contains("tty closed"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_clears_terminal_on_ctrl_l() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        for i in 1..=3 {
+            app.submit_user_message(format!("turn-{i}"));
+            app.apply_agent_event(ox_core::agent::AgentEvent::Done {
+                reason: ox_core::agent::AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            });
+        }
+
+        let mut events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('l'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+
+        run_loop(&mut terminal, &mut app, &mut events, |_| {
+            Box::pin(stream::empty())
+        })
+        .await
+        .expect("run_loop should handle Ctrl+L cleanly");
+
+        assert_eq!(app.hidden_turns(), 1);
+        assert!(app.should_quit());
     }
 }
