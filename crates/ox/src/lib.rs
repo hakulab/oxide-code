@@ -1995,13 +1995,19 @@ mod tests {
         .unwrap();
         tokio::fs::write(
             root.join("providers/openai.toml"),
-            "wire = \"openai\"\napi_key = \"dir-key\"\n",
+            indoc! {r#"
+                wire = "openai"
+                api_key = "dir-key"
+            "#},
         )
         .await
         .unwrap();
         tokio::fs::write(
             root.join("models/dir.toml"),
-            "provider = \"openai\"\nmodel = \"gpt-dir\"\n",
+            indoc! {r#"
+                provider = "openai"
+                model = "gpt-dir"
+            "#},
         )
         .await
         .unwrap();

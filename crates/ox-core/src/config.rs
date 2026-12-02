@@ -126,8 +126,7 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     /// Path to a file containing the API key.
     pub api_key_file: Option<PathBuf>,
-    /// Command whose stdout yields a bearer token or API key (arguments redacted in
-    /// [`fmt::Debug`]).
+    /// Command whose stdout prints a bearer token or API key (args redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
@@ -407,7 +406,7 @@ impl Config {
 
     /// Merges `overlay` on top of `self` with deterministic precedence:
     ///
-    /// - Map entries (`providers`, `models`, `profiles`) are inserted/overridden by key.
+    /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
     /// - Lists (`hooks`, `plugins`, `package_roots`) append overlay items in order.
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
     /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
@@ -471,12 +470,11 @@ impl Config {
         }
     }
 
-    /// Loads a configuration file together with any sibling `config.d/*.toml`, per-kind directories
-    /// (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`), and declared
-    /// `package_roots`.
+    /// Loads a config file with sibling `config.d/*.toml`, per-kind directories (`providers/`,
+    /// `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`), and declared `package_roots`.
     ///
-    /// Strictly read-only: never creates or mutates files in the config directory, so Nix /
-    /// Home Manager read-only symlinks work without wrappers.
+    /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
+    /// Manager read-only symlinks work without wrappers.
     pub fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
         let root_dir = path.parent().unwrap_or_else(|| Path::new("."));
         load_layered_root(root_dir, Some(path))
@@ -772,7 +770,7 @@ fn existing_file(path: PathBuf) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::NamedTempFile;
 
     use super::*;
@@ -1189,7 +1187,10 @@ mod tests {
         fs::write(pkg_a.join("package.toml"), "name = \"alpha\"\n").unwrap();
         fs::write(
             pkg_a.join("providers/shared.toml"),
-            "wire = \"google\"\ntimeout_ms = 1000\n",
+            indoc! {r#"
+                wire = "google"
+                timeout_ms = 1000
+            "#},
         )
         .unwrap();
         fs::write(pkg_a.join("AGENTS.md"), "# Alpha instructions\n").unwrap();
@@ -1199,7 +1200,10 @@ mod tests {
         fs::create_dir_all(pkg_b.join("themes")).unwrap();
         fs::write(
             pkg_b.join("providers/shared.toml"),
-            "wire = \"anthropic\"\ntimeout_ms = 2000\n",
+            indoc! {r#"
+                wire = "anthropic"
+                timeout_ms = 2000
+            "#},
         )
         .unwrap();
         fs::write(pkg_b.join("themes/custom.toml"), "# beta theme\n").unwrap();
@@ -1213,18 +1217,15 @@ mod tests {
 
         fs::create_dir_all(&user_root).unwrap();
         #[cfg(unix)]
-        let packages_toml = format!(
-            "package_roots = [\"{}\", \"{}\", \"{}\"]\ndefault_model = \"m1\"\n",
-            pkg_a.display(),
-            pkg_a_link.display(),
-            pkg_b.display()
-        );
+        let packages_toml = formatdoc! {r#"
+            package_roots = ["{}", "{}", "{}"]
+            default_model = "m1"
+        "#, pkg_a.display(), pkg_a_link.display(), pkg_b.display()};
         #[cfg(not(unix))]
-        let packages_toml = format!(
-            "package_roots = [\"{}\", \"{}\"]\ndefault_model = \"m1\"\n",
-            pkg_a.display(),
-            pkg_b.display()
-        );
+        let packages_toml = formatdoc! {r#"
+            package_roots = ["{}", "{}"]
+            default_model = "m1"
+        "#, pkg_a.display(), pkg_b.display()};
         fs::write(user_root.join("config.toml"), packages_toml).unwrap();
 
         let loaded = Config::load_from_dir(&user_root).unwrap();
@@ -1279,7 +1280,14 @@ mod tests {
             ConfigError::PackageScalarOverride { field: "theme", .. }
         ));
 
-        fs::write(pkg.join("config.toml"), "[memory]\nmode = \"global\"\n").unwrap();
+        fs::write(
+            pkg.join("config.toml"),
+            indoc! {r#"
+                [memory]
+                mode = "global"
+            "#},
+        )
+        .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(
             err,
@@ -1366,12 +1374,18 @@ mod tests {
         fs::create_dir_all(root.join("hooks")).unwrap();
         fs::write(
             root.join("hooks/02-second.toml"),
-            "event = \"PostToolUse\"\ncommand = [\"/bin/true\"]\n",
+            indoc! {r#"
+                event = "PostToolUse"
+                command = ["/bin/true"]
+            "#},
         )
         .unwrap();
         fs::write(
             root.join("hooks/01-first.toml"),
-            "event = \"PreToolUse\"\ncommand = [\"/bin/true\"]\n",
+            indoc! {r#"
+                event = "PreToolUse"
+                command = ["/bin/true"]
+            "#},
         )
         .unwrap();
 
