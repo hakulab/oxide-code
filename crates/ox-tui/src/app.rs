@@ -1260,9 +1260,10 @@ mod tests {
                     Check error handling.
                     </skill>
 
-                    crates/ox-tui"
-                }
-                .into()
+                    crates/ox-tui
+                "}
+                .trim_end()
+                .into(),
             ))
         );
 
