@@ -148,25 +148,9 @@ pub struct TuiChromeConfig {
     pub show_dividers: bool,
 }
 
-/// Preset icon set for [`TuiGlyphsConfig`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GlyphPreset {
-    /// Clean Unicode box-drawing and geometric symbols.
-    #[default]
-    Unicode,
-    /// Pure 7-bit ASCII symbols for legacy terminals.
-    Ascii,
-    /// Nerd Font glyphs for patched terminal fonts.
-    Nerd,
-}
-
 /// Resolved glyph and icon overrides for the TUI transcript and statusline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TuiGlyphsConfig {
-    /// Base icon preset (`unicode`, `ascii`, or `nerd`).
-    #[serde(default)]
-    pub preset: GlyphPreset,
     /// Left accent bar prefix for user and thinking messages.
     #[serde(default = "default_glyph_accent_bar")]
     pub accent_bar: String,
@@ -192,47 +176,14 @@ pub struct TuiGlyphsConfig {
 
 impl Default for TuiGlyphsConfig {
     fn default() -> Self {
-        Self::from_preset(GlyphPreset::Unicode)
-    }
-}
-
-impl TuiGlyphsConfig {
-    /// Constructs a [`TuiGlyphsConfig`] populated with all icons for `preset`.
-    #[must_use]
-    pub fn from_preset(preset: GlyphPreset) -> Self {
-        match preset {
-            GlyphPreset::Unicode => Self {
-                preset,
-                accent_bar: default_glyph_accent_bar(),
-                tool_collapsed: default_glyph_tool_collapsed(),
-                tool_expanded: default_glyph_tool_expanded(),
-                tool_ok: default_glyph_tool_ok(),
-                tool_error: default_glyph_tool_error(),
-                tool_running: default_glyph_tool_running(),
-                status_separator: default_glyph_status_separator(),
-            },
-
-            GlyphPreset::Ascii => Self {
-                preset,
-                accent_bar: "| ".to_owned(),
-                tool_collapsed: ">".to_owned(),
-                tool_expanded: "v".to_owned(),
-                tool_ok: "+".to_owned(),
-                tool_error: "x".to_owned(),
-                tool_running: "...".to_owned(),
-                status_separator: " | ".to_owned(),
-            },
-
-            GlyphPreset::Nerd => Self {
-                preset,
-                accent_bar: "▎ ".to_owned(),
-                tool_collapsed: "\u{f054}".to_owned(),
-                tool_expanded: "\u{f078}".to_owned(),
-                tool_ok: "\u{f00c}".to_owned(),
-                tool_error: "\u{f00d}".to_owned(),
-                tool_running: "\u{f110}".to_owned(),
-                status_separator: " \u{e0b1} ".to_owned(),
-            },
+        Self {
+            accent_bar: default_glyph_accent_bar(),
+            tool_collapsed: default_glyph_tool_collapsed(),
+            tool_expanded: default_glyph_tool_expanded(),
+            tool_ok: default_glyph_tool_ok(),
+            tool_error: default_glyph_tool_error(),
+            tool_running: default_glyph_tool_running(),
+            status_separator: default_glyph_status_separator(),
         }
     }
 }
@@ -306,9 +257,6 @@ impl TuiConfig {
         }
 
         if let Some(glyphs) = &patch.glyphs {
-            if let Some(preset) = glyphs.preset {
-                self.glyphs = TuiGlyphsConfig::from_preset(preset);
-            }
             if let Some(accent_bar) = &glyphs.accent_bar {
                 self.glyphs.accent_bar.clone_from(accent_bar);
             }
@@ -382,8 +330,6 @@ pub struct TuiChromePatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsPatch {
-    /// Override for the base icon preset (`unicode`, `ascii`, or `nerd`).
-    pub preset: Option<GlyphPreset>,
     /// Override for left accent bar prefix.
     pub accent_bar: Option<String>,
     /// Override for collapsed tool fold marker.
@@ -404,6 +350,10 @@ pub struct TuiGlyphsPatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfigPatch {
+    /// Optional TUI preset name (`default`, `ascii`, `nerd`, `compact`, or discovered
+    /// `tui/<name>.toml` stem) or path to a custom preset TOML file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// Partial layout overrides (`[tui.layout]`).
     pub layout: Option<TuiLayoutPatch>,
     /// Partial input overrides (`[tui.input]`).
@@ -418,7 +368,8 @@ impl TuiConfigPatch {
     /// Returns `true` when no override field is set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.layout.is_none()
+        self.preset.is_none()
+            && self.layout.is_none()
             && self.input.is_none()
             && self.chrome.is_none()
             && self.glyphs.is_none()
@@ -426,6 +377,10 @@ impl TuiConfigPatch {
 
     /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
     pub fn merge(&mut self, overlay: Self) {
+        if let Some(preset) = overlay.preset.filter(|s| !s.trim().is_empty()) {
+            self.preset = Some(preset);
+        }
+
         if let Some(overlay_layout) = overlay.layout {
             let target = self.layout.get_or_insert_with(TuiLayoutPatch::default);
             if overlay_layout.slots.is_some() {
@@ -479,9 +434,6 @@ impl TuiConfigPatch {
 
         if let Some(overlay_glyphs) = overlay.glyphs {
             let target = self.glyphs.get_or_insert_with(TuiGlyphsPatch::default);
-            if overlay_glyphs.preset.is_some() {
-                target.preset = overlay_glyphs.preset;
-            }
             if overlay_glyphs.accent_bar.is_some() {
                 target.accent_bar = overlay_glyphs.accent_bar;
             }
@@ -650,58 +602,20 @@ mod tests {
     }
 
     #[test]
-    fn tui_glyph_presets_and_patch_merge_layer_overrides() {
-        let cases = [
-            (
-                "unicode",
-                GlyphPreset::Unicode,
-                "▎ ",
-                "▸",
-                "▾",
-                "✓",
-                "✗",
-                "⋯",
-                " · ",
-            ),
-            (
-                "ascii",
-                GlyphPreset::Ascii,
-                "| ",
-                ">",
-                "v",
-                "+",
-                "x",
-                "...",
-                " | ",
-            ),
-            (
-                "nerd",
-                GlyphPreset::Nerd,
-                "▎ ",
-                "\u{f054}",
-                "\u{f078}",
-                "\u{f00c}",
-                "\u{f00d}",
-                "\u{f110}",
-                " \u{e0b1} ",
-            ),
-        ];
-
-        for (name, preset, bar, collapsed, expanded, ok, err, running, sep) in cases {
-            let glyphs = TuiGlyphsConfig::from_preset(preset);
-            assert_eq!(glyphs.preset, preset, "{name}");
-            assert_eq!(glyphs.accent_bar, bar, "{name}");
-            assert_eq!(glyphs.tool_collapsed, collapsed, "{name}");
-            assert_eq!(glyphs.tool_expanded, expanded, "{name}");
-            assert_eq!(glyphs.tool_ok, ok, "{name}");
-            assert_eq!(glyphs.tool_error, err, "{name}");
-            assert_eq!(glyphs.tool_running, running, "{name}");
-            assert_eq!(glyphs.status_separator, sep, "{name}");
-        }
+    fn tui_glyph_defaults_and_patch_merge_layer_overrides() {
+        let defaults = TuiGlyphsConfig::default();
+        assert_eq!(defaults.accent_bar, "▎ ");
+        assert_eq!(defaults.tool_collapsed, "▸");
+        assert_eq!(defaults.tool_expanded, "▾");
+        assert_eq!(defaults.tool_ok, "✓");
+        assert_eq!(defaults.tool_error, "✗");
+        assert_eq!(defaults.tool_running, "⋯");
+        assert_eq!(defaults.status_separator, " · ");
 
         let base_toml = indoc! {r#"
-            [glyphs]
             preset = "ascii"
+
+            [glyphs]
             accent_bar = "! "
             tool_collapsed = ">"
             tool_expanded = "v"
@@ -711,8 +625,9 @@ mod tests {
             status_separator = " / "
         "#};
         let overlay_toml = indoc! {r#"
-            [glyphs]
             preset = "nerd"
+
+            [glyphs]
             accent_bar = "┃ "
             tool_collapsed = "+"
             tool_expanded = "-"
@@ -726,9 +641,9 @@ mod tests {
         let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
 
         base.merge(overlay);
+        assert_eq!(base.preset.as_deref(), Some("nerd"));
         let resolved = base.resolve();
 
-        assert_eq!(resolved.glyphs.preset, GlyphPreset::Nerd);
         assert_eq!(resolved.glyphs.accent_bar, "┃ ");
         assert_eq!(resolved.glyphs.tool_collapsed, "+");
         assert_eq!(resolved.glyphs.tool_expanded, "-");

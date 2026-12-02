@@ -615,7 +615,7 @@ mod tests {
         let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
         let user_patch: crate::config::TuiConfigPatch =
             toml::from_str(user_toml).expect("user tui patch should parse");
-        let resolved = crate::config::resolve_tui_config(theme.tui_overrides(), &user_patch);
+        let resolved = crate::config::resolve_tui_config(theme.tui_overrides(), None, &user_patch);
 
         assert!(theme.tui_overrides().is_some());
         assert_eq!(

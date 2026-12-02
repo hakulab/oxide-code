@@ -18,7 +18,7 @@ use ox_core::config::{
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
-use ox_tui::Theme;
+use ox_tui::{Theme, load_builtin_tui_preset, load_tui_preset_file};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -34,6 +34,7 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) theme: Option<String>,
+    pub(crate) tui_preset: Option<String>,
     pub(crate) memory: MemoryConfig,
     pub(crate) statusline: StatusLineConfig,
     pub(crate) tui: TuiConfigPatch,
@@ -70,6 +71,22 @@ pub(crate) fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
         }
 
         None => Ok(Theme::default()),
+    }
+}
+
+pub(crate) fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<TuiConfigPatch>> {
+    match preset {
+        Some(spec) => {
+            if let Some(builtin) = load_builtin_tui_preset(spec) {
+                Ok(Some(builtin))
+            } else {
+                load_tui_preset_file(spec)
+                    .map(Some)
+                    .with_context(|| format!("failed to load TUI preset `{spec}`"))
+            }
+        }
+
+        None => Ok(None),
     }
 }
 
@@ -200,6 +217,7 @@ pub(crate) async fn resolve_provider_with_default(
             || !loaded.sources.is_empty()
             || !loaded.package_roots.is_empty()
             || !loaded.themes.is_empty()
+            || !loaded.tui_presets.is_empty()
         {
             return resolve_runtime_from_config(
                 loaded,
@@ -241,6 +259,7 @@ pub(crate) async fn resolve_provider_with_default(
         hooks: Vec::new(),
         plugins: Vec::new(),
         theme: None,
+        tui_preset: None,
         memory: MemoryConfig::default(),
         statusline: StatusLineConfig::default(),
         tui: TuiConfigPatch::default(),
@@ -260,6 +279,11 @@ fn resolve_runtime_from_config(
         loaded
             .resolve_theme(theme)
             .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
+    });
+    let resolved_tui_preset = loaded.config.tui.preset.as_deref().map(|preset| {
+        loaded
+            .resolve_tui_preset(preset)
+            .map_or_else(|| preset.to_owned(), |p| p.display().to_string())
     });
     let cfg = loaded.config;
 
@@ -329,6 +353,7 @@ fn resolve_runtime_from_config(
         hooks: cfg.hooks,
         plugins: cfg.plugins,
         theme: resolved_theme,
+        tui_preset: resolved_tui_preset,
         memory: cfg.memory,
         statusline: cfg.statusline,
         tui: cfg.tui,
@@ -346,7 +371,7 @@ mod tests {
 
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
-    use ox_tui::Theme;
+    use ox_tui::{Theme, load_builtin_tui_preset, load_tui_preset_file};
 
     use super::{
         ProviderLookup, build_wire, resolve_default_config_path_from, resolve_provider,

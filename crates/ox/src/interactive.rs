@@ -16,7 +16,7 @@ use crate::ChatArgs;
 use crate::runtime::{
     ProviderLookup, build_wire, resolve_default_config_path, resolve_provider,
     resolve_provider_with_default, resolve_reasoning_effort,
-    resolve_reasoning_effort_with_user_catalog, resolve_theme, resolve_workdir,
+    resolve_reasoning_effort_with_user_catalog, resolve_theme, resolve_tui_preset, resolve_workdir,
 };
 use crate::workspace::{
     build_system_prompt, build_tool_registry, build_tools_and_plugins, discover_skills,
@@ -143,7 +143,8 @@ async fn build_chat_agent_with_default_config(
         runtime.reasoning_effort,
     )?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
-    let tui_config = resolve_tui_config(theme.tui_overrides(), &runtime.tui);
+    let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
+    let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
     let system = build_system_prompt(

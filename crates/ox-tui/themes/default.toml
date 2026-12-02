@@ -105,7 +105,6 @@ density = "normal"
 show_dividers = false
 
 [tui.glyphs]
-preset = "unicode"
 accent_bar = "▎ "
 tool_collapsed = "▸"
 tool_expanded = "▾"

@@ -19,7 +19,7 @@ pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
 pub use tui::{
-    Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
     TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch,
 };
@@ -195,7 +195,8 @@ impl Config {
     }
 
     /// Loads a config file with sibling `config.d/*.toml`, per-kind directories (`providers/`,
-    /// `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`), and declared `package_roots`.
+    /// `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared
+    /// `package_roots`.
     ///
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.

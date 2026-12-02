@@ -17,7 +17,8 @@ $XDG_CONFIG_HOME/ox/
 ├── profiles/<name>.toml   # One profile per file (`model = "<key>"`)
 ├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
 ├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
-└── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
+├── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
+└── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
 ```
 
 Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deterministically from lowest to highest precedence:
@@ -25,7 +26,7 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 1. Declared `package_roots` (in list order, deduplicated by canonical path)
 2. `config.toml`
 3. `config.d/*.toml` (lexicographical filename order)
-4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`)
+4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`)
 5. CLI flags (`--model`, `--base-url`, `--api-key`, `--reasoning-effort`)
 
 Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`, `plugins`) append in order, and scalars (`default_model`, `theme`) take the highest-precedence non-empty value.
@@ -45,6 +46,7 @@ Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`,
 ├── hooks/<name>.toml      # Reusable hooks
 ├── plugins/<name>.toml    # Reusable plugins
 ├── themes/<name>.toml     # Themes selectable by bare name
+├── tui/<name>.toml        # TUI presets selectable by bare name
 ├── skills/                # Skill directories (`SKILL.md`)
 ├── prompts/               # Prompt section overrides
 └── AGENTS.md              # Package-level instructions
@@ -190,7 +192,16 @@ Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process 
 
 ## `[tui]`
 
-Optional declarative TUI layout, input box, and transcript chrome settings. User `[tui]` settings in `config.toml` and `config.d/*.toml` override any `[tui]` defaults bundled in the active theme file.
+Optional declarative TUI layout, input box, transcript chrome, and glyph settings. Effective TUI settings resolve with 4-layer precedence from lowest to highest:
+
+1. Built-in `tui/default.toml`
+2. Active theme `[tui]` defaults
+3. Selected `[tui] preset` (`tui/<name>.toml` or built-in preset)
+4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
+
+| Field    | Type     | Default | Description                                                                                                                                |
+| -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `preset` | `string` | None    | Built-in TUI preset (`"default"`, `"ascii"`, `"nerd"`, `"compact"`), bare `tui/<name>.toml` stem, or path to a custom TUI preset TOML file |
 
 ### `[tui.layout]`
 
@@ -222,13 +233,12 @@ Optional declarative TUI layout, input box, and transcript chrome settings. User
 
 ### `[tui.glyphs]`
 
-| Field              | Type     | Default     | Description                                             |
-| ------------------ | -------- | ----------- | ------------------------------------------------------- |
-| `preset`           | `string` | `"unicode"` | Base icon preset: `"unicode"`, `"ascii"`, or `"nerd"`   |
-| `accent_bar`       | `string` | `"▎ "`      | Left accent bar prefix for user and thinking messages   |
-| `tool_collapsed`   | `string` | `"▸"`       | Fold marker for collapsed tool calls                    |
-| `tool_expanded`    | `string` | `"▾"`       | Fold marker for expanded tool calls                     |
-| `tool_ok`          | `string` | `"✓"`       | Status icon for successful tool calls                   |
-| `tool_error`       | `string` | `"✗"`       | Status icon for failed tool calls                       |
-| `tool_running`     | `string` | `"⋯"`       | Status icon for running tool calls                      |
-| `status_separator` | `string` | `" · "`     | Separator placed between statusline and header segments |
+| Field              | Type     | Default | Description                                             |
+| ------------------ | -------- | ------- | ------------------------------------------------------- |
+| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
+| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
+| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
+| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
+| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
+| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
+| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |

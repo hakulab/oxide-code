@@ -1,0 +1,29 @@
+# Default TUI layout, input, chrome, and Unicode glyph preset for oxide-code.
+
+[layout]
+slots = ["transcript", "input", "statusline"]
+padding_x = 1
+
+[input]
+border = "top_bottom"
+prompt = "❯ "
+placeholder = "Ask anything... (/help)"
+padding_x = 1
+min_height = 1
+max_height = 6
+
+[chrome]
+transcript_border = false
+message_style = "accent_bar"
+tool_style = "compact"
+density = "normal"
+show_dividers = false
+
+[glyphs]
+accent_bar = "▎ "
+tool_collapsed = "▸"
+tool_expanded = "▾"
+tool_ok = "✓"
+tool_error = "✗"
+tool_running = "⋯"
+status_separator = " · "

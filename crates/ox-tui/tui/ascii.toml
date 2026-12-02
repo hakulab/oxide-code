@@ -1,0 +1,15 @@
+# Pure 7-bit ASCII TUI preset for legacy or minimal terminals.
+
+inherits = "default"
+
+[input]
+prompt = "> "
+
+[glyphs]
+accent_bar = "| "
+tool_collapsed = ">"
+tool_expanded = "v"
+tool_ok = "+"
+tool_error = "x"
+tool_running = "..."
+status_separator = " | "
