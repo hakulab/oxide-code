@@ -825,35 +825,41 @@ fn find_next_markdown_link(s: &str) -> Option<InlineToken<'_>> {
 
 fn find_next_bare_url(s: &str) -> Option<InlineToken<'_>> {
     const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
-    let mut best: Option<(usize, usize)> = None;
-    for scheme in SCHEMES {
-        if let Some(pos) = s.find(scheme)
-            && best.is_none_or(|(best_pos, _)| pos < best_pos)
-        {
-            best = Some((pos, scheme.len()));
+    let mut offset = 0;
+    while offset < s.len() {
+        let mut best: Option<(usize, usize)> = None;
+        for scheme in SCHEMES {
+            if let Some(rel_pos) = s[offset..].find(scheme) {
+                let pos = offset + rel_pos;
+                if best.is_none_or(|(best_pos, _)| pos < best_pos) {
+                    best = Some((pos, scheme.len()));
+                }
+            }
         }
+        let (start, scheme_len) = best?;
+        let tail = &s[start..];
+        let raw_end = tail
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>'))
+            .unwrap_or(tail.len());
+        let raw = &tail[..raw_end];
+        let trimmed = raw.trim_end_matches(|ch: char| {
+            matches!(
+                ch,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"'
+            )
+        });
+        if trimmed.len() <= scheme_len {
+            offset = start + raw_end;
+            continue;
+        }
+        return Some(InlineToken::Link {
+            start,
+            end: start + trimmed.len(),
+            label: trimmed,
+            url: trimmed.to_owned(),
+        });
     }
-    let (start, scheme_len) = best?;
-    let tail = &s[start..];
-    let raw_end = tail
-        .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>'))
-        .unwrap_or(tail.len());
-    let raw = &tail[..raw_end];
-    let trimmed = raw.trim_end_matches(|ch: char| {
-        matches!(
-            ch,
-            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"'
-        )
-    });
-    if trimmed.len() <= scheme_len {
-        return None;
-    }
-    Some(InlineToken::Link {
-        start,
-        end: start + trimmed.len(),
-        label: trimmed,
-        url: trimmed.to_owned(),
-    })
+    None
 }
 
 fn is_repo_ident_byte(b: u8) -> bool {
@@ -1548,7 +1554,8 @@ mod tests {
     fn extract_links_handles_http_file_punctuation_and_rejects_malformed_inputs() {
         let md = indoc! {"
             Visit http://example.com/a, (file:///tmp/notes.md), and [ok](https://example.com/ok).
-            Ignore https:// and http://. and [empty]() and [bad](https://a b).
+            Ignore https:// and http://. and [empty]() and [bad](a b).
+            Use https:// prefix, e.g. https://example.com/after-bare-scheme.
             Reject foo/bar#123abc foo/#123 /bar#123 bad!owner/repo#123 .owner/repo#123 owner/.repo#123.
             Accept (owner/repo#42) at boundary.
         "}
@@ -1569,6 +1576,10 @@ mod tests {
                 super::Hyperlink {
                     label: "ok".into(),
                     url: "https://example.com/ok".into(),
+                },
+                super::Hyperlink {
+                    label: "https://example.com/after-bare-scheme".into(),
+                    url: "https://example.com/after-bare-scheme".into(),
                 },
                 super::Hyperlink {
                     label: "owner/repo#42".into(),
