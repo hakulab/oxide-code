@@ -209,12 +209,7 @@ impl MemoryStore {
     ) -> Result<Self, MemoryError> {
         let project_root = project_root.as_ref();
         if let Some(dir) = &config.dir {
-            let resolved = if dir.is_absolute() {
-                dir.clone()
-            } else {
-                project_root.join(dir)
-            };
-            return Ok(Self::at_dir(resolved));
+            return Ok(Self::at_dir(project_root.join(dir)));
         }
 
         match config.mode {

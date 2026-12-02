@@ -3,14 +3,14 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
-use futures_util::{StreamExt as _, stream};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    StopReason, Usage, Wire, build_http_client, has_extra_header, send_with_retry,
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
+    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
+    sse_event_stream,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -41,21 +41,6 @@ impl OpenAiWire {
             .trim_end_matches('/');
         format!("{base}/responses")
     }
-
-    async fn resolve_credential(&self) -> Result<Option<String>, ClientError> {
-        if let Some(key) = self.config.resolve_api_key().await? {
-            return Ok(Some(key));
-        }
-
-        if let Ok(env_key) = std::env::var("OPENAI_API_KEY") {
-            let trimmed = env_key.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
-            }
-        }
-
-        Ok(None)
-    }
 }
 
 #[async_trait]
@@ -67,7 +52,7 @@ impl Wire for OpenAiWire {
         let has_auth_header = has_extra_header(&self.config, "authorization");
 
         let auth_header = if !has_auth_header
-            && let Some(credential) = self.resolve_credential().await?
+            && let Some(credential) = resolve_credential(&self.config, "OPENAI_API_KEY").await?
         {
             let value = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
                 ClientError::InvalidHeader {
@@ -89,129 +74,43 @@ impl Wire for OpenAiWire {
         })
         .await?;
 
-        let byte_stream = response.bytes_stream();
-        let state = SseStreamState {
-            byte_stream,
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            saw_tool_call: false,
-        };
-
-        let event_stream = stream::unfold(state, |mut state| async move {
-            loop {
-                if let Some(item) = state.pending.pop_front() {
-                    return Some((item, state));
-                }
-
-                if state.finished {
-                    return None;
-                }
-
-                match state.byte_stream.next().await {
-                    Some(Ok(chunk)) => {
-                        state.buffer.extend_from_slice(&chunk);
-                        state.drain_complete_lines();
-                    }
-
-                    Some(Err(err)) => {
-                        state.finished = true;
-                        return Some((Err(ClientError::Http(err)), state));
-                    }
-
-                    None => {
-                        state.finished = true;
-                        state.flush_remaining();
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(event_stream))
+        Ok(sse_event_stream(response, OpenAiSseParser::default()))
     }
 }
 
-struct SseStreamState<S> {
-    byte_stream: S,
-    buffer: Vec<u8>,
-    pending: VecDeque<Result<ResponseEvent, ClientError>>,
-    finished: bool,
+#[derive(Default)]
+struct OpenAiSseParser {
     saw_tool_call: bool,
 }
 
-impl<S> SseStreamState<S> {
-    fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            if pos > MAX_SSE_LINE_BYTES {
-                self.buffer.clear();
-                self.finished = true;
-                self.pending.push_back(Err(ClientError::StreamParse(format!(
-                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-                ))));
-                return;
-            }
-            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-            line_bytes.pop(); // remove '\n'
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-        if self.buffer.len() > MAX_SSE_LINE_BYTES {
-            self.buffer.clear();
-            self.finished = true;
-            self.pending.push_back(Err(ClientError::StreamParse(format!(
-                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-            ))));
-        }
-    }
-
-    fn flush_remaining(&mut self) {
-        if self.buffer.is_empty() {
-            return;
-        }
-        let mut line_bytes = std::mem::take(&mut self.buffer);
-        if line_bytes.last() == Some(&b'\r') {
-            line_bytes.pop();
-        }
-        self.process_line(&line_bytes);
-    }
-
-    fn process_line(&mut self, line_bytes: &[u8]) {
-        if line_bytes.is_empty() {
-            return;
-        }
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
-                "invalid UTF-8 in SSE line".into(),
-            )));
-            return;
-        };
-
-        let Some(payload) = line.strip_prefix("data:") else {
-            return;
-        };
-        let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            return;
-        }
-
+impl SseParser for OpenAiSseParser {
+    fn on_data(
+        &mut self,
+        payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match serde_json::from_str::<ResponsesStreamEvent>(payload) {
-            Ok(event) => self.emit_event(event),
+            Ok(event) => self.emit_event(event, pending),
 
-            Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
+            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse OpenAI SSE event: {err}"
             )))),
         }
     }
+}
 
-    fn emit_event(&mut self, event: ResponsesStreamEvent) {
+impl OpenAiSseParser {
+    fn emit_event(
+        &mut self,
+        event: ResponsesStreamEvent,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match event.kind.as_str() {
             "response.output_text.delta" => {
                 if let Some(delta) = event.delta
                     && !delta.is_empty()
                 {
-                    self.pending.push_back(Ok(ResponseEvent::TextDelta(delta)));
+                    pending.push_back(Ok(ResponseEvent::TextDelta(delta)));
                 }
             }
 
@@ -219,7 +118,7 @@ impl<S> SseStreamState<S> {
                 if let Some(delta) = event.delta
                     && !delta.is_empty()
                 {
-                    self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                    pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text: delta,
                         signature: None,
                     }));
@@ -229,14 +128,13 @@ impl<S> SseStreamState<S> {
             "response.output_item.done" => {
                 if let Some(item) = event.item {
                     match item.kind.as_str() {
-                        "function_call" => self.emit_function_call(item),
+                        "function_call" => self.emit_function_call(item, pending),
 
                         "reasoning" => {
                             if let Some(data) = item.encrypted_content
                                 && !data.is_empty()
                             {
-                                self.pending
-                                    .push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+                                pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
                             }
                         }
 
@@ -253,7 +151,7 @@ impl<S> SseStreamState<S> {
                 };
 
                 if let Some(resp) = event.response {
-                    self.emit_usage(resp.usage);
+                    Self::emit_usage(resp.usage, pending);
                     if !self.saw_tool_call
                         && resp
                             .incomplete_details
@@ -265,7 +163,7 @@ impl<S> SseStreamState<S> {
                     }
                 }
 
-                self.pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
+                pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
             }
 
             "response.incomplete" => {
@@ -280,8 +178,8 @@ impl<S> SseStreamState<S> {
                     None => StopReason::Other("incomplete".into()),
                 };
 
-                self.emit_usage(event.response.and_then(|r| r.usage));
-                self.pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
+                Self::emit_usage(event.response.and_then(|r| r.usage), pending);
+                pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
             }
 
             "response.failed" => {
@@ -290,7 +188,7 @@ impl<S> SseStreamState<S> {
                     .and_then(|r| r.error)
                     .and_then(|e| e.message)
                     .unwrap_or_else(|| "OpenAI response failed".into());
-                self.pending.push_back(Err(ClientError::StreamParse(msg)));
+                pending.push_back(Err(ClientError::StreamParse(msg)));
             }
 
             "error" => {
@@ -299,22 +197,26 @@ impl<S> SseStreamState<S> {
                     .and_then(|e| e.message)
                     .or(event.message)
                     .unwrap_or_else(|| "OpenAI stream error".into());
-                self.pending.push_back(Err(ClientError::StreamParse(msg)));
+                pending.push_back(Err(ClientError::StreamParse(msg)));
             }
 
             _ => {}
         }
     }
 
-    fn emit_function_call(&mut self, item: ResponsesOutputItem) {
+    fn emit_function_call(
+        &mut self,
+        item: ResponsesOutputItem,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         let Some(id) = item.call_id.filter(|s| !s.is_empty()) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
+            pending.push_back(Err(ClientError::StreamParse(
                 "function_call item missing non-empty call_id".into(),
             )));
             return;
         };
         let Some(name) = item.name.filter(|s| !s.is_empty()) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
+            pending.push_back(Err(ClientError::StreamParse(
                 "function_call item missing non-empty name".into(),
             )));
             return;
@@ -328,14 +230,14 @@ impl<S> SseStreamState<S> {
                 Ok(val) => val,
 
                 Err(err) => {
-                    self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    pending.push_back(Err(ClientError::StreamParse(format!(
                         "failed to parse function_call arguments: {err}"
                     ))));
                     return;
                 }
             }
         };
-        self.pending.push_back(Ok(ResponseEvent::ToolCall {
+        pending.push_back(Ok(ResponseEvent::ToolCall {
             id,
             name,
             arguments,
@@ -343,13 +245,16 @@ impl<S> SseStreamState<S> {
         }));
     }
 
-    fn emit_usage(&mut self, usage: Option<ResponsesUsage>) {
+    fn emit_usage(
+        usage: Option<ResponsesUsage>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         if let Some(usage) = usage {
             let cache_read_tokens = usage
                 .input_tokens_details
                 .and_then(|d| d.cached_tokens)
                 .unwrap_or(0);
-            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+            pending.push_back(Ok(ResponseEvent::Usage(Usage {
                 input_tokens: usage
                     .input_tokens
                     .unwrap_or(0)
@@ -399,24 +304,25 @@ impl ResponsesRequest {
         }
 
         let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
-        let reasoning = req.reasoning_effort.map(|effort| match effort {
-            ReasoningEffort::Off => ResponsesReasoning {
-                effort: "none",
-                summary: None,
-            },
-
-            other => ResponsesReasoning {
-                effort: match other {
-                    ReasoningEffort::Minimal => "minimal",
-                    ReasoningEffort::Low => "low",
-                    ReasoningEffort::Medium => "medium",
-                    ReasoningEffort::High => "high",
-                    ReasoningEffort::Xhigh => "xhigh",
-                    ReasoningEffort::Max => "max",
-                    ReasoningEffort::Off => unreachable!(),
-                },
+        let reasoning = req.reasoning_effort.map(|effort| {
+            let effort = match effort {
+                ReasoningEffort::Off => {
+                    return ResponsesReasoning {
+                        effort: "none",
+                        summary: None,
+                    };
+                }
+                ReasoningEffort::Minimal => "minimal",
+                ReasoningEffort::Low => "low",
+                ReasoningEffort::Medium => "medium",
+                ReasoningEffort::High => "high",
+                ReasoningEffort::Xhigh => "xhigh",
+                ReasoningEffort::Max => "max",
+            };
+            ResponsesReasoning {
+                effort,
                 summary: Some("auto"),
-            },
+            }
         });
         let include = match req.reasoning_effort {
             Some(effort) if effort != ReasoningEffort::Off => {
@@ -595,6 +501,7 @@ struct ResponsesErrorDetail {
 mod tests {
     use std::collections::BTreeMap;
 
+    use futures_util::StreamExt as _;
     use indoc::indoc;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -793,13 +700,7 @@ mod tests {
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
 
         state.buffer.extend_from_slice(&bytes[..split_at]);
         state.drain_complete_lines();
@@ -819,13 +720,7 @@ mod tests {
             data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();
@@ -870,13 +765,7 @@ mod tests {
             data: {"type":"error","error":{"message":"internal error"}}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();
@@ -906,13 +795,9 @@ mod tests {
         ];
 
         for (line, expected) in cases {
-            let mut state = SseStreamState {
-                byte_stream: (),
-                buffer: Vec::new(),
-                pending: VecDeque::new(),
-                finished: false,
+            let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser {
                 saw_tool_call: true,
-            };
+            });
             state.buffer.extend_from_slice(line.as_bytes());
             state.buffer.push(b'\n');
             state.drain_complete_lines();
@@ -931,13 +816,7 @@ mod tests {
             data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();
@@ -946,7 +825,7 @@ mod tests {
         for item in state.pending {
             assert!(matches!(item, Err(ClientError::StreamParse(_))));
         }
-        assert!(!state.saw_tool_call);
+        assert!(!state.parser.saw_tool_call);
     }
 
     #[tokio::test]

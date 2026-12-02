@@ -10,15 +10,11 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+pub use crate::tools::MAX_OUTPUT_BYTES;
+use crate::tools::{TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
 
 /// Default command timeout in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
-
-/// Maximum combined output size in bytes before truncation.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
-const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Built-in tool that runs a shell command via `sh -c` in the context's working directory.
 ///

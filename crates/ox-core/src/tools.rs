@@ -7,7 +7,7 @@ pub mod read;
 pub mod write;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -92,14 +92,15 @@ impl ToolContext {
 
     /// Resolves `path` against `self.cwd` when relative, or returns it as-is when absolute.
     pub fn resolve_path(&self, path: &str) -> PathBuf {
-        let candidate = Path::new(path);
-        if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            self.cwd.join(candidate)
-        }
+        self.cwd.join(path)
     }
 }
+
+/// Maximum tool output size in bytes before truncation.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
+pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Asynchronous executable tool exposed to the model.
 #[async_trait]

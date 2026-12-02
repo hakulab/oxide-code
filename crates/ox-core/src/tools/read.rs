@@ -6,15 +6,11 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+pub use crate::tools::MAX_OUTPUT_BYTES;
+use crate::tools::{TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
 
 /// Default maximum number of lines returned when `limit` is omitted.
 pub const DEFAULT_MAX_LINES: usize = 2000;
-
-/// Maximum formatted output size in bytes before truncation.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
-const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Built-in tool that reads a file with 1-indexed line numbers and records the read.
 #[derive(Debug, Default, Clone, Copy)]

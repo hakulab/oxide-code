@@ -67,6 +67,11 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
         };
 
         let key = key.trim();
+        if key.is_empty() {
+            return Err(FrontmatterError::Malformed(format!(
+                "empty frontmatter key in `{trimmed}`"
+            )));
+        }
         let value = parse_yaml_scalar(raw_value.trim()).map_err(FrontmatterError::Malformed)?;
         fields.insert(key.to_owned(), value);
     }
@@ -193,6 +198,14 @@ mod tests {
             parse(indoc! {"
                 ---
                 name: demo
+            "}),
+            Err(FrontmatterError::Malformed(_))
+        ));
+        assert!(matches!(
+            parse(indoc! {"
+                ---
+                : value
+                ---
             "}),
             Err(FrontmatterError::Malformed(_))
         ));

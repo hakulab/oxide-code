@@ -6,7 +6,6 @@
 //! provides gating helpers so untrusted repositories cannot run project-local extensions.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -60,16 +59,7 @@ struct TrustedFile {
 /// Uses `$XDG_STATE_HOME/ox/trusted.toml` when `XDG_STATE_HOME` is set and non-empty, otherwise
 /// falls back to `$HOME/.local/state/ox/trusted.toml`.
 pub fn default_trust_file_path() -> Result<PathBuf, TrustError> {
-    let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
-    let home = std::env::var_os("HOME");
-    resolve_trust_file_path(xdg_state_home.as_deref(), home.as_deref())
-}
-
-fn resolve_trust_file_path(
-    xdg_state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf, TrustError> {
-    xdg::state_home_from(xdg_state_home, home)
+    xdg::state_home()
         .map(|dir| dir.join("ox").join("trusted.toml"))
         .ok_or(TrustError::MissingStateDir)
 }
@@ -205,42 +195,15 @@ fn canonicalize_path(path: &Path) -> Result<PathBuf, TrustError> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{TrustDecision, TrustError, TrustStore, resolve_trust_file_path};
-
-    #[test]
-    fn resolve_trust_file_path_prefers_xdg_state_home() {
-        let path = resolve_trust_file_path(
-            Some(OsStr::new("/tmp/state")),
-            Some(OsStr::new("/home/alice")),
-        )
-        .unwrap();
-        assert_eq!(path, PathBuf::from("/tmp/state/ox/trusted.toml"));
-    }
-
-    #[test]
-    fn resolve_trust_file_path_falls_back_to_home() {
-        let path =
-            resolve_trust_file_path(Some(OsStr::new("")), Some(OsStr::new("/home/alice"))).unwrap();
-        assert_eq!(
-            path,
-            PathBuf::from("/home/alice/.local/state/ox/trusted.toml")
-        );
-    }
-
-    #[test]
-    fn resolve_trust_file_path_errors_when_no_base_dir_is_set() {
-        let err = resolve_trust_file_path(None, None).unwrap_err();
-        assert!(matches!(err, TrustError::MissingStateDir));
-    }
+    use super::{TrustDecision, TrustError, TrustStore};
 
     #[test]
     fn load_returns_empty_store_when_file_is_missing() {
