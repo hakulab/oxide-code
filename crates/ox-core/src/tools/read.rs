@@ -107,10 +107,7 @@ impl Tool for ReadTool {
                 break;
             }
             if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
-                let mut end = MAX_OUTPUT_BYTES;
-                while end > 0 && !formatted.is_char_boundary(end) {
-                    end -= 1;
-                }
+                let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
                 output.push_str(&formatted[..end]);
                 truncated = true;
                 break;

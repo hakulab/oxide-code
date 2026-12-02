@@ -4,7 +4,7 @@ mod mcp;
 mod sessions;
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -657,33 +657,17 @@ fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
 
 fn resolve_default_config_path() -> Option<PathBuf> {
     resolve_default_config_path_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
     )
 }
 
 fn resolve_default_config_path_from(
-    xdg_config_home: Option<OsString>,
-    home: Option<OsString>,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(dir) = xdg_config_home.filter(|value| !value.is_empty()) {
-        return Some(
-            PathBuf::from(dir)
-                .join(CONFIG_DIR_NAME)
-                .join(CONFIG_FILENAME),
-        );
-    }
-
-    if let Some(dir) = home.filter(|value| !value.is_empty()) {
-        return Some(
-            PathBuf::from(dir)
-                .join(".config")
-                .join(CONFIG_DIR_NAME)
-                .join(CONFIG_FILENAME),
-        );
-    }
-
-    None
+    ox_core::xdg::config_home_from(xdg_config_home, home)
+        .map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
 }
 
 #[derive(Debug)]
@@ -826,7 +810,7 @@ async fn resolve_provider_with_default(
 // cspell:ignore esac
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
-    use std::ffi::OsString;
+    use std::ffi::OsStr;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -1575,27 +1559,24 @@ mod tests {
     fn resolve_default_config_path_from_follows_xdg_precedence() {
         assert_eq!(
             resolve_default_config_path_from(
-                Some(OsString::from("/xdg/config")),
-                Some(OsString::from("/home/user")),
+                Some(OsStr::new("/xdg/config")),
+                Some(OsStr::new("/home/user")),
             ),
             Some(PathBuf::from("/xdg/config/ox/config.toml"))
         );
 
         assert_eq!(
-            resolve_default_config_path_from(
-                Some(OsString::from("")),
-                Some(OsString::from("/home/user")),
-            ),
+            resolve_default_config_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/user"))),
             Some(PathBuf::from("/home/user/.config/ox/config.toml"))
         );
 
         assert_eq!(
-            resolve_default_config_path_from(None, Some(OsString::from("/home/user"))),
+            resolve_default_config_path_from(None, Some(OsStr::new("/home/user"))),
             Some(PathBuf::from("/home/user/.config/ox/config.toml"))
         );
 
         assert_eq!(
-            resolve_default_config_path_from(None, Some(OsString::from(""))),
+            resolve_default_config_path_from(None, Some(OsStr::new(""))),
             None
         );
         assert_eq!(resolve_default_config_path_from(None, None), None);

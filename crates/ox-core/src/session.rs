@@ -1,12 +1,12 @@
 //! SQLite-backed persistence for conversation sessions and messages.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use thiserror::Error;
 
+use crate::fs;
 use crate::message::{ContentBlock, Message, Role};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -94,14 +94,10 @@ impl SessionStore {
     /// enabling WAL mode and foreign keys, and applying pending schema migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SessionError> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| SessionError::CreateDir {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
+        fs::ensure_parent_dir(path).map_err(|source| SessionError::CreateDir {
+            path: path.parent().unwrap_or(path).to_path_buf(),
+            source,
+        })?;
 
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -620,7 +616,7 @@ mod tests {
     fn open_errors_when_parent_cannot_be_created() {
         let dir = tempdir().expect("create tempdir");
         let blocker = dir.path().join("not-a-dir");
-        fs::write(&blocker, b"file").expect("create blocking file");
+        std::fs::write(&blocker, b"file").expect("create blocking file");
 
         let db_path = blocker.join("sessions.db");
         let err = SessionStore::open(&db_path).expect_err("parent is a regular file");
