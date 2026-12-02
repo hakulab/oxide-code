@@ -526,6 +526,9 @@ async fn build_chat_agent_with_default_config(
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
         .with_skills(&skills);
+    if let Some(name) = runtime.model_display_name {
+        app = app.with_model_display_name(name);
+    }
     if let Some(window) = runtime.context_window {
         app = app.with_context_window(window);
     }
@@ -973,6 +976,7 @@ fn resolve_default_config_path_from(
 struct ResolvedRuntime {
     provider: ProviderConfig,
     wire_model: String,
+    model_display_name: Option<String>,
     max_output_tokens: Option<u32>,
     context_window: Option<u64>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -1092,6 +1096,7 @@ async fn resolve_provider_with_default(lookup: ProviderLookup<'_>) -> Result<Res
             retry_base_delay_ms: None,
         },
         wire_model: model,
+        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
         context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
         reasoning_effort: None,
@@ -1179,6 +1184,7 @@ fn resolve_runtime_from_config(
     Ok(ResolvedRuntime {
         provider: provider_cfg,
         wire_model: model_cfg.model.clone(),
+        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens,
         context_window,
         reasoning_effort: model_cfg.reasoning_effort,

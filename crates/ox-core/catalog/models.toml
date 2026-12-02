@@ -1,5 +1,6 @@
 [[models]]
 id = "gemini-4-carbon"
+name = "Gemini 4 Carbon"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -7,6 +8,7 @@ supports_reasoning = true
 
 [[models]]
 id = "gemini-4-neon"
+name = "Gemini 4 Neon"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -14,6 +16,7 @@ supports_reasoning = true
 
 [[models]]
 id = "gemini-4-hydrogen"
+name = "Gemini 4 Hydrogen"
 provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
@@ -21,6 +24,7 @@ supports_reasoning = true
 
 [[models]]
 id = "gpt-6.2-astra"
+name = "GPT-6.2 Astra"
 provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
@@ -28,6 +32,7 @@ supports_reasoning = true
 
 [[models]]
 id = "gpt-6.2-sol"
+name = "GPT-6.2 Sol"
 provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
@@ -35,6 +40,7 @@ supports_reasoning = true
 
 [[models]]
 id = "gpt-6-luna"
+name = "GPT-6 Luna"
 provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
@@ -42,6 +48,7 @@ supports_reasoning = true
 
 [[models]]
 id = "claude-opus-5-5"
+name = "Claude Opus 5.5"
 provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
@@ -49,6 +56,7 @@ supports_reasoning = true
 
 [[models]]
 id = "claude-sonnet-5-5"
+name = "Claude Sonnet 5.5"
 provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
@@ -56,6 +64,7 @@ supports_reasoning = true
 
 [[models]]
 id = "claude-haiku-5-5"
+name = "Claude Haiku 5.5"
 provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000

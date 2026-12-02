@@ -137,7 +137,7 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     let mut spans = vec![
         Span::styled("ox", ctx.theme.overlay_title),
         Span::styled(sep.clone(), ctx.theme.muted),
-        Span::styled(app.model().to_owned(), ctx.theme.muted),
+        Span::styled(app.model_display_name().to_owned(), ctx.theme.muted),
     ];
     if let Some(cwd) = app.cwd() {
         spans.push(Span::styled(sep.clone(), ctx.theme.muted));

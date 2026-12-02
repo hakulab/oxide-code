@@ -85,6 +85,7 @@ pub enum AppAction {
 #[derive(Debug, Clone)]
 pub struct App {
     model: String,
+    model_display_name: Option<String>,
     entries: Vec<TranscriptEntry>,
     visible_start: usize,
     hidden_turns: usize,
@@ -115,6 +116,7 @@ impl App {
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
+            model_display_name: None,
             entries: Vec::new(),
             visible_start: 0,
             hidden_turns: 0,
@@ -139,6 +141,13 @@ impl App {
             markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
+    }
+
+    /// Sets a human-friendly model display name shown in the TUI statusline and header.
+    #[must_use]
+    pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
+        self.model_display_name = Some(name.into());
+        self
     }
 
     /// Sets the active [`Theme`] for rendering.
@@ -193,6 +202,11 @@ impl App {
     /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Returns the human-friendly model display name if set, falling back to [`Self::model`].
+    pub fn model_display_name(&self) -> &str {
+        self.model_display_name.as_deref().unwrap_or(&self.model)
     }
 
     /// Returns the transcript entries in chronological order.
@@ -279,6 +293,7 @@ impl App {
     pub fn statusline_input(&self) -> StatusLineInput {
         StatusContext {
             model: &self.model,
+            model_display: self.model_display_name(),
             cwd: self.cwd.as_deref(),
             used_tokens: self
                 .usage
