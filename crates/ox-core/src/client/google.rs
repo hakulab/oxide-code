@@ -537,6 +537,7 @@ mod tests {
 
     use super::*;
     use crate::config::ProviderWire;
+    use crate::test_support::test_provider_config;
 
     #[tokio::test]
     async fn streams_reasoning_text_tool_call_and_usage() {
@@ -569,7 +570,7 @@ mod tests {
             base_url: Some(format!("{}/v1beta", server.uri())),
             api_key: Some("test-key".into()),
             no_proxy: true,
-            ..crate::test_support::test_provider_config(ProviderWire::Google)
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap();
 
@@ -644,7 +645,7 @@ mod tests {
             base_url: Some(format!("{}/v1beta", server.uri())),
             api_key: Some("dynamic-token".into()),
             no_proxy: true,
-            ..crate::test_support::test_provider_config(ProviderWire::Google)
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap()
         .with_auth_style(GoogleAuthStyle::Bearer);
@@ -855,7 +856,7 @@ mod tests {
             api_key: Some("ignored-api-key".into()),
             extra_headers,
             no_proxy: true,
-            ..crate::test_support::test_provider_config(ProviderWire::Google)
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap();
 

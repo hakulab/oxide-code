@@ -416,10 +416,9 @@ fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
 mod tests {
     use tempfile::tempdir;
 
+    use super::*;
     use crate::client::{ClientError, ResponseEvent, StopReason};
     use crate::test_support::ScriptedWire;
-
-    use super::*;
 
     fn text_turn(
         text: &str,
