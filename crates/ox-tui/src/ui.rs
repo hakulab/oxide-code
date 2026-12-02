@@ -1678,7 +1678,7 @@ mod tests {
             .lines()
             .filter(|row| row.trim_start().starts_with('▎'))
             .collect();
-        // One row for user ("hi"), one row for thinking ("step one") — no trailing empty accent rows.
+        // One row for user ("hi") and one for thinking ("step one"), without trailing empty rows.
         assert_eq!(accent_rows.len(), 2, "unexpected accent rows:\n{screen}");
         assert!(accent_rows[0].contains("hi"));
         assert!(accent_rows[1].contains("step one"));
@@ -1750,5 +1750,12 @@ mod tests {
             screen.contains("Enter send | Shift+Enter newline | Ctrl+O expand"),
             "screen:\n{screen}"
         );
+    }
+
+    #[test]
+    fn wrap_text_handles_wide_cjk_characters_and_narrow_widths() {
+        assert_eq!(super::wrap_text("你好世界", 4), vec!["你好", "世界"]);
+        assert_eq!(super::wrap_text("a你b好", 3), vec!["a你", "b好"]);
+        assert_eq!(super::wrap_text("你好", 1), vec!["你", "好"]);
     }
 }
