@@ -153,14 +153,18 @@ impl SystemPromptBuilder {
         dir: impl AsRef<Path>,
     ) -> Result<usize, PromptError> {
         let dir = dir.as_ref();
-        if !dir.exists() {
-            return Ok(0);
-        }
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
 
-        let entries = fs::read_dir(dir).map_err(|source| PromptError::ReadDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+
+            Err(source) => {
+                return Err(PromptError::ReadDir {
+                    path: dir.to_path_buf(),
+                    source,
+                });
+            }
+        };
 
         let mut paths = Vec::new();
         for entry in entries {

@@ -301,12 +301,20 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
             if items.is_empty() {
                 lines.push(Line::from(Span::styled("(no matches)", ctx.theme.muted)));
             } else {
+                let max_visible = usize::from(MAX_OVERLAY_ITEMS);
+                let clamped_selected = (*selected).min(items.len().saturating_sub(1));
+                let window_start = if clamped_selected >= max_visible {
+                    clamped_selected + 1 - max_visible
+                } else {
+                    0
+                };
                 for (idx, item) in items
                     .iter()
-                    .take(usize::from(MAX_OVERLAY_ITEMS))
                     .enumerate()
+                    .skip(window_start)
+                    .take(max_visible)
                 {
-                    let is_selected = idx == *selected;
+                    let is_selected = idx == clamped_selected;
                     let prefix = if is_selected { "> " } else { "  " };
                     let style = if is_selected {
                         ctx.theme.overlay_selected
@@ -521,6 +529,21 @@ mod tests {
         app.open_overlay(Overlay::input("Tag"));
         let input_screen = render_to_string(&app, 90, 16);
         assert!(input_screen.contains("Tag (Enter confirm, Esc cancel)"));
+    }
+
+    #[test]
+    fn render_select_overlay_slides_window_past_visible_limit() {
+        let mut app = App::new("gemini-4-hydrogen");
+        let items: Vec<String> = (0..10).map(|i| format!("option-{i}")).collect();
+        app.open_overlay(Overlay::select("Pick", items));
+
+        for _ in 0..7 {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+
+        let screen = render_to_string(&app, 90, 16);
+        assert!(screen.contains("> option-7"));
+        assert!(!screen.contains("option-0"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! MCP client implementations for stdio and Streamable HTTP transports.
 
+use std::collections::HashSet;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -16,6 +17,8 @@ use crate::protocol::{ToolCallResult, ToolDefinition, qualify_tool_name};
 
 /// MCP protocol version advertised during `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+const MAX_TOOLS_PAGES: usize = 100;
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
@@ -114,9 +117,10 @@ impl McpClient {
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
     pub async fn list_tools(&self, server_name: &str) -> Result<Vec<ToolDefinition>, McpError> {
         let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
         let mut tools = Vec::new();
 
-        loop {
+        for _ in 0..MAX_TOOLS_PAGES {
             let params = match &cursor {
                 Some(next) => json!({ "cursor": next }),
                 None => json!({}),
@@ -133,7 +137,10 @@ impl McpClient {
                 });
             }
             match page.next_cursor {
-                Some(next) if !next.is_empty() => cursor = Some(next),
+                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
+                    cursor = Some(next);
+                }
+
                 _ => break,
             }
         }
@@ -202,11 +209,19 @@ struct StdioIo {
 
 impl StdioMcpClient {
     fn spawn(config: &StdioServerConfig) -> Result<Self, McpError> {
-        let argv = config.argv();
-        let program = argv.first().cloned().unwrap_or_default();
-        let mut command = Command::new(&program);
+        let command_line = config.argv();
+        let Some((program, args)) = command_line.split_first() else {
+            return Err(McpError::Spawn {
+                program: String::new(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "MCP stdio server command must not be empty",
+                ),
+            });
+        };
+        let mut command = Command::new(program);
         command
-            .args(&argv[1..])
+            .args(args)
             .envs(&config.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -670,6 +685,72 @@ mod tests {
             .expect("call tool");
         assert_eq!(result.content, "pong");
         assert!(!result.is_error);
+        client.shutdown().await;
+    }
+
+    #[test]
+    fn stdio_spawn_rejects_empty_command_without_panicking() {
+        let config = StdioServerConfig {
+            command: crate::config::CommandSpec::List(Vec::new()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: None,
+        };
+        let err = StdioMcpClient::spawn(&config)
+            .err()
+            .expect("empty argv error");
+        assert!(matches!(err, McpError::Spawn { .. }));
+    }
+
+    #[tokio::test]
+    async fn list_tools_stops_on_repeated_cursor() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .respond_with(|req: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&req.body).expect("json body");
+                let rpc_method = body["method"].as_str().unwrap_or("");
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                match rpc_method {
+                    "initialize" => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "mock", "version": "1.0.0"}
+                        }
+                    })),
+
+                    "notifications/initialized" => ResponseTemplate::new(202),
+
+                    "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "ping",
+                                "description": "Ping",
+                                "inputSchema": {"type": "object"}
+                            }],
+                            "nextCursor": "loop-cursor"
+                        }
+                    })),
+
+                    _ => ResponseTemplate::new(400),
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let config = McpServerConfig::Http(HttpServerConfig {
+            url: server.uri(),
+            headers: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+        });
+        let client = McpClient::connect(&config).await.expect("connect");
+        let tools = client.list_tools("srv").await.expect("list tools");
+        assert_eq!(tools.len(), 2);
         client.shutdown().await;
     }
 }

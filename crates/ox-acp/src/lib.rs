@@ -123,10 +123,7 @@ where
                 Ok(false)
             }
 
-            "session/prompt" => {
-                self.handle_session_prompt(req.id, req.params).await?;
-                Ok(false)
-            }
+            "session/prompt" => self.handle_session_prompt(req.id, req.params).await,
 
             "session/cancel" => {
                 self.handle_session_cancel(req.id, req.params).await?;
@@ -211,12 +208,12 @@ where
         &mut self,
         id: Option<Value>,
         params: Option<Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(parsed) = self
             .parse_params::<SessionPromptParams>(id.as_ref(), params)
             .await?
         else {
-            return Ok(());
+            return Ok(false);
         };
 
         let Some(session) = self.sessions.get(&parsed.session_id) else {
@@ -226,7 +223,7 @@ where
                 format!("unknown session `{}`", parsed.session_id),
             )
             .await?;
-            return Ok(());
+            return Ok(false);
         };
 
         let mut messages = session.messages.clone();
@@ -239,13 +236,15 @@ where
             Err(err) => {
                 self.write_error(id, ERR_INTERNAL, format!("failed to create agent: {err}"))
                     .await?;
-                return Ok(());
+                return Ok(false);
             }
         };
 
         let mut stream = agent.run(messages);
         let mut stop_reason = "end_turn";
         let mut final_messages = None;
+        let mut should_exit = false;
+        let mut shutdown_id = None;
 
         loop {
             tokio::select! {
@@ -265,7 +264,7 @@ where
 
                         EventOutcome::Error(err) => {
                             self.write_error(id, ERR_INTERNAL, err).await?;
-                            return Ok(());
+                            return Ok(false);
                         }
                     }
                 }
@@ -276,15 +275,23 @@ where
                         break;
                     };
 
-                    if let Ok(req) = serde_json::from_str::<RpcRequest>(&line)
-                        && req.method == "session/cancel"
-                        && is_cancel_for(req.params.as_ref(), &parsed.session_id)
-                    {
-                        if let Some(cancel_id) = req.id {
-                            self.write_result(cancel_id, json!({})).await?;
+                    if let Ok(req) = serde_json::from_str::<RpcRequest>(&line) {
+                        if req.method == "session/cancel"
+                            && is_cancel_for(req.params.as_ref(), &parsed.session_id)
+                        {
+                            if let Some(cancel_id) = req.id {
+                                self.write_result(cancel_id, json!({})).await?;
+                            }
+                            stop_reason = "cancelled";
+                            break;
                         }
-                        stop_reason = "cancelled";
-                        break;
+
+                        if req.method == "shutdown" {
+                            shutdown_id = req.id;
+                            should_exit = true;
+                            stop_reason = "cancelled";
+                            break;
+                        }
                     }
                 }
             }
@@ -300,7 +307,10 @@ where
             self.write_result(id, json!({ "stopReason": stop_reason }))
                 .await?;
         }
-        Ok(())
+        if should_exit && let Some(sid) = shutdown_id {
+            self.write_result(sid, json!({})).await?;
+        }
+        Ok(should_exit)
     }
 
     async fn handle_session_cancel(
@@ -467,9 +477,14 @@ where
     }
 
     async fn write_error(&mut self, id: Option<Value>, code: i64, message: String) -> Result<()> {
+        let Some(id) =
+            id.or_else(|| matches!(code, ERR_PARSE | ERR_INVALID_REQUEST).then_some(Value::Null))
+        else {
+            return Ok(());
+        };
         let response = RpcResponse {
             jsonrpc: JSONRPC_VERSION,
-            id: id.unwrap_or(Value::Null),
+            id,
             result: None,
             error: Some(RpcError { code, message }),
         };
@@ -1053,6 +1068,74 @@ mod tests {
         );
 
         drop(client_tx);
+        server_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn suppresses_errors_for_notifications_and_handles_mid_prompt_shutdown() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+        let (mut client_tx, server_rx) = duplex(8192);
+        let (server_tx, client_rx) = duplex(8192);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                Ok(make_agent(
+                    Arc::new(BlockingWire),
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+
+        // Notification with invalid params (no `id`) must not emit an error response.
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "method": "session/prompt", "params": { "wrong": true } }),
+        )
+        .await?;
+
+        // Next valid request should be the very first response on the stream.
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        let new_resp = read_json_line(&mut lines).await?;
+        assert_eq!(new_resp["id"], 1);
+        let session_id = new_resp["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        // Start a hanging prompt, then send `shutdown` mid-prompt.
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": session_id, "prompt": "hang" },
+            }),
+        )
+        .await?;
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown" }),
+        )
+        .await?;
+
+        let prompt_resp = read_json_line(&mut lines).await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        let shutdown_resp = read_json_line(&mut lines).await?;
+        assert_eq!(shutdown_resp["id"], 3);
+        assert_eq!(shutdown_resp["result"], json!({}));
+
         server_task.await??;
         Ok(())
     }

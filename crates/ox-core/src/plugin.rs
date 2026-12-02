@@ -167,6 +167,7 @@ struct PluginTransport {
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    poisoned: bool,
 }
 
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
@@ -215,6 +216,7 @@ impl PluginClient {
             _child: child,
             stdin,
             stdout: BufReader::new(stdout),
+            poisoned: false,
         };
         let timeout = config.timeout();
 
@@ -357,6 +359,10 @@ async fn send_request_locked(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, PluginError> {
+    if transport.poisoned {
+        return Err(PluginError::Closed);
+    }
+
     let request = json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -366,7 +372,7 @@ async fn send_request_locked(
     let expected_id = json!(id);
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
 
-    tokio::time::timeout(timeout, async {
+    let timed = tokio::time::timeout(timeout, async {
         write_ndjson(&mut transport.stdin, &request).await?;
 
         let mut line = String::new();
@@ -430,8 +436,14 @@ async fn send_request_locked(
                 .ok_or_else(|| PluginError::Protocol("JSON-RPC response missing `result`".into()));
         }
     })
-    .await
-    .map_err(|_| PluginError::Timeout(timeout_ms))?
+    .await;
+
+    if let Ok(result) = timed {
+        result
+    } else {
+        transport.poisoned = true;
+        Err(PluginError::Timeout(timeout_ms))
+    }
 }
 
 #[cfg(test)]
@@ -695,6 +707,35 @@ mod tests {
         assert!(matches!(
             PluginClient::spawn(&timeout_cfg, Arc::new(NoopHostCallback)).await,
             Err(PluginError::Timeout(100))
+        ));
+    }
+
+    #[tokio::test]
+    async fn timeout_poisons_transport_for_subsequent_requests() {
+        let script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"slow","version":"0.1.0"}}\n'
+                  ;;
+                *'"method":"tool/call"'*)
+                  sleep 5
+                  ;;
+              esac
+            done
+        "#};
+        let cfg = shell_plugin_config("slow", script, Some(100));
+        let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            client.call_tool("hang", json!({})).await,
+            Err(PluginError::Timeout(100))
+        ));
+        assert!(matches!(
+            client.call_tool("after_timeout", json!({})).await,
+            Err(PluginError::Closed)
         ));
     }
 }
