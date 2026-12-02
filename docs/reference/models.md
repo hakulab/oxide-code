@@ -29,13 +29,13 @@ supported_efforts = ["low", "medium", "high"]
 
 `ModelCatalog::load` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
 
-| Layer   | Path                          | Scope                             | Notes                                            |
-| ------- | ----------------------------- | --------------------------------- | ------------------------------------------------ |
-| Builtin | Bundled `catalog/models.toml` | All workspaces                    | Always loaded first                              |
-| User    | `~/.config/ox/models.toml`    | Current user (`$XDG_CONFIG_HOME`) | Optional, skipped when the file does not exist   |
-| Project | `.ox/models.toml`             | Active project working directory  | Optional, overrides both built-in and user specs |
+| Layer    | Path                          | Description                                                       |
+| -------- | ----------------------------- | ----------------------------------------------------------------- |
+| Built-in | Bundled `catalog/models.toml` | Loaded first for all workspaces                                   |
+| User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
+| Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
 
-You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
+Missing override files are skipped. You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
 
 ## Reasoning Effort Clamping
 
