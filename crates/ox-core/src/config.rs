@@ -2298,4 +2298,93 @@ mod tests {
         assert_eq!(resolved.chrome.density, Density::Compact);
         assert!(!resolved.chrome.show_dividers);
     }
+
+    #[test]
+    fn tui_glyph_presets_and_patch_merge_layer_overrides() {
+        let cases = [
+            (
+                "unicode",
+                GlyphPreset::Unicode,
+                "▎ ",
+                "▸",
+                "▾",
+                "✓",
+                "✗",
+                "⋯",
+                " · ",
+            ),
+            (
+                "ascii",
+                GlyphPreset::Ascii,
+                "| ",
+                ">",
+                "v",
+                "+",
+                "x",
+                "...",
+                " | ",
+            ),
+            (
+                "nerd",
+                GlyphPreset::Nerd,
+                "▎ ",
+                "\u{f054}",
+                "\u{f078}",
+                "\u{f00c}",
+                "\u{f00d}",
+                "\u{f110}",
+                " \u{e0b1} ",
+            ),
+        ];
+
+        for (name, preset, bar, collapsed, expanded, ok, err, running, sep) in cases {
+            let glyphs = TuiGlyphsConfig::from_preset(preset);
+            assert_eq!(glyphs.preset, preset, "{name}");
+            assert_eq!(glyphs.accent_bar, bar, "{name}");
+            assert_eq!(glyphs.tool_collapsed, collapsed, "{name}");
+            assert_eq!(glyphs.tool_expanded, expanded, "{name}");
+            assert_eq!(glyphs.tool_ok, ok, "{name}");
+            assert_eq!(glyphs.tool_error, err, "{name}");
+            assert_eq!(glyphs.tool_running, running, "{name}");
+            assert_eq!(glyphs.status_separator, sep, "{name}");
+        }
+
+        let base_toml = indoc! {r#"
+            [glyphs]
+            preset = "ascii"
+            accent_bar = "! "
+            tool_collapsed = ">"
+            tool_expanded = "v"
+            tool_ok = "OK"
+            tool_error = "ERR"
+            tool_running = "..."
+            status_separator = " / "
+        "#};
+        let overlay_toml = indoc! {r#"
+            [glyphs]
+            preset = "nerd"
+            accent_bar = "┃ "
+            tool_collapsed = "+"
+            tool_expanded = "-"
+            tool_ok = "Y"
+            tool_error = "N"
+            tool_running = "*"
+            status_separator = " :: "
+        "#};
+
+        let mut base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
+        let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
+
+        base.merge(overlay);
+        let resolved = base.resolve();
+
+        assert_eq!(resolved.glyphs.preset, GlyphPreset::Nerd);
+        assert_eq!(resolved.glyphs.accent_bar, "┃ ");
+        assert_eq!(resolved.glyphs.tool_collapsed, "+");
+        assert_eq!(resolved.glyphs.tool_expanded, "-");
+        assert_eq!(resolved.glyphs.tool_ok, "Y");
+        assert_eq!(resolved.glyphs.tool_error, "N");
+        assert_eq!(resolved.glyphs.tool_running, "*");
+        assert_eq!(resolved.glyphs.status_separator, " :: ");
+    }
 }
