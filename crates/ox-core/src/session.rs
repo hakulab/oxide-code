@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 use crate::fs;
@@ -200,7 +200,7 @@ impl SessionStore {
         let role = role_to_str(message.role);
         let now = now_millis();
 
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
         let updated = tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",

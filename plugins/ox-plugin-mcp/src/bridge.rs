@@ -1,6 +1,7 @@
 //! Plugin JSON-RPC 2.0 server loop bridging `oxide-code` to MCP servers.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -236,10 +237,24 @@ where
     let mut accept_task = None;
 
     if let Some(path) = listen_path {
-        if path.exists() {
-            let _: std::io::Result<()> = std::fs::remove_file(&path);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_socket() => {
+                std::fs::remove_file(&path)?;
+            }
+
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("refusing to remove non-socket path {}", path.display()),
+                ));
+            }
+
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+
+            Err(err) => return Err(err),
         }
         let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         socket_guard = Some(SocketGuard(path));
         let socket_bridge = Arc::clone(&bridge);
         accept_task = Some(tokio::spawn(async move {
@@ -287,6 +302,19 @@ where
         }
 
         let (response, should_exit) = match serde_json::from_str::<RpcRequest>(trimmed) {
+            Ok(req) if !allow_shutdown && req.method == "shutdown" => (
+                req.id.map(|id| {
+                    RpcResponse::err(
+                        id,
+                        RpcError::new(
+                            RPC_INVALID_PARAMS,
+                            "shutdown is not permitted over Unix socket",
+                        ),
+                    )
+                }),
+                false,
+            ),
+
             Ok(req) => bridge.lock().await.handle_request(req).await,
 
             Err(err) => (
@@ -423,5 +451,100 @@ mod tests {
             .expect("server task")
             .expect("serve_with_socket succeeds");
         assert!(!sock_path.exists(), "socket file should be removed on exit");
+    }
+
+    #[tokio::test]
+    async fn serve_with_socket_rejects_socket_shutdown_and_sets_permissions() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        use tokio::net::UnixStream;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("mcp.sock");
+
+        // Refuses to unlink an existing non-socket file.
+        let regular_file = dir.path().join("not-a-socket");
+        std::fs::write(&regular_file, b"keep").expect("write regular file");
+        let (stdio_server, _stdio_client) = tokio::io::duplex(64);
+        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(64);
+        let err = serve_with_socket(
+            stdio_server,
+            stdio_out_server,
+            McpConfig::default(),
+            Some(regular_file.clone()),
+        )
+        .await
+        .expect_err("non-socket path should be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(regular_file.exists());
+
+        let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
+        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
+
+        let sock_for_server = sock_path.clone();
+        let server_task = tokio::spawn(async move {
+            serve_with_socket(
+                stdio_server,
+                stdio_out_server,
+                McpConfig::default(),
+                Some(sock_for_server),
+            )
+            .await
+        });
+
+        let mut stream = None;
+        for _ in 0..20 {
+            if let Ok(conn) = UnixStream::connect(&sock_path).await {
+                stream = Some(conn);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let stream = stream.expect("connect to Unix socket");
+
+        let mode = std::fs::metadata(&sock_path)
+            .expect("socket metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        // Socket shutdown must be rejected with an error.
+        write_half
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\",\"params\":{}}\n")
+            .await
+            .expect("write socket shutdown");
+        write_half.flush().await.expect("flush");
+
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read error");
+        let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
+        assert_eq!(resp["error"]["code"], json!(RPC_INVALID_PARAMS));
+
+        // Bridge must still be alive and serving requests on the socket.
+        write_half
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
+            .await
+            .expect("write tools/list");
+        write_half.flush().await.expect("flush");
+
+        line.clear();
+        reader.read_line(&mut line).await.expect("read tools/list");
+        let resp: Value = serde_json::from_str(line.trim()).expect("parse tools/list");
+        assert_eq!(resp["result"]["tools"], json!([]));
+
+        // Clean shutdown over stdio.
+        stdio_client
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\",\"params\":{}}\n")
+            .await
+            .expect("write stdio shutdown");
+        drop(stdio_client);
+
+        server_task
+            .await
+            .expect("server task")
+            .expect("serve_with_socket succeeds");
     }
 }

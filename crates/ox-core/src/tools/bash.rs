@@ -93,8 +93,7 @@ impl Tool for BashTool {
 
         let stdout = String::from_utf8_lossy(&stdout_bytes);
         let stderr = String::from_utf8_lossy(&stderr_bytes);
-        let combined = format_output(&stdout, &stderr, status.code());
-        let content = truncate_utf8(&combined, MAX_OUTPUT_BYTES);
+        let content = format_bounded_output(&stdout, &stderr, status.code(), MAX_OUTPUT_BYTES);
 
         Ok(ToolOutput {
             content,
@@ -147,6 +146,56 @@ fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
     body
 }
 
+fn format_bounded_output(
+    stdout: &str,
+    stderr: &str,
+    exit_code: Option<i32>,
+    max_bytes: usize,
+) -> String {
+    let full = format_output(stdout, stderr, exit_code);
+    if full.len() <= max_bytes {
+        return full;
+    }
+
+    let status_line = match exit_code {
+        Some(0) => None,
+        Some(code) => Some(format!("[exit status: {code}]")),
+        None => Some("[terminated by signal]".to_owned()),
+    };
+    let footer_len = status_line.as_ref().map_or(0, |s| s.len() + 1);
+    let body_budget = max_bytes.saturating_sub(footer_len);
+
+    let mut body = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => {
+            let overhead = "stdout:\n".len() + "\nstderr:\n".len();
+            let content_budget = body_budget.saturating_sub(overhead);
+            let stderr_cap = (content_budget / 2).max(content_budget.saturating_sub(stdout.len()));
+            let stderr_part = truncate_utf8_tail(stderr, stderr_cap);
+            let stdout_cap = content_budget.saturating_sub(stderr_part.len());
+            let stdout_part = truncate_utf8(stdout, stdout_cap);
+            format!("stdout:\n{stdout_part}\nstderr:\n{stderr_part}")
+        }
+
+        (false, true) => truncate_utf8(stdout, body_budget),
+
+        (true, false) => {
+            let stderr_cap = body_budget.saturating_sub("stderr:\n".len());
+            format!("stderr:\n{}", truncate_utf8_tail(stderr, stderr_cap))
+        }
+
+        (true, true) => String::new(),
+    };
+
+    if let Some(status) = status_line {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&status);
+    }
+
+    body
+}
+
 fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     if input.len() <= max_bytes {
         return input.to_owned();
@@ -156,6 +205,15 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     let mut truncated = input[..end].to_owned();
     truncated.push_str(TRUNCATION_NOTICE);
     truncated
+}
+
+fn truncate_utf8_tail(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+
+    let start = input.ceil_char_boundary(input.len().saturating_sub(max_bytes));
+    format!("... [stderr truncated]\n{}", &input[start..])
 }
 
 #[cfg(test)]
@@ -253,5 +311,25 @@ mod tests {
         let cjk = "中".repeat(10);
         let truncated_cjk = truncate_utf8(&cjk, 5);
         assert_eq!(truncated_cjk, format!("中{TRUNCATION_NOTICE}"));
+    }
+
+    #[test]
+    fn format_bounded_output_preserves_stderr_and_exit_status_when_stdout_is_large() {
+        let large_stdout = "x".repeat(MAX_OUTPUT_BYTES + 4096);
+        let out = format_bounded_output(
+            &large_stdout,
+            "fatal: something broke\n",
+            Some(2),
+            MAX_OUTPUT_BYTES,
+        );
+        assert!(out.contains(TRUNCATION_NOTICE));
+        assert!(out.contains("stderr:\nfatal: something broke\n"));
+        assert!(out.ends_with("[exit status: 2]"));
+
+        // Large stderr alone also preserves its tail and exit status.
+        let large_stderr = format!("{}tail-error\n", "e".repeat(1024));
+        let err_only = format_bounded_output("", &large_stderr, Some(1), 128);
+        assert!(err_only.contains("tail-error"));
+        assert!(err_only.ends_with("[exit status: 1]"));
     }
 }

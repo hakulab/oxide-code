@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,6 +13,8 @@ use crate::client::ReasoningEffort;
 use crate::hooks::HookConfig;
 use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
+
+const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
 
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
@@ -45,6 +48,14 @@ pub enum ConfigError {
         program: String,
         /// Exit status string.
         status: String,
+    },
+    /// `auth_command` did not complete before the configured timeout elapsed.
+    #[error("auth_command `{program}` timed out after {timeout_ms}ms")]
+    AuthCommandTimeout {
+        /// Executable name.
+        program: String,
+        /// Timeout in milliseconds.
+        timeout_ms: u64,
     },
     /// `auth_command` produced non-UTF-8 output.
     #[error("auth_command `{program}` produced non-UTF-8 output: {source}")]
@@ -130,14 +141,20 @@ impl ProviderConfig {
 
         if let Some(cmd) = &self.auth_command {
             let (program, args) = cmd.split_first().ok_or(ConfigError::EmptyAuthCommand)?;
-            let output = Command::new(program)
-                .args(args)
-                .output()
-                .await
-                .map_err(|source| ConfigError::AuthCommandSpawn {
-                    program: program.clone(),
-                    source,
-                })?;
+            let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_AUTH_COMMAND_TIMEOUT_MS);
+            let output = tokio::time::timeout(
+                Duration::from_millis(timeout_ms),
+                Command::new(program).args(args).kill_on_drop(true).output(),
+            )
+            .await
+            .map_err(|_| ConfigError::AuthCommandTimeout {
+                program: program.clone(),
+                timeout_ms,
+            })?
+            .map_err(|source| ConfigError::AuthCommandSpawn {
+                program: program.clone(),
+                source,
+            })?;
 
             if !output.status.success() {
                 return Err(ConfigError::AuthCommandFailed {
@@ -387,11 +404,24 @@ mod tests {
 
         let utf8_cfg = ProviderConfig {
             auth_command: Some(vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()]),
-            ..base
+            ..base.clone()
         };
         assert!(matches!(
             utf8_cfg.resolve_api_key().await.unwrap_err(),
             ConfigError::AuthCommandUtf8 { .. }
+        ));
+
+        let timeout_cfg = ProviderConfig {
+            auth_command: Some(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
+            timeout_ms: Some(100),
+            ..base
+        };
+        assert!(matches!(
+            timeout_cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::AuthCommandTimeout {
+                timeout_ms: 100,
+                ..
+            }
         ));
     }
 
