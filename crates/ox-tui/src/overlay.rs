@@ -83,15 +83,7 @@ impl Overlay {
         let Self::Select { items, filter, .. } = self else {
             return Vec::new();
         };
-        if filter.is_empty() {
-            return items.iter().map(String::as_str).collect();
-        }
-        let needle = filter.to_lowercase();
-        items
-            .iter()
-            .filter(|item| item.to_lowercase().contains(&needle))
-            .map(String::as_str)
-            .collect()
+        filter_items(items, filter)
     }
 
     /// Handles a key event while this overlay is active.
@@ -118,22 +110,25 @@ impl Overlay {
     }
 }
 
+fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
+    if filter.is_empty() {
+        return items.iter().map(String::as_str).collect();
+    }
+    let needle = filter.to_lowercase();
+    items
+        .iter()
+        .filter(|item| item.to_lowercase().contains(&needle))
+        .map(String::as_str)
+        .collect()
+}
+
 fn handle_select_key(
     items: &[String],
     selected: &mut usize,
     filter: &mut String,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    let filtered: Vec<&str> = if filter.is_empty() {
-        items.iter().map(String::as_str).collect()
-    } else {
-        let needle = filter.to_lowercase();
-        items
-            .iter()
-            .filter(|item| item.to_lowercase().contains(&needle))
-            .map(String::as_str)
-            .collect()
-    };
+    let filtered = filter_items(items, filter);
 
     match key.code {
         KeyCode::Up => {
@@ -201,7 +196,7 @@ fn handle_input_key(
 
         KeyCode::Backspace => {
             if *cursor > 0 {
-                let prev = prev_char_boundary(value, *cursor);
+                let prev = value.floor_char_boundary(*cursor - 1);
                 value.drain(prev..*cursor);
                 *cursor = prev;
             }
@@ -210,19 +205,19 @@ fn handle_input_key(
 
         KeyCode::Delete => {
             if *cursor < value.len() {
-                let next = next_char_boundary(value, *cursor);
+                let next = value.ceil_char_boundary(*cursor + 1);
                 value.drain(*cursor..next);
             }
             None
         }
 
         KeyCode::Left => {
-            *cursor = prev_char_boundary(value, *cursor);
+            *cursor = value.floor_char_boundary(cursor.saturating_sub(1));
             None
         }
 
         KeyCode::Right => {
-            *cursor = next_char_boundary(value, *cursor);
+            *cursor = value.ceil_char_boundary(cursor.saturating_add(1));
             None
         }
 
@@ -244,20 +239,6 @@ fn handle_input_key(
 
         _ => None,
     }
-}
-
-fn prev_char_boundary(text: &str, index: usize) -> usize {
-    text[..index]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(idx, _)| idx)
-}
-
-fn next_char_boundary(text: &str, index: usize) -> usize {
-    text[index..]
-        .chars()
-        .next()
-        .map_or(text.len(), |ch| index + ch.len_utf8())
 }
 
 #[cfg(test)]

@@ -347,6 +347,24 @@ impl HttpMcpClient {
         })
     }
 
+    async fn post_json(&self, payload: &Value) -> Result<reqwest::Response, McpError> {
+        let mut req = self
+            .client
+            .post(&self.url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(payload);
+
+        if let Some(session_id) = self.session_id.lock().await.as_ref() {
+            req = req.header("mcp-session-id", session_id);
+        }
+
+        Ok(req.send().await?)
+    }
+
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let payload = json!({
@@ -356,21 +374,7 @@ impl HttpMcpClient {
             "params": params,
         });
 
-        let mut req = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .json(&payload);
-
-        if let Some(session_id) = self.session_id.lock().await.as_ref() {
-            req = req.header("mcp-session-id", session_id);
-        }
-
-        let resp = req.send().await?;
+        let resp = self.post_json(&payload).await?;
         let status = resp.status();
         if let Some(sid) = resp
             .headers()
@@ -410,21 +414,7 @@ impl HttpMcpClient {
             "params": params,
         });
 
-        let mut req = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .json(&payload);
-
-        if let Some(session_id) = self.session_id.lock().await.as_ref() {
-            req = req.header("mcp-session-id", session_id);
-        }
-
-        let resp = req.send().await?;
+        let resp = self.post_json(&payload).await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();

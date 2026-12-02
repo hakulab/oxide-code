@@ -283,56 +283,38 @@ fn parse_inline(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
         let next_tick = rest.find('`');
         let next_bold = rest.find("**");
 
-        match (next_tick, next_bold) {
-            (Some(t), Some(b)) if t < b => {
-                if t > 0 {
-                    spans.push(Span::styled(rest[..t].to_owned(), base));
-                }
-                let after = &rest[t + 1..];
-                if let Some(end) = after.find('`') {
-                    spans.push(Span::styled(after[..end].to_owned(), theme.md_inline_code));
-                    rest = &after[end + 1..];
-                } else {
-                    spans.push(Span::styled(rest[t..].to_owned(), base));
-                    break;
-                }
+        if let Some(t) = next_tick
+            && next_bold.is_none_or(|b| t < b)
+        {
+            if t > 0 {
+                spans.push(Span::styled(rest[..t].to_owned(), base));
             }
-
-            (Some(t), None) => {
-                if t > 0 {
-                    spans.push(Span::styled(rest[..t].to_owned(), base));
-                }
-                let after = &rest[t + 1..];
-                if let Some(end) = after.find('`') {
-                    spans.push(Span::styled(after[..end].to_owned(), theme.md_inline_code));
-                    rest = &after[end + 1..];
-                } else {
-                    spans.push(Span::styled(rest[t..].to_owned(), base));
-                    break;
-                }
-            }
-
-            (_, Some(b)) => {
-                if b > 0 {
-                    spans.push(Span::styled(rest[..b].to_owned(), base));
-                }
-                let after = &rest[b + 2..];
-                if let Some(end) = after.find("**") {
-                    spans.push(Span::styled(
-                        after[..end].to_owned(),
-                        base.add_modifier(Modifier::BOLD),
-                    ));
-                    rest = &after[end + 2..];
-                } else {
-                    spans.push(Span::styled(rest[b..].to_owned(), base));
-                    break;
-                }
-            }
-
-            (None, None) => {
-                spans.push(Span::styled(rest.to_owned(), base));
+            let after = &rest[t + 1..];
+            if let Some(end) = after.find('`') {
+                spans.push(Span::styled(after[..end].to_owned(), theme.md_inline_code));
+                rest = &after[end + 1..];
+            } else {
+                spans.push(Span::styled(rest[t..].to_owned(), base));
                 break;
             }
+        } else if let Some(b) = next_bold {
+            if b > 0 {
+                spans.push(Span::styled(rest[..b].to_owned(), base));
+            }
+            let after = &rest[b + 2..];
+            if let Some(end) = after.find("**") {
+                spans.push(Span::styled(
+                    after[..end].to_owned(),
+                    base.add_modifier(Modifier::BOLD),
+                ));
+                rest = &after[end + 2..];
+            } else {
+                spans.push(Span::styled(rest[b..].to_owned(), base));
+                break;
+            }
+        } else {
+            spans.push(Span::styled(rest.to_owned(), base));
+            break;
         }
     }
 

@@ -64,14 +64,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::PathBuf;
 
-    use super::{
-        config_home, config_home_from, data_home, data_home_from, state_home, state_home_from,
-    };
-
-    #[test]
-    fn config_home_reads_process_env() {
-        _ = config_home();
-    }
+    use super::{config_home_from, data_home_from, state_home_from};
 
     #[test]
     fn config_home_from_prefers_xdg_then_home_and_ignores_empty() {
@@ -92,11 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn data_home_reads_process_env() {
-        _ = data_home();
-    }
-
-    #[test]
     fn data_home_from_prefers_xdg_then_home_and_ignores_empty() {
         assert_eq!(
             data_home_from(Some(OsStr::new("/xdg/data")), Some(OsStr::new("/home/u"))),
@@ -112,11 +100,6 @@ mod tests {
         );
         assert_eq!(data_home_from(None, Some(OsStr::new(""))), None);
         assert_eq!(data_home_from(None, None), None);
-    }
-
-    #[test]
-    fn state_home_reads_process_env() {
-        _ = state_home();
     }
 
     #[test]

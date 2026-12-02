@@ -3,14 +3,14 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
-use futures_util::{StreamExt as _, stream};
 use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    StopReason, Usage, Wire, build_http_client, has_extra_header, send_with_retry,
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
+    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
+    sse_event_stream,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -51,19 +51,6 @@ impl AnthropicWire {
             format!("{base}/v1/messages")
         }
     }
-
-    async fn resolve_credential(&self) -> Result<Option<String>, ClientError> {
-        if let Some(key) = self.config.resolve_api_key().await? {
-            return Ok(Some(key));
-        }
-        if let Ok(env_key) = std::env::var("ANTHROPIC_API_KEY") {
-            let trimmed = env_key.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
-            }
-        }
-        Ok(None)
-    }
 }
 
 #[async_trait]
@@ -77,7 +64,7 @@ impl Wire for AnthropicWire {
             || has_extra_header(&self.config, "x-api-key");
 
         let auth_header = if !has_auth_header
-            && let Some(credential) = self.resolve_credential().await?
+            && let Some(credential) = resolve_credential(&self.config, "ANTHROPIC_API_KEY").await?
         {
             let value =
                 HeaderValue::from_str(&credential).map_err(|err| ClientError::InvalidHeader {
@@ -101,49 +88,7 @@ impl Wire for AnthropicWire {
         })
         .await?;
 
-        let byte_stream = response.bytes_stream();
-        let state = SseStreamState {
-            byte_stream,
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            input_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            stop_reason: None,
-            active_block: None,
-        };
-
-        let event_stream = stream::unfold(state, |mut state| async move {
-            loop {
-                if let Some(item) = state.pending.pop_front() {
-                    return Some((item, state));
-                }
-
-                if state.finished {
-                    return None;
-                }
-
-                match state.byte_stream.next().await {
-                    Some(Ok(chunk)) => {
-                        state.buffer.extend_from_slice(&chunk);
-                        state.drain_complete_lines();
-                    }
-
-                    Some(Err(err)) => {
-                        state.finished = true;
-                        return Some((Err(ClientError::Http(err)), state));
-                    }
-
-                    None => {
-                        state.finished = true;
-                        state.flush_remaining();
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(event_stream))
+        Ok(sse_event_stream(response, AnthropicSseParser::default()))
     }
 }
 
@@ -159,11 +104,8 @@ enum ActiveBlock {
     Other,
 }
 
-struct SseStreamState<S> {
-    byte_stream: S,
-    buffer: Vec<u8>,
-    pending: VecDeque<Result<ResponseEvent, ClientError>>,
-    finished: bool,
+#[derive(Default)]
+struct AnthropicSseParser {
     input_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
@@ -171,77 +113,36 @@ struct SseStreamState<S> {
     active_block: Option<ActiveBlock>,
 }
 
-impl<S> SseStreamState<S> {
-    fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            if pos > MAX_SSE_LINE_BYTES {
-                self.buffer.clear();
-                self.finished = true;
-                self.pending.push_back(Err(ClientError::StreamParse(format!(
-                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-                ))));
-                return;
-            }
-            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-            line_bytes.pop(); // remove '\n'
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-        if self.buffer.len() > MAX_SSE_LINE_BYTES {
-            self.buffer.clear();
-            self.finished = true;
-            self.pending.push_back(Err(ClientError::StreamParse(format!(
-                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-            ))));
-        }
-    }
-
-    fn flush_remaining(&mut self) {
-        if !self.buffer.is_empty() {
-            let mut line_bytes = std::mem::take(&mut self.buffer);
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-        if let Some(ActiveBlock::ToolUse { name, .. }) = self.active_block.take() {
-            self.pending.push_back(Err(ClientError::StreamParse(format!(
-                "stream ended with unclosed tool_use block `{name}`"
-            ))));
-        }
-    }
-
-    fn process_line(&mut self, line_bytes: &[u8]) {
-        if line_bytes.is_empty() {
-            return;
-        }
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
-                "invalid UTF-8 in SSE line".into(),
-            )));
-            return;
-        };
-
-        let Some(payload) = line.strip_prefix("data:") else {
-            return;
-        };
-        let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            return;
-        }
-
+impl SseParser for AnthropicSseParser {
+    fn on_data(
+        &mut self,
+        payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match serde_json::from_str::<AnthropicSseEvent>(payload) {
-            Ok(event) => self.emit_event(event),
+            Ok(event) => self.emit_event(event, pending),
 
-            Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
+            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse Anthropic SSE event: {err}"
             )))),
         }
     }
 
-    fn emit_event(&mut self, event: AnthropicSseEvent) {
+    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        if let Some(ActiveBlock::ToolUse { name, .. }) = self.active_block.take() {
+            pending.push_back(Err(ClientError::StreamParse(format!(
+                "stream ended with unclosed tool_use block `{name}`"
+            ))));
+        }
+    }
+}
+
+impl AnthropicSseParser {
+    fn emit_event(
+        &mut self,
+        event: AnthropicSseEvent,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match event {
             AnthropicSseEvent::MessageStart { message } => {
                 if let Some(usage) = message.and_then(|m| m.usage) {
@@ -252,14 +153,14 @@ impl<S> SseStreamState<S> {
             }
 
             AnthropicSseEvent::ContentBlockStart { content_block } => {
-                self.handle_content_block_start(content_block);
+                self.handle_content_block_start(content_block, pending);
             }
 
             AnthropicSseEvent::ContentBlockDelta { delta } => {
-                self.handle_content_block_delta(delta);
+                self.handle_content_block_delta(delta, pending);
             }
 
-            AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(),
+            AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(pending),
 
             AnthropicSseEvent::MessageDelta { delta, usage } => {
                 if let Some(reason) = delta.and_then(|d| d.stop_reason) {
@@ -272,7 +173,7 @@ impl<S> SseStreamState<S> {
                     });
                 }
                 if let Some(usage) = usage {
-                    self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                    pending.push_back(Ok(ResponseEvent::Usage(Usage {
                         input_tokens: usage.input.unwrap_or(self.input_tokens),
                         output_tokens: usage.output.unwrap_or(0),
                         reasoning_tokens: usage
@@ -287,13 +188,13 @@ impl<S> SseStreamState<S> {
 
             AnthropicSseEvent::MessageStop => {
                 let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
-                self.pending.push_back(Ok(ResponseEvent::Done(reason)));
+                pending.push_back(Ok(ResponseEvent::Done(reason)));
             }
 
             AnthropicSseEvent::Error { error } => {
                 let kind = error.error_type.as_deref().unwrap_or("unknown_error");
                 let message = error.message.as_deref().unwrap_or("no error message");
-                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                pending.push_back(Err(ClientError::StreamParse(format!(
                     "Anthropic stream error ({kind}): {message}"
                 ))));
             }
@@ -302,14 +203,18 @@ impl<S> SseStreamState<S> {
         }
     }
 
-    fn handle_content_block_start(&mut self, content_block: AnthropicStartBlock) {
+    fn handle_content_block_start(
+        &mut self,
+        content_block: AnthropicStartBlock,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match content_block {
             AnthropicStartBlock::Text { text } => {
                 self.active_block = Some(ActiveBlock::Text);
                 if let Some(text) = text
                     && !text.is_empty()
                 {
-                    self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                    pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                 }
             }
 
@@ -320,16 +225,14 @@ impl<S> SseStreamState<S> {
                 self.active_block = Some(ActiveBlock::Thinking);
                 let text = thinking.unwrap_or_default();
                 if !text.is_empty() || signature.is_some() {
-                    self.pending
-                        .push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
+                    pending.push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
                 }
             }
 
             AnthropicStartBlock::RedactedThinking { data } => {
                 self.active_block = Some(ActiveBlock::Other);
                 if !data.is_empty() {
-                    self.pending
-                        .push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
                 }
             }
 
@@ -348,17 +251,21 @@ impl<S> SseStreamState<S> {
         }
     }
 
-    fn handle_content_block_delta(&mut self, delta: AnthropicDelta) {
+    fn handle_content_block_delta(
+        &mut self,
+        delta: AnthropicDelta,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match delta {
             AnthropicDelta::TextDelta { text } => {
                 if !text.is_empty() {
-                    self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                    pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                 }
             }
 
             AnthropicDelta::ThinkingDelta { thinking } => {
                 if !thinking.is_empty() {
-                    self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                    pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                         text: thinking,
                         signature: None,
                     }));
@@ -366,7 +273,7 @@ impl<S> SseStreamState<S> {
             }
 
             AnthropicDelta::SignatureDelta { signature } => {
-                self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                     text: String::new(),
                     signature: Some(signature),
                 }));
@@ -382,7 +289,10 @@ impl<S> SseStreamState<S> {
         }
     }
 
-    fn handle_content_block_stop(&mut self) {
+    fn handle_content_block_stop(
+        &mut self,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         if let Some(ActiveBlock::ToolUse {
             id,
             name,
@@ -402,7 +312,7 @@ impl<S> SseStreamState<S> {
             };
             match arguments {
                 Ok(arguments) => {
-                    self.pending.push_back(Ok(ResponseEvent::ToolCall {
+                    pending.push_back(Ok(ResponseEvent::ToolCall {
                         id,
                         name,
                         arguments,
@@ -410,7 +320,7 @@ impl<S> SseStreamState<S> {
                     }));
                 }
 
-                Err(err) => self.pending.push_back(Err(err)),
+                Err(err) => pending.push_back(Err(err)),
             }
         }
     }
@@ -465,19 +375,16 @@ impl AnthropicRequest {
                 display: Some("summarized"),
             },
         });
-        let output_config = req.reasoning_effort.and_then(|effort| match effort {
-            ReasoningEffort::Off => None,
-
-            other => Some(AnthropicOutputConfig {
-                effort: match other {
-                    ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
-                    ReasoningEffort::Medium => "medium",
-                    ReasoningEffort::High => "high",
-                    ReasoningEffort::Xhigh => "xhigh",
-                    ReasoningEffort::Max => "max",
-                    ReasoningEffort::Off => unreachable!(),
-                },
-            }),
+        let output_config = req.reasoning_effort.and_then(|effort| {
+            let effort = match effort {
+                ReasoningEffort::Off => return None,
+                ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+                ReasoningEffort::Medium => "medium",
+                ReasoningEffort::High => "high",
+                ReasoningEffort::Xhigh => "xhigh",
+                ReasoningEffort::Max => "max",
+            };
+            Some(AnthropicOutputConfig { effort })
         });
 
         Self {
@@ -707,6 +614,7 @@ struct AnthropicStreamError {
 mod tests {
     use std::collections::BTreeMap;
 
+    use futures_util::StreamExt as _;
     use indoc::indoc;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -950,17 +858,10 @@ mod tests {
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            input_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            stop_reason: None,
+        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser {
             active_block: Some(ActiveBlock::Text),
-        };
+            ..AnthropicSseParser::default()
+        });
 
         state.buffer.extend_from_slice(&bytes[..split_at]);
         state.drain_complete_lines();
@@ -1088,17 +989,7 @@ mod tests {
             data: {"type":"content_block_stop","index":0}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            input_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            stop_reason: None,
-            active_block: None,
-        };
+        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();
@@ -1122,17 +1013,7 @@ mod tests {
             data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            input_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            stop_reason: None,
-            active_block: None,
-        };
+        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();

@@ -3,14 +3,14 @@
 use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
-use futures_util::{StreamExt as _, stream};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
-    ClientError, EventStream, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
-    StopReason, Usage, Wire, build_http_client, has_extra_header, send_with_retry,
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
+    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
+    sse_event_stream,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -75,21 +75,6 @@ impl GoogleWire {
             .trim_end_matches('/');
         format!("{base}/models/{model}:streamGenerateContent?alt=sse")
     }
-
-    async fn resolve_credential(&self) -> Result<Option<String>, ClientError> {
-        if let Some(key) = self.config.resolve_api_key().await? {
-            return Ok(Some(key));
-        }
-
-        if let Ok(env_key) = std::env::var("GEMINI_API_KEY") {
-            let trimmed = env_key.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
-            }
-        }
-
-        Ok(None)
-    }
 }
 
 #[async_trait]
@@ -102,7 +87,9 @@ impl Wire for GoogleWire {
             || has_extra_header(&self.config, "x-goog-api-key");
 
         let auth_header =
-            if !has_auth_header && let Some(credential) = self.resolve_credential().await? {
+            if !has_auth_header
+                && let Some(credential) = resolve_credential(&self.config, "GEMINI_API_KEY").await?
+            {
                 match self.auth_style {
                     GoogleAuthStyle::ApiKeyHeader => {
                         let value = HeaderValue::from_str(&credential).map_err(|err| {
@@ -136,125 +123,38 @@ impl Wire for GoogleWire {
         })
         .await?;
 
-        let byte_stream = response.bytes_stream();
-        let state = SseStreamState {
-            byte_stream,
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            call_counter: 0,
-            saw_tool_call: false,
-        };
-
-        let event_stream = stream::unfold(state, |mut state| async move {
-            loop {
-                if let Some(item) = state.pending.pop_front() {
-                    return Some((item, state));
-                }
-
-                if state.finished {
-                    return None;
-                }
-
-                match state.byte_stream.next().await {
-                    Some(Ok(chunk)) => {
-                        state.buffer.extend_from_slice(&chunk);
-                        state.drain_complete_lines();
-                    }
-
-                    Some(Err(err)) => {
-                        state.finished = true;
-                        return Some((Err(ClientError::Http(err)), state));
-                    }
-
-                    None => {
-                        state.finished = true;
-                        state.flush_remaining();
-                    }
-                }
-            }
-        });
-
-        Ok(Box::pin(event_stream))
+        Ok(sse_event_stream(response, GoogleSseParser::default()))
     }
 }
 
-struct SseStreamState<S> {
-    byte_stream: S,
-    buffer: Vec<u8>,
-    pending: VecDeque<Result<ResponseEvent, ClientError>>,
-    finished: bool,
+#[derive(Default)]
+struct GoogleSseParser {
     call_counter: u64,
     saw_tool_call: bool,
 }
 
-impl<S> SseStreamState<S> {
-    fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            if pos > MAX_SSE_LINE_BYTES {
-                self.buffer.clear();
-                self.finished = true;
-                self.pending.push_back(Err(ClientError::StreamParse(format!(
-                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-                ))));
-                return;
-            }
-            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-            line_bytes.pop(); // remove '\n'
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-        if self.buffer.len() > MAX_SSE_LINE_BYTES {
-            self.buffer.clear();
-            self.finished = true;
-            self.pending.push_back(Err(ClientError::StreamParse(format!(
-                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-            ))));
-        }
-    }
-
-    fn flush_remaining(&mut self) {
-        if self.buffer.is_empty() {
-            return;
-        }
-        let mut line_bytes = std::mem::take(&mut self.buffer);
-        if line_bytes.last() == Some(&b'\r') {
-            line_bytes.pop();
-        }
-        self.process_line(&line_bytes);
-    }
-
-    fn process_line(&mut self, line_bytes: &[u8]) {
-        if line_bytes.is_empty() {
-            return;
-        }
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
-                "invalid UTF-8 in SSE line".into(),
-            )));
-            return;
-        };
-
-        let Some(payload) = line.strip_prefix("data:") else {
-            return;
-        };
-        let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            return;
-        }
-
+impl SseParser for GoogleSseParser {
+    fn on_data(
+        &mut self,
+        payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         match serde_json::from_str::<GeminiChunk>(payload) {
-            Ok(chunk) => self.emit_chunk(chunk),
+            Ok(chunk) => self.emit_chunk(chunk, pending),
 
-            Err(err) => self.pending.push_back(Err(ClientError::StreamParse(format!(
+            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse Gemini SSE chunk: {err}"
             )))),
         }
     }
+}
 
-    fn emit_chunk(&mut self, chunk: GeminiChunk) {
+impl GoogleSseParser {
+    fn emit_chunk(
+        &mut self,
+        chunk: GeminiChunk,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
         let mut finish_reasons = Vec::new();
 
         for candidate in chunk.candidates.unwrap_or_default() {
@@ -266,7 +166,7 @@ impl<S> SseStreamState<S> {
                             self.call_counter += 1;
                             format!("call_{}", self.call_counter)
                         });
-                        self.pending.push_back(Ok(ResponseEvent::ToolCall {
+                        pending.push_back(Ok(ResponseEvent::ToolCall {
                             id,
                             name: call.name,
                             arguments: call
@@ -279,7 +179,7 @@ impl<S> SseStreamState<S> {
                     {
                         let text = part.text.unwrap_or_default();
                         if !text.is_empty() || part.thought_signature.is_some() {
-                            self.pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                            pending.push_back(Ok(ResponseEvent::ReasoningDelta {
                                 text,
                                 signature: part.thought_signature,
                             }));
@@ -287,7 +187,7 @@ impl<S> SseStreamState<S> {
                     } else if let Some(text) = part.text
                         && !text.is_empty()
                     {
-                        self.pending.push_back(Ok(ResponseEvent::TextDelta(text)));
+                        pending.push_back(Ok(ResponseEvent::TextDelta(text)));
                     }
                 }
             }
@@ -299,7 +199,7 @@ impl<S> SseStreamState<S> {
 
         if let Some(usage) = chunk.usage_metadata {
             let cache_read_tokens = usage.cached_content.unwrap_or(0);
-            self.pending.push_back(Ok(ResponseEvent::Usage(Usage {
+            pending.push_back(Ok(ResponseEvent::Usage(Usage {
                 input_tokens: usage.prompt.unwrap_or(0).saturating_sub(cache_read_tokens),
                 output_tokens: usage.candidates.unwrap_or(0),
                 reasoning_tokens: usage.thoughts.unwrap_or(0),
@@ -315,7 +215,7 @@ impl<S> SseStreamState<S> {
                 "MAX_TOKENS" => StopReason::MaxTokens,
                 other => StopReason::Other(other.to_owned()),
             };
-            self.pending.push_back(Ok(ResponseEvent::Done(stop)));
+            pending.push_back(Ok(ResponseEvent::Done(stop)));
         }
     }
 }
@@ -367,25 +267,26 @@ impl GeminiRequest {
             }]
         };
 
-        let thinking_config = req.reasoning_effort.map(|effort| match effort {
-            ReasoningEffort::Off => GeminiThinkingConfig {
-                thinking_level: None,
-                thinking_budget: Some(0),
-                include_thoughts: None,
-            },
-
-            other => GeminiThinkingConfig {
-                thinking_level: Some(match other {
-                    ReasoningEffort::Minimal => "MINIMAL",
-                    ReasoningEffort::Low => "LOW",
-                    ReasoningEffort::Medium => "MEDIUM",
-                    ReasoningEffort::High => "HIGH",
-                    ReasoningEffort::Xhigh | ReasoningEffort::Max => "XHIGH",
-                    ReasoningEffort::Off => unreachable!(),
-                }),
+        let thinking_config = req.reasoning_effort.map(|effort| {
+            let level = match effort {
+                ReasoningEffort::Off => {
+                    return GeminiThinkingConfig {
+                        thinking_level: None,
+                        thinking_budget: Some(0),
+                        include_thoughts: None,
+                    };
+                }
+                ReasoningEffort::Minimal => "MINIMAL",
+                ReasoningEffort::Low => "LOW",
+                ReasoningEffort::Medium => "MEDIUM",
+                ReasoningEffort::High => "HIGH",
+                ReasoningEffort::Xhigh | ReasoningEffort::Max => "XHIGH",
+            };
+            GeminiThinkingConfig {
+                thinking_level: Some(level),
                 thinking_budget: None,
                 include_thoughts: Some(true),
-            },
+            }
         });
         let generation_config = if req.max_output_tokens.is_some() || thinking_config.is_some() {
             Some(GeminiGenerationConfig {
@@ -629,6 +530,7 @@ struct GeminiUsageMetadata {
 mod tests {
     use std::collections::BTreeMap;
 
+    use futures_util::StreamExt as _;
     use indoc::indoc;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -789,14 +691,7 @@ mod tests {
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            call_counter: 0,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(GoogleSseParser::default());
 
         state.buffer.extend_from_slice(&bytes[..split_at]);
         state.drain_complete_lines();
@@ -895,14 +790,7 @@ mod tests {
             data: {"candidates":[{"finishReason":"STOP"}]}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            call_counter: 0,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(GoogleSseParser::default());
 
         state.buffer.extend_from_slice(chunk1.as_bytes());
         state.drain_complete_lines();
@@ -931,14 +819,7 @@ mod tests {
             data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]}}]}
         "#};
 
-        let mut state = SseStreamState {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            call_counter: 0,
-            saw_tool_call: false,
-        };
+        let mut state = crate::client::SseStreamState::for_test(GoogleSseParser::default());
 
         state.buffer.extend_from_slice(chunk.as_bytes());
         state.drain_complete_lines();

@@ -11,9 +11,7 @@ use ox_core::skills::SkillRegistry;
 use crate::command::{CommandEffect, CommandRegistry};
 use crate::keymap::{CommandId, Keymap};
 use crate::overlay::{Overlay, OverlayOutcome};
-use crate::statusline::{
-    ContextInput, ModelInput, StatusLineConfig, StatusLineInput, WorkspaceInput,
-};
+use crate::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::theme::Theme;
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
@@ -260,33 +258,20 @@ impl App {
 
     /// Builds a [`StatusLineInput`] JSON payload describing the current UI state.
     pub fn statusline_input(&self) -> StatusLineInput {
-        let cwd = self.cwd.clone().unwrap_or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        });
-        let status = match &self.status {
-            AppStatus::Idle => "idle".to_owned(),
-            AppStatus::Thinking => "thinking".to_owned(),
-            AppStatus::Streaming => "streaming".to_owned(),
-            AppStatus::RunningTool(name) => format!("tool:{name}"),
-        };
-        StatusLineInput {
-            cwd: cwd.clone(),
-            workspace: WorkspaceInput { current_dir: cwd },
-            model: ModelInput {
-                id: self.model.clone(),
-            },
-            context: ContextInput {
-                used_tokens: self
-                    .usage
-                    .input_tokens
-                    .saturating_add(self.usage.output_tokens),
-                window_size: self.context_window,
-            },
-            status,
+        StatusContext {
+            model: &self.model,
+            cwd: self.cwd.as_deref(),
+            used_tokens: self
+                .usage
+                .input_tokens
+                .saturating_add(self.usage.output_tokens),
+            context_window: self.context_window,
+            status: &self.status,
+            expanded: self.expanded,
+            width: 0,
+            external_output: self.external_statusline.as_deref(),
         }
+        .to_input()
     }
 
     /// Returns `true` when collapsible tool outputs are expanded.
@@ -680,7 +665,7 @@ impl App {
         if self.cursor == 0 {
             return;
         }
-        let prev = self.prev_char_boundary(self.cursor);
+        let prev = self.input.floor_char_boundary(self.cursor - 1);
         self.input.drain(prev..self.cursor);
         self.cursor = prev;
     }
@@ -689,30 +674,18 @@ impl App {
         if self.cursor >= self.input.len() {
             return;
         }
-        let next = self.next_char_boundary(self.cursor);
+        let next = self.input.ceil_char_boundary(self.cursor + 1);
         self.input.drain(self.cursor..next);
     }
 
     fn move_cursor_left(&mut self) {
-        self.cursor = self.prev_char_boundary(self.cursor);
+        self.cursor = self
+            .input
+            .floor_char_boundary(self.cursor.saturating_sub(1));
     }
 
     fn move_cursor_right(&mut self) {
-        self.cursor = self.next_char_boundary(self.cursor);
-    }
-
-    fn prev_char_boundary(&self, index: usize) -> usize {
-        self.input[..index]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(idx, _)| idx)
-    }
-
-    fn next_char_boundary(&self, index: usize) -> usize {
-        self.input[index..]
-            .chars()
-            .next()
-            .map_or(self.input.len(), |ch| index + ch.len_utf8())
+        self.cursor = self.input.ceil_char_boundary(self.cursor.saturating_add(1));
     }
 }
 

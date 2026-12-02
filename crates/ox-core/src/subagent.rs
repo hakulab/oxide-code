@@ -207,7 +207,7 @@ impl AgentSpawner {
             match event {
                 AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
 
-                AgentEvent::TurnUsage(turn_usage) => add_usage(&mut usage, turn_usage),
+                AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
 
                 AgentEvent::Done {
                     reason,
@@ -386,14 +386,6 @@ impl Tool for InvokeSubagentTool {
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
     }
-}
-
-fn add_usage(total: &mut Usage, delta: Usage) {
-    total.input_tokens += delta.input_tokens;
-    total.output_tokens += delta.output_tokens;
-    total.reasoning_tokens += delta.reasoning_tokens;
-    total.cache_read_tokens += delta.cache_read_tokens;
-    total.cache_write_tokens += delta.cache_write_tokens;
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

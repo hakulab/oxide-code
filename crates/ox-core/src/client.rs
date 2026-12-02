@@ -4,14 +4,16 @@ pub mod anthropic;
 pub mod google;
 pub mod openai;
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,6 +88,16 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     /// Prompt tokens written into provider cache, if reported.
     pub cache_write_tokens: u64,
+}
+
+impl AddAssign for Usage {
+    fn add_assign(&mut self, rhs: Self) {
+        self.input_tokens += rhs.input_tokens;
+        self.output_tokens += rhs.output_tokens;
+        self.reasoning_tokens += rhs.reasoning_tokens;
+        self.cache_read_tokens += rhs.cache_read_tokens;
+        self.cache_write_tokens += rhs.cache_write_tokens;
+    }
 }
 
 /// Wire-neutral reasoning effort level requested from a model.
@@ -278,6 +290,166 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .any(|k| k.eq_ignore_ascii_case(name))
 }
 
+/// Resolves an API credential from `config` or falls back to the non-empty `env_var` environment
+/// variable.
+pub(crate) async fn resolve_credential(
+    config: &ProviderConfig,
+    env_var: &str,
+) -> Result<Option<String>, ClientError> {
+    if let Some(key) = config.resolve_api_key().await? {
+        return Ok(Some(key));
+    }
+
+    if let Ok(env_key) = std::env::var(env_var) {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_owned()));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Stateful parser that translates SSE `data:` payloads into [`ResponseEvent`] items.
+pub(crate) trait SseParser: Send + 'static {
+    /// Parses a single trimmed, non-empty, non-`[DONE]` SSE `data:` payload.
+    fn on_data(
+        &mut self,
+        payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    );
+
+    /// Called once after the underlying byte stream reaches EOF and any trailing line is flushed.
+    fn on_eof(&mut self, _pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {}
+}
+
+/// Wraps a `reqwest` response byte stream in an SSE line framer driven by `parser`.
+pub(crate) fn sse_event_stream<P: SseParser>(
+    response: reqwest::Response,
+    parser: P,
+) -> EventStream {
+    let state = SseStreamState {
+        byte_stream: response.bytes_stream(),
+        buffer: Vec::new(),
+        pending: VecDeque::new(),
+        finished: false,
+        parser,
+    };
+
+    let event_stream = stream::unfold(state, |mut state| async move {
+        loop {
+            if let Some(item) = state.pending.pop_front() {
+                return Some((item, state));
+            }
+
+            if state.finished {
+                return None;
+            }
+
+            match state.byte_stream.next().await {
+                Some(Ok(chunk)) => {
+                    state.buffer.extend_from_slice(&chunk);
+                    state.drain_complete_lines();
+                }
+
+                Some(Err(err)) => {
+                    state.finished = true;
+                    return Some((Err(ClientError::Http(err)), state));
+                }
+
+                None => {
+                    state.finished = true;
+                    state.flush_remaining();
+                }
+            }
+        }
+    });
+
+    Box::pin(event_stream)
+}
+
+pub(crate) struct SseStreamState<S, P> {
+    byte_stream: S,
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) pending: VecDeque<Result<ResponseEvent, ClientError>>,
+    finished: bool,
+    pub(crate) parser: P,
+}
+
+#[cfg(test)]
+impl<P: SseParser> SseStreamState<(), P> {
+    pub(crate) fn for_test(parser: P) -> Self {
+        Self {
+            byte_stream: (),
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            parser,
+        }
+    }
+}
+
+impl<S, P: SseParser> SseStreamState<S, P> {
+    pub(crate) fn drain_complete_lines(&mut self) {
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            if pos > MAX_SSE_LINE_BYTES {
+                self.buffer.clear();
+                self.finished = true;
+                self.pending.push_back(Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                ))));
+                return;
+            }
+            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
+            line_bytes.pop();
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            self.process_line(&line_bytes);
+        }
+        if self.buffer.len() > MAX_SSE_LINE_BYTES {
+            self.buffer.clear();
+            self.finished = true;
+            self.pending.push_back(Err(ClientError::StreamParse(format!(
+                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+            ))));
+        }
+    }
+
+    pub(crate) fn flush_remaining(&mut self) {
+        if !self.buffer.is_empty() {
+            let mut line_bytes = std::mem::take(&mut self.buffer);
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            self.process_line(&line_bytes);
+        }
+        self.parser.on_eof(&mut self.pending);
+    }
+
+    fn process_line(&mut self, line_bytes: &[u8]) {
+        if line_bytes.is_empty() {
+            return;
+        }
+        let Ok(line) = std::str::from_utf8(line_bytes) else {
+            self.pending.push_back(Err(ClientError::StreamParse(
+                "invalid UTF-8 in SSE line".into(),
+            )));
+            return;
+        };
+
+        let Some(payload) = line.strip_prefix("data:") else {
+            return;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+
+        self.parser.on_data(payload, &mut self.pending);
+    }
+}
+
 /// Returns `true` if `status` is a transient HTTP error that should be retried.
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
@@ -366,7 +538,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -379,8 +551,9 @@ mod tests {
     use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
     use super::{
-        ClientError, MAX_RETRY_DELAY, ReasoningEffort, build_http_client, parse_retry_after,
-        retry_delay, send_with_retry,
+        ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent,
+        SseParser, SseStreamState, StopReason, build_http_client, parse_retry_after,
+        resolve_credential, retry_delay, send_with_retry,
     };
     use crate::config::{ProviderConfig, ProviderWire};
 
@@ -647,5 +820,106 @@ mod tests {
             .expect_err("request exceeding timeout_ms must time out");
         assert!(matches!(err, ClientError::Http(ref e) if e.is_timeout()));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct RecordingParser {
+        payloads: Vec<String>,
+        eof_called: bool,
+    }
+
+    impl SseParser for RecordingParser {
+        fn on_data(
+            &mut self,
+            payload: &str,
+            pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+        ) {
+            self.payloads.push(payload.to_owned());
+            pending.push_back(Ok(ResponseEvent::TextDelta(payload.to_owned())));
+        }
+
+        fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+            self.eof_called = true;
+            pending.push_back(Ok(ResponseEvent::Done(StopReason::EndTurn)));
+        }
+    }
+
+    #[test]
+    fn sse_stream_state_handles_crlf_empty_done_and_trailing_flush() {
+        let mut state = SseStreamState::for_test(RecordingParser {
+            payloads: Vec::new(),
+            eof_called: false,
+        });
+        state.buffer.extend_from_slice(
+            b"\r\n: comment\r\ndata:   \r\ndata: [DONE]\r\ndata: first\r\ndata: trailing\r",
+        );
+        state.drain_complete_lines();
+        assert_eq!(state.parser.payloads, vec!["first"]);
+        assert!(!state.parser.eof_called);
+
+        state.flush_remaining();
+        assert_eq!(state.parser.payloads, vec!["first", "trailing"]);
+        assert!(state.parser.eof_called);
+        assert_eq!(state.pending.len(), 3);
+    }
+
+    #[test]
+    fn sse_stream_state_reports_invalid_utf8_and_line_overflow() {
+        let mut state = SseStreamState::for_test(RecordingParser {
+            payloads: Vec::new(),
+            eof_called: false,
+        });
+        state.buffer.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        state.drain_complete_lines();
+        assert!(matches!(
+            state.pending.pop_front(),
+            Some(Err(ClientError::StreamParse(msg))) if msg.contains("invalid UTF-8")
+        ));
+
+        // Complete line exceeding MAX_SSE_LINE_BYTES.
+        let mut complete_overflow = SseStreamState::for_test(RecordingParser {
+            payloads: Vec::new(),
+            eof_called: false,
+        });
+        complete_overflow
+            .buffer
+            .resize(MAX_SSE_LINE_BYTES + 1, b'a');
+        complete_overflow.buffer.push(b'\n');
+        complete_overflow.drain_complete_lines();
+        assert!(complete_overflow.finished);
+        assert_eq!(complete_overflow.buffer, b"");
+        assert!(matches!(
+            complete_overflow.pending.pop_front(),
+            Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
+        ));
+
+        // Unterminated buffer exceeding MAX_SSE_LINE_BYTES.
+        let mut partial_overflow = SseStreamState::for_test(RecordingParser {
+            payloads: Vec::new(),
+            eof_called: false,
+        });
+        partial_overflow.buffer.resize(MAX_SSE_LINE_BYTES + 1, b'b');
+        partial_overflow.drain_complete_lines();
+        assert!(partial_overflow.finished);
+        assert_eq!(partial_overflow.buffer, b"");
+        assert!(matches!(
+            partial_overflow.pending.pop_front(),
+            Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_credential_uses_config_and_returns_none_when_unset() {
+        let mut cfg = base_provider_config();
+        cfg.api_key = Some("config-secret".into());
+        let resolved = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+            .await
+            .unwrap();
+        assert_eq!(resolved.as_deref(), Some("config-secret"));
+
+        cfg.api_key = None;
+        let missing = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+            .await
+            .unwrap();
+        assert_eq!(missing, None);
     }
 }
