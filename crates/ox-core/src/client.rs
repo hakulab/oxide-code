@@ -101,7 +101,7 @@ impl AddAssign for Usage {
 }
 
 /// Wire-neutral reasoning effort level requested from a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     /// Disable reasoning / thinking.

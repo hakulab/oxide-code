@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::client::ReasoningEffort;
 use crate::config::ProviderWire;
+use crate::fs::read_optional;
+use crate::xdg;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
 
@@ -42,6 +45,40 @@ pub struct CatalogModel {
     /// Whether the model supports explicit reasoning effort controls.
     #[serde(default)]
     pub supports_reasoning: bool,
+    /// Optional list of reasoning effort levels accepted by this model.
+    ///
+    /// When empty, any requested [`ReasoningEffort`] is passed through unchanged
+    /// if `supports_reasoning` is `true`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_efforts: Vec<ReasoningEffort>,
+}
+
+impl CatalogModel {
+    /// Clamps a requested [`ReasoningEffort`] to what this model supports.
+    ///
+    /// - Returns `None` when `supports_reasoning` is `false`.
+    /// - Returns `Some(requested)` unchanged when `supported_efforts` is empty.
+    /// - Otherwise returns the highest supported effort not exceeding `requested`,
+    ///   falling back to the lowest supported effort when all supported levels
+    ///   exceed `requested`.
+    #[must_use]
+    pub fn clamp_reasoning_effort(&self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
+        if !self.supports_reasoning {
+            return None;
+        }
+        if self.supported_efforts.is_empty() {
+            return Some(requested);
+        }
+        if self.supported_efforts.contains(&requested) {
+            return Some(requested);
+        }
+        self.supported_efforts
+            .iter()
+            .copied()
+            .filter(|&effort| effort <= requested)
+            .max()
+            .or_else(|| self.supported_efforts.iter().copied().min())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,9 +121,53 @@ impl ModelCatalog {
         Self::from_toml(&raw)
     }
 
+    /// Loads the built-in catalog merged with optional user (`$XDG_CONFIG_HOME/ox/models.toml`)
+    /// and project (`<project_root>/.ox/models.toml`) override files.
+    pub fn load(project_root: Option<&Path>) -> Result<Self, CatalogError> {
+        let user_path = xdg::config_home().map(|dir| dir.join("ox").join("models.toml"));
+        let project_path = project_root.map(|root| root.join(".ox").join("models.toml"));
+        Self::load_from(user_path.as_deref(), project_path.as_deref())
+    }
+
+    /// Loads the built-in catalog merged with explicit optional user and project override files.
+    ///
+    /// Missing files are ignored; project entries take precedence over user entries,
+    /// which take precedence over built-in entries.
+    pub fn load_from(
+        user_path: Option<&Path>,
+        project_path: Option<&Path>,
+    ) -> Result<Self, CatalogError> {
+        let mut catalog = Self::builtin();
+        for path in [user_path, project_path].into_iter().flatten() {
+            if let Some(raw) = read_optional(path).map_err(|source| CatalogError::Io {
+                path: path.to_path_buf(),
+                source,
+            })? {
+                catalog.merge(Self::from_toml(&raw)?);
+            }
+        }
+        Ok(catalog)
+    }
+
     /// Merges another catalog into `self`, overriding entries with matching IDs.
     pub fn merge(&mut self, other: Self) {
         self.models.extend(other.models);
+    }
+
+    /// Clamps an optional [`ReasoningEffort`] against the catalog entry for `model_id`.
+    ///
+    /// Unknown models pass `requested` through unchanged.
+    #[must_use]
+    pub fn clamp_reasoning_effort(
+        &self,
+        model_id: &str,
+        requested: Option<ReasoningEffort>,
+    ) -> Option<ReasoningEffort> {
+        let requested = requested?;
+        match self.get(model_id) {
+            Some(model) => model.clamp_reasoning_effort(requested),
+            None => Some(requested),
+        }
     }
 
     /// Looks up a model by its identifier.
@@ -104,7 +185,7 @@ impl ModelCatalog {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, TempDir};
 
     use super::*;
 
@@ -205,6 +286,194 @@ mod tests {
         assert_eq!(
             catalog.get("local-standard").unwrap().wire,
             ProviderWire::OpenAi
+        );
+    }
+
+    #[test]
+    fn load_from_merges_user_and_project_layers_with_precedence() {
+        let dir = TempDir::new().unwrap();
+        let user_path = dir.path().join("user-models.toml");
+        let project_path = dir.path().join("project-models.toml");
+
+        std::fs::write(
+            &user_path,
+            indoc! {r#"
+                [[models]]
+                id = "gemini-4-carbon"
+                provider_wire = "google"
+                context_window = 2000000
+                max_output_tokens = 65536
+                supports_reasoning = true
+                supported_efforts = ["low", "medium", "high"]
+
+                [[models]]
+                id = "my-local-model"
+                provider_wire = "openai"
+                context_window = 32768
+                max_output_tokens = 4096
+                supports_reasoning = false
+            "#},
+        )
+        .unwrap();
+
+        std::fs::write(
+            &project_path,
+            indoc! {r#"
+                [[models]]
+                id = "my-local-model"
+                provider_wire = "openai"
+                context_window = 65536
+                max_output_tokens = 8192
+                supports_reasoning = true
+                supported_efforts = ["low", "high"]
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
+
+        let carbon = catalog.get("gemini-4-carbon").unwrap();
+        assert_eq!(carbon.context_window, 2_000_000);
+        assert_eq!(
+            carbon.supported_efforts,
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ]
+        );
+
+        let local = catalog.get("my-local-model").unwrap();
+        assert_eq!(local.context_window, 65_536);
+        assert_eq!(local.max_output_tokens, 8_192);
+        assert!(local.supports_reasoning);
+        assert_eq!(
+            local.supported_efforts,
+            vec![ReasoningEffort::Low, ReasoningEffort::High]
+        );
+    }
+
+    #[test]
+    fn load_from_ignores_missing_files_and_propagates_errors() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing.toml");
+        let catalog = ModelCatalog::load_from(Some(&missing), None).unwrap();
+        assert_eq!(catalog, ModelCatalog::builtin());
+
+        let io_err = ModelCatalog::load_from(Some(dir.path()), None).unwrap_err();
+        assert!(matches!(io_err, CatalogError::Io { .. }));
+
+        let bad_toml = dir.path().join("bad.toml");
+        std::fs::write(&bad_toml, "[[models]]\nunknown = true\n").unwrap();
+        let toml_err = ModelCatalog::load_from(None, Some(&bad_toml)).unwrap_err();
+        assert!(matches!(toml_err, CatalogError::Toml(_)));
+    }
+
+    #[test]
+    fn load_discovers_project_models_toml() {
+        let dir = TempDir::new().unwrap();
+        let project_ox = dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).unwrap();
+        std::fs::write(
+            project_ox.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "project-local-model"
+                provider_wire = "openai"
+                context_window = 16384
+                max_output_tokens = 2048
+                supports_reasoning = false
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load(Some(dir.path())).unwrap();
+        assert!(catalog.get("project-local-model").is_some());
+        assert!(catalog.get("gemini-4-carbon").is_some());
+    }
+
+    #[test]
+    fn clamp_reasoning_effort_handles_non_reasoning_and_supported_efforts() {
+        let non_reasoning = CatalogModel {
+            id: "my-local-model".to_owned(),
+            wire: ProviderWire::OpenAi,
+            context_window: 32_768,
+            max_output_tokens: 4_096,
+            supports_reasoning: false,
+            supported_efforts: vec![ReasoningEffort::Low],
+        };
+        assert_eq!(
+            non_reasoning.clamp_reasoning_effort(ReasoningEffort::High),
+            None
+        );
+
+        let unconstrained = CatalogModel {
+            id: "my-reasoning-model".to_owned(),
+            wire: ProviderWire::OpenAi,
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+            supports_reasoning: true,
+            supported_efforts: Vec::new(),
+        };
+        assert_eq!(
+            unconstrained.clamp_reasoning_effort(ReasoningEffort::Xhigh),
+            Some(ReasoningEffort::Xhigh)
+        );
+
+        let bounded = CatalogModel {
+            id: "my-bounded-model".to_owned(),
+            wire: ProviderWire::OpenAi,
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+            supports_reasoning: true,
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+        };
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::High),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::Xhigh),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::Max),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::Medium),
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::Minimal),
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(
+            bounded.clamp_reasoning_effort(ReasoningEffort::Off),
+            Some(ReasoningEffort::Low)
+        );
+    }
+
+    #[test]
+    fn catalog_clamp_reasoning_effort_passes_through_unknown_and_none() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "my-local-model"
+            provider_wire = "openai"
+            context_window = 32768
+            max_output_tokens = 4096
+            supports_reasoning = false
+        "#})
+        .unwrap();
+
+        assert_eq!(catalog.clamp_reasoning_effort("my-local-model", None), None);
+        assert_eq!(
+            catalog.clamp_reasoning_effort("my-local-model", Some(ReasoningEffort::High)),
+            None
+        );
+        assert_eq!(
+            catalog.clamp_reasoning_effort("unknown-model", Some(ReasoningEffort::Xhigh)),
+            Some(ReasoningEffort::Xhigh)
         );
     }
 }

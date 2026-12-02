@@ -6,7 +6,7 @@ mod sessions;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -14,6 +14,7 @@ use clap::{Args, Parser, Subcommand};
 use futures_util::StreamExt as _;
 
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+use ox_core::catalog::ModelCatalog;
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
@@ -201,6 +202,13 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 common.provider.api_key,
             )
             .await?;
+            let cwd = std::env::current_dir().ok();
+            let reasoning_effort = resolve_reasoning_effort(
+                cwd.as_deref(),
+                &runtime.wire_model,
+                common.provider.reasoning_effort,
+                runtime.reasoning_effort,
+            )?;
             let wire = build_wire(runtime.provider)?;
             run_complete(
                 &*wire,
@@ -208,10 +216,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 common.provider.system,
                 common.prompt,
                 runtime.max_output_tokens,
-                common
-                    .provider
-                    .reasoning_effort
-                    .or(runtime.reasoning_effort),
+                reasoning_effort,
             )
             .await
         }
@@ -235,15 +240,18 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 common.provider.api_key,
             )
             .await?;
+            let reasoning_effort = resolve_reasoning_effort(
+                Some(&workdir),
+                &runtime.wire_model,
+                common.provider.reasoning_effort,
+                runtime.reasoning_effort,
+            )?;
             let wire = build_wire(runtime.provider)?;
             let agent_cfg = AgentConfig {
                 model: runtime.wire_model,
                 system: common.provider.system,
                 max_output_tokens: runtime.max_output_tokens,
-                reasoning_effort: common
-                    .provider
-                    .reasoning_effort
-                    .or(runtime.reasoning_effort),
+                reasoning_effort,
                 max_turns,
             };
             run_agent(
@@ -340,12 +348,18 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
         acp.provider.api_key,
     )
     .await?;
+    let reasoning_effort = resolve_reasoning_effort(
+        Some(&default_workdir),
+        &runtime.wire_model,
+        acp.provider.reasoning_effort,
+        runtime.reasoning_effort,
+    )?;
     let wire = build_wire(runtime.provider)?;
     let agent_cfg = AgentConfig {
         model: runtime.wire_model,
         system: acp.provider.system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort: acp.provider.reasoning_effort.or(runtime.reasoning_effort),
+        reasoning_effort,
         max_turns: acp.max_turns,
     };
     let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
@@ -396,13 +410,19 @@ async fn build_chat_agent_with_default_config(
         chat.provider.api_key,
     )
     .await?;
+    let reasoning_effort = resolve_reasoning_effort(
+        Some(&workdir),
+        &runtime.wire_model,
+        chat.provider.reasoning_effort,
+        runtime.reasoning_effort,
+    )?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let wire = build_wire(runtime.provider)?;
     let agent_cfg = AgentConfig {
         model: runtime.wire_model.clone(),
         system: chat.provider.system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort: chat.provider.reasoning_effort.or(runtime.reasoning_effort),
+        reasoning_effort,
         max_turns: chat.max_turns,
     };
     let tool_ctx = ToolContext::new(workdir);
@@ -410,6 +430,20 @@ async fn build_chat_agent_with_default_config(
     let agent =
         Agent::new(wire, tools, tool_ctx, agent_cfg).with_hooks(HookRunner::new(runtime.hooks));
     Ok((agent, runtime.wire_model, theme, plugins))
+}
+
+fn resolve_reasoning_effort(
+    project_root: Option<&Path>,
+    model_id: &str,
+    cli_effort: Option<ReasoningEffort>,
+    runtime_effort: Option<ReasoningEffort>,
+) -> Result<Option<ReasoningEffort>> {
+    let requested = cli_effort.or(runtime_effort);
+    if requested.is_none() {
+        return Ok(None);
+    }
+    let catalog = ModelCatalog::load(project_root)?;
+    Ok(catalog.clamp_reasoning_effort(model_id, requested))
 }
 
 fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
@@ -834,8 +868,8 @@ mod tests {
         ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
         build_chat_agent_with_default_config, build_wire, open_session_store, render_agent_stream,
         resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
-        resolve_session_mode, resolve_theme, resolve_workdir, run_agent_with_io,
-        run_sessions_command,
+        resolve_reasoning_effort, resolve_session_mode, resolve_theme, resolve_workdir,
+        run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -1813,5 +1847,67 @@ mod tests {
         assert_eq!(runtime.provider.wire, ProviderWire::Google);
         assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
         assert_eq!(runtime.wire_model, "gpt-6.2");
+    }
+
+    #[test]
+    fn resolve_reasoning_effort_clamps_against_project_catalog_overrides() {
+        let dir = TempDir::new().expect("tempdir");
+        let project_ox = dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        std::fs::write(
+            project_ox.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "my-local-model"
+                provider_wire = "openai"
+                context_window = 32768
+                max_output_tokens = 4096
+                supports_reasoning = false
+
+                [[models]]
+                id = "my-bounded-model"
+                provider_wire = "openai"
+                context_window = 128000
+                max_output_tokens = 16384
+                supports_reasoning = true
+                supported_efforts = ["low", "medium", "high"]
+            "#},
+        )
+        .expect("write project models.toml");
+
+        assert_eq!(
+            resolve_reasoning_effort(Some(dir.path()), "my-local-model", None, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_reasoning_effort(
+                Some(dir.path()),
+                "my-local-model",
+                Some(ReasoningEffort::High),
+                None,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_reasoning_effort(
+                Some(dir.path()),
+                "my-bounded-model",
+                Some(ReasoningEffort::Xhigh),
+                Some(ReasoningEffort::Low),
+            )
+            .unwrap(),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            resolve_reasoning_effort(
+                Some(dir.path()),
+                "my-bounded-model",
+                None,
+                Some(ReasoningEffort::Medium),
+            )
+            .unwrap(),
+            Some(ReasoningEffort::Medium)
+        );
     }
 }
