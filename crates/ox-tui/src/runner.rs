@@ -6,7 +6,7 @@ use std::io;
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
-use crossterm::event::{Event, EventStream};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -40,14 +40,15 @@ pub async fn run_tui_with_theme(
 
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
 pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
-    let mut guard = TerminalGuard::enter()?;
+    let mouse_capture = app.mouse_capture();
+    let mut guard = TerminalGuard::enter(mouse_capture)?;
     let mut events = EventStream::new();
     run_loop(
         guard.terminal_mut(),
         &mut app,
         &mut events,
         |messages| agent.run(messages),
-        suspend_and_edit,
+        |terminal, initial| suspend_and_edit(terminal, initial, mouse_capture),
     )
     .await
 }
@@ -183,6 +184,8 @@ where
                         }
                     }
 
+                    Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
+
                     Some(Ok(_)) => {}
 
                     Some(Err(err)) => return Err(err.into()),
@@ -271,9 +274,19 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
 fn suspend_and_edit(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     initial: &str,
+    mouse_capture: bool,
 ) -> Result<EditorOutcome> {
     disable_raw_mode()?;
-    if let Err(err) = execute!(terminal.backend_mut(), LeaveAlternateScreen) {
+    let leave_res = if mouse_capture {
+        execute!(
+            terminal.backend_mut(),
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        )
+    } else {
+        execute!(terminal.backend_mut(), LeaveAlternateScreen)
+    };
+    if let Err(err) = leave_res {
         let _: io::Result<()> = enable_raw_mode();
         return Err(err.into());
     }
@@ -282,7 +295,16 @@ fn suspend_and_edit(
     let editor_cmd = resolve_editor_command();
     let edit_result = open_in_external_editor_with(&editor_cmd, initial);
 
-    let enter_err = execute!(terminal.backend_mut(), EnterAlternateScreen).err();
+    let enter_err = if mouse_capture {
+        execute!(
+            terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableMouseCapture
+        )
+        .err()
+    } else {
+        execute!(terminal.backend_mut(), EnterAlternateScreen).err()
+    };
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
 
@@ -297,22 +319,36 @@ fn suspend_and_edit(
 
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
 }
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
+    fn enter(mouse_capture: bool) -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+        let enter_res = if mouse_capture {
+            execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
+        } else {
+            execute!(stdout, EnterAlternateScreen)
+        };
+        if let Err(err) = enter_res {
             let _: io::Result<()> = disable_raw_mode();
             return Err(err.into());
         }
         let backend = CrosstermBackend::new(stdout);
         match Terminal::new(backend) {
-            Ok(terminal) => Ok(Self { terminal }),
+            Ok(terminal) => Ok(Self {
+                terminal,
+                mouse_capture,
+            }),
 
             Err(err) => {
-                let _: io::Result<()> = execute!(io::stdout(), LeaveAlternateScreen);
+                if mouse_capture {
+                    let _: io::Result<()> =
+                        execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+                } else {
+                    let _: io::Result<()> = execute!(io::stdout(), LeaveAlternateScreen);
+                }
                 let _: io::Result<()> = disable_raw_mode();
                 Err(err.into())
             }
@@ -327,7 +363,15 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _: io::Result<()> = disable_raw_mode();
-        let _: io::Result<()> = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        if self.mouse_capture {
+            let _: io::Result<()> = execute!(
+                self.terminal.backend_mut(),
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            );
+        } else {
+            let _: io::Result<()> = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        }
         let _: io::Result<()> = self.terminal.show_cursor();
     }
 }
@@ -822,5 +866,40 @@ mod tests {
         .await
         .expect_err("fatal terminal error should propagate");
         assert!(fatal_err.to_string().contains("failed to restore terminal"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_forwards_mouse_wheel_events_to_app() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        let mut events = Box::pin(stream::iter(vec![
+            Ok(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        )
+        .await
+        .expect("run_loop should handle mouse wheel events");
+
+        assert_eq!(app.scroll(), 3);
+        assert!(app.should_quit());
     }
 }

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::Usage;
 use ox_core::message::Message;
@@ -21,6 +21,8 @@ use crate::theme::Theme;
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
+/// Number of lines scrolled by a single mouse wheel tick.
+const MOUSE_SCROLL_STEP: u16 = 3;
 /// Default number of recent turns kept visible when clearing the screen.
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
@@ -72,6 +74,26 @@ pub enum AppStatus {
     RunningTool(String),
 }
 
+/// Execution state of an active subagent shown in the live status strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentState {
+    /// Subagent is actively working on a task or tool call.
+    Running(String),
+    /// Subagent is idle and waiting for input or a peer response.
+    Waiting,
+}
+
+/// Status entry for an active subagent displayed above the input box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentStatus {
+    /// Stable subagent identifier.
+    pub id: String,
+    /// Human-readable role label.
+    pub role: String,
+    /// Current execution state.
+    pub state: SubagentState,
+}
+
 /// Side-effect requested by [`App::handle_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
@@ -83,6 +105,12 @@ pub enum AppAction {
     ClearScreen,
     /// Exit the TUI cleanly.
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseCaptureMode {
+    Enabled,
+    Disabled,
 }
 
 /// State of the interactive terminal UI.
@@ -115,6 +143,8 @@ pub struct App {
     commands: CommandRegistry,
     overlay: Option<Overlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
+    subagents: Vec<SubagentStatus>,
+    mouse_capture: MouseCaptureMode,
     markdown_caches: RefCell<Vec<MarkdownCache>>,
     should_quit: bool,
 }
@@ -150,6 +180,8 @@ impl App {
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             last_overlay_outcome: None,
+            subagents: Vec::new(),
+            mouse_capture: MouseCaptureMode::Enabled,
             markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
@@ -209,6 +241,22 @@ impl App {
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
         self.commands.register_skills(skills);
         self
+    }
+
+    /// Configures whether the terminal runner enables mouse capture for wheel scrolling.
+    #[must_use]
+    pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
+        self.mouse_capture = if enabled {
+            MouseCaptureMode::Enabled
+        } else {
+            MouseCaptureMode::Disabled
+        };
+        self
+    }
+
+    /// Returns `true` when terminal mouse capture is enabled for wheel scrolling.
+    pub const fn mouse_capture(&self) -> bool {
+        matches!(self.mouse_capture, MouseCaptureMode::Enabled)
     }
 
     /// Returns the active model identifier.
@@ -394,6 +442,32 @@ impl App {
         self.last_overlay_outcome.as_ref()
     }
 
+    /// Returns the active subagent statuses displayed in the live strip.
+    pub fn subagents(&self) -> &[SubagentStatus] {
+        &self.subagents
+    }
+
+    /// Inserts or updates a subagent entry by its stable [`SubagentStatus::id`].
+    pub fn upsert_subagent(&mut self, status: SubagentStatus) {
+        if let Some(existing) = self.subagents.iter_mut().find(|s| s.id == status.id) {
+            *existing = status;
+        } else {
+            self.subagents.push(status);
+        }
+    }
+
+    /// Removes the subagent with `id` from the live strip, returning `true` if one was removed.
+    pub fn remove_subagent(&mut self, id: &str) -> bool {
+        let before = self.subagents.len();
+        self.subagents.retain(|s| s.id != id);
+        self.subagents.len() != before
+    }
+
+    /// Clears all active subagent entries from the live strip.
+    pub fn clear_subagents(&mut self) {
+        self.subagents.clear();
+    }
+
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
         &self.markdown_caches
     }
@@ -554,6 +628,26 @@ impl App {
         }
 
         self.scroll = 0;
+    }
+
+    /// Handles a terminal mouse event for transcript wheel scrolling.
+    ///
+    /// Mouse wheel events are ignored while an inline overlay is open.
+    pub const fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.overlay.is_some() {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll = self.scroll.saturating_add(MOUSE_SCROLL_STEP);
+            }
+
+            MouseEventKind::ScrollDown => {
+                self.scroll = self.scroll.saturating_sub(MOUSE_SCROLL_STEP);
+            }
+
+            _ => {}
+        }
     }
 
     /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
@@ -1458,5 +1552,80 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
             None
         );
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_transcript_and_ignores_events_while_overlay_is_open() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        let mut app = App::new("gemini-4-hydrogen");
+        assert!(app.mouse_capture());
+        let disabled = App::new("gemini-4-hydrogen").with_mouse_capture(false);
+        assert!(!disabled.mouse_capture());
+
+        let scroll_up = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        let scroll_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        app.handle_mouse(scroll_up);
+        assert_eq!(app.scroll(), 3);
+        app.handle_mouse(scroll_up);
+        assert_eq!(app.scroll(), 6);
+        app.handle_mouse(scroll_down);
+        assert_eq!(app.scroll(), 3);
+        app.handle_mouse(scroll_down);
+        app.handle_mouse(scroll_down);
+        assert_eq!(app.scroll(), 0);
+
+        // Open an overlay and verify mouse wheel events are ignored.
+        app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
+        app.handle_mouse(scroll_up);
+        assert_eq!(app.scroll(), 0);
+    }
+
+    #[test]
+    fn subagent_status_upsert_remove_and_clear() {
+        use super::{SubagentState, SubagentStatus};
+
+        let mut app = App::new("gemini-4-hydrogen");
+        assert_eq!(app.subagents(), []);
+
+        app.upsert_subagent(SubagentStatus {
+            id: "a1".into(),
+            role: "reviewer".into(),
+            state: SubagentState::Running("checking diff".into()),
+        });
+        app.upsert_subagent(SubagentStatus {
+            id: "a2".into(),
+            role: "tester".into(),
+            state: SubagentState::Waiting,
+        });
+        assert_eq!(app.subagents().len(), 2);
+
+        // Upsert updates existing entry in place without duplicating.
+        app.upsert_subagent(SubagentStatus {
+            id: "a1".into(),
+            role: "reviewer".into(),
+            state: SubagentState::Waiting,
+        });
+        assert_eq!(app.subagents().len(), 2);
+        assert_eq!(app.subagents()[0].state, SubagentState::Waiting);
+
+        assert!(app.remove_subagent("a1"));
+        assert!(!app.remove_subagent("missing"));
+        assert_eq!(app.subagents().len(), 1);
+        assert_eq!(app.subagents()[0].id, "a2");
+
+        app.clear_subagents();
+        assert_eq!(app.subagents(), []);
     }
 }

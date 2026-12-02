@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use crate::app::{App, ToolCallStatus, TranscriptEntry};
+use crate::app::{App, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry};
 use crate::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiGlyphsConfig,
     TuiInputConfig,
@@ -28,11 +28,12 @@ const HINT_ITEMS: &[&str] = &[
     "Ctrl+C quit",
 ];
 
-/// Resolved vertical slot entry, including an optional inline overlay.
+/// Resolved vertical slot entry, including optional inline overlay and subagent strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
     Overlay,
+    SubagentStrip,
 }
 
 /// Renders the configured TUI layout slots and optional inline overlay into `frame`.
@@ -45,7 +46,12 @@ pub fn render(app: &App, frame: &mut Frame) {
     let config = app.tui_config();
     let input_height = compute_input_height(app.input(), &config.input);
 
-    let (slots, constraints) = build_layout_plan(config, app.overlay(), input_height);
+    let (slots, constraints) = build_layout_plan(
+        config,
+        app.overlay(),
+        !app.subagents().is_empty(),
+        input_height,
+    );
     let areas = Layout::vertical(constraints).split(frame.area());
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
@@ -75,6 +81,10 @@ pub fn render(app: &App, frame: &mut Frame) {
                     render_overlay(overlay, ctx, frame, area);
                 }
             }
+
+            ResolvedSlot::SubagentStrip => {
+                render_subagent_strip(app.subagents(), ctx, config, frame, area);
+            }
         }
     }
 }
@@ -82,21 +92,33 @@ pub fn render(app: &App, frame: &mut Frame) {
 fn build_layout_plan(
     config: &TuiConfig,
     overlay: Option<&Overlay>,
+    has_subagents: bool,
     input_height: u16,
 ) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
-    let mut slots = Vec::with_capacity(config.layout.slots.len() + usize::from(overlay.is_some()));
+    let extra = usize::from(overlay.is_some()) + usize::from(has_subagents);
+    let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut overlay_inserted = overlay.is_none();
+    let mut subagent_inserted = !has_subagents;
 
     for &slot in &config.layout.slots {
-        if !overlay_inserted && slot == LayoutSlot::Input {
-            slots.push(ResolvedSlot::Overlay);
-            overlay_inserted = true;
+        if slot == LayoutSlot::Input {
+            if !overlay_inserted {
+                slots.push(ResolvedSlot::Overlay);
+                overlay_inserted = true;
+            }
+            if !subagent_inserted {
+                slots.push(ResolvedSlot::SubagentStrip);
+                subagent_inserted = true;
+            }
         }
         slots.push(ResolvedSlot::Configured(slot));
     }
 
     if !overlay_inserted {
         slots.push(ResolvedSlot::Overlay);
+    }
+    if !subagent_inserted {
+        slots.push(ResolvedSlot::SubagentStrip);
     }
 
     let overlay_h = overlay.map_or(0, overlay_height);
@@ -107,7 +129,8 @@ fn build_layout_plan(
             ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(input_height),
             ResolvedSlot::Configured(
                 LayoutSlot::Header | LayoutSlot::Statusline | LayoutSlot::Hints,
-            ) => Constraint::Length(1),
+            )
+            | ResolvedSlot::SubagentStrip => Constraint::Length(1),
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
         })
         .collect();
@@ -158,6 +181,44 @@ fn render_hints(ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area:
     let hints = HINT_ITEMS.join(&config.glyphs.status_separator);
     let widget = Paragraph::new(Line::from(Span::styled(hints, ctx.theme.muted)));
     frame.render_widget(widget, inner);
+}
+
+fn render_subagent_strip(
+    subagents: &[SubagentStatus],
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let sep = &config.glyphs.status_separator;
+    let running_glyph = &config.glyphs.tool_running;
+    let mut spans = Vec::new();
+
+    for (idx, subagent) in subagents.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(sep.clone(), ctx.theme.muted));
+        }
+        match &subagent.state {
+            SubagentState::Running(task) => {
+                spans.push(Span::styled(
+                    format!("{running_glyph} "),
+                    ctx.theme.tool_running,
+                ));
+                spans.push(Span::styled(subagent.role.clone(), ctx.theme.overlay_title));
+                if !task.is_empty() {
+                    spans.push(Span::styled(format!(": {task}"), ctx.theme.muted));
+                }
+            }
+
+            SubagentState::Waiting => {
+                spans.push(Span::styled(subagent.role.clone(), ctx.theme.muted));
+                spans.push(Span::styled(" (waiting)".to_owned(), ctx.theme.muted));
+            }
+        }
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
 fn render_transcript(
@@ -1757,5 +1818,42 @@ mod tests {
         assert_eq!(super::wrap_text("你好世界", 4), vec!["你好", "世界"]);
         assert_eq!(super::wrap_text("a你b好", 3), vec!["a你", "b好"]);
         assert_eq!(super::wrap_text("你好", 1), vec!["你", "好"]);
+    }
+
+    #[test]
+    fn render_subagent_strip_appears_above_input_only_when_active() {
+        use crate::app::{SubagentState, SubagentStatus};
+
+        let mut app = App::new("gemini-4-hydrogen");
+        let idle_screen = render_to_string(&app, 80, 12);
+        assert!(!idle_screen.contains("reviewer"));
+        assert!(!idle_screen.contains("waiting"));
+
+        app.upsert_subagent(SubagentStatus {
+            id: "sub-1".into(),
+            role: "reviewer".into(),
+            state: SubagentState::Running("checking diff".into()),
+        });
+        app.upsert_subagent(SubagentStatus {
+            id: "sub-2".into(),
+            role: "tester".into(),
+            state: SubagentState::Waiting,
+        });
+
+        let active_screen = render_to_string(&app, 80, 12);
+        let rows: Vec<&str> = active_screen.lines().collect();
+        let strip_row = rows
+            .iter()
+            .position(|r| r.contains("reviewer") && r.contains("checking diff"))
+            .expect("subagent strip row");
+        assert!(rows[strip_row].contains("tester (waiting)"));
+        assert!(rows[strip_row].contains(&app.tui_config().glyphs.tool_running));
+        assert!(rows[strip_row].contains(&app.tui_config().glyphs.status_separator));
+
+        let input_row = rows
+            .iter()
+            .position(|r| r.contains("Ask anything..."))
+            .expect("input row");
+        assert!(strip_row < input_row);
     }
 }

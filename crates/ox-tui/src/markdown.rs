@@ -11,6 +11,45 @@ use crate::theme::Theme;
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
 
+/// A parsed hyperlink extracted from Markdown text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hyperlink {
+    /// Visible label shown to the reader.
+    pub label: String,
+    /// Target URL or reference destination.
+    pub url: String,
+}
+
+/// Wraps `label` in an OSC 8 terminal hyperlink escape sequence pointing to `url`.
+///
+/// Intended for non-Ratatui stdout renderers. Do not pass the returned string into Ratatui
+/// [`Span`] buffers, which measure raw escape bytes as visible columns.
+pub fn format_osc8(url: &str, label: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
+}
+
+/// Extracts Markdown links, bare URLs, and GitHub-style `owner/repo#123` references from `text`.
+///
+/// Skips fenced code blocks and inline code spans.
+pub fn extract_links(text: &str) -> Vec<Hyperlink> {
+    let mut links = Vec::new();
+    let mut in_code_block = false;
+
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code_block = !in_code_block;
+            continue;
+        }
+        if in_code_block {
+            continue;
+        }
+        extract_inline_links(raw_line, &mut links);
+    }
+
+    links
+}
+
 /// Incremental Markdown block cache for streaming assistant responses.
 ///
 /// Caches rendered lines for closed top-level blocks (complete lines outside open fenced code
@@ -357,6 +396,7 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
     let mut current_cell: Vec<Span<'static>> = Vec::new();
     let mut bold = false;
     let mut italic = false;
+    let mut in_link = false;
 
     for event in parser {
         match event {
@@ -385,6 +425,7 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
                 current_cell.clear();
                 bold = false;
                 italic = false;
+                in_link = false;
             }
             Event::End(TagEnd::TableCell) if in_table => {
                 current_row.push(std::mem::take(&mut current_cell));
@@ -393,6 +434,8 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
             Event::End(TagEnd::Strong) if in_table => bold = false,
             Event::Start(Tag::Emphasis) if in_table => italic = true,
             Event::End(TagEnd::Emphasis) if in_table => italic = false,
+            Event::Start(Tag::Link { .. }) if in_table => in_link = true,
+            Event::End(TagEnd::Link) if in_table => in_link = false,
             Event::Code(code) if in_table => {
                 current_cell.push(Span::styled(code.into_string(), theme.md_inline_code));
             }
@@ -407,6 +450,9 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
                 }
                 if italic {
                     style = style.add_modifier(Modifier::ITALIC);
+                }
+                if in_link {
+                    style = style.add_modifier(Modifier::UNDERLINED);
                 }
                 current_cell.push(Span::styled(text.into_string(), style));
             }
@@ -698,46 +744,256 @@ fn strip_bullet(line: &str) -> Option<(&str, &str)> {
         .map(|item| (indent, item))
 }
 
+enum InlineToken<'a> {
+    Code {
+        start: usize,
+        end: usize,
+        text: &'a str,
+    },
+    Bold {
+        start: usize,
+        end: usize,
+        text: &'a str,
+    },
+    Link {
+        start: usize,
+        end: usize,
+        label: &'a str,
+        url: String,
+    },
+}
+
+impl InlineToken<'_> {
+    const fn start(&self) -> usize {
+        match self {
+            Self::Code { start, .. } | Self::Bold { start, .. } | Self::Link { start, .. } => {
+                *start
+            }
+        }
+    }
+}
+
+fn find_next_code(s: &str) -> Option<InlineToken<'_>> {
+    let start = s.find('`')?;
+    let after = &s[start + 1..];
+    let rel_end = after.find('`')?;
+    Some(InlineToken::Code {
+        start,
+        end: start + 1 + rel_end + 1,
+        text: &after[..rel_end],
+    })
+}
+
+fn find_next_bold(s: &str) -> Option<InlineToken<'_>> {
+    let start = s.find("**")?;
+    let after = &s[start + 2..];
+    let rel_end = after.find("**")?;
+    Some(InlineToken::Bold {
+        start,
+        end: start + 2 + rel_end + 2,
+        text: &after[..rel_end],
+    })
+}
+
+fn find_next_markdown_link(s: &str) -> Option<InlineToken<'_>> {
+    let mut offset = 0;
+    while let Some(rel_open) = s[offset..].find('[') {
+        let start = offset + rel_open;
+        let after_open = &s[start + 1..];
+        if let Some(rel_close) = after_open.find("](") {
+            let label = &after_open[..rel_close];
+            let url_start = start + 1 + rel_close + 2;
+            let after_url_open = &s[url_start..];
+            if let Some(rel_url_end) = after_url_open.find(')') {
+                let url = &after_url_open[..rel_url_end];
+                let valid_label = !label.is_empty() && !label.contains(['[', ']']);
+                let valid_url = !url.is_empty() && !url.chars().any(char::is_whitespace);
+                if valid_label && valid_url {
+                    return Some(InlineToken::Link {
+                        start,
+                        end: url_start + rel_url_end + 1,
+                        label,
+                        url: url.to_owned(),
+                    });
+                }
+            }
+        }
+        offset = start + 1;
+    }
+    None
+}
+
+fn find_next_bare_url(s: &str) -> Option<InlineToken<'_>> {
+    const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
+    let mut best: Option<(usize, usize)> = None;
+    for scheme in SCHEMES {
+        if let Some(pos) = s.find(scheme)
+            && best.is_none_or(|(best_pos, _)| pos < best_pos)
+        {
+            best = Some((pos, scheme.len()));
+        }
+    }
+    let (start, scheme_len) = best?;
+    let tail = &s[start..];
+    let raw_end = tail
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>'))
+        .unwrap_or(tail.len());
+    let raw = &tail[..raw_end];
+    let trimmed = raw.trim_end_matches(|ch: char| {
+        matches!(
+            ch,
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"'
+        )
+    });
+    if trimmed.len() <= scheme_len {
+        return None;
+    }
+    Some(InlineToken::Link {
+        start,
+        end: start + trimmed.len(),
+        label: trimmed,
+        url: trimmed.to_owned(),
+    })
+}
+
+fn is_repo_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+}
+
+fn find_next_issue_ref(s: &str) -> Option<InlineToken<'_>> {
+    let bytes = s.as_bytes();
+    let mut offset = 0;
+    while let Some(rel_hash) = s[offset..].find('#') {
+        let hash = offset + rel_hash;
+        offset = hash + 1;
+
+        let digits_end = bytes[hash + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_end == 0 {
+            continue;
+        }
+        let end = hash + 1 + digits_end;
+        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            continue;
+        }
+
+        let mut repo_start = hash;
+        while repo_start > 0 && is_repo_ident_byte(bytes[repo_start - 1]) {
+            repo_start -= 1;
+        }
+        if repo_start == hash || repo_start == 0 || bytes[repo_start - 1] != b'/' {
+            continue;
+        }
+        let slash = repo_start - 1;
+
+        let mut owner_start = slash;
+        while owner_start > 0 && is_repo_ident_byte(bytes[owner_start - 1]) {
+            owner_start -= 1;
+        }
+        if owner_start == slash {
+            continue;
+        }
+        if owner_start > 0 {
+            let prev = bytes[owner_start - 1];
+            if !prev.is_ascii_whitespace()
+                && !matches!(prev, b'(' | b'[' | b'{' | b',' | b':' | b'\'' | b'"')
+            {
+                continue;
+            }
+        }
+
+        let owner = &s[owner_start..slash];
+        let repo = &s[repo_start..hash];
+        let number = &s[hash + 1..end];
+        if owner.starts_with('.') || owner.ends_with('.') || repo.starts_with('.') {
+            continue;
+        }
+
+        return Some(InlineToken::Link {
+            start: owner_start,
+            end,
+            label: &s[owner_start..end],
+            url: format!("https://github.com/{owner}/{repo}/issues/{number}"),
+        });
+    }
+    None
+}
+
+fn next_inline_token(s: &str) -> Option<InlineToken<'_>> {
+    let candidates = [
+        find_next_code(s),
+        find_next_bold(s),
+        find_next_markdown_link(s),
+        find_next_bare_url(s),
+        find_next_issue_ref(s),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .min_by_key(InlineToken::start)
+}
+
+fn extract_inline_links(text: &str, out: &mut Vec<Hyperlink>) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        match next_inline_token(rest) {
+            Some(InlineToken::Code { end, .. } | InlineToken::Bold { end, .. }) => {
+                rest = &rest[end..];
+            }
+
+            Some(InlineToken::Link {
+                end, label, url, ..
+            }) => {
+                out.push(Hyperlink {
+                    label: label.to_owned(),
+                    url,
+                });
+                rest = &rest[end..];
+            }
+
+            None => break,
+        }
+    }
+}
+
 fn parse_inline(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut rest = text;
 
     while !rest.is_empty() {
-        let next_tick = rest.find('`');
-        let next_bold = rest.find("**");
-
-        if let Some(t) = next_tick
-            && next_bold.is_none_or(|b| t < b)
-        {
-            if t > 0 {
-                spans.push(Span::styled(rest[..t].to_owned(), base));
-            }
-            let after = &rest[t + 1..];
-            if let Some(end) = after.find('`') {
-                spans.push(Span::styled(after[..end].to_owned(), theme.md_inline_code));
-                rest = &after[end + 1..];
-            } else {
-                spans.push(Span::styled(rest[t..].to_owned(), base));
-                break;
-            }
-        } else if let Some(b) = next_bold {
-            if b > 0 {
-                spans.push(Span::styled(rest[..b].to_owned(), base));
-            }
-            let after = &rest[b + 2..];
-            if let Some(end) = after.find("**") {
-                spans.push(Span::styled(
-                    after[..end].to_owned(),
-                    base.add_modifier(Modifier::BOLD),
-                ));
-                rest = &after[end + 2..];
-            } else {
-                spans.push(Span::styled(rest[b..].to_owned(), base));
-                break;
-            }
-        } else {
+        let Some(token) = next_inline_token(rest) else {
             spans.push(Span::styled(rest.to_owned(), base));
             break;
+        };
+
+        let start = token.start();
+        if start > 0 {
+            spans.push(Span::styled(rest[..start].to_owned(), base));
+        }
+
+        match token {
+            InlineToken::Code { end, text, .. } => {
+                spans.push(Span::styled(text.to_owned(), theme.md_inline_code));
+                rest = &rest[end..];
+            }
+
+            InlineToken::Bold { end, text, .. } => {
+                spans.push(Span::styled(
+                    text.to_owned(),
+                    base.add_modifier(Modifier::BOLD),
+                ));
+                rest = &rest[end..];
+            }
+
+            InlineToken::Link { end, label, .. } => {
+                spans.push(Span::styled(
+                    label.to_owned(),
+                    base.add_modifier(Modifier::UNDERLINED),
+                ));
+                rest = &rest[end..];
+            }
         }
     }
 
@@ -1176,5 +1432,89 @@ mod tests {
             assert_eq!(incremental, expected, "mismatch at byte offset {end}");
         }
         assert_eq!(cache.cached_len(), full.len());
+    }
+
+    #[test]
+    fn format_osc8_wraps_label_with_escape_sequence() {
+        assert_eq!(
+            super::format_osc8("https://example.com", "Example"),
+            "\x1b]8;;https://example.com\x1b\\Example\x1b]8;;\x1b\\"
+        );
+    }
+
+    #[test]
+    fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            See [docs](https://example.com/docs), https://example.com/bare., and hakula139/oxide-code#1007.
+            Skip `https://ignored.example.com` and code blocks:
+            ```
+            https://also-ignored.example.com
+            ```
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        let first_line = &lines[0];
+        for span in &first_line.spans {
+            assert!(
+                !span.content.contains('\x1b'),
+                "Ratatui spans must never contain escape bytes: {:?}",
+                span.content
+            );
+        }
+
+        let underlined: Vec<&str> = first_line
+            .spans
+            .iter()
+            .filter(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(
+            underlined,
+            vec![
+                "docs",
+                "https://example.com/bare",
+                "hakula139/oxide-code#1007",
+            ]
+        );
+
+        let extracted = super::extract_links(md);
+        assert_eq!(
+            extracted,
+            vec![
+                super::Hyperlink {
+                    label: "docs".into(),
+                    url: "https://example.com/docs".into(),
+                },
+                super::Hyperlink {
+                    label: "https://example.com/bare".into(),
+                    url: "https://example.com/bare".into(),
+                },
+                super::Hyperlink {
+                    label: "hakula139/oxide-code#1007".into(),
+                    url: "https://github.com/hakula139/oxide-code/issues/1007".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn render_markdown_underlines_links_inside_gfm_tables() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            | Item | Link |
+            | --- | --- |
+            | Guide | [TUI](https://example.com/tui) |
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        let tui_span = lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content == "TUI")
+            .expect("table link span");
+        assert!(tui_span.style.add_modifier.contains(Modifier::UNDERLINED));
     }
 }
