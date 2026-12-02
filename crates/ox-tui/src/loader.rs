@@ -85,13 +85,8 @@ fn load_inherited_toml_with_context<L: InheritedToml>(
                 builtin
             } else {
                 let parent_path = Path::new(parent);
-                let resolved = if parent_path.is_absolute() {
-                    parent_path.to_path_buf()
-                } else if let Some(dir) = base_dir {
-                    dir.join(parent_path)
-                } else {
-                    parent_path.to_path_buf()
-                };
+                let resolved =
+                    base_dir.map_or_else(|| parent_path.to_path_buf(), |dir| dir.join(parent_path));
                 if !resolved.exists() {
                     bail!("unknown inherited {} `{parent}`", L::KIND);
                 }

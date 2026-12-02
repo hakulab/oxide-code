@@ -36,7 +36,7 @@ density = "compact"
 | `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../crates/ox-tui/tui/nerd.toml)       |
 | `compact` | Zero horizontal padding and dense transcript spacing               | [`compact.toml`](../../crates/ox-tui/tui/compact.toml) |
 
-Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, and `[glyphs]` directly.
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, and `[glyphs]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
