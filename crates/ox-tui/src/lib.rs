@@ -10,6 +10,7 @@ mod markdown;
 mod overlay;
 mod runner;
 mod statusline;
+mod text_input;
 mod theme;
 mod ui;
 

@@ -1,8 +1,11 @@
 //! Async terminal runner driving [`App`] with Crossterm events and [`Agent`].
 
+use std::env;
+use std::fs;
 use std::io;
+use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use crossterm::event::{Event, EventStream};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -39,23 +42,34 @@ pub async fn run_tui_with_theme(
 pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
     let mut events = EventStream::new();
-    run_loop(guard.terminal_mut(), &mut app, &mut events, |messages| {
-        agent.run(messages)
-    })
+    run_loop(
+        guard.terminal_mut(),
+        &mut app,
+        &mut events,
+        |messages| agent.run(messages),
+        suspend_and_edit,
+    )
     .await
 }
 
-async fn run_loop<B, S, F>(
+enum EditorOutcome {
+    Updated(String),
+    Failed(anyhow::Error),
+}
+
+async fn run_loop<B, S, F, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     mut start_turn: F,
+    mut open_editor: E,
 ) -> Result<()>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>) -> AgentEventStream,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
     let (statusline_tx, mut statusline_rx) = mpsc::unbounded_channel::<Option<String>>();
@@ -91,6 +105,16 @@ where
                             Some(AppAction::Submit(prompt)) => {
                                 let messages = app.submit_user_message(prompt);
                                 active_stream = Some(start_turn(messages));
+                            }
+
+                            Some(AppAction::OpenEditor) => {
+                                match open_editor(terminal, app.input())? {
+                                    EditorOutcome::Updated(edited) => app.set_input(edited),
+
+                                    EditorOutcome::Failed(err) => {
+                                        app.push_system_message(format!("editor failed: {err}"));
+                                    }
+                                }
                             }
 
                             Some(AppAction::ClearScreen) => {
@@ -139,6 +163,75 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
         Some(inner) => inner.next().await,
         None => None,
     }
+}
+
+fn resolve_editor_command() -> String {
+    for var in ["VISUAL", "EDITOR"] {
+        if let Ok(value) = env::var(var) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    "vi".to_owned()
+}
+
+fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<String> {
+    let mut parts = editor_cmd.split_whitespace();
+    let Some(program) = parts.next() else {
+        bail!("editor command is empty");
+    };
+
+    let temp = tempfile::Builder::new()
+        .prefix("ox-prompt-")
+        .suffix(".md")
+        .tempfile()
+        .context("create temporary prompt file")?;
+    fs::write(temp.path(), initial).context("write initial prompt to temporary file")?;
+
+    let status = Command::new(program)
+        .args(parts)
+        .arg(temp.path())
+        .status()
+        .with_context(|| format!("launch external editor `{program}`"))?;
+    if !status.success() {
+        bail!("external editor `{program}` exited with status {status}");
+    }
+
+    let content = fs::read_to_string(temp.path()).context("read edited prompt")?;
+    let trimmed = content
+        .strip_suffix("\r\n")
+        .or_else(|| content.strip_suffix('\n'))
+        .unwrap_or(&content);
+    Ok(trimmed.to_owned())
+}
+
+fn suspend_and_edit(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    initial: &str,
+) -> Result<EditorOutcome> {
+    disable_raw_mode()?;
+    if let Err(err) = execute!(terminal.backend_mut(), LeaveAlternateScreen) {
+        let _: io::Result<()> = enable_raw_mode();
+        return Err(err.into());
+    }
+    let _: io::Result<()> = terminal.show_cursor();
+
+    let editor_cmd = resolve_editor_command();
+    let edit_result = open_in_external_editor_with(&editor_cmd, initial);
+
+    let enter_err = execute!(terminal.backend_mut(), EnterAlternateScreen).err();
+    let raw_err = enable_raw_mode().err();
+    let clear_err = terminal.clear().err();
+
+    if let Some(err) = enter_err.or(raw_err).or(clear_err) {
+        return Err(err.into());
+    }
+    Ok(match edit_result {
+        Ok(edited) => EditorOutcome::Updated(edited),
+        Err(err) => EditorOutcome::Failed(err),
+    })
 }
 
 struct TerminalGuard {
@@ -202,7 +295,7 @@ mod tests {
 
     use crate::app::{App, AppStatus, TranscriptEntry};
 
-    use super::run_loop;
+    use super::{EditorOutcome, open_in_external_editor_with, run_loop};
 
     const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -350,9 +443,13 @@ mod tests {
 
         tokio::time::timeout(
             RUN_LOOP_TEST_TIMEOUT,
-            run_loop(&mut terminal, &mut app, &mut events, |messages| {
-                agent.run(messages)
-            }),
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |messages| agent.run(messages),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
         )
         .await
         .expect("run_loop should quit once response finishes")
@@ -396,9 +493,13 @@ mod tests {
 
         tokio::time::timeout(
             RUN_LOOP_TEST_TIMEOUT,
-            run_loop(&mut terminal, &mut app, &mut events, |_| {
-                Box::pin(stream::empty())
-            }),
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |_| Box::pin(stream::empty()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
         )
         .await
         .expect("run_loop should quit once stream error renders")
@@ -422,16 +523,24 @@ mod tests {
         let mut app = App::new("claude-sonnet-5-5");
 
         let mut events = Box::pin(stream::iter(vec![Ok(Event::Resize(80, 12))]));
-        run_loop(&mut terminal, &mut app, &mut events, |_| {
-            Box::pin(stream::empty())
-        })
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        )
         .await
         .expect("EOF on event stream should exit cleanly");
 
         let mut err_events = Box::pin(stream::iter(vec![Err(io::Error::other("tty closed"))]));
-        let err = run_loop(&mut terminal, &mut app, &mut err_events, |_| {
-            Box::pin(stream::empty())
-        })
+        let err = run_loop(
+            &mut terminal,
+            &mut app,
+            &mut err_events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        )
         .await
         .expect_err("event stream error should propagate");
         assert!(err.to_string().contains("tty closed"));
@@ -463,9 +572,13 @@ mod tests {
             ))),
         ]));
 
-        run_loop(&mut terminal, &mut app, &mut events, |_| {
-            Box::pin(stream::empty())
-        })
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        )
         .await
         .expect("run_loop should handle Ctrl+L cleanly");
 
@@ -490,14 +603,128 @@ mod tests {
 
         tokio::time::timeout(
             RUN_LOOP_TEST_TIMEOUT,
-            run_loop(&mut terminal, &mut app, &mut events, |_| {
-                Box::pin(stream::empty())
-            }),
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |_| Box::pin(stream::empty()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
         )
         .await
         .expect("run_loop should quit once external statusline renders")
         .expect("run_loop should succeed");
 
         assert_eq!(app.external_statusline(), Some("async-status-ok"));
+    }
+
+    #[test]
+    fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
+        let temp = tempfile::TempDir::new().expect("create tempdir");
+
+        // Script appends " updated\n" to the file passed as $1.
+        let lf_script = temp.path().join("edit_lf.sh");
+        std::fs::write(
+            &lf_script,
+            "content=$(cat \"$1\")\nprintf '%s updated\\n' \"$content\" > \"$1\"\n",
+        )
+        .expect("write lf script");
+        let edited = open_in_external_editor_with(&format!("sh {}", lf_script.display()), "draft")
+            .expect("LF editor round-trip should succeed");
+        assert_eq!(edited, "draft updated");
+
+        // Script writes CRLF trailing newline.
+        let crlf_script = temp.path().join("edit_crlf.sh");
+        std::fs::write(&crlf_script, "printf 'hello\\r\\n' > \"$1\"\n").expect("write crlf script");
+        let edited_crlf =
+            open_in_external_editor_with(&format!("sh {}", crlf_script.display()), "")
+                .expect("CRLF editor round-trip should succeed");
+        assert_eq!(edited_crlf, "hello");
+
+        // Non-zero exit status returns an error.
+        let fail_script = temp.path().join("edit_fail.sh");
+        std::fs::write(&fail_script, "exit 1\n").expect("write fail script");
+        let err = open_in_external_editor_with(&format!("sh {}", fail_script.display()), "draft")
+            .expect_err("non-zero editor exit should error");
+        assert!(err.to_string().contains("exited with status"));
+
+        // Empty editor command returns an error.
+        let empty_err =
+            open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
+        assert!(empty_err.to_string().contains("empty"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_handles_open_editor_ok_and_err() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Ok path updates the input buffer with the edited text.
+        let mut ok_events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut ok_events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(EditorOutcome::Updated(format!("{initial}from editor"))),
+        )
+        .await
+        .expect("run_loop should handle Ok editor result");
+        assert_eq!(app.input(), "from editor");
+
+        // Recoverable editor failure appends a system message without crashing.
+        let mut err_app = App::new("gemini-4-hydrogen");
+        let mut err_events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+        run_loop(
+            &mut terminal,
+            &mut err_app,
+            &mut err_events,
+            |_| Box::pin(stream::empty()),
+            |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
+        )
+        .await
+        .expect("run_loop should handle recoverable editor error");
+        assert_eq!(
+            err_app.entries(),
+            &[TranscriptEntry::System(
+                "editor failed: editor crashed".into()
+            )]
+        );
+
+        // Fatal terminal restore error propagates out of run_loop.
+        let mut fatal_app = App::new("gemini-4-hydrogen");
+        let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+        )))]));
+        let fatal_err = run_loop(
+            &mut terminal,
+            &mut fatal_app,
+            &mut fatal_events,
+            |_| Box::pin(stream::empty()),
+            |_, _| anyhow::bail!("failed to restore terminal"),
+        )
+        .await
+        .expect_err("fatal terminal error should propagate");
+        assert!(fatal_err.to_string().contains("failed to restore terminal"));
     }
 }

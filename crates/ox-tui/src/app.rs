@@ -15,6 +15,7 @@ use crate::keymap::{CommandId, Keymap};
 use crate::markdown::MarkdownCache;
 use crate::overlay::{Overlay, OverlayOutcome};
 use crate::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
+use crate::text_input::TextInput;
 use crate::theme::Theme;
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
@@ -75,6 +76,8 @@ pub enum AppStatus {
 pub enum AppAction {
     /// Submit a user prompt to the agent.
     Submit(String),
+    /// Open the current input buffer in an external editor.
+    OpenEditor,
     /// Clear and force a full terminal redraw.
     ClearScreen,
     /// Exit the TUI cleanly.
@@ -91,8 +94,11 @@ pub struct App {
     hidden_turns: usize,
     clear_keep_turns: usize,
     messages: Vec<Message>,
-    input: String,
-    cursor: usize,
+    input: TextInput,
+    history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: Option<String>,
+    reverse_search_active: bool,
     scroll: u16,
     status: AppStatus,
     usage: Usage,
@@ -122,8 +128,11 @@ impl App {
             hidden_turns: 0,
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
             messages: Vec::new(),
-            input: String::new(),
-            cursor: 0,
+            input: TextInput::default(),
+            history: Vec::new(),
+            history_index: None,
+            history_draft: None,
+            reverse_search_active: false,
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
@@ -236,12 +245,31 @@ impl App {
 
     /// Returns the current input buffer contents.
     pub fn input(&self) -> &str {
-        &self.input
+        self.input.as_str()
     }
 
     /// Returns the cursor byte offset within [`Self::input`].
     pub const fn cursor(&self) -> usize {
-        self.cursor
+        self.input.cursor()
+    }
+
+    /// Returns the session prompt history in chronological order.
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    /// Replaces the input buffer contents, places the cursor at the end, and clears active history
+    /// browsing state.
+    pub fn set_input(&mut self, text: String) {
+        self.input.set_text(text);
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
+    /// Appends a system notice to the transcript and scrolls to the bottom.
+    pub fn push_system_message(&mut self, msg: impl Into<String>) {
+        self.entries.push(TranscriptEntry::System(msg.into()));
+        self.scroll = 0;
     }
 
     /// Returns the scroll offset in lines from the bottom of the transcript.
@@ -336,6 +364,7 @@ impl App {
 
     /// Opens an inline [`Overlay`] above the input box.
     pub fn open_overlay(&mut self, overlay: Overlay) {
+        self.reverse_search_active = false;
         self.overlay = Some(overlay);
     }
 
@@ -520,6 +549,10 @@ impl App {
         if let Some(overlay) = self.overlay.as_mut() {
             if let Some(outcome) = overlay.handle_key(key) {
                 self.overlay = None;
+                let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
+                if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
+                    self.set_input(selected.clone());
+                }
                 self.last_overlay_outcome = Some(outcome);
             }
             return None;
@@ -530,9 +563,12 @@ impl App {
         }
 
         if let KeyCode::Char(ch) = key.code
-            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
-            self.insert_char(ch);
+            self.input.insert_char(ch);
+            self.reset_history_browsing();
         }
 
         None
@@ -550,12 +586,15 @@ impl App {
                     self.should_quit = true;
                     Some(AppAction::Quit)
                 } else {
+                    self.input.delete();
+                    self.reset_history_browsing();
                     None
                 }
             }
 
             CommandId::DismissOverlay => {
                 if self.overlay.take().is_some() {
+                    self.reverse_search_active = false;
                     self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
                 }
                 None
@@ -573,40 +612,7 @@ impl App {
 
             CommandId::Submit => self.handle_submit(),
 
-            CommandId::InsertNewline => {
-                self.insert_char('\n');
-                None
-            }
-
-            CommandId::Backspace => {
-                self.delete_char_before_cursor();
-                None
-            }
-
-            CommandId::Delete => {
-                self.delete_char_at_cursor();
-                None
-            }
-
-            CommandId::MoveCursorLeft => {
-                self.move_cursor_left();
-                None
-            }
-
-            CommandId::MoveCursorRight => {
-                self.move_cursor_right();
-                None
-            }
-
-            CommandId::MoveCursorHome => {
-                self.cursor = 0;
-                None
-            }
-
-            CommandId::MoveCursorEnd => {
-                self.cursor = self.input.len();
-                None
-            }
+            CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
 
             CommandId::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(1);
@@ -627,17 +633,76 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(PAGE_SCROLL_STEP);
                 None
             }
+
+            other => {
+                self.execute_input_command(other);
+                None
+            }
         }
     }
 
+    fn execute_input_command(&mut self, command: CommandId) {
+        match command {
+            CommandId::InsertNewline => {
+                self.input.insert_char('\n');
+                self.reset_history_browsing();
+            }
+            CommandId::Backspace => {
+                self.input.backspace();
+                self.reset_history_browsing();
+            }
+            CommandId::Delete => {
+                self.input.delete();
+                self.reset_history_browsing();
+            }
+            CommandId::MoveCursorLeft => self.input.move_left(),
+            CommandId::MoveCursorRight => self.input.move_right(),
+            CommandId::MoveCursorHome => self.input.move_home(),
+            CommandId::MoveCursorEnd => self.input.move_end(),
+            CommandId::MoveLineStart => self.input.move_line_start(),
+            CommandId::MoveLineEnd => self.input.move_line_end(),
+            CommandId::MoveWordLeft => self.input.move_word_left(),
+            CommandId::MoveWordRight => self.input.move_word_right(),
+            CommandId::KillToLineStart => {
+                self.input.kill_to_line_start();
+                self.reset_history_browsing();
+            }
+            CommandId::KillToLineEnd => {
+                self.input.kill_to_line_end();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordLeft => {
+                self.input.kill_word_left();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordRight => {
+                self.input.kill_word_right();
+                self.reset_history_browsing();
+            }
+            CommandId::Yank => {
+                self.input.yank();
+                self.reset_history_browsing();
+            }
+            CommandId::HistoryPrev => self.history_prev(),
+            CommandId::HistoryNext => self.history_next(),
+            CommandId::ReverseSearch => self.open_reverse_search(),
+            _ => {}
+        }
+    }
+
+    fn reset_history_browsing(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
     fn handle_submit(&mut self) -> Option<AppAction> {
-        if self.input.trim().is_empty() {
+        if self.input.as_str().trim().is_empty() {
             return None;
         }
 
-        if self.input.trim_start().starts_with('/') {
-            let text = std::mem::take(&mut self.input);
-            self.cursor = 0;
+        if self.input.as_str().trim_start().starts_with('/') {
+            let text = self.input.take_text();
+            self.record_history(&text);
             if let Some(effect) = self.commands.dispatch(&text) {
                 return self.apply_command_effect(effect);
             }
@@ -648,9 +713,63 @@ impl App {
             return None;
         }
 
-        let text = std::mem::take(&mut self.input);
-        self.cursor = 0;
+        let text = self.input.take_text();
+        self.record_history(&text);
         Some(AppAction::Submit(text))
+    }
+
+    fn record_history(&mut self, text: &str) {
+        if self.history.last().map(String::as_str) != Some(text) {
+            self.history.push(text.to_owned());
+        }
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        match self.history_index {
+            None => {
+                self.history_draft = Some(self.input.as_str().to_owned());
+                let idx = self.history.len() - 1;
+                self.history_index = Some(idx);
+                self.input.set_text(self.history[idx].clone());
+            }
+
+            Some(0) => {}
+
+            Some(idx) => {
+                let prev = idx - 1;
+                self.history_index = Some(prev);
+                self.input.set_text(self.history[prev].clone());
+            }
+        }
+    }
+
+    fn history_next(&mut self) {
+        let Some(idx) = self.history_index else {
+            return;
+        };
+        if idx + 1 < self.history.len() {
+            let next = idx + 1;
+            self.history_index = Some(next);
+            self.input.set_text(self.history[next].clone());
+        } else {
+            self.history_index = None;
+            let draft = self.history_draft.take().unwrap_or_default();
+            self.input.set_text(draft);
+        }
+    }
+
+    fn open_reverse_search(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let items: Vec<String> = self.history.iter().rev().cloned().collect();
+        self.overlay = Some(Overlay::select("Reverse search", items));
+        self.reverse_search_active = true;
     }
 
     fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
@@ -675,13 +794,12 @@ impl App {
             }
 
             CommandEffect::SystemMessage(msg) => {
-                self.entries.push(TranscriptEntry::System(msg));
-                self.scroll = 0;
+                self.push_system_message(msg);
                 None
             }
 
             CommandEffect::OpenOverlay(overlay) => {
-                self.overlay = Some(overlay);
+                self.open_overlay(overlay);
                 None
             }
 
@@ -693,38 +811,6 @@ impl App {
                 }
             }
         }
-    }
-
-    fn insert_char(&mut self, ch: char) {
-        self.input.insert(self.cursor, ch);
-        self.cursor += ch.len_utf8();
-    }
-
-    fn delete_char_before_cursor(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let prev = self.input.floor_char_boundary(self.cursor - 1);
-        self.input.drain(prev..self.cursor);
-        self.cursor = prev;
-    }
-
-    fn delete_char_at_cursor(&mut self) {
-        if self.cursor >= self.input.len() {
-            return;
-        }
-        let next = self.input.ceil_char_boundary(self.cursor + 1);
-        self.input.drain(self.cursor..next);
-    }
-
-    fn move_cursor_left(&mut self) {
-        self.cursor = self
-            .input
-            .floor_char_boundary(self.cursor.saturating_sub(1));
-    }
-
-    fn move_cursor_right(&mut self) {
-        self.cursor = self.input.ceil_char_boundary(self.cursor.saturating_add(1));
     }
 }
 
@@ -1174,9 +1260,10 @@ mod tests {
                     Check error handling.
                     </skill>
 
-                    crates/ox-tui"
-                }
-                .into()
+                    crates/ox-tui
+                "}
+                .trim_end()
+                .into(),
             ))
         );
 
@@ -1184,5 +1271,171 @@ mod tests {
         app.submit_user_message("in flight".into());
         type_text(&mut app, "/review");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    }
+
+    #[test]
+    fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
+        let mut app = App::new("gemini-4-hydrogen");
+        type_text(&mut app, "ab");
+
+        // Move cursor onto `'b'` and press Ctrl+D.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.input(), "a");
+        assert!(!app.should_quit());
+
+        // Move cursor onto `'a'` and press Ctrl+D to empty the buffer without quitting.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.input(), "");
+        assert!(!app.should_quit());
+
+        // Ctrl+D on an empty buffer quits.
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            Some(AppAction::Quit)
+        );
+        assert!(app.should_quit());
+    }
+
+    #[test]
+    fn unbound_alt_chord_does_not_insert_character() {
+        let mut app = App::new("gemini-4-hydrogen");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
+            None
+        );
+        assert_eq!(app.input(), "");
+    }
+
+    #[test]
+    fn readline_chords_edit_input_buffer() {
+        let mut app = App::new("gemini-4-hydrogen");
+        type_text(&mut app, "one two three");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one two three");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one two ");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        assert_eq!(app.input(), "one  ");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), " ");
+    }
+
+    #[test]
+    fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty history ignores Ctrl+P and Ctrl+N.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "");
+
+        // Submit prompts with a consecutive duplicate.
+        for prompt in ["first", "second", "second"] {
+            type_text(&mut app, prompt);
+            assert_eq!(
+                app.handle_key(key(KeyCode::Enter)),
+                Some(AppAction::Submit(prompt.into()))
+            );
+        }
+        assert_eq!(app.history(), &["first", "second"]);
+
+        // Type a draft, navigate back and forth, and verify draft restoration.
+        type_text(&mut app, "my draft");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "first");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "first");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "my draft");
+
+        // Editing a recalled entry resets history browsing so Ctrl+N does not overwrite it.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(key(KeyCode::Char('!')));
+        assert_eq!(app.input(), "second!");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second!");
+    }
+
+    #[test]
+    fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty history does not open reverse search.
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(app.overlay().is_none());
+
+        for prompt in ["alpha one", "beta two", "alpha three"] {
+            type_text(&mut app, prompt);
+            assert_eq!(
+                app.handle_key(key(KeyCode::Enter)),
+                Some(AppAction::Submit(prompt.into()))
+            );
+        }
+
+        // Open reverse search and verify newest-first order.
+        type_text(&mut app, "untouched");
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.overlay().map(Overlay::filtered_items),
+            Some(vec!["alpha three", "beta two", "alpha one"])
+        );
+
+        // Filter to "alpha", cycle with Ctrl+R, and accept with Enter.
+        type_text(&mut app, "alpha");
+        assert_eq!(
+            app.overlay().map(Overlay::filtered_items),
+            Some(vec!["alpha three", "alpha one"])
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.overlay().is_none());
+        assert_eq!(app.input(), "alpha one");
+
+        // Opening reverse search and pressing Esc leaves input untouched.
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(app.overlay().is_some());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.overlay().is_none());
+        assert_eq!(app.input(), "alpha one");
+    }
+
+    #[test]
+    fn ctrl_g_opens_editor_only_when_idle() {
+        let mut app = App::new("gemini-4-hydrogen");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            Some(AppAction::OpenEditor)
+        );
+
+        app.submit_user_message("busy".into());
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            None
+        );
     }
 }

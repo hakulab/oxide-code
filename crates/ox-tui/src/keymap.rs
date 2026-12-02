@@ -28,6 +28,11 @@ impl KeyChord {
     pub const fn ctrl(ch: char) -> Self {
         Self::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
     }
+
+    /// Creates an `Alt+<char>` key chord.
+    pub const fn alt(ch: char) -> Self {
+        Self::new(KeyCode::Char(ch), KeyModifiers::ALT)
+    }
 }
 
 impl From<&KeyEvent> for KeyChord {
@@ -68,6 +73,32 @@ pub enum CommandId {
     MoveCursorHome,
     /// Move the input cursor to the end of the buffer.
     MoveCursorEnd,
+    /// Move the input cursor to the start of the current line.
+    MoveLineStart,
+    /// Move the input cursor to the end of the current line.
+    MoveLineEnd,
+    /// Move the input cursor one word left.
+    MoveWordLeft,
+    /// Move the input cursor one word right.
+    MoveWordRight,
+    /// Kill text from the start of the current line to the cursor.
+    KillToLineStart,
+    /// Kill text from the cursor to the end of the current line.
+    KillToLineEnd,
+    /// Kill the word before the cursor.
+    KillWordLeft,
+    /// Kill the word after the cursor.
+    KillWordRight,
+    /// Yank the most recently killed text at the cursor.
+    Yank,
+    /// Recall the previous prompt from session history.
+    HistoryPrev,
+    /// Recall the next prompt from session history.
+    HistoryNext,
+    /// Open interactive reverse search over session prompt history.
+    ReverseSearch,
+    /// Open the current input buffer in an external editor.
+    OpenEditor,
     /// Scroll transcript up by one line.
     ScrollUp,
     /// Scroll transcript down by one line.
@@ -101,12 +132,49 @@ impl Default for Keymap {
             KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
             CommandId::InsertNewline,
         );
+        bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
         bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
+        bindings.insert(KeyChord::ctrl('h'), CommandId::Backspace);
         bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
         bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
+        bindings.insert(KeyChord::ctrl('b'), CommandId::MoveCursorLeft);
         bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
+        bindings.insert(KeyChord::ctrl('f'), CommandId::MoveCursorRight);
         bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveCursorHome);
         bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveCursorEnd);
+        bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
+        bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
+        bindings.insert(KeyChord::alt('b'), CommandId::MoveWordLeft);
+        bindings.insert(
+            KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+            CommandId::MoveWordLeft,
+        );
+        bindings.insert(KeyChord::alt('f'), CommandId::MoveWordRight);
+        bindings.insert(
+            KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+            CommandId::MoveWordRight,
+        );
+        bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
+        bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
+        bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
+        bindings.insert(
+            KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+            CommandId::KillWordLeft,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+            CommandId::KillWordLeft,
+        );
+        bindings.insert(KeyChord::alt('d'), CommandId::KillWordRight);
+        bindings.insert(
+            KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+            CommandId::KillWordRight,
+        );
+        bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
+        bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
+        bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
+        bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
+        bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
         bindings.insert(KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
         bindings.insert(KeyChord::plain(KeyCode::Down), CommandId::ScrollDown);
         bindings.insert(KeyChord::plain(KeyCode::PageUp), CommandId::PageUp);
@@ -179,5 +247,57 @@ mod tests {
             keymap.resolve(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
             None
         );
+    }
+
+    #[test]
+    fn default_keymap_maps_all_readline_history_and_editor_chords() {
+        let keymap = Keymap::default();
+        let expected = [
+            (KeyChord::ctrl('a'), CommandId::MoveLineStart),
+            (KeyChord::ctrl('e'), CommandId::MoveLineEnd),
+            (KeyChord::ctrl('b'), CommandId::MoveCursorLeft),
+            (KeyChord::ctrl('f'), CommandId::MoveCursorRight),
+            (KeyChord::ctrl('u'), CommandId::KillToLineStart),
+            (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
+            (KeyChord::ctrl('w'), CommandId::KillWordLeft),
+            (KeyChord::ctrl('h'), CommandId::Backspace),
+            (KeyChord::ctrl('j'), CommandId::InsertNewline),
+            (KeyChord::ctrl('y'), CommandId::Yank),
+            (KeyChord::ctrl('p'), CommandId::HistoryPrev),
+            (KeyChord::ctrl('n'), CommandId::HistoryNext),
+            (KeyChord::ctrl('r'), CommandId::ReverseSearch),
+            (KeyChord::ctrl('g'), CommandId::OpenEditor),
+            (KeyChord::alt('b'), CommandId::MoveWordLeft),
+            (KeyChord::alt('f'), CommandId::MoveWordRight),
+            (KeyChord::alt('d'), CommandId::KillWordRight),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+                CommandId::KillWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+                CommandId::MoveWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+                CommandId::MoveWordRight,
+            ),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+                CommandId::KillWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+                CommandId::KillWordRight,
+            ),
+        ];
+
+        for (chord, command) in expected {
+            assert_eq!(
+                keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
+                Some(command),
+                "expected {chord:?} -> {command:?}"
+            );
+        }
     }
 }
