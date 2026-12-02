@@ -31,7 +31,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Orthogonal subagents and permission gate**
 
   - Unified context and lifecycle subagent primitives with depth caps and narrowing tool allowlists.
-  - Minimal `allow` / `deny` / `ask` permission gate routed through external hooks.
+  - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
 
 - **Native ACP and headless modes**
 
