@@ -59,8 +59,7 @@ pub struct CatalogModel {
     pub supports_reasoning: bool,
     /// Optional list of reasoning effort levels accepted by this model.
     ///
-    /// When empty, any requested [`ReasoningEffort`] is passed through unchanged
-    /// if `supports_reasoning` is `true`.
+    /// When empty and `supports_reasoning` is `true`, any [`ReasoningEffort`] passes through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_efforts: Vec<ReasoningEffort>,
 }
@@ -70,9 +69,8 @@ impl CatalogModel {
     ///
     /// - Returns `None` when `supports_reasoning` is `false`.
     /// - Returns `Some(requested)` unchanged when `supported_efforts` is empty.
-    /// - Otherwise returns the highest supported effort not exceeding `requested`,
-    ///   falling back to the lowest supported effort when all supported levels
-    ///   exceed `requested`.
+    /// - Otherwise returns the highest supported effort not exceeding `requested`, falling back to
+    ///   the lowest supported effort when all supported levels exceed `requested`.
     #[must_use]
     pub fn clamp_reasoning_effort(&self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
         if !self.supports_reasoning {
@@ -157,8 +155,8 @@ impl ModelCatalog {
 
     /// Loads the built-in catalog merged with explicit optional user and project override files.
     ///
-    /// Missing files are ignored. Project entries take precedence over user entries,
-    /// which take precedence over built-in entries.
+    /// Missing files are ignored. Project entries take precedence over user entries, which take
+    /// precedence over built-in entries.
     pub fn load_from(
         user_path: Option<&Path>,
         project_path: Option<&Path>,

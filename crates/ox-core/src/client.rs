@@ -273,8 +273,7 @@ pub const DEFAULT_MAX_RETRIES: u32 = 2;
 /// Default base backoff delay in milliseconds between retry attempts.
 pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
 
-/// Maximum allowed byte length of a single SSE line before failing with
-/// [`ClientError::StreamParse`].
+/// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
 pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default TCP/TLS connection timeout applied by [`build_http_client`].
