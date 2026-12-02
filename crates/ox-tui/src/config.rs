@@ -159,7 +159,7 @@ pub fn resolve_tui_config(
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::{
         Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
@@ -309,12 +309,15 @@ mod tests {
             "#},
         )
         .expect("write rel-child.toml");
+        let base = base_path.display().to_string();
         std::fs::write(
             &abs_child,
-            format!(
-                "inherits = {:?}\n\n[input]\nprompt = \">> \"\n",
-                base_path.display().to_string()
-            ),
+            formatdoc! {r#"
+                inherits = {base:?}
+
+                [input]
+                prompt = ">> "
+            "#},
         )
         .expect("write abs-child.toml");
         std::fs::write(
