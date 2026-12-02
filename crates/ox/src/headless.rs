@@ -18,9 +18,7 @@ use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 
 use crate::RunArgs;
-use crate::runtime::{
-    ProviderLookup, build_wire, resolve_provider, resolve_reasoning_effort, resolve_workdir,
-};
+use crate::runtime::{ProviderLookup, build_wire, resolve_provider, resolve_workdir};
 use crate::sessions::{
     SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
 };
@@ -43,6 +41,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         profile_arg: args.common.provider.profile.as_deref(),
         base_url: args.common.provider.base_url,
         api_key: args.common.provider.api_key,
+        reasoning_effort_arg: args.common.provider.reasoning_effort,
     })
     .await?;
     let wire = build_wire(runtime.provider)?;
@@ -54,17 +53,11 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         &skills,
         trust_decision,
     )?;
-    let reasoning_effort = resolve_reasoning_effort(
-        project_root,
-        &runtime.wire_model,
-        args.common.provider.reasoning_effort,
-        runtime.reasoning_effort,
-    )?;
     let agent_cfg = AgentConfig {
         model: runtime.wire_model,
         system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort,
+        reasoning_effort: runtime.reasoning_effort,
         max_turns: args.max_turns,
     };
     run_agent(AgentRunParams {

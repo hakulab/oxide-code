@@ -12,16 +12,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
-use crate::memory::{MemoryConfig, MemoryMode};
+use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
 
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
 pub use tui::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
+    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
 
 /// Errors produced while loading or resolving configuration.
@@ -160,6 +159,10 @@ impl Config {
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
     /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
     pub fn merge(&mut self, overlay: Self) {
+        self.apply_raw(loader::RawConfig::from(overlay));
+    }
+
+    fn apply_raw(&mut self, overlay: loader::RawConfig) {
         self.providers.extend(overlay.providers);
         self.models.extend(overlay.models);
         self.profiles.extend(overlay.profiles);
@@ -174,17 +177,19 @@ impl Config {
         self.hooks.extend(overlay.hooks);
         self.plugins.extend(overlay.plugins);
 
-        if overlay.memory.dir.is_some() {
-            self.memory.dir = overlay.memory.dir;
+        if let Some(memory) = overlay.memory {
+            if let Some(mode) = memory.mode {
+                self.memory.mode = mode;
+            }
+            if memory.dir.is_some() {
+                self.memory.dir = memory.dir;
+            }
         }
-        if overlay.memory.mode != MemoryMode::default() {
-            self.memory.mode = overlay.memory.mode;
+        if let Some(statusline) = overlay.statusline {
+            self.statusline = statusline;
         }
-        if overlay.statusline != StatusLineConfig::default() {
-            self.statusline = overlay.statusline;
-        }
-        if !overlay.tui.is_empty() {
-            self.tui.merge(overlay.tui);
+        if let Some(tui) = overlay.tui {
+            self.tui.merge(tui);
         }
 
         for root in overlay.package_roots {
@@ -228,6 +233,7 @@ mod tests {
     use indoc::indoc;
 
     use crate::client::ReasoningEffort;
+    use crate::memory::MemoryMode;
 
     use super::*;
 
@@ -298,5 +304,33 @@ mod tests {
             cfg.plugins[0].env.get("DEMO_FLAG").map(String::as_str),
             Some("1")
         );
+    }
+
+    #[test]
+    fn merge_preserves_local_memory_mode_on_default_overlay_and_overrides_on_local() {
+        let mut local_base = Config {
+            memory: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: Some(PathBuf::from(".ox/mem")),
+            },
+            ..Config::default()
+        };
+
+        local_base.merge(Config::default());
+        assert_eq!(local_base.memory.mode, MemoryMode::Local);
+        assert_eq!(local_base.memory.dir, Some(PathBuf::from(".ox/mem")));
+
+        let mut global_base = Config::default();
+        let local_overlay = Config {
+            memory: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: Some(PathBuf::from(".ox/override")),
+            },
+            ..Config::default()
+        };
+
+        global_base.merge(local_overlay);
+        assert_eq!(global_base.memory.mode, MemoryMode::Local);
+        assert_eq!(global_base.memory.dir, Some(PathBuf::from(".ox/override")));
     }
 }

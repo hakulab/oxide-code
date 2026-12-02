@@ -1,0 +1,87 @@
+# TUI
+
+`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../crates/ox-tui/tui/default.toml).
+
+## Precedence
+
+Effective TUI settings resolve across four layers from lowest to highest precedence:
+
+1. Built-in [`tui/default.toml`](../../crates/ox-tui/tui/default.toml)
+2. Active theme `[tui]` defaults (see [Themes](themes.md#bundled-tui-defaults))
+3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
+4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
+
+## Presets
+
+Set `preset` under `[tui]` in `config.toml` to select a built-in preset, a bare `tui/<name>.toml` stem (from the configuration root or a `package_roots` directory), or a path to a custom TOML preset file:
+
+```toml
+[tui]
+preset = "nerd"
+
+[tui.chrome]
+density = "compact"
+```
+
+| Field    | Type     | Default | Description                                                                                                                                |
+| -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `preset` | `string` | None    | Built-in TUI preset (`"default"`, `"ascii"`, `"nerd"`, `"compact"`), bare `tui/<name>.toml` stem, or path to a custom TUI preset TOML file |
+
+### Built-in Presets
+
+| Name      | Description                                                        | Source                                                 |
+| --------- | ------------------------------------------------------------------ | ------------------------------------------------------ |
+| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](../../crates/ox-tui/tui/default.toml) |
+| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](../../crates/ox-tui/tui/ascii.toml)     |
+| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../crates/ox-tui/tui/nerd.toml)       |
+| `compact` | Zero horizontal padding and dense transcript spacing               | [`compact.toml`](../../crates/ox-tui/tui/compact.toml) |
+
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, and `[glyphs]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
+
+## Configuration Schema
+
+### `[tui.layout]`
+
+| Field       | Type       | Default                                 | Description                                                                              |
+| ----------- | ---------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, `"hints"` |
+| `padding_x` | `integer`  | `1`                                     | Horizontal padding in terminal columns applied to borderless panes                       |
+
+### `[tui.input]`
+
+| Field         | Type      | Default                     | Description                                                                 |
+| ------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
+| `border`      | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
+| `prompt`      | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
+| `placeholder` | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
+| `padding_x`   | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
+| `min_height`  | `integer` | `1`                         | Minimum visible content rows in the input box                               |
+| `max_height`  | `integer` | `6`                         | Maximum visible content rows in the input box                               |
+
+### `[tui.chrome]`
+
+| Field               | Type      | Default        | Description                                                                       |
+| ------------------- | --------- | -------------- | --------------------------------------------------------------------------------- |
+| `transcript_border` | `boolean` | `false`        | Draw a box border around the transcript pane                                      |
+| `message_style`     | `string`  | `"accent_bar"` | Message presentation: `"accent_bar"`, `"prompt"`, `"prefix"`, or `"box"`          |
+| `tool_style`        | `string`  | `"compact"`    | Tool call presentation: `"compact"` or `"card"`                                   |
+| `density`           | `string`  | `"normal"`     | Vertical spacing between transcript entries: `"compact"`, `"normal"`, `"relaxed"` |
+| `show_dividers`     | `boolean` | `false`        | Draw horizontal divider rules between transcript entries                          |
+
+### `[tui.glyphs]`
+
+| Field              | Type     | Default | Description                                             |
+| ------------------ | -------- | ------- | ------------------------------------------------------- |
+| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
+| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
+| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
+| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
+| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
+| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
+| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+
+## Related References
+
+- [Themes](themes.md): color palettes, semantic slots, and theme-bundled `[tui]` defaults.
+- [Statusline](statusline.md): built-in statusline segments and external ANSI command protocol.
+- [Commands](commands.md): interactive TUI slash commands and default keybindings.

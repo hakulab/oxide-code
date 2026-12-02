@@ -97,72 +97,63 @@ impl LoadedConfig {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct RawMemoryConfig {
-    mode: Option<MemoryMode>,
-    dir: Option<PathBuf>,
+pub(super) struct RawMemoryConfig {
+    pub(super) mode: Option<MemoryMode>,
+    pub(super) dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct RawConfig {
+pub(super) struct RawConfig {
     #[serde(default)]
-    providers: BTreeMap<String, ProviderConfig>,
+    pub(super) providers: BTreeMap<String, ProviderConfig>,
     #[serde(default)]
-    models: BTreeMap<String, ModelConfig>,
+    pub(super) models: BTreeMap<String, ModelConfig>,
     #[serde(default)]
-    profiles: BTreeMap<String, String>,
-    default_model: Option<String>,
-    theme: Option<String>,
-    tui: Option<TuiConfigPatch>,
-    statusline: Option<StatusLineConfig>,
+    pub(super) profiles: BTreeMap<String, String>,
+    pub(super) default_model: Option<String>,
+    pub(super) theme: Option<String>,
+    pub(super) tui: Option<TuiConfigPatch>,
+    pub(super) statusline: Option<StatusLineConfig>,
     #[serde(default)]
-    hooks: Vec<HookConfig>,
+    pub(super) hooks: Vec<HookConfig>,
     #[serde(default)]
-    plugins: Vec<PluginConfig>,
-    memory: Option<RawMemoryConfig>,
+    pub(super) plugins: Vec<PluginConfig>,
+    pub(super) memory: Option<RawMemoryConfig>,
     #[serde(default, alias = "packages")]
-    package_roots: Vec<PathBuf>,
+    pub(super) package_roots: Vec<PathBuf>,
+}
+
+impl From<Config> for RawConfig {
+    fn from(cfg: Config) -> Self {
+        let memory =
+            (cfg.memory.dir.is_some() || cfg.memory.mode != MemoryMode::default()).then(|| {
+                RawMemoryConfig {
+                    mode: (cfg.memory.mode != MemoryMode::default()).then_some(cfg.memory.mode),
+                    dir: cfg.memory.dir,
+                }
+            });
+        let statusline = (cfg.statusline != StatusLineConfig::default()).then_some(cfg.statusline);
+        let tui = (!cfg.tui.is_empty()).then_some(cfg.tui);
+
+        Self {
+            providers: cfg.providers,
+            models: cfg.models,
+            profiles: cfg.profiles,
+            default_model: cfg.default_model,
+            theme: cfg.theme,
+            tui,
+            statusline,
+            hooks: cfg.hooks,
+            plugins: cfg.plugins,
+            memory,
+            package_roots: cfg.package_roots,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ProfileFile {
     model: String,
-}
-
-fn merge_raw(target: &mut Config, overlay: RawConfig) {
-    target.providers.extend(overlay.providers);
-    target.models.extend(overlay.models);
-    target.profiles.extend(overlay.profiles);
-
-    if let Some(model) = overlay.default_model.filter(|s| !s.trim().is_empty()) {
-        target.default_model = Some(model);
-    }
-    if let Some(theme) = overlay.theme.filter(|s| !s.trim().is_empty()) {
-        target.theme = Some(theme);
-    }
-
-    target.hooks.extend(overlay.hooks);
-    target.plugins.extend(overlay.plugins);
-
-    if let Some(memory) = overlay.memory {
-        if let Some(mode) = memory.mode {
-            target.memory.mode = mode;
-        }
-        if memory.dir.is_some() {
-            target.memory.dir = memory.dir;
-        }
-    }
-    if let Some(statusline) = overlay.statusline {
-        target.statusline = statusline;
-    }
-    if let Some(tui) = overlay.tui {
-        target.tui.merge(tui);
-    }
-
-    for root in overlay.package_roots {
-        if !target.package_roots.contains(&root) {
-            target.package_roots.push(root);
-        }
-    }
 }
 
 pub(super) fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
@@ -187,7 +178,7 @@ fn load_layered_root(
 
     if let Some(path) = config_file {
         let parsed: RawConfig = read_toml_file(path)?;
-        merge_raw(&mut user_cfg, parsed);
+        user_cfg.apply_raw(parsed);
         user_sources.push(path.to_path_buf());
     }
 
@@ -267,7 +258,7 @@ fn load_package_root(
     if path_entry_exists(&pkg_config_path) {
         let parsed: RawConfig = read_toml_file(&pkg_config_path)?;
         reject_package_scalars(&name, &pkg_config_path, &parsed)?;
-        merge_raw(target_cfg, parsed);
+        target_cfg.apply_raw(parsed);
         sources.push(pkg_config_path);
     }
 
@@ -311,7 +302,7 @@ fn load_root_fragments(
         if let Some(pkg) = package_name {
             reject_package_scalars(pkg, &path, &parsed)?;
         }
-        merge_raw(target_cfg, parsed);
+        target_cfg.apply_raw(parsed);
         sources.push(path);
     }
 

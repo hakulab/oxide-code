@@ -1,6 +1,6 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -15,8 +15,8 @@ use ox_tui::{App, resolve_tui_config};
 use crate::ChatArgs;
 use crate::runtime::{
     ProviderLookup, build_wire, resolve_default_config_path, resolve_provider,
-    resolve_provider_with_default, resolve_reasoning_effort,
-    resolve_reasoning_effort_with_user_catalog, resolve_theme, resolve_tui_preset, resolve_workdir,
+    resolve_provider_with_default, resolve_reasoning_effort, resolve_theme, resolve_tui_preset,
+    resolve_workdir,
 };
 use crate::workspace::{
     build_system_prompt, build_tool_registry, build_tools_and_plugins, discover_skills,
@@ -36,6 +36,7 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
         profile_arg: acp.provider.profile.as_deref(),
         base_url: acp.provider.base_url,
         api_key: acp.provider.api_key,
+        reasoning_effort_arg: None,
     })
     .await?;
     let wire = build_wire(runtime.provider)?;
@@ -121,10 +122,6 @@ async fn build_chat_agent_with_default_config(
     let workdir = resolve_workdir(chat.cwd)?;
     let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-    let user_catalog_path = default_config_path
-        .as_deref()
-        .and_then(Path::parent)
-        .map(|dir| dir.join("models.toml"));
     let runtime = resolve_provider_with_default(ProviderLookup {
         config_path: chat.provider.config,
         default_config_path,
@@ -133,15 +130,10 @@ async fn build_chat_agent_with_default_config(
         profile_arg: chat.provider.profile.as_deref(),
         base_url: chat.provider.base_url,
         api_key: chat.provider.api_key,
+        reasoning_effort_arg: chat.provider.reasoning_effort,
     })
     .await?;
-    let reasoning_effort = resolve_reasoning_effort_with_user_catalog(
-        user_catalog_path.as_deref(),
-        project_root,
-        &runtime.wire_model,
-        chat.provider.reasoning_effort,
-        runtime.reasoning_effort,
-    )?;
+    let reasoning_effort = runtime.reasoning_effort;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
