@@ -751,7 +751,15 @@ mod tests {
         }))
         .expect("parse result");
         let mapped = parsed.into_tool_call_result();
-        assert_eq!(mapped.content, "hello\n[image: image/png]\nbody");
+        assert_eq!(
+            mapped.content,
+            indoc! {"
+                hello
+                [image: image/png]
+                body
+            "}
+            .trim_end()
+        );
         assert!(mapped.is_error);
     }
 

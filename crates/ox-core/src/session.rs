@@ -189,8 +189,8 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Appends a message to an existing session, assigning the next sequence number and bumping
-    /// the session's `updated_at` timestamp.
+    /// Appends a message to an existing session, assigning the next sequence number and bumping the
+    /// session's `updated_at` timestamp.
     pub fn append_message(
         &self,
         session_id: &str,

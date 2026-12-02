@@ -16,7 +16,7 @@ pub enum Overlay {
         /// Case-insensitive substring filter typed by the user.
         filter: String,
     },
-    /// Binary yes/no confirmation prompt.
+    /// Binary yes / no confirmation prompt.
     Confirm {
         /// Heading shown in the overlay border.
         title: String,

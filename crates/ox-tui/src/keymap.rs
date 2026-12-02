@@ -48,7 +48,7 @@ pub enum CommandId {
     QuitIfEmpty,
     /// Dismiss an active overlay (or reserve for future generation interrupt).
     DismissOverlay,
-    /// Toggle expanded/collapsed tool call details.
+    /// Toggle expanded / collapsed tool call details.
     ToggleExpand,
     /// Redraw the terminal and hide earlier turns while preserving history.
     ClearScreen,

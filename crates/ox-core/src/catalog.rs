@@ -138,8 +138,8 @@ impl ModelCatalog {
         Self::from_toml_with_path(&raw, Some(path))
     }
 
-    /// Loads the built-in catalog merged with optional user (`$XDG_CONFIG_HOME/ox/models.toml`)
-    /// and project (`<project_root>/.ox/models.toml`) override files.
+    /// Loads the built-in catalog merged with optional user (`$XDG_CONFIG_HOME/ox/models.toml`) and
+    /// project (`<project_root>/.ox/models.toml`) override files.
     pub fn load(project_root: Option<&Path>) -> Result<Self, CatalogError> {
         Self::load_with_config_home(xdg::config_home().as_deref(), project_root)
     }
@@ -392,7 +392,14 @@ mod tests {
         assert!(matches!(io_err, CatalogError::Io { .. }));
 
         let bad_toml = dir.path().join("bad.toml");
-        std::fs::write(&bad_toml, "[[models]]\nunknown = true\n").unwrap();
+        std::fs::write(
+            &bad_toml,
+            indoc! {"
+                [[models]]
+                unknown = true
+            "},
+        )
+        .unwrap();
         let toml_err = ModelCatalog::load_from(None, Some(&bad_toml)).unwrap_err();
         assert!(matches!(
             &toml_err,

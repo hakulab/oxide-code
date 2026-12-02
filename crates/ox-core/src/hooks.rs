@@ -661,6 +661,7 @@ fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -872,7 +873,15 @@ mod tests {
         assert_eq!(
             outcome,
             HookOutcome::Allow {
-                system_message: Some("note 1\ncontext 1\nnote 2".into()),
+                system_message: Some(
+                    indoc! {"
+                        note 1
+                        context 1
+                        note 2
+                    "}
+                    .trim_end()
+                    .into(),
+                ),
                 updated_input: Some(json!({ "command": "echo safe" })),
             }
         );
