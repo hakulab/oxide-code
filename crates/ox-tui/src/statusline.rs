@@ -1,5 +1,6 @@
 //! Dual-mode TUI statusline: built-in configurable segments and external ANSI command mode.
 
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
@@ -118,6 +119,8 @@ pub struct StatusContext<'a> {
     pub separator: &'a str,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
+    /// Cached stdout values for configured [`StatusSegment::Command`] entries.
+    pub command_outputs: &'a BTreeMap<Vec<String>, String>,
 }
 
 impl<'a> StatusContext<'a> {
@@ -136,6 +139,7 @@ impl<'a> StatusContext<'a> {
             width,
             separator: app.tui_config().glyphs.status_separator.as_str(),
             external_output: app.external_statusline(),
+            command_outputs: app.command_segment_outputs(),
         }
     }
 
@@ -324,8 +328,7 @@ fn render_segment(
         },
 
         StatusSegment::Command(cmd) => {
-            let input = ctx.to_input();
-            let output = run_statusline_command(cmd, &input).ok()?;
+            let output = ctx.command_outputs.get(cmd)?;
             let first_line = output.lines().next().unwrap_or_default().trim();
             if first_line.is_empty() {
                 None
@@ -763,18 +766,29 @@ mod tests {
     }
 
     #[test]
-    fn build_statusline_supports_command_segment_and_full_external_mode() {
+    fn build_statusline_supports_cached_command_segment_and_full_external_mode() {
         let theme = Theme::default();
-        let app = App::new("m").with_statusline(StatusLineConfig::with_segments(
-            vec![StatusSegment::Command(vec![
-                "printf".into(),
-                "custom-seg".into(),
-            ])],
+        let cmd = vec!["nonexistent-statusline-binary-must-not-spawn".into()];
+        let mut app = App::new("m").with_statusline(StatusLineConfig::with_segments(
+            vec![StatusSegment::Command(cmd.clone())],
             vec![],
         ));
+
+        // Before async refresh populates the cache, rendering does not spawn the command.
+        let uncached_line = build_statusline(&app, render_ctx(&theme, false), 80);
+        let uncached_text: String = uncached_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(uncached_text.trim(), "");
+
+        // Once cached, rendering reads the cached first line without spawning a subprocess.
+        app.set_command_segment_output(cmd, Some("custom-seg\nsecond-line".into()));
         let line = build_statusline(&app, render_ctx(&theme, false), 80);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("custom-seg"));
+        assert!(!text.contains("second-line"));
 
         let mut ext_app = App::new("m")
             .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));

@@ -1,6 +1,7 @@
 //! Pure Elm / TEA-style state machine for the terminal UI.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -109,6 +110,7 @@ pub struct App {
     tui_config: TuiConfig,
     statusline: StatusLineConfig,
     external_statusline: Option<String>,
+    command_segment_outputs: BTreeMap<Vec<String>, String>,
     keymap: Keymap,
     commands: CommandRegistry,
     overlay: Option<Overlay>,
@@ -143,6 +145,7 @@ impl App {
             tui_config: TuiConfig::default(),
             statusline: StatusLineConfig::default(),
             external_statusline: None,
+            command_segment_outputs: BTreeMap::new(),
             keymap: Keymap::default(),
             commands: CommandRegistry::with_builtins(),
             overlay: None,
@@ -317,6 +320,23 @@ impl App {
         self.external_statusline = output;
     }
 
+    /// Returns cached stdout values for configured `StatusSegment::Command` entries.
+    pub const fn command_segment_outputs(&self) -> &BTreeMap<Vec<String>, String> {
+        &self.command_segment_outputs
+    }
+
+    /// Updates or removes the cached stdout for a configured command statusline segment.
+    pub fn set_command_segment_output(&mut self, command: Vec<String>, output: Option<String>) {
+        match output {
+            Some(text) => {
+                self.command_segment_outputs.insert(command, text);
+            }
+            None => {
+                self.command_segment_outputs.remove(&command);
+            }
+        }
+    }
+
     /// Builds a [`StatusLineInput`] JSON payload describing the current UI state.
     pub fn statusline_input(&self) -> StatusLineInput {
         StatusContext {
@@ -333,6 +353,7 @@ impl App {
             width: 0,
             separator: self.tui_config.glyphs.status_separator.as_str(),
             external_output: self.external_statusline.as_deref(),
+            command_outputs: &self.command_segment_outputs,
         }
         .to_input()
     }

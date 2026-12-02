@@ -1,6 +1,6 @@
 # TUI
 
-`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../crates/ox-tui/tui/default.toml).
+`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../crates/ox-tui/tui/).
 
 ## Precedence
 

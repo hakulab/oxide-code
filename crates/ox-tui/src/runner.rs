@@ -19,7 +19,7 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::sync::mpsc;
 
 use crate::app::{App, AppAction};
-use crate::statusline::{StatusLineInput, run_statusline_command};
+use crate::statusline::{StatusLineInput, StatusSegment, run_statusline_command};
 use crate::theme::Theme;
 use crate::ui::render;
 
@@ -57,6 +57,77 @@ enum EditorOutcome {
     Failed(anyhow::Error),
 }
 
+struct StatuslineRefresher {
+    external_tx: mpsc::UnboundedSender<Option<String>>,
+    external_rx: mpsc::UnboundedReceiver<Option<String>>,
+    last_external_input: Option<StatusLineInput>,
+    external_in_flight: bool,
+    segment_tx: mpsc::UnboundedSender<(Vec<String>, Option<String>)>,
+    segment_rx: mpsc::UnboundedReceiver<(Vec<String>, Option<String>)>,
+    last_segment_input: Option<StatusLineInput>,
+    segments_in_flight: usize,
+}
+
+impl StatuslineRefresher {
+    fn new() -> Self {
+        let (external_tx, external_rx) = mpsc::unbounded_channel();
+        let (segment_tx, segment_rx) = mpsc::unbounded_channel();
+        Self {
+            external_tx,
+            external_rx,
+            last_external_input: None,
+            external_in_flight: false,
+            segment_tx,
+            segment_rx,
+            last_segment_input: None,
+            segments_in_flight: 0,
+        }
+    }
+
+    fn poll_refresh(&mut self, app: &App) {
+        if let Some(command) = app.statusline().command.clone() {
+            if !self.external_in_flight {
+                let input = app.statusline_input();
+                if self.last_external_input.as_ref() != Some(&input) {
+                    self.last_external_input = Some(input.clone());
+                    self.external_in_flight = true;
+                    let tx = self.external_tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let output = run_statusline_command(&command, &input).ok();
+                        _ = tx.send(output);
+                    });
+                }
+            }
+        } else if self.segments_in_flight == 0 {
+            let segment_commands: Vec<Vec<String>> = app
+                .statusline()
+                .left
+                .iter()
+                .chain(app.statusline().right.iter())
+                .filter_map(|seg| match seg {
+                    StatusSegment::Command(cmd) => Some(cmd.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !segment_commands.is_empty() {
+                let input = app.statusline_input();
+                if self.last_segment_input.as_ref() != Some(&input) {
+                    self.last_segment_input = Some(input.clone());
+                    for cmd in segment_commands {
+                        self.segments_in_flight += 1;
+                        let tx = self.segment_tx.clone();
+                        let input = input.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let output = run_statusline_command(&cmd, &input).ok();
+                            _ = tx.send((cmd, output));
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn run_loop<B, S, F, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -72,25 +143,10 @@ where
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
-    let (statusline_tx, mut statusline_rx) = mpsc::unbounded_channel::<Option<String>>();
-    let mut last_statusline_input: Option<StatusLineInput> = None;
-    let mut statusline_in_flight = false;
+    let mut refresher = StatuslineRefresher::new();
 
     loop {
-        if let Some(command) = app.statusline().command.clone()
-            && !statusline_in_flight
-        {
-            let input = app.statusline_input();
-            if last_statusline_input.as_ref() != Some(&input) {
-                last_statusline_input = Some(input.clone());
-                statusline_in_flight = true;
-                let tx = statusline_tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let output = run_statusline_command(&command, &input).ok();
-                    _ = tx.send(output);
-                });
-            }
-        }
+        refresher.poll_refresh(app);
 
         terminal.draw(|frame| render(app, frame))?;
         if app.should_quit() {
@@ -148,9 +204,14 @@ where
                 }
             }
 
-            Some(output) = statusline_rx.recv(), if statusline_in_flight => {
-                statusline_in_flight = false;
+            Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
+                refresher.external_in_flight = false;
                 app.set_external_statusline(output);
+            }
+
+            Some((cmd, output)) = refresher.segment_rx.recv(), if refresher.segments_in_flight > 0 => {
+                refresher.segments_in_flight = refresher.segments_in_flight.saturating_sub(1);
+                app.set_command_segment_output(cmd, output);
             }
         }
     }
@@ -616,6 +677,41 @@ mod tests {
         .expect("run_loop should succeed");
 
         assert_eq!(app.external_statusline(), Some("async-status-ok"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_updates_command_status_segments_asynchronously() {
+        let cmd = vec!["sh".into(), "-c".into(), "printf 'async-seg-ok'".into()];
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(
+            crate::statusline::StatusLineConfig::with_segments(
+                vec![crate::statusline::StatusSegment::Command(cmd.clone())],
+                vec![],
+            ),
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx, |text| text.contains("async-seg-ok"));
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |_| Box::pin(stream::empty()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
+        )
+        .await
+        .expect("run_loop should quit once command segment renders")
+        .expect("run_loop should succeed");
+
+        assert_eq!(
+            app.command_segment_outputs().get(&cmd).map(String::as_str),
+            Some("async-seg-ok")
+        );
     }
 
     #[test]
