@@ -27,13 +27,13 @@ use crate::workspace::resolve_workspace_trust;
 /// Terminal-based AI coding assistant.
 #[derive(Debug, Parser)]
 #[command(name = "ox", version, about)]
-pub(crate) struct Cli {
+struct Cli {
     /// Optional subcommand (defaults to interactive chat TUI).
     #[command(subcommand)]
-    pub(crate) command: Option<Command>,
+    command: Option<Command>,
     /// Interactive chat flags used when no subcommand is specified.
     #[command(flatten)]
-    pub(crate) chat: ChatArgs,
+    chat: ChatArgs,
 }
 
 /// Shared provider and model selection flags.
@@ -120,7 +120,7 @@ pub(crate) struct RunArgs {
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum Command {
+enum Command {
     /// Serve Agent Client Protocol (ACP) clients over stdio.
     Acp(ChatArgs),
     /// Launch the interactive terminal UI.
@@ -154,7 +154,7 @@ pub(crate) enum Command {
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum McpCommand {
+enum McpCommand {
     /// List available MCP tools.
     List {
         /// Emit raw JSON.
@@ -171,7 +171,7 @@ pub(crate) enum McpCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum SessionsCommand {
+enum SessionsCommand {
     /// List persisted sessions ordered by last update time.
     List,
     /// Delete a persisted session and its messages.

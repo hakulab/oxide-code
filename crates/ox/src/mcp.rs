@@ -16,7 +16,7 @@ pub(crate) fn resolve_socket_path(socket: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 /// Parses tool arguments from an inline JSON string or stdin when omitted or `-`.
-pub(crate) fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value> {
+fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value> {
     let source = match raw {
         Some(arg) if arg != "-" => arg.to_owned(),
 
@@ -43,11 +43,7 @@ pub(crate) fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> R
 }
 
 /// Sends a single NDJSON JSON-RPC 2.0 request and returns the `result` payload.
-pub(crate) async fn send_rpc_request<S>(
-    stream: &mut S,
-    method: &str,
-    params: Value,
-) -> Result<Value>
+async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Result<Value>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {

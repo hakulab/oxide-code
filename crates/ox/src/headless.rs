@@ -110,19 +110,19 @@ pub(crate) async fn run_complete(
     Ok(())
 }
 
-pub(crate) struct AgentRunParams<'a> {
-    pub(crate) wire: Arc<dyn Wire>,
-    pub(crate) workdir: PathBuf,
-    pub(crate) agent_cfg: AgentConfig,
-    pub(crate) prompt: String,
-    pub(crate) store: Option<&'a SessionStore>,
-    pub(crate) session_mode: &'a SessionMode,
-    pub(crate) hooks: Vec<HookConfig>,
-    pub(crate) plugins: Vec<PluginConfig>,
-    pub(crate) skills: Arc<SkillRegistry>,
+struct AgentRunParams<'a> {
+    wire: Arc<dyn Wire>,
+    workdir: PathBuf,
+    agent_cfg: AgentConfig,
+    prompt: String,
+    store: Option<&'a SessionStore>,
+    session_mode: &'a SessionMode,
+    hooks: Vec<HookConfig>,
+    plugins: Vec<PluginConfig>,
+    skills: Arc<SkillRegistry>,
 }
 
-pub(crate) async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
+async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
     run_agent_with_io(params, std::io::stdout(), std::io::stderr()).await
 }
 
