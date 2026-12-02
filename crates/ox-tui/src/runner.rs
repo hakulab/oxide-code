@@ -286,7 +286,7 @@ mod tests {
 
     use crate::app::{App, AppStatus, TranscriptEntry};
 
-    use super::run_loop;
+    use super::{open_in_external_editor_with, run_loop};
 
     const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -607,5 +607,98 @@ mod tests {
         .expect("run_loop should succeed");
 
         assert_eq!(app.external_statusline(), Some("async-status-ok"));
+    }
+
+    #[test]
+    fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
+        let temp = tempfile::TempDir::new().expect("create tempdir");
+
+        // Script appends " updated\n" to the file passed as $1.
+        let lf_script = temp.path().join("edit_lf.sh");
+        std::fs::write(
+            &lf_script,
+            "content=$(cat \"$1\")\nprintf '%s updated\\n' \"$content\" > \"$1\"\n",
+        )
+        .expect("write lf script");
+        let edited = open_in_external_editor_with(&format!("sh {}", lf_script.display()), "draft")
+            .expect("LF editor round-trip should succeed");
+        assert_eq!(edited, "draft updated");
+
+        // Script writes CRLF trailing newline.
+        let crlf_script = temp.path().join("edit_crlf.sh");
+        std::fs::write(&crlf_script, "printf 'hello\\r\\n' > \"$1\"\n").expect("write crlf script");
+        let edited_crlf =
+            open_in_external_editor_with(&format!("sh {}", crlf_script.display()), "")
+                .expect("CRLF editor round-trip should succeed");
+        assert_eq!(edited_crlf, "hello");
+
+        // Non-zero exit status returns an error.
+        let fail_script = temp.path().join("edit_fail.sh");
+        std::fs::write(&fail_script, "exit 1\n").expect("write fail script");
+        let err = open_in_external_editor_with(&format!("sh {}", fail_script.display()), "draft")
+            .expect_err("non-zero editor exit should error");
+        assert!(err.to_string().contains("exited with status"));
+
+        // Empty editor command returns an error.
+        let empty_err =
+            open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
+        assert!(empty_err.to_string().contains("empty"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_handles_open_editor_ok_and_err() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Ok path updates the input buffer with the edited text.
+        let mut ok_events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut ok_events,
+            |_| Box::pin(stream::empty()),
+            |_, initial| Ok(format!("{initial}from editor")),
+        )
+        .await
+        .expect("run_loop should handle Ok editor result");
+        assert_eq!(app.input(), "from editor");
+
+        // Err path appends a system message without crashing.
+        let mut err_app = App::new("gemini-4-hydrogen");
+        let mut err_events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+        run_loop(
+            &mut terminal,
+            &mut err_app,
+            &mut err_events,
+            |_| Box::pin(stream::empty()),
+            |_, _| anyhow::bail!("editor crashed"),
+        )
+        .await
+        .expect("run_loop should handle Err editor result");
+        assert_eq!(
+            err_app.entries(),
+            &[TranscriptEntry::System(
+                "editor failed: editor crashed".into()
+            )]
+        );
     }
 }

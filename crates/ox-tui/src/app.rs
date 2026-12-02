@@ -568,6 +568,7 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
             self.input.insert_char(ch);
+            self.reset_history_browsing();
         }
 
         None
@@ -586,6 +587,7 @@ impl App {
                     Some(AppAction::Quit)
                 } else {
                     self.input.delete();
+                    self.reset_history_browsing();
                     None
                 }
             }
@@ -641,9 +643,18 @@ impl App {
 
     fn execute_input_command(&mut self, command: CommandId) {
         match command {
-            CommandId::InsertNewline => self.input.insert_char('\n'),
-            CommandId::Backspace => self.input.backspace(),
-            CommandId::Delete => self.input.delete(),
+            CommandId::InsertNewline => {
+                self.input.insert_char('\n');
+                self.reset_history_browsing();
+            }
+            CommandId::Backspace => {
+                self.input.backspace();
+                self.reset_history_browsing();
+            }
+            CommandId::Delete => {
+                self.input.delete();
+                self.reset_history_browsing();
+            }
             CommandId::MoveCursorLeft => self.input.move_left(),
             CommandId::MoveCursorRight => self.input.move_right(),
             CommandId::MoveCursorHome => self.input.move_home(),
@@ -652,16 +663,36 @@ impl App {
             CommandId::MoveLineEnd => self.input.move_line_end(),
             CommandId::MoveWordLeft => self.input.move_word_left(),
             CommandId::MoveWordRight => self.input.move_word_right(),
-            CommandId::KillToLineStart => self.input.kill_to_line_start(),
-            CommandId::KillToLineEnd => self.input.kill_to_line_end(),
-            CommandId::KillWordLeft => self.input.kill_word_left(),
-            CommandId::KillWordRight => self.input.kill_word_right(),
-            CommandId::Yank => self.input.yank(),
+            CommandId::KillToLineStart => {
+                self.input.kill_to_line_start();
+                self.reset_history_browsing();
+            }
+            CommandId::KillToLineEnd => {
+                self.input.kill_to_line_end();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordLeft => {
+                self.input.kill_word_left();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordRight => {
+                self.input.kill_word_right();
+                self.reset_history_browsing();
+            }
+            CommandId::Yank => {
+                self.input.yank();
+                self.reset_history_browsing();
+            }
             CommandId::HistoryPrev => self.history_prev(),
             CommandId::HistoryNext => self.history_next(),
             CommandId::ReverseSearch => self.open_reverse_search(),
             _ => {}
         }
+    }
+
+    fn reset_history_browsing(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
     }
 
     fn handle_submit(&mut self) -> Option<AppAction> {
@@ -1239,5 +1270,171 @@ mod tests {
         app.submit_user_message("in flight".into());
         type_text(&mut app, "/review");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    }
+
+    #[test]
+    fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
+        let mut app = App::new("gemini-4-hydrogen");
+        type_text(&mut app, "ab");
+
+        // Move cursor onto `'b'` and press Ctrl+D.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.input(), "a");
+        assert!(!app.should_quit());
+
+        // Move cursor onto `'a'` and press Ctrl+D to empty the buffer without quitting.
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.input(), "");
+        assert!(!app.should_quit());
+
+        // Ctrl+D on an empty buffer quits.
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            Some(AppAction::Quit)
+        );
+        assert!(app.should_quit());
+    }
+
+    #[test]
+    fn unbound_alt_chord_does_not_insert_character() {
+        let mut app = App::new("gemini-4-hydrogen");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
+            None
+        );
+        assert_eq!(app.input(), "");
+    }
+
+    #[test]
+    fn readline_chords_edit_input_buffer() {
+        let mut app = App::new("gemini-4-hydrogen");
+        type_text(&mut app, "one two three");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one two three");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "one two ");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        assert_eq!(app.input(), "one  ");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), " ");
+    }
+
+    #[test]
+    fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty history ignores Ctrl+P and Ctrl+N.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "");
+
+        // Submit prompts with a consecutive duplicate.
+        for prompt in ["first", "second", "second"] {
+            type_text(&mut app, prompt);
+            assert_eq!(
+                app.handle_key(key(KeyCode::Enter)),
+                Some(AppAction::Submit(prompt.into()))
+            );
+        }
+        assert_eq!(app.history(), &["first", "second"]);
+
+        // Type a draft, navigate back and forth, and verify draft restoration.
+        type_text(&mut app, "my draft");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "first");
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "first");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "my draft");
+
+        // Editing a recalled entry resets history browsing so Ctrl+N does not overwrite it.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second");
+        app.handle_key(key(KeyCode::Char('!')));
+        assert_eq!(app.input(), "second!");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input(), "second!");
+    }
+
+    #[test]
+    fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty history does not open reverse search.
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(app.overlay().is_none());
+
+        for prompt in ["alpha one", "beta two", "alpha three"] {
+            type_text(&mut app, prompt);
+            assert_eq!(
+                app.handle_key(key(KeyCode::Enter)),
+                Some(AppAction::Submit(prompt.into()))
+            );
+        }
+
+        // Open reverse search and verify newest-first order.
+        type_text(&mut app, "untouched");
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            app.overlay().map(Overlay::filtered_items),
+            Some(vec!["alpha three", "beta two", "alpha one"])
+        );
+
+        // Filter to "alpha", cycle with Ctrl+R, and accept with Enter.
+        type_text(&mut app, "alpha");
+        assert_eq!(
+            app.overlay().map(Overlay::filtered_items),
+            Some(vec!["alpha three", "alpha one"])
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.overlay().is_none());
+        assert_eq!(app.input(), "alpha one");
+
+        // Opening reverse search and pressing Esc leaves input untouched.
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(app.overlay().is_some());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.overlay().is_none());
+        assert_eq!(app.input(), "alpha one");
+    }
+
+    #[test]
+    fn ctrl_g_opens_editor_only_when_idle() {
+        let mut app = App::new("gemini-4-hydrogen");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            Some(AppAction::OpenEditor)
+        );
+
+        app.submit_user_message("busy".into());
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            None
+        );
     }
 }

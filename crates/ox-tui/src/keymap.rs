@@ -248,4 +248,56 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn default_keymap_maps_all_readline_history_and_editor_chords() {
+        let keymap = Keymap::default();
+        let expected = [
+            (KeyChord::ctrl('a'), CommandId::MoveLineStart),
+            (KeyChord::ctrl('e'), CommandId::MoveLineEnd),
+            (KeyChord::ctrl('b'), CommandId::MoveCursorLeft),
+            (KeyChord::ctrl('f'), CommandId::MoveCursorRight),
+            (KeyChord::ctrl('u'), CommandId::KillToLineStart),
+            (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
+            (KeyChord::ctrl('w'), CommandId::KillWordLeft),
+            (KeyChord::ctrl('h'), CommandId::Backspace),
+            (KeyChord::ctrl('j'), CommandId::InsertNewline),
+            (KeyChord::ctrl('y'), CommandId::Yank),
+            (KeyChord::ctrl('p'), CommandId::HistoryPrev),
+            (KeyChord::ctrl('n'), CommandId::HistoryNext),
+            (KeyChord::ctrl('r'), CommandId::ReverseSearch),
+            (KeyChord::ctrl('g'), CommandId::OpenEditor),
+            (KeyChord::alt('b'), CommandId::MoveWordLeft),
+            (KeyChord::alt('f'), CommandId::MoveWordRight),
+            (KeyChord::alt('d'), CommandId::KillWordRight),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+                CommandId::KillWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+                CommandId::MoveWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+                CommandId::MoveWordRight,
+            ),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+                CommandId::KillWordLeft,
+            ),
+            (
+                KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+                CommandId::KillWordRight,
+            ),
+        ];
+
+        for (chord, command) in expected {
+            assert_eq!(
+                keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
+                Some(command),
+                "expected {chord:?} -> {command:?}"
+            );
+        }
+    }
 }

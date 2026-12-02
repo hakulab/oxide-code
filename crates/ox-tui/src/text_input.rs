@@ -418,4 +418,117 @@ mod tests {
         assert_eq!(value, "hello ");
         assert_eq!(cursor, 6);
     }
+
+    #[test]
+    fn multiline_line_start_end_differs_from_buffer_home_end() {
+        let mut input = TextInput::default();
+        input.set_text("first\nsecond line\nthird".into());
+
+        // Place cursor inside the middle line.
+        input.move_home();
+        for _ in 0..9 {
+            input.move_right();
+        }
+        assert_eq!(input.cursor(), "first\nsec".len());
+
+        // Line start and end stay on the second line.
+        input.move_line_start();
+        assert_eq!(input.cursor(), "first\n".len());
+        input.move_line_end();
+        assert_eq!(input.cursor(), "first\nsecond line".len());
+
+        // Buffer home and end jump to the full buffer boundaries.
+        input.move_home();
+        assert_eq!(input.cursor(), 0);
+        input.move_end();
+        assert_eq!(input.cursor(), input.as_str().len());
+    }
+
+    #[test]
+    fn utf8_multibyte_chars_work_across_move_word_delete_kill_and_yank() {
+        let mut input = TextInput::default();
+        input.set_text("café 中文 🦀🚀 end".into());
+
+        // Move word left over ASCII, emoji (non-alphanumeric), CJK, and accented word.
+        input.move_word_left();
+        assert_eq!(input.cursor(), "café 中文 🦀🚀 ".len());
+        input.move_word_left();
+        assert_eq!(input.cursor(), "café ".len());
+        input.move_word_left();
+        assert_eq!(input.cursor(), 0);
+
+        // Move word right over accented word and CJK.
+        input.move_word_right();
+        assert_eq!(input.cursor(), "café".len());
+        input.move_word_right();
+        assert_eq!(input.cursor(), "café 中文".len());
+
+        // Backspace and delete on multi-byte characters.
+        input.backspace();
+        assert_eq!(input.as_str(), "café 中 🦀🚀 end");
+        input.move_right();
+        input.delete();
+        assert_eq!(input.as_str(), "café 中 🚀 end");
+
+        // Kill word right over emoji and ASCII word, then yank back.
+        input.kill_word_right();
+        assert_eq!(input.as_str(), "café 中 ");
+        assert_eq!(input.kill_buffer(), "🚀 end");
+        input.yank();
+        assert_eq!(input.as_str(), "café 中 🚀 end");
+
+        // Kill to line start and yank.
+        input.move_line_start();
+        input.move_word_right();
+        input.kill_to_line_start();
+        assert_eq!(input.as_str(), " 中 🚀 end");
+        assert_eq!(input.kill_buffer(), "café");
+        input.yank();
+        assert_eq!(input.as_str(), "café 中 🚀 end");
+
+        // Kill word left when only non-word chars precede cursor returns to 0.
+        input.set_text("  🦀".into());
+        input.kill_word_left();
+        assert_eq!(input.as_str(), "");
+        assert_eq!(input.kill_buffer(), "  🦀");
+    }
+
+    #[test]
+    fn kill_and_delete_edge_cases_at_boundaries_are_no_ops() {
+        let mut input = TextInput::default();
+        input.set_text("a_one\n_two".into());
+
+        // Mid-line kill_to_line_end stops before `\n`.
+        input.move_home();
+        input.move_right();
+        input.kill_to_line_end();
+        assert_eq!(input.as_str(), "a\n_two");
+        assert_eq!(input.kill_buffer(), "_one");
+
+        // At `\n`, kill_to_line_end drains `\n`.
+        input.kill_to_line_end();
+        assert_eq!(input.as_str(), "a_two");
+        assert_eq!(input.kill_buffer(), "\n");
+
+        // At EOF, kill_to_line_end, delete, and kill_word_right are no-ops.
+        input.move_end();
+        input.kill_to_line_end();
+        input.delete();
+        input.kill_word_right();
+        assert_eq!(input.as_str(), "a_two");
+        assert_eq!(input.kill_buffer(), "\n");
+
+        // At buffer start, backspace, kill_to_line_start, and kill_word_left are no-ops.
+        input.move_home();
+        input.backspace();
+        input.kill_to_line_start();
+        input.kill_word_left();
+        assert_eq!(input.as_str(), "a_two");
+        assert_eq!(input.kill_buffer(), "\n");
+
+        // Yank with empty kill buffer is a no-op.
+        let mut fresh = TextInput::default();
+        fresh.yank();
+        assert_eq!(fresh.as_str(), "");
+    }
 }

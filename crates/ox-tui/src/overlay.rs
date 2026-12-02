@@ -345,4 +345,71 @@ mod tests {
             Some(OverlayOutcome::Submitted("b".into()))
         );
     }
+
+    #[test]
+    fn input_supports_readline_chords_and_ignores_unbound_alt() {
+        let mut overlay = Overlay::input("Prompt");
+        for ch in "one two three".chars() {
+            overlay.handle_key(key(KeyCode::Char(ch)));
+        }
+
+        // Unbound Alt+x must not insert `'x'`.
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        // Move to start, forward one word, then kill to line end.
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Submitted("one".into()))
+        );
+
+        // Append more text, move word left, kill word right, kill word left, kill to line start.
+        for ch in " two three".chars() {
+            overlay.handle_key(key(KeyCode::Char(ch)));
+        }
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Submitted(String::new()))
+        );
+    }
+
+    #[test]
+    fn select_cycles_on_ctrl_r_and_ignores_unbound_alt() {
+        let mut overlay = Overlay::select(
+            "History",
+            vec!["alpha".into(), "beta".into(), "gamma".into()],
+        );
+
+        // Unbound Alt+x must not modify the filter.
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        assert_eq!(overlay.filtered_items(), vec!["alpha", "beta", "gamma"]);
+
+        // Ctrl+R cycles through matches and wraps around.
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected("gamma".into()))
+        );
+        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected("alpha".into()))
+        );
+
+        // Ctrl+R on an empty filter result is a safe no-op.
+        overlay.handle_key(key(KeyCode::Char('z')));
+        assert_eq!(overlay.filtered_items(), [] as [&str; 0]);
+        assert_eq!(
+            overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+            None
+        );
+    }
 }
