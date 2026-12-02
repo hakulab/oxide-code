@@ -2,6 +2,56 @@
 
 `ox` loads its configuration from a TOML file passed via `-c` / `--config <path>`, the `OX_CONFIG` environment variable, or XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`).
 
+Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
+
+## Directory Layout and Layering
+
+Alongside `config.toml`, a configuration root may organize definitions into drop-ins and per-kind directories:
+
+```text
+$XDG_CONFIG_HOME/ox/
+├── config.toml            # Base settings and optional inline tables
+├── config.d/*.toml        # Preference drop-ins, merged in filename order
+├── providers/<name>.toml  # One ProviderConfig per file (stem = provider name)
+├── models/<name>.toml     # One ModelConfig per file (stem = model key)
+├── profiles/<name>.toml   # One profile per file (`model = "<key>"`)
+├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
+├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
+└── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
+```
+
+Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deterministically from lowest to highest precedence:
+
+1. Declared `package_roots` (in list order, deduplicated by canonical path)
+2. `config.toml`
+3. `config.d/*.toml` (lexicographical filename order)
+4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`)
+5. CLI flags (`--model`, `--base-url`, `--api-key`)
+
+Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`, `plugins`) append in order, and scalars (`default_model`, `theme`) take the highest-precedence non-empty value.
+
+## Package Roots
+
+`package_roots` (alias `packages`) lists directories that bundle reusable declarative configuration and resources using the same layout:
+
+```text
+<package-root>/
+├── package.toml           # Optional manifest (`name = "..."`)
+├── config.toml            # Named entries and list items only
+├── config.d/*.toml        # Additional drop-in entries
+├── providers/<name>.toml  # Reusable provider definitions
+├── models/<name>.toml     # Reusable model definitions
+├── profiles/<name>.toml   # Reusable profile definitions
+├── hooks/<name>.toml      # Reusable hooks
+├── plugins/<name>.toml    # Reusable plugins
+├── themes/<name>.toml     # Themes selectable by bare name
+├── skills/                # Skill directories (`SKILL.md`)
+├── prompts/               # Prompt section overrides
+└── AGENTS.md              # Package-level instructions
+```
+
+Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Package roots may contribute only named entries and list items: setting a top-level scalar (`default_model` or `theme`) inside a package root fails with an error naming the package and file.
+
 ## Example
 
 ```toml
@@ -57,10 +107,11 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field           | Type     | Default | Description                                                                                                        |
-| --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------ |
-| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                              |
-| `theme`         | `string` | None    | Built-in TUI palette (`"default"`, `"catppuccin-mocha"`, `"catppuccin-latte"`) or path to a custom TOML theme file |
+| Field           | Type     | Default | Description                                                                                                                                         |
+| --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                               |
+| `theme`         | `string` | None    | Built-in TUI palette (`"default"`, `"catppuccin-mocha"`, `"catppuccin-latte"`), bare `themes/<name>.toml` stem, or path to a custom TOML theme file |
+| `package_roots` | `path[]` | `[]`    | Declarative package root directories (alias: `packages`) loaded in list order before user configuration                                             |
 
 ## `[providers.<name>]`
 

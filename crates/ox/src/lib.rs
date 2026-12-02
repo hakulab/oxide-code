@@ -765,32 +765,27 @@ async fn resolve_provider_with_default(
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<ResolvedRuntime> {
-    let loaded = match config_path {
-        Some(path) => {
-            let raw = tokio::fs::read_to_string(&path)
-                .await
-                .with_context(|| format!("failed to read config {}", path.display()))?;
-            Some((path, raw))
-        }
+    let config_file = match config_path {
+        Some(path) => Some(path),
 
         None => match default_config_path {
-            Some(path) => match tokio::fs::read_to_string(&path).await {
-                Ok(raw) => Some((path, raw)),
-
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-
-                Err(err) => {
-                    return Err(err)
-                        .with_context(|| format!("failed to read config {}", path.display()));
-                }
-            },
-
-            None => None,
+            Some(path) if path.exists() => Some(path),
+            _ => None,
         },
     };
 
-    if let Some((path, raw)) = loaded {
-        let cfg = Config::from_toml(&raw)?;
+    if let Some(path) = config_file {
+        let load_path = path.clone();
+        let loaded = tokio::task::spawn_blocking(move || Config::load_from_file(&load_path))
+            .await
+            .context("config loader task panicked")?
+            .with_context(|| format!("failed to read config {}", path.display()))?;
+        let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
+            loaded
+                .resolve_theme(theme)
+                .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
+        });
+        let cfg = loaded.config;
 
         let model_key = match model_arg {
             Some(name) => name,
@@ -836,7 +831,7 @@ async fn resolve_provider_with_default(
             reasoning_effort: model_cfg.reasoning_effort,
             hooks: cfg.hooks,
             plugins: cfg.plugins,
-            theme: cfg.theme,
+            theme: resolved_theme,
         });
     }
 
