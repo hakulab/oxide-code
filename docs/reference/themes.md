@@ -28,7 +28,7 @@ Start from an optional `inherits` (or `base`) parent theme, which defaults to `d
 
 `inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
-See [Configuration](configuration.md#tui) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
+See [TUI](tui.md#precedence) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -97,4 +97,4 @@ See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/ca
 
 ## Bundled `[tui]` Defaults
 
-Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, and `[tui.glyphs]`. See [Configuration](configuration.md#tui) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.
+Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, and `[tui.glyphs]`. See [TUI](tui.md) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.

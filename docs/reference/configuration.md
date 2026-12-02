@@ -168,64 +168,8 @@ Each `[[hooks]]` entry defines an out-of-process command hook that runs on an ag
 
 ## `[[plugins]]`
 
-Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit.
-
-| Field        | Type                  | Default  | Description                                                  |
-| ------------ | --------------------- | -------- | ------------------------------------------------------------ |
-| `name`       | `string`              | Required | Human-readable plugin name                                   |
-| `command`    | `string[]`            | Required | Executable and arguments used to spawn the plugin subprocess |
-| `timeout_ms` | `integer`             | `30000`  | Per-request RPC timeout in milliseconds                      |
-| `env`        | `map<string, string>` | None     | Additional environment variables passed to the plugin        |
+Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. See [Plugin Protocol](plugin-protocol.md#configuration) for the full field schema and wire protocol.
 
 ## `[tui]`
 
-Optional declarative TUI layout, input box, transcript chrome, and glyph settings. Effective TUI settings resolve with 4-layer precedence from lowest to highest:
-
-1. Built-in `tui/default.toml`
-2. Active theme `[tui]` defaults
-3. Selected `[tui] preset` (`tui/<name>.toml` or built-in preset)
-4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
-
-| Field    | Type     | Default | Description                                                                                                                                |
-| -------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `preset` | `string` | None    | Built-in TUI preset (`"default"`, `"ascii"`, `"nerd"`, `"compact"`), bare `tui/<name>.toml` stem, or path to a custom TUI preset TOML file |
-
-### `[tui.layout]`
-
-| Field       | Type       | Default                                 | Description                                                                              |
-| ----------- | ---------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, `"hints"` |
-| `padding_x` | `integer`  | `1`                                     | Horizontal padding in terminal columns applied to borderless panes                       |
-
-### `[tui.input]`
-
-| Field         | Type      | Default                     | Description                                                                 |
-| ------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
-| `border`      | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
-| `prompt`      | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
-| `placeholder` | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
-| `padding_x`   | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
-| `min_height`  | `integer` | `1`                         | Minimum visible content rows in the input box                               |
-| `max_height`  | `integer` | `6`                         | Maximum visible content rows in the input box                               |
-
-### `[tui.chrome]`
-
-| Field               | Type      | Default        | Description                                                                       |
-| ------------------- | --------- | -------------- | --------------------------------------------------------------------------------- |
-| `transcript_border` | `boolean` | `false`        | Draw a box border around the transcript pane                                      |
-| `message_style`     | `string`  | `"accent_bar"` | Message presentation: `"accent_bar"`, `"prompt"`, `"prefix"`, or `"box"`          |
-| `tool_style`        | `string`  | `"compact"`    | Tool call presentation: `"compact"` or `"card"`                                   |
-| `density`           | `string`  | `"normal"`     | Vertical spacing between transcript entries: `"compact"`, `"normal"`, `"relaxed"` |
-| `show_dividers`     | `boolean` | `false`        | Draw horizontal divider rules between transcript entries                          |
-
-### `[tui.glyphs]`
-
-| Field              | Type     | Default | Description                                             |
-| ------------------ | -------- | ------- | ------------------------------------------------------- |
-| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
-| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
-| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
-| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
-| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
-| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
-| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+Optional declarative TUI preset, layout, input box, transcript chrome, and glyph settings. See [TUI](tui.md) for the full field schema, built-in presets, and 4-layer precedence order.

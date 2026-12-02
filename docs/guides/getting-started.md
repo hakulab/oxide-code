@@ -53,6 +53,6 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
-- [CLI Reference](../reference/cli.md): subcommands, flags, session management, and TUI keybindings.
+- [CLI Reference](../reference/cli.md): subcommands, flags, and session management.
 - [Configuration Reference](../reference/configuration.md): full `config.toml` schema and credential precedence.
 - [Architecture Overview](../architecture/overview.md): workspace crates and dependency boundaries.
