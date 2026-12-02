@@ -4,6 +4,7 @@ mod app;
 mod command;
 mod config;
 mod keymap;
+mod loader;
 mod markdown;
 mod overlay;
 mod runner;

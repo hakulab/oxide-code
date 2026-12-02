@@ -28,12 +28,7 @@ Start from an optional `inherits` (or `base`) parent theme, which defaults to `d
 
 `inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
-Effective TUI settings resolve from lowest to highest precedence:
-
-1. Built-in `tui/default.toml`
-2. Theme `[tui]` defaults
-3. Selected `[tui] preset`
-4. User `[tui]` overrides in `config.toml` or `config.d/`
+See [Configuration](configuration.md#tui) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -100,18 +95,6 @@ Each slot table accepts any subset of these fields:
 
 See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 25 slots.
 
-## Bundled `[tui.glyphs]` Overrides
+## Bundled `[tui]` Defaults
 
-Themes and user configuration can override individual icons under `[tui.glyphs]`:
-
-| Field              | Type     | Default | Description                                             |
-| ------------------ | -------- | ------- | ------------------------------------------------------- |
-| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
-| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
-| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
-| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
-| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
-| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
-| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
-
-For full icon sets such as ASCII or Nerd Font, select a `[tui] preset` in `config.toml` or a `tui/<name>.toml` file.
+Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, and `[tui.glyphs]`. See [Configuration](configuration.md#tui) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.

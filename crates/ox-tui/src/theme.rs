@@ -1,14 +1,13 @@
 //! Semantic color palette, TOML theme loading, and rendering context for the terminal UI.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 use crate::config::TuiConfigPatch;
+use crate::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
 const DEFAULT_TOML: &str = include_str!("../themes/default.toml");
@@ -145,74 +144,13 @@ impl Theme {
 
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
     pub fn from_toml(input: &str) -> Result<Self> {
-        let mut visited = HashSet::new();
-        Self::from_toml_with_context(input, None, &mut visited)
+        load_inherited_toml::<ThemeLoader>(input)
     }
 
     /// Loads a TOML theme file from disk, resolving `inherits` against built-in palettes or
     /// relative / absolute theme file paths with cycle detection.
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self> {
-        let mut visited = HashSet::new();
-        Self::load_file_inner(path.as_ref(), &mut visited)
-    }
-
-    fn load_file_inner(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<Self> {
-        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if !visited.insert(canonical.clone()) {
-            bail!(
-                "theme inheritance cycle detected at `{}`",
-                canonical.display()
-            );
-        }
-        let content = fs::read_to_string(path)
-            .with_context(|| format!("failed to read theme file `{}`", path.display()))?;
-        let base_dir = path.parent();
-        let result = Self::from_toml_with_context(&content, base_dir, visited);
-        visited.remove(&canonical);
-        result
-    }
-
-    fn from_toml_with_context(
-        input: &str,
-        base_dir: Option<&Path>,
-        visited: &mut HashSet<PathBuf>,
-    ) -> Result<Self> {
-        let spec: ThemeFile = toml::from_str(input).context("failed to parse theme TOML")?;
-        Self::from_file_spec(&spec, base_dir, visited)
-    }
-
-    fn from_file_spec(
-        spec: &ThemeFile,
-        base_dir: Option<&Path>,
-        visited: &mut HashSet<PathBuf>,
-    ) -> Result<Self> {
-        if spec.inherits.is_some() && spec.base.is_some() {
-            bail!("theme file cannot set both `inherits` and `base`");
-        }
-
-        let base = if let Some(parent) = spec.inherits.as_deref() {
-            if let Some(builtin) = Self::by_name(parent) {
-                builtin
-            } else {
-                let parent_path = Path::new(parent);
-                let resolved = if parent_path.is_absolute() {
-                    parent_path.to_path_buf()
-                } else if let Some(dir) = base_dir {
-                    dir.join(parent_path)
-                } else {
-                    parent_path.to_path_buf()
-                };
-                if !resolved.exists() {
-                    bail!("unknown inherited theme `{parent}`");
-                }
-                Self::load_file_inner(&resolved, visited)?
-            }
-        } else if let Some(name) = spec.base.as_deref() {
-            Self::by_name(name).ok_or_else(|| anyhow!("unknown base theme `{name}`"))?
-        } else {
-            Self::default()
-        };
-        Self::apply_file_spec(base, spec)
+        load_inherited_file::<ThemeLoader>(path.as_ref())
     }
 
     fn apply_file_spec(mut theme: Self, spec: &ThemeFile) -> Result<Self> {
@@ -250,6 +188,39 @@ impl Theme {
         }
 
         Ok(theme)
+    }
+}
+
+struct ThemeLoader;
+
+impl InheritedToml for ThemeLoader {
+    type Spec = ThemeFile;
+    type Output = Theme;
+    const KIND: &'static str = "theme";
+
+    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>> {
+        if spec.inherits.is_some() && spec.base.is_some() {
+            bail!("theme file cannot set both `inherits` and `base`");
+        }
+        if let Some(parent) = spec.inherits.as_deref() {
+            Ok(ParentRef::Inherits(parent))
+        } else if let Some(name) = spec.base.as_deref() {
+            Ok(ParentRef::BuiltinOnly(name))
+        } else {
+            Ok(ParentRef::None)
+        }
+    }
+
+    fn load_builtin(name: &str) -> Option<Self::Output> {
+        Theme::by_name(name)
+    }
+
+    fn default_base() -> Self::Output {
+        Theme::default()
+    }
+
+    fn apply(base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
+        Theme::apply_file_spec(base, &spec)
     }
 }
 
@@ -658,10 +629,13 @@ mod tests {
         "##};
         let theme = Theme::from_toml(partial).expect("inherits default should parse");
         assert_eq!(theme.user_prefix.fg, Some(Color::Rgb(0x00, 0xff, 0xaa)));
-        let resolved = theme
-            .tui_overrides()
-            .expect("inherited [tui] should be present")
-            .resolve();
+        let resolved = crate::config::resolve_tui_config(
+            None,
+            None,
+            theme
+                .tui_overrides()
+                .expect("inherited [tui] should be present"),
+        );
         assert_eq!(
             resolved.input.border,
             crate::config::InputBorderStyle::Rounded
@@ -693,10 +667,11 @@ mod tests {
         .expect("write child theme");
 
         let child = Theme::load_file(&child_path).expect("child theme should load");
-        let child_tui = child
-            .tui_overrides()
-            .expect("child should inherit [tui]")
-            .resolve();
+        let child_tui = crate::config::resolve_tui_config(
+            None,
+            None,
+            child.tui_overrides().expect("child should inherit [tui]"),
+        );
         assert_eq!(child_tui.chrome.density, crate::config::Density::Relaxed);
         assert_eq!(
             child_tui.input.border,

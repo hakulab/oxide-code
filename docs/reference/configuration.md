@@ -160,24 +160,11 @@ An optional table mapping user-defined profile names to keys in `[models.<name>]
 
 ## `[memory]`
 
-Optional per-project memory directory settings. See the [Memory](memory.md) reference for layout and prompt injection details.
-
-| Field  | Type     | Default    | Description                                                                                                                                     |
-| ------ | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode` | `string` | `"global"` | `"global"` (`$XDG_DATA_HOME/ox/memory/<project-key>/` or `~/.local/share/ox/memory/<project-key>/`) or `"local"` (`<project-root>/.ox/memory/`) |
-| `dir`  | `path`   | None       | Explicit directory override (absolute paths are used as-is, and relative paths resolve against the project root)                                |
+Optional per-project memory directory settings (`mode` and `dir`) controlling where `ox` stores and reads project memory files. See [Project Memory](memory.md#configuration) for the full field schema, storage layout, and prompt injection behavior.
 
 ## `[[hooks]]`
 
-Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event.
-
-| Field        | Type       | Default   | Description                                                                                                                     |
-| ------------ | ---------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `event`      | `string`   | Required  | Lifecycle event: `"SessionStart"`, `"SessionEnd"`, `"UserPromptSubmit"`, `"PreToolUse"`, `"PostToolUse"`, `"TurnEnd"`, `"Stop"` |
-| `matcher`    | `string`   | None      | Optional tool name filter (exact name or `*` glob, such as `"mcp__*"`) for tool events                                          |
-| `command`    | `string[]` | Required  | Executable and arguments invoked when the hook fires                                                                            |
-| `timeout_ms` | `integer`  | `30000`   | Per-invocation timeout in milliseconds                                                                                          |
-| `on_error`   | `string`   | `"allow"` | Error policy for blocking-capable events: `"allow"` (fail open) or `"block"` (fail closed)                                      |
+Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.
 
 ## `[[plugins]]`
 

@@ -20,7 +20,7 @@ use ox_core::trust::TrustDecision;
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
-use crate::runtime::{ProviderLookup, build_wire, resolve_provider, resolve_reasoning_effort};
+use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
 use crate::sessions::{resolve_session_db_path, run_sessions_delete, run_sessions_list};
 use crate::workspace::resolve_workspace_trust;
 
@@ -206,14 +206,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 profile_arg: common.provider.profile.as_deref(),
                 base_url: common.provider.base_url,
                 api_key: common.provider.api_key,
+                reasoning_effort_arg: common.provider.reasoning_effort,
             })
             .await?;
-            let reasoning_effort = resolve_reasoning_effort(
-                project_root,
-                &runtime.wire_model,
-                common.provider.reasoning_effort,
-                runtime.reasoning_effort,
-            )?;
             let wire = build_wire(runtime.provider)?;
             run_complete(
                 &*wire,
@@ -221,7 +216,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 common.provider.system,
                 common.prompt,
                 runtime.max_output_tokens,
-                reasoning_effort,
+                runtime.reasoning_effort,
             )
             .await
         }

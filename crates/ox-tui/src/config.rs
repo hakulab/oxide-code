@@ -1,23 +1,208 @@
 //! Declarative TUI layout, input, chrome, and glyph configuration and preset loading.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 pub use ox_core::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
+    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
+
+use crate::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../tui/default.toml");
 const ASCII_TUI_PRESET_TOML: &str = include_str!("../tui/ascii.toml");
 const NERD_TUI_PRESET_TOML: &str = include_str!("../tui/nerd.toml");
 const COMPACT_TUI_PRESET_TOML: &str = include_str!("../tui/compact.toml");
+
+/// Resolved vertical layout and horizontal padding settings for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiLayoutConfig {
+    /// Ordered list of vertical slots to render.
+    pub slots: Vec<LayoutSlot>,
+    /// Horizontal padding in terminal columns applied to borderless panes.
+    pub padding_x: u16,
+}
+
+impl Default for TuiLayoutConfig {
+    fn default() -> Self {
+        TuiConfig::default().layout
+    }
+}
+
+/// Resolved prompt input box settings for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiInputConfig {
+    /// Border style around the input box.
+    pub border: InputBorderStyle,
+    /// Prompt prefix rendered before the first input line.
+    pub prompt: String,
+    /// Muted placeholder text shown when the input buffer is empty.
+    pub placeholder: String,
+    /// Horizontal padding in terminal columns inside the input box.
+    pub padding_x: u16,
+    /// Minimum visible content rows in the input box.
+    pub min_height: u16,
+    /// Maximum visible content rows in the input box.
+    pub max_height: u16,
+}
+
+impl Default for TuiInputConfig {
+    fn default() -> Self {
+        TuiConfig::default().input
+    }
+}
+
+/// Resolved visual chrome settings for the TUI transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiChromeConfig {
+    /// Whether to draw a border around the transcript pane.
+    pub transcript_border: bool,
+    /// Visual presentation for conversation messages.
+    pub message_style: MessageStyle,
+    /// Visual presentation for tool calls.
+    pub tool_style: ToolStyle,
+    /// Vertical spacing density between transcript entries.
+    pub density: Density,
+    /// Whether to draw horizontal divider rules between transcript entries.
+    pub show_dividers: bool,
+}
+
+impl Default for TuiChromeConfig {
+    fn default() -> Self {
+        TuiConfig::default().chrome
+    }
+}
+
+/// Resolved glyph and icon overrides for the TUI transcript and statusline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiGlyphsConfig {
+    /// Left accent bar prefix for user and thinking messages.
+    pub accent_bar: String,
+    /// Fold marker for collapsed tool calls.
+    pub tool_collapsed: String,
+    /// Fold marker for expanded tool calls.
+    pub tool_expanded: String,
+    /// Status icon for successful tool calls.
+    pub tool_ok: String,
+    /// Status icon for failed tool calls.
+    pub tool_error: String,
+    /// Status icon for running tool calls.
+    pub tool_running: String,
+    /// Separator placed between statusline and header segments.
+    pub status_separator: String,
+}
+
+impl Default for TuiGlyphsConfig {
+    fn default() -> Self {
+        TuiConfig::default().glyphs
+    }
+}
+
+/// Resolved declarative TUI layout, input, chrome, and glyph configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiConfig {
+    /// Vertical slot ordering and horizontal padding.
+    pub layout: TuiLayoutConfig,
+    /// Prompt input box appearance and sizing.
+    pub input: TuiInputConfig,
+    /// Transcript chrome and message presentation.
+    pub chrome: TuiChromeConfig,
+    /// Configurable UI glyphs and separators.
+    pub glyphs: TuiGlyphsConfig,
+}
+
+impl Default for TuiConfig {
+    fn default() -> Self {
+        toml::from_str(DEFAULT_TUI_PRESET_TOML)
+            .expect("bundled default TUI preset TOML must be valid and complete")
+    }
+}
+
+impl TuiConfig {
+    /// Applies every set field from `patch` onto `self`.
+    pub fn apply(&mut self, patch: &TuiConfigPatch) {
+        if let Some(layout) = &patch.layout {
+            if let Some(slots) = &layout.slots {
+                self.layout.slots.clone_from(slots);
+            }
+            if let Some(padding_x) = layout.padding_x {
+                self.layout.padding_x = padding_x;
+            }
+        }
+
+        if let Some(input) = &patch.input {
+            if let Some(border) = input.border {
+                self.input.border = border;
+            }
+            if let Some(prompt) = &input.prompt {
+                self.input.prompt.clone_from(prompt);
+            }
+            if let Some(placeholder) = &input.placeholder {
+                self.input.placeholder.clone_from(placeholder);
+            }
+            if let Some(padding_x) = input.padding_x {
+                self.input.padding_x = padding_x;
+            }
+            if let Some(min_height) = input.min_height {
+                self.input.min_height = min_height;
+            }
+            if let Some(max_height) = input.max_height {
+                self.input.max_height = max_height;
+            }
+        }
+
+        if let Some(chrome) = &patch.chrome {
+            if let Some(transcript_border) = chrome.transcript_border {
+                self.chrome.transcript_border = transcript_border;
+            }
+            if let Some(message_style) = chrome.message_style {
+                self.chrome.message_style = message_style;
+            }
+            if let Some(tool_style) = chrome.tool_style {
+                self.chrome.tool_style = tool_style;
+            }
+            if let Some(density) = chrome.density {
+                self.chrome.density = density;
+            }
+            if let Some(show_dividers) = chrome.show_dividers {
+                self.chrome.show_dividers = show_dividers;
+            }
+        }
+
+        if let Some(glyphs) = &patch.glyphs {
+            if let Some(accent_bar) = &glyphs.accent_bar {
+                self.glyphs.accent_bar.clone_from(accent_bar);
+            }
+            if let Some(tool_collapsed) = &glyphs.tool_collapsed {
+                self.glyphs.tool_collapsed.clone_from(tool_collapsed);
+            }
+            if let Some(tool_expanded) = &glyphs.tool_expanded {
+                self.glyphs.tool_expanded.clone_from(tool_expanded);
+            }
+            if let Some(tool_ok) = &glyphs.tool_ok {
+                self.glyphs.tool_ok.clone_from(tool_ok);
+            }
+            if let Some(tool_error) = &glyphs.tool_error {
+                self.glyphs.tool_error.clone_from(tool_error);
+            }
+            if let Some(tool_running) = &glyphs.tool_running {
+                self.glyphs.tool_running.clone_from(tool_running);
+            }
+            if let Some(status_separator) = &glyphs.status_separator {
+                self.glyphs.status_separator.clone_from(status_separator);
+            }
+        }
+    }
+}
 
 /// Serializable TOML TUI preset definition supporting optional inheritance from a built-in preset
 /// or another preset file.
@@ -74,65 +259,41 @@ pub fn load_builtin_tui_preset(name: &str) -> Option<TuiConfigPatch> {
 
 /// Parses a TOML TUI preset document, resolving any optional `inherits` chain.
 pub fn load_tui_preset_from_toml(input: &str) -> Result<TuiConfigPatch> {
-    let mut visited = HashSet::new();
-    load_tui_preset_from_toml_with_context(input, None, &mut visited)
+    load_inherited_toml::<TuiPresetLoader>(input)
 }
 
 /// Loads a TOML TUI preset file from disk, resolving `inherits` against built-in presets or
 /// relative / absolute preset file paths with cycle detection.
 pub fn load_tui_preset_file(path: impl AsRef<Path>) -> Result<TuiConfigPatch> {
-    let mut visited = HashSet::new();
-    load_tui_preset_file_inner(path.as_ref(), &mut visited)
+    load_inherited_file::<TuiPresetLoader>(path.as_ref())
 }
 
-fn load_tui_preset_file_inner(
-    path: &Path,
-    visited: &mut HashSet<PathBuf>,
-) -> Result<TuiConfigPatch> {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if !visited.insert(canonical.clone()) {
-        bail!(
-            "TUI preset inheritance cycle detected at `{}`",
-            canonical.display()
-        );
+struct TuiPresetLoader;
+
+impl InheritedToml for TuiPresetLoader {
+    type Spec = TuiPresetFile;
+    type Output = TuiConfigPatch;
+    const KIND: &'static str = "TUI preset";
+
+    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>> {
+        Ok(match spec.inherits.as_deref() {
+            Some(parent) => ParentRef::Inherits(parent),
+            None => ParentRef::None,
+        })
     }
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("failed to read TUI preset file `{}`", path.display()))?;
-    let base_dir = path.parent();
-    let result = load_tui_preset_from_toml_with_context(&content, base_dir, visited);
-    visited.remove(&canonical);
-    result
-}
 
-fn load_tui_preset_from_toml_with_context(
-    input: &str,
-    base_dir: Option<&Path>,
-    visited: &mut HashSet<PathBuf>,
-) -> Result<TuiConfigPatch> {
-    let spec: TuiPresetFile = toml::from_str(input).context("failed to parse TUI preset TOML")?;
-    let mut patch = if let Some(parent) = spec.inherits.as_deref() {
-        if let Some(builtin) = load_builtin_tui_preset(parent) {
-            builtin
-        } else {
-            let parent_path = Path::new(parent);
-            let resolved = if parent_path.is_absolute() {
-                parent_path.to_path_buf()
-            } else if let Some(dir) = base_dir {
-                dir.join(parent_path)
-            } else {
-                parent_path.to_path_buf()
-            };
-            if !resolved.exists() {
-                bail!("unknown inherited TUI preset `{parent}`");
-            }
-            load_tui_preset_file_inner(&resolved, visited)?
-        }
-    } else {
+    fn load_builtin(name: &str) -> Option<Self::Output> {
+        load_builtin_tui_preset(name)
+    }
+
+    fn default_base() -> Self::Output {
         TuiConfigPatch::default()
-    };
+    }
 
-    patch.merge(spec.into_patch());
-    Ok(patch)
+    fn apply(mut base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
+        base.merge(spec.into_patch());
+        Ok(base)
+    }
 }
 
 /// Resolves the effective [`TuiConfig`] using 4-layer precedence:
@@ -144,9 +305,6 @@ pub fn resolve_tui_config(
     user_overrides: &TuiConfigPatch,
 ) -> TuiConfig {
     let mut config = TuiConfig::default();
-    if let Some(default_patch) = load_builtin_tui_preset("default") {
-        config.apply(&default_patch);
-    }
     if let Some(theme_patch) = theme_defaults {
         config.apply(theme_patch);
     }
@@ -162,14 +320,19 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
-        builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
-        load_tui_preset_from_toml, resolve_tui_config,
+        Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
+        TuiConfigPatch, TuiGlyphsConfig, TuiInputConfig, TuiLayoutConfig, builtin_tui_preset_names,
+        load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml,
+        resolve_tui_config,
     };
 
     #[test]
     fn defaults_match_minimal_chrome_and_layout() {
         let cfg = TuiConfig::default();
+        assert_eq!(cfg.layout, TuiLayoutConfig::default());
+        assert_eq!(cfg.input, TuiInputConfig::default());
+        assert_eq!(cfg.chrome, TuiChromeConfig::default());
+        assert_eq!(cfg.glyphs, TuiGlyphsConfig::default());
         assert_eq!(
             cfg.layout.slots,
             vec![
@@ -190,6 +353,13 @@ mod tests {
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);
         assert_eq!(cfg.chrome.density, Density::Normal);
         assert!(!cfg.chrome.show_dividers);
+        assert_eq!(cfg.glyphs.accent_bar, "▎ ");
+        assert_eq!(cfg.glyphs.tool_collapsed, "▸");
+        assert_eq!(cfg.glyphs.tool_expanded, "▾");
+        assert_eq!(cfg.glyphs.tool_ok, "✓");
+        assert_eq!(cfg.glyphs.tool_error, "✗");
+        assert_eq!(cfg.glyphs.tool_running, "⋯");
+        assert_eq!(cfg.glyphs.status_separator, " · ");
     }
 
     #[test]

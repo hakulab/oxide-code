@@ -22,6 +22,7 @@ use ox_tui::{Theme, load_builtin_tui_preset, load_tui_preset_file};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
+const MODELS_FILENAME: &str = "models.toml";
 
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
@@ -49,6 +50,7 @@ pub(crate) struct ProviderLookup<'a> {
     pub(crate) profile_arg: Option<&'a str>,
     pub(crate) base_url: Option<String>,
     pub(crate) api_key: Option<String>,
+    pub(crate) reasoning_effort_arg: Option<ReasoningEffort>,
 }
 
 pub(crate) fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
@@ -104,25 +106,28 @@ pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
     Ok(workdir)
 }
 
-pub(crate) fn resolve_reasoning_effort(
-    project_root: Option<&Path>,
-    model_id: &str,
-    cli_effort: Option<ReasoningEffort>,
-    runtime_effort: Option<ReasoningEffort>,
-) -> Result<Option<ReasoningEffort>> {
-    let user_path =
-        ox_core::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join("models.toml"));
-    resolve_reasoning_effort_with_user_catalog(
-        user_path.as_deref(),
-        project_root,
-        model_id,
-        cli_effort,
-        runtime_effort,
-    )
+fn user_catalog_path_from_config(config_path: Option<&Path>) -> Option<PathBuf> {
+    config_path
+        .and_then(Path::parent)
+        .map(|dir| dir.join(MODELS_FILENAME))
 }
 
-pub(crate) fn resolve_reasoning_effort_with_user_catalog(
+fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
+    project_root.map(|root| root.join(".ox").join(MODELS_FILENAME))
+}
+
+fn load_model_catalog(
     user_catalog_path: Option<&Path>,
+    project_root: Option<&Path>,
+) -> Result<ModelCatalog> {
+    let project_path = project_catalog_path(project_root);
+    Ok(ModelCatalog::load_from(
+        user_catalog_path,
+        project_path.as_deref(),
+    )?)
+}
+
+pub(crate) fn resolve_reasoning_effort(
     project_root: Option<&Path>,
     model_id: &str,
     cli_effort: Option<ReasoningEffort>,
@@ -132,8 +137,9 @@ pub(crate) fn resolve_reasoning_effort_with_user_catalog(
     if requested.is_none() {
         return Ok(None);
     }
-    let project_path = project_root.map(|root| root.join(".ox").join("models.toml"));
-    let catalog = ModelCatalog::load_from(user_catalog_path, project_path.as_deref())?;
+    let user_path =
+        ox_core::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
+    let catalog = load_model_catalog(user_path.as_deref(), project_root)?;
     Ok(catalog.clamp_reasoning_effort(model_id, requested))
 }
 
@@ -185,22 +191,14 @@ fn resolve_config_source(
 }
 
 pub(crate) async fn resolve_provider_with_default(
-    lookup: ProviderLookup<'_>,
+    mut lookup: ProviderLookup<'_>,
 ) -> Result<ResolvedRuntime> {
-    let user_catalog_path = lookup
-        .default_config_path
-        .as_deref()
-        .and_then(Path::parent)
-        .map(|dir| dir.join("models.toml"));
-    let project_catalog_path = lookup
-        .project_root
-        .map(|root| root.join(".ox").join("models.toml"));
-    let catalog = ModelCatalog::load_from(
-        user_catalog_path.as_deref(),
-        project_catalog_path.as_deref(),
-    )?;
+    let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
+    let catalog = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
 
-    if let Some(source) = resolve_config_source(lookup.config_path, lookup.default_config_path) {
+    if let Some(source) =
+        resolve_config_source(lookup.config_path.take(), lookup.default_config_path.take())
+    {
         let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
         let path = match &source {
             ConfigSource::File(path) | ConfigSource::Dir(path) => path.clone(),
@@ -219,15 +217,7 @@ pub(crate) async fn resolve_provider_with_default(
             || !loaded.themes.is_empty()
             || !loaded.tui_presets.is_empty()
         {
-            return resolve_runtime_from_config(
-                loaded,
-                &path,
-                lookup.model_arg,
-                lookup.profile_arg,
-                lookup.base_url,
-                lookup.api_key,
-                &catalog,
-            );
+            return resolve_runtime_from_config(loaded, &path, lookup, &catalog);
         }
     }
 
@@ -236,6 +226,7 @@ pub(crate) async fn resolve_provider_with_default(
         .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
     let catalog_entry = catalog.get(&model);
+    let reasoning_effort = catalog.clamp_reasoning_effort(&model, lookup.reasoning_effort_arg);
 
     Ok(ResolvedRuntime {
         provider: ProviderConfig {
@@ -255,7 +246,7 @@ pub(crate) async fn resolve_provider_with_default(
         model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
         context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
-        reasoning_effort: None,
+        reasoning_effort,
         hooks: Vec::new(),
         plugins: Vec::new(),
         theme: None,
@@ -269,10 +260,7 @@ pub(crate) async fn resolve_provider_with_default(
 fn resolve_runtime_from_config(
     loaded: LoadedConfig,
     path: &Path,
-    model_arg: Option<&str>,
-    profile_arg: Option<&str>,
-    base_url: Option<String>,
-    api_key: Option<String>,
+    lookup: ProviderLookup<'_>,
     catalog: &ModelCatalog,
 ) -> Result<ResolvedRuntime> {
     let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
@@ -287,7 +275,7 @@ fn resolve_runtime_from_config(
     });
     let cfg = loaded.config;
 
-    let model_key = match (model_arg, profile_arg) {
+    let model_key = match (lookup.model_arg, lookup.profile_arg) {
         (Some(name), _) => {
             if cfg.models.contains_key(name) {
                 name
@@ -327,13 +315,13 @@ fn resolve_runtime_from_config(
         })?
         .clone();
 
-    if let Some(url) = base_url {
+    if let Some(url) = lookup.base_url {
         provider_cfg.base_url = Some(url);
     }
     let has_config_credentials = provider_cfg.api_key.is_some()
         || provider_cfg.api_key_file.is_some()
         || provider_cfg.auth_command.is_some();
-    if !has_config_credentials && let Some(key) = api_key {
+    if !has_config_credentials && let Some(key) = lookup.api_key {
         provider_cfg.api_key = Some(key);
     }
 
@@ -342,6 +330,10 @@ fn resolve_runtime_from_config(
         .max_output_tokens
         .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
     let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+    let reasoning_effort = catalog.clamp_reasoning_effort(
+        &model_cfg.model,
+        lookup.reasoning_effort_arg.or(model_cfg.reasoning_effort),
+    );
 
     Ok(ResolvedRuntime {
         provider: provider_cfg,
@@ -349,7 +341,7 @@ fn resolve_runtime_from_config(
         model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens,
         context_window,
-        reasoning_effort: model_cfg.reasoning_effort,
+        reasoning_effort,
         hooks: cfg.hooks,
         plugins: cfg.plugins,
         theme: resolved_theme,
@@ -375,8 +367,7 @@ mod tests {
 
     use super::{
         ProviderLookup, build_wire, resolve_default_config_path_from, resolve_provider,
-        resolve_provider_with_default, resolve_reasoning_effort_with_user_catalog, resolve_theme,
-        resolve_tui_preset, resolve_workdir,
+        resolve_provider_with_default, resolve_theme, resolve_tui_preset, resolve_workdir,
     };
 
     #[test]
@@ -711,8 +702,8 @@ mod tests {
         assert_eq!(runtime.wire_model, "gpt-6.2");
     }
 
-    #[test]
-    fn resolve_reasoning_effort_clamps_against_project_catalog_overrides() {
+    #[tokio::test]
+    async fn resolve_provider_clamps_reasoning_effort_against_project_catalog_overrides() {
         let dir = TempDir::new().expect("tempdir");
         let project_ox = dir.path().join(".ox");
         std::fs::create_dir_all(&project_ox).expect("create .ox");
@@ -737,50 +728,44 @@ mod tests {
         )
         .expect("write project models.toml");
 
-        assert_eq!(
-            resolve_reasoning_effort_with_user_catalog(
-                None,
-                Some(dir.path()),
-                "my-local-model",
-                None,
-                None,
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_reasoning_effort_with_user_catalog(
-                None,
-                Some(dir.path()),
-                "my-local-model",
-                Some(ReasoningEffort::High),
-                None,
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_reasoning_effort_with_user_catalog(
-                None,
-                Some(dir.path()),
-                "my-bounded-model",
-                Some(ReasoningEffort::Xhigh),
-                Some(ReasoningEffort::Low),
-            )
-            .unwrap(),
-            Some(ReasoningEffort::High)
-        );
-        assert_eq!(
-            resolve_reasoning_effort_with_user_catalog(
-                None,
-                Some(dir.path()),
-                "my-bounded-model",
-                None,
-                Some(ReasoningEffort::Medium),
-            )
-            .unwrap(),
-            Some(ReasoningEffort::Medium)
-        );
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            project_root: Some(dir.path()),
+            model_arg: Some("my-local-model"),
+            ..ProviderLookup::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(runtime.reasoning_effort, None);
+
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            project_root: Some(dir.path()),
+            model_arg: Some("my-local-model"),
+            reasoning_effort_arg: Some(ReasoningEffort::High),
+            ..ProviderLookup::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(runtime.reasoning_effort, None);
+
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            project_root: Some(dir.path()),
+            model_arg: Some("my-bounded-model"),
+            reasoning_effort_arg: Some(ReasoningEffort::Xhigh),
+            ..ProviderLookup::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::High));
+
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            project_root: Some(dir.path()),
+            model_arg: Some("my-bounded-model"),
+            reasoning_effort_arg: Some(ReasoningEffort::Medium),
+            ..ProviderLookup::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::Medium));
     }
 
     #[tokio::test]
@@ -988,12 +973,7 @@ mod tests {
         let config_path = root.join("config.toml");
         let runtime = resolve_provider_with_default(ProviderLookup {
             config_path: Some(config_path),
-            default_config_path: None,
-            project_root: None,
-            profile_arg: None,
-            model_arg: None,
-            base_url: None,
-            api_key: None,
+            ..ProviderLookup::default()
         })
         .await
         .expect("resolve runtime with discovered tui preset");

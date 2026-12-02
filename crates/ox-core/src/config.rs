@@ -12,16 +12,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
-use crate::memory::{MemoryConfig, MemoryMode};
+use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
 
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
 pub use tui::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
+    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
 
 /// Errors produced while loading or resolving configuration.
@@ -160,6 +159,10 @@ impl Config {
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
     /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
     pub fn merge(&mut self, overlay: Self) {
+        self.apply_raw(loader::RawConfig::from(overlay));
+    }
+
+    fn apply_raw(&mut self, overlay: loader::RawConfig) {
         self.providers.extend(overlay.providers);
         self.models.extend(overlay.models);
         self.profiles.extend(overlay.profiles);
@@ -174,17 +177,19 @@ impl Config {
         self.hooks.extend(overlay.hooks);
         self.plugins.extend(overlay.plugins);
 
-        if overlay.memory.dir.is_some() {
-            self.memory.dir = overlay.memory.dir;
+        if let Some(memory) = overlay.memory {
+            if let Some(mode) = memory.mode {
+                self.memory.mode = mode;
+            }
+            if memory.dir.is_some() {
+                self.memory.dir = memory.dir;
+            }
         }
-        if overlay.memory.mode != MemoryMode::default() {
-            self.memory.mode = overlay.memory.mode;
+        if let Some(statusline) = overlay.statusline {
+            self.statusline = statusline;
         }
-        if overlay.statusline != StatusLineConfig::default() {
-            self.statusline = overlay.statusline;
-        }
-        if !overlay.tui.is_empty() {
-            self.tui.merge(overlay.tui);
+        if let Some(tui) = overlay.tui {
+            self.tui.merge(tui);
         }
 
         for root in overlay.package_roots {

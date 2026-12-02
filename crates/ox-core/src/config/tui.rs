@@ -72,217 +72,7 @@ pub enum Density {
     Relaxed,
 }
 
-/// Resolved vertical layout and horizontal padding settings for the TUI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TuiLayoutConfig {
-    /// Ordered list of vertical slots to render.
-    #[serde(default = "default_layout_slots")]
-    pub slots: Vec<LayoutSlot>,
-    /// Horizontal padding in terminal columns applied to borderless panes.
-    #[serde(default = "default_padding_x")]
-    pub padding_x: u16,
-}
-
-impl Default for TuiLayoutConfig {
-    fn default() -> Self {
-        Self {
-            slots: default_layout_slots(),
-            padding_x: default_padding_x(),
-        }
-    }
-}
-
-/// Resolved prompt input box settings for the TUI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TuiInputConfig {
-    /// Border style around the input box.
-    #[serde(default)]
-    pub border: InputBorderStyle,
-    /// Prompt prefix rendered before the first input line.
-    #[serde(default = "default_input_prompt")]
-    pub prompt: String,
-    /// Muted placeholder text shown when the input buffer is empty.
-    #[serde(default = "default_input_placeholder")]
-    pub placeholder: String,
-    /// Horizontal padding in terminal columns inside the input box.
-    #[serde(default = "default_padding_x")]
-    pub padding_x: u16,
-    /// Minimum visible content rows in the input box.
-    #[serde(default = "default_input_min_height")]
-    pub min_height: u16,
-    /// Maximum visible content rows in the input box.
-    #[serde(default = "default_input_max_height")]
-    pub max_height: u16,
-}
-
-impl Default for TuiInputConfig {
-    fn default() -> Self {
-        Self {
-            border: InputBorderStyle::default(),
-            prompt: default_input_prompt(),
-            placeholder: default_input_placeholder(),
-            padding_x: default_padding_x(),
-            min_height: default_input_min_height(),
-            max_height: default_input_max_height(),
-        }
-    }
-}
-
-/// Resolved visual chrome settings for the TUI transcript.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TuiChromeConfig {
-    /// Whether to draw a border around the transcript pane.
-    #[serde(default)]
-    pub transcript_border: bool,
-    /// Visual presentation for conversation messages.
-    #[serde(default)]
-    pub message_style: MessageStyle,
-    /// Visual presentation for tool calls.
-    #[serde(default)]
-    pub tool_style: ToolStyle,
-    /// Vertical spacing density between transcript entries.
-    #[serde(default)]
-    pub density: Density,
-    /// Whether to draw horizontal divider rules between transcript entries.
-    #[serde(default)]
-    pub show_dividers: bool,
-}
-
-/// Resolved glyph and icon overrides for the TUI transcript and statusline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TuiGlyphsConfig {
-    /// Left accent bar prefix for user and thinking messages.
-    #[serde(default = "default_glyph_accent_bar")]
-    pub accent_bar: String,
-    /// Fold marker for collapsed tool calls.
-    #[serde(default = "default_glyph_tool_collapsed")]
-    pub tool_collapsed: String,
-    /// Fold marker for expanded tool calls.
-    #[serde(default = "default_glyph_tool_expanded")]
-    pub tool_expanded: String,
-    /// Status icon for successful tool calls.
-    #[serde(default = "default_glyph_tool_ok")]
-    pub tool_ok: String,
-    /// Status icon for failed tool calls.
-    #[serde(default = "default_glyph_tool_error")]
-    pub tool_error: String,
-    /// Status icon for running tool calls.
-    #[serde(default = "default_glyph_tool_running")]
-    pub tool_running: String,
-    /// Separator placed between statusline and header segments.
-    #[serde(default = "default_glyph_status_separator")]
-    pub status_separator: String,
-}
-
-impl Default for TuiGlyphsConfig {
-    fn default() -> Self {
-        Self {
-            accent_bar: default_glyph_accent_bar(),
-            tool_collapsed: default_glyph_tool_collapsed(),
-            tool_expanded: default_glyph_tool_expanded(),
-            tool_ok: default_glyph_tool_ok(),
-            tool_error: default_glyph_tool_error(),
-            tool_running: default_glyph_tool_running(),
-            status_separator: default_glyph_status_separator(),
-        }
-    }
-}
-
-/// Resolved declarative TUI layout, input, chrome, and glyph configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TuiConfig {
-    /// Vertical slot ordering and horizontal padding.
-    #[serde(default)]
-    pub layout: TuiLayoutConfig,
-    /// Prompt input box appearance and sizing.
-    #[serde(default)]
-    pub input: TuiInputConfig,
-    /// Transcript chrome and message presentation.
-    #[serde(default)]
-    pub chrome: TuiChromeConfig,
-    /// Configurable UI glyphs and separators.
-    #[serde(default)]
-    pub glyphs: TuiGlyphsConfig,
-}
-
-impl TuiConfig {
-    /// Applies every set field from `patch` onto `self`.
-    pub fn apply(&mut self, patch: &TuiConfigPatch) {
-        if let Some(layout) = &patch.layout {
-            if let Some(slots) = &layout.slots {
-                self.layout.slots.clone_from(slots);
-            }
-            if let Some(padding_x) = layout.padding_x {
-                self.layout.padding_x = padding_x;
-            }
-        }
-
-        if let Some(input) = &patch.input {
-            if let Some(border) = input.border {
-                self.input.border = border;
-            }
-            if let Some(prompt) = &input.prompt {
-                self.input.prompt.clone_from(prompt);
-            }
-            if let Some(placeholder) = &input.placeholder {
-                self.input.placeholder.clone_from(placeholder);
-            }
-            if let Some(padding_x) = input.padding_x {
-                self.input.padding_x = padding_x;
-            }
-            if let Some(min_height) = input.min_height {
-                self.input.min_height = min_height;
-            }
-            if let Some(max_height) = input.max_height {
-                self.input.max_height = max_height;
-            }
-        }
-
-        if let Some(chrome) = &patch.chrome {
-            if let Some(transcript_border) = chrome.transcript_border {
-                self.chrome.transcript_border = transcript_border;
-            }
-            if let Some(message_style) = chrome.message_style {
-                self.chrome.message_style = message_style;
-            }
-            if let Some(tool_style) = chrome.tool_style {
-                self.chrome.tool_style = tool_style;
-            }
-            if let Some(density) = chrome.density {
-                self.chrome.density = density;
-            }
-            if let Some(show_dividers) = chrome.show_dividers {
-                self.chrome.show_dividers = show_dividers;
-            }
-        }
-
-        if let Some(glyphs) = &patch.glyphs {
-            if let Some(accent_bar) = &glyphs.accent_bar {
-                self.glyphs.accent_bar.clone_from(accent_bar);
-            }
-            if let Some(tool_collapsed) = &glyphs.tool_collapsed {
-                self.glyphs.tool_collapsed.clone_from(tool_collapsed);
-            }
-            if let Some(tool_expanded) = &glyphs.tool_expanded {
-                self.glyphs.tool_expanded.clone_from(tool_expanded);
-            }
-            if let Some(tool_ok) = &glyphs.tool_ok {
-                self.glyphs.tool_ok.clone_from(tool_ok);
-            }
-            if let Some(tool_error) = &glyphs.tool_error {
-                self.glyphs.tool_error.clone_from(tool_error);
-            }
-            if let Some(tool_running) = &glyphs.tool_running {
-                self.glyphs.tool_running.clone_from(tool_running);
-            }
-            if let Some(status_separator) = &glyphs.status_separator {
-                self.glyphs.status_separator.clone_from(status_separator);
-            }
-        }
-    }
-}
-
-/// Partial override for [`TuiLayoutConfig`].
+/// Partial override for TUI layout settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiLayoutPatch {
@@ -292,7 +82,7 @@ pub struct TuiLayoutPatch {
     pub padding_x: Option<u16>,
 }
 
-/// Partial override for [`TuiInputConfig`].
+/// Partial override for TUI prompt input settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiInputPatch {
@@ -310,7 +100,7 @@ pub struct TuiInputPatch {
     pub max_height: Option<u16>,
 }
 
-/// Partial override for [`TuiChromeConfig`].
+/// Partial override for TUI transcript chrome settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromePatch {
@@ -326,7 +116,7 @@ pub struct TuiChromePatch {
     pub show_dividers: Option<bool>,
 }
 
-/// Partial override for [`TuiGlyphsConfig`].
+/// Partial override for TUI glyph and icon settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsPatch {
@@ -346,7 +136,7 @@ pub struct TuiGlyphsPatch {
     pub status_separator: Option<String>,
 }
 
-/// Partial override for [`TuiConfig`], used in theme files and layered user configuration.
+/// Partial override for TUI configuration, used in theme files and layered user configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfigPatch {
@@ -457,70 +247,6 @@ impl TuiConfigPatch {
             }
         }
     }
-
-    /// Resolves this patch onto [`TuiConfig::default`].
-    #[must_use]
-    pub fn resolve(&self) -> TuiConfig {
-        let mut config = TuiConfig::default();
-        config.apply(self);
-        config
-    }
-}
-
-fn default_layout_slots() -> Vec<LayoutSlot> {
-    vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-    ]
-}
-
-const fn default_padding_x() -> u16 {
-    1
-}
-
-fn default_input_prompt() -> String {
-    "❯ ".to_owned()
-}
-
-fn default_input_placeholder() -> String {
-    "Ask anything... (/help)".to_owned()
-}
-
-const fn default_input_min_height() -> u16 {
-    1
-}
-
-const fn default_input_max_height() -> u16 {
-    6
-}
-
-fn default_glyph_accent_bar() -> String {
-    "▎ ".to_owned()
-}
-
-fn default_glyph_tool_collapsed() -> String {
-    "▸".to_owned()
-}
-
-fn default_glyph_tool_expanded() -> String {
-    "▾".to_owned()
-}
-
-fn default_glyph_tool_ok() -> String {
-    "✓".to_owned()
-}
-
-fn default_glyph_tool_error() -> String {
-    "✗".to_owned()
-}
-
-fn default_glyph_tool_running() -> String {
-    "⋯".to_owned()
-}
-
-fn default_glyph_status_separator() -> String {
-    " · ".to_owned()
 }
 
 #[cfg(test)]
@@ -530,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tui_config_patch_merge_and_resolve_layer_all_fields() {
+    fn tui_config_patch_merge_layers_all_fields() {
         let base_toml = indoc! {r#"
             [layout]
             slots = ["header", "transcript", "input", "statusline"]
@@ -576,42 +302,37 @@ mod tests {
         let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
 
         base.merge(overlay);
-        let resolved = base.resolve();
 
+        let layout = base.layout.expect("layout patch should be present");
         assert_eq!(
-            resolved.layout.slots,
-            vec![
+            layout.slots,
+            Some(vec![
                 LayoutSlot::Statusline,
                 LayoutSlot::Transcript,
                 LayoutSlot::Input,
                 LayoutSlot::Hints,
-            ]
+            ])
         );
-        assert_eq!(resolved.layout.padding_x, 3);
-        assert_eq!(resolved.input.border, InputBorderStyle::Plain);
-        assert_eq!(resolved.input.prompt, "> ");
-        assert_eq!(resolved.input.placeholder, "Type...");
-        assert_eq!(resolved.input.padding_x, 0);
-        assert_eq!(resolved.input.min_height, 1);
-        assert_eq!(resolved.input.max_height, 4);
-        assert!(!resolved.chrome.transcript_border);
-        assert_eq!(resolved.chrome.message_style, MessageStyle::Box);
-        assert_eq!(resolved.chrome.tool_style, ToolStyle::Compact);
-        assert_eq!(resolved.chrome.density, Density::Compact);
-        assert!(!resolved.chrome.show_dividers);
+        assert_eq!(layout.padding_x, Some(3));
+
+        let input = base.input.expect("input patch should be present");
+        assert_eq!(input.border, Some(InputBorderStyle::Plain));
+        assert_eq!(input.prompt.as_deref(), Some("> "));
+        assert_eq!(input.placeholder.as_deref(), Some("Type..."));
+        assert_eq!(input.padding_x, Some(0));
+        assert_eq!(input.min_height, Some(1));
+        assert_eq!(input.max_height, Some(4));
+
+        let chrome = base.chrome.expect("chrome patch should be present");
+        assert_eq!(chrome.transcript_border, Some(false));
+        assert_eq!(chrome.message_style, Some(MessageStyle::Box));
+        assert_eq!(chrome.tool_style, Some(ToolStyle::Compact));
+        assert_eq!(chrome.density, Some(Density::Compact));
+        assert_eq!(chrome.show_dividers, Some(false));
     }
 
     #[test]
-    fn tui_glyph_defaults_and_patch_merge_layer_overrides() {
-        let defaults = TuiGlyphsConfig::default();
-        assert_eq!(defaults.accent_bar, "▎ ");
-        assert_eq!(defaults.tool_collapsed, "▸");
-        assert_eq!(defaults.tool_expanded, "▾");
-        assert_eq!(defaults.tool_ok, "✓");
-        assert_eq!(defaults.tool_error, "✗");
-        assert_eq!(defaults.tool_running, "⋯");
-        assert_eq!(defaults.status_separator, " · ");
-
+    fn tui_glyph_patch_merge_layers_overrides() {
         let base_toml = indoc! {r#"
             preset = "ascii"
 
@@ -642,14 +363,14 @@ mod tests {
 
         base.merge(overlay);
         assert_eq!(base.preset.as_deref(), Some("nerd"));
-        let resolved = base.resolve();
 
-        assert_eq!(resolved.glyphs.accent_bar, "┃ ");
-        assert_eq!(resolved.glyphs.tool_collapsed, "+");
-        assert_eq!(resolved.glyphs.tool_expanded, "-");
-        assert_eq!(resolved.glyphs.tool_ok, "Y");
-        assert_eq!(resolved.glyphs.tool_error, "N");
-        assert_eq!(resolved.glyphs.tool_running, "*");
-        assert_eq!(resolved.glyphs.status_separator, " :: ");
+        let glyphs = base.glyphs.expect("glyphs patch should be present");
+        assert_eq!(glyphs.accent_bar.as_deref(), Some("┃ "));
+        assert_eq!(glyphs.tool_collapsed.as_deref(), Some("+"));
+        assert_eq!(glyphs.tool_expanded.as_deref(), Some("-"));
+        assert_eq!(glyphs.tool_ok.as_deref(), Some("Y"));
+        assert_eq!(glyphs.tool_error.as_deref(), Some("N"));
+        assert_eq!(glyphs.tool_running.as_deref(), Some("*"));
+        assert_eq!(glyphs.status_separator.as_deref(), Some(" :: "));
     }
 }
