@@ -53,8 +53,8 @@ impl MarkdownCache {
 
 /// Renders a Markdown string into styled Ratatui lines.
 ///
-/// Supports headings, bullet lists, blockquotes, thematic breaks, inline code, bold text, and
-/// fenced code blocks.
+/// Supports headings, bullet lists, blockquotes, thematic breaks, GFM tables, inline code, bold
+/// text, and syntax-highlighted fenced code blocks.
 pub fn render_markdown(
     text: &str,
     first_prefix: Option<(&str, Style)>,
@@ -283,7 +283,7 @@ fn complete_blocks_len(text: &str) -> usize {
         } else if !in_code_block {
             if !line.trim().is_empty() && line.contains('|') {
                 in_table = true;
-            } else if in_table {
+            } else if in_table && has_newline {
                 in_table = false;
                 last_closed = prev_offset;
             }
@@ -1150,6 +1150,29 @@ mod tests {
             let slice = &full[..end];
             let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
             let expected = render_markdown(slice, prefix, &theme);
+            assert_eq!(incremental, expected, "mismatch at byte offset {end}");
+        }
+        assert_eq!(cache.cached_len(), full.len());
+    }
+
+    #[test]
+    fn render_markdown_incremental_matches_full_for_leading_pipe_free_table() {
+        let theme = Theme::default();
+        let full = indoc! {"
+            a | b
+            ---|---
+            1 | 2
+            Done.
+        "};
+
+        let mut cache = MarkdownCache::new();
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &full[..end];
+            let incremental = render_markdown_incremental(&mut cache, slice, None, &theme);
+            let expected = render_markdown(slice, None, &theme);
             assert_eq!(incremental, expected, "mismatch at byte offset {end}");
         }
         assert_eq!(cache.cached_len(), full.len());

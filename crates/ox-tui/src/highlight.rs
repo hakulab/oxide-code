@@ -474,6 +474,10 @@ fn scan_rust_char_literal(text: &str) -> Option<usize> {
     }
     let (_, next) = chars.next()?;
     if next == '\\' {
+        let (_, escaped) = chars.next()?;
+        if escaped == ' ' || escaped == '\t' {
+            return None;
+        }
         for (idx, ch) in chars {
             if ch == '\'' {
                 return Some(idx + 1);
@@ -758,5 +762,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn highlights_rust_escaped_quote_and_backslash_char_literals() {
+        let theme = Theme::default();
+        let mut state = HighlightState::default();
+
+        let spans = highlight_code_line(r"let a = '\''; let b = '\\';", "rust", &mut state, &theme);
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == r"'\''" && s.style == theme.md_code_string)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == r"'\\'" && s.style == theme.md_code_string)
+        );
     }
 }
