@@ -36,7 +36,6 @@
       nixpkgs,
       rust-overlay,
       devkit,
-      ...
     }:
     let
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
@@ -61,6 +60,7 @@
           inherit version;
           src = pkgs.lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          # Tests run in CI via cargo test.
           doCheck = false;
         };
 

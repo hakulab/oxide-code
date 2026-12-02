@@ -1,10 +1,10 @@
 # CLI
 
-This page documents the shipped `ox` subcommands, flags, session storage, and interactive TUI keybindings.
+This page documents the shipped `ox` subcommands, flags, and session storage.
 
 ## Shared Provider Flags
 
-Model-backed commands (`chat`, `run`, and `complete`) accept these flags:
+Model-backed commands (`acp`, `chat`, `run`, and `complete`) accept these flags:
 
 | Flag                       | Description                                                                    |
 | -------------------------- | ------------------------------------------------------------------------------ |
@@ -21,12 +21,16 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 ### `ox` / `ox chat`
 
-Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`.
+Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](commands.md) for interactive slash commands and keybindings.
 
 | Flag                  | Description                                                 |
 | --------------------- | ----------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)  |
 | `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`) |
+
+### `ox acp`
+
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd` and `--max-turns` flags as `ox chat`. See the [ACP](acp.md) reference for supported methods and streaming notifications.
 
 ### `ox run`
 
@@ -73,27 +77,3 @@ By default, `ox run` and `ox sessions` resolve the SQLite database path in this 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
 3. `~/.local/share/ox/sessions.db`
-
-## TUI Keybindings
-
-| Key                        | Action                            |
-| -------------------------- | --------------------------------- |
-| `Enter`                    | Submit prompt or slash command    |
-| `Shift+Enter`, `Alt+Enter` | Insert newline                    |
-| `Left`, `Right`            | Move cursor left or right         |
-| `Home`, `End`              | Jump to start or end of input     |
-| `Backspace`, `Delete`      | Delete character                  |
-| `Up`, `Down`               | Scroll transcript by 1 line       |
-| `PageUp`, `PageDown`       | Scroll transcript by 5 lines      |
-| `Ctrl+O`                   | Toggle expanded tool call details |
-| `Esc`                      | Dismiss active overlay            |
-| `Ctrl+C`                   | Quit                              |
-| `Ctrl+D`                   | Quit when input is empty          |
-
-## TUI Slash Commands
-
-| Command                | Action                                     |
-| ---------------------- | ------------------------------------------ |
-| `/help`                | Show available slash commands and bindings |
-| `/clear`               | Clear transcript and conversation history  |
-| `/quit`, `/exit`, `/q` | Exit the TUI                               |

@@ -64,7 +64,7 @@ struct ProviderArgs {
     /// Optional base URL override for the provider.
     #[arg(long)]
     base_url: Option<String>,
-    /// Optional API key (prefer provider environment variables or config file).
+    /// Optional API key fallback used when no credential is set in the config file.
     #[arg(long)]
     api_key: Option<String>,
     /// Optional reasoning effort level (off, minimal, low, medium, high, xhigh, max).
@@ -157,7 +157,7 @@ enum Command {
 enum McpCommand {
     /// List available MCP tools.
     List {
-        /// Emit raw JSON instead of a tab-separated list.
+        /// Emit raw JSON.
         #[arg(long)]
         json: bool,
     },
@@ -780,7 +780,7 @@ async fn resolve_provider_with_default(
     }
 
     let model = model_arg
-        .context("pass --model <id> or --config <path> with default_model")?
+        .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
 
     Ok(ResolvedRuntime {

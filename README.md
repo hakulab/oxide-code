@@ -12,12 +12,13 @@ A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire 
 
 ## Highlights
 
-- **Minimal Rust core**: Single-binary core (`ox-core`, `ox-tui`, `ox`) with strict crate boundaries and no Node / JS runtime overhead.
+- **Minimal Rust core**: Single-binary core (`ox-core`, `ox-tui`, `ox-acp`, `ox`) with strict crate boundaries and no Node / JS runtime overhead.
+- **Native ACP server**: Serve Agent Client Protocol clients over stdio via `ox acp` from the thin `ox-acp` frontend crate.
 - **Multi-wire and custom gateways**: Native Google, OpenAI Responses, and Anthropic wires with custom gateways, headers, CA certs, and external auth commands.
-- **Out-of-process extensions**: Language-agnostic stdio JSON-RPC 2.0 plugins (`ox-plugin-mcp`) and subprocess command hooks with no crate dependency on `ox-core`.
-- **Composable MCP in shell and scripts**: Call and pipe MCP tools directly from bash or Python via `ox mcp call` over a local Unix socket.
-- **Extensible Elm / TEA TUI**: Pure `ratatui` interface with semantic themes, data-driven keymaps, pluggable commands, and inline `Overlay` primitives.
-- **Declarative and local-first**: XDG config auto-discovery, Nix-friendly setup, and local SQLite session persistence.
+- **Deterministic skills and subagents**: Auto-load skills via `always`, `on_files`, and `on_tools` matchers with session deduplication and `/<skill-name>` slash commands, and spawn subagents through a unified `Agent` and `SpawnSpec` model.
+- **Out-of-process extensions and composable MCP**: Language-agnostic stdio JSON-RPC 2.0 plugins (`ox-plugin-mcp`), subprocess command hooks, and `ox mcp call` over a local Unix socket for shell and script pipelines.
+- **Extensible Elm / TEA TUI**: Pure `ratatui` interface with semantic themes, data-driven keymaps, pluggable commands, inline `Overlay` primitives, customizable system prompt sections, and an external ANSI statusline.
+- **Local-first persistence and trust boundaries**: XDG config auto-discovery, Nix-friendly setup, SQLite session persistence, and per-project memory with trust boundaries.
 
 ## Documentation
 

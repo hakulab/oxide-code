@@ -6,9 +6,9 @@ Built-in interactive TUI slash commands and default keybindings.
 
 | Command             | Aliases       | Description                                                                                             |
 | ------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `/clear`            | —             | Clear transcript and conversation history                                                               |
-| `/clear-screen [N]` | —             | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history |
-| `/help`             | —             | Show available slash commands and keybindings                                                           |
+| `/clear`            | None          | Clear transcript and conversation history                                                               |
+| `/clear-screen [N]` | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history |
+| `/help`             | None          | Show available slash commands and keybindings                                                           |
 | `/quit`             | `/exit`, `/q` | Exit the TUI                                                                                            |
 
 ## Keybindings

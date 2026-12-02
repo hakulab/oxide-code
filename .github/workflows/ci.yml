@@ -13,14 +13,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-env:
-  CACHIX_NAME: hakula
-  CARGO_TERM_COLOR: always
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
   nix:
     uses: hakulab/devkit/.github/workflows/nix.yml@v3
