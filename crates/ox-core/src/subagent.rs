@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
 use crate::client::{Usage, Wire};
-use crate::hooks::HookRunner;
+use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
@@ -184,6 +184,7 @@ impl AgentSpawner {
         }
 
         let child_tools = self.build_child_registry(spec.allowed_tools.as_deref(), max_depth);
+        let subagent_cwd = spec.cwd.clone();
         let tool_ctx = ToolContext::new(spec.cwd);
 
         let mut config = AgentConfig::new(spec.model.unwrap_or_else(|| self.default_model.clone()));
@@ -202,6 +203,7 @@ impl AgentSpawner {
         let mut stream = agent.run(messages);
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
+        let mut outcome = Err(SpawnError::UnexpectedEnd);
 
         while let Some(event) = stream.next().await {
             match event {
@@ -219,16 +221,20 @@ impl AgentSpawner {
                         SpawnLifecycle::OneShot => Vec::new(),
                         SpawnLifecycle::Persistent => messages,
                     };
-                    return Ok(SpawnResult {
+                    outcome = Ok(SpawnResult {
                         text,
                         usage,
                         turns,
                         stop_reason: reason,
                         messages: returned_messages,
                     });
+                    break;
                 }
 
-                AgentEvent::Error(err) => return Err(SpawnError::AgentError(err)),
+                AgentEvent::Error(err) => {
+                    outcome = Err(SpawnError::AgentError(err));
+                    break;
+                }
 
                 AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
@@ -236,7 +242,14 @@ impl AgentSpawner {
             }
         }
 
-        Err(SpawnError::UnexpectedEnd)
+        if !self.hooks.is_empty() {
+            _ = self
+                .hooks
+                .run(&HookInput::subagent_stop(&subagent_cwd))
+                .await;
+        }
+
+        outcome
     }
 
     fn build_child_registry(
@@ -688,5 +701,37 @@ mod tests {
         let grandchild_tools: Vec<&str> =
             requests[1].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(grandchild_tools, vec!["read"]);
+    }
+
+    #[tokio::test]
+    async fn subagent_fires_subagent_stop_hook_on_completion() {
+        use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+
+        let dir = tempdir().unwrap();
+        let marker = dir.path().join("subagent_stopped.txt");
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done", 2, 1))]));
+        let hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::SubagentStop,
+            matcher: None,
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("cat > '{}'", marker.display()),
+            ],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }]);
+
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), "claude-sonnet-5-5")
+            .with_hooks(hooks);
+
+        let result = spawner
+            .spawn(SpawnSpec::new("say hi", dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.text, "done");
+
+        let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
+        assert!(recorded.contains("\"SubagentStop\""));
     }
 }

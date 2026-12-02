@@ -1,6 +1,6 @@
 //! MCP client implementations for stdio and Streamable HTTP transports.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -13,7 +13,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
-use crate::protocol::{ToolCallResult, ToolDefinition, qualify_tool_name};
+use crate::protocol::{
+    CommandInvokeResult, PluginCommand, PluginCommandArg, RPC_METHOD_NOT_FOUND, ToolCallResult,
+    ToolDefinition, qualify_command_name, qualify_tool_name,
+};
 
 /// MCP protocol version advertised during `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -81,7 +84,12 @@ pub enum McpError {
 }
 
 /// Connected MCP client over either stdio or Streamable HTTP.
-pub enum McpClient {
+pub struct McpClient {
+    transport: McpTransport,
+    supports_prompts: bool,
+}
+
+enum McpTransport {
     /// Local child process communicating over stdio NDJSON.
     Stdio(Box<StdioMcpClient>),
     /// Remote server communicating over Streamable HTTP JSON-RPC POST.
@@ -91,16 +99,23 @@ pub enum McpClient {
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
     pub async fn connect(config: &McpServerConfig) -> Result<Self, McpError> {
-        let client = match config {
-            McpServerConfig::Stdio(stdio) => Self::Stdio(Box::new(StdioMcpClient::spawn(stdio)?)),
-            McpServerConfig::Http(http) => Self::Http(HttpMcpClient::new(http)?),
+        let transport = match config {
+            McpServerConfig::Stdio(stdio) => {
+                McpTransport::Stdio(Box::new(StdioMcpClient::spawn(stdio)?))
+            }
+
+            McpServerConfig::Http(http) => McpTransport::Http(HttpMcpClient::new(http)?),
+        };
+        let mut client = Self {
+            transport,
+            supports_prompts: false,
         };
         client.initialize().await?;
         Ok(client)
     }
 
     /// Performs the MCP `initialize` request and `notifications/initialized` notification.
-    async fn initialize(&self) -> Result<(), McpError> {
+    async fn initialize(&mut self) -> Result<(), McpError> {
         let params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
@@ -109,7 +124,11 @@ impl McpClient {
                 "version": env!("CARGO_PKG_VERSION"),
             }
         });
-        let _init_result = self.request("initialize", params).await?;
+        let init_result = self.request("initialize", params).await?;
+        self.supports_prompts = init_result
+            .get("capabilities")
+            .and_then(|caps| caps.get("prompts"))
+            .is_some_and(|val| !val.is_null());
         self.notify("notifications/initialized", json!({})).await?;
         Ok(())
     }
@@ -172,24 +191,100 @@ impl McpClient {
         Ok(parsed.into_tool_call_result())
     }
 
+    /// Discovers prompts from the server via `prompts/list` and namespaces them as
+    /// `<server>:<prompt>`.
+    ///
+    /// Returns an empty list if the server did not advertise `capabilities.prompts` or does not
+    /// implement `prompts/list` (`-32601`).
+    pub async fn list_prompts(&self, server_name: &str) -> Result<Vec<PluginCommand>, McpError> {
+        if !self.supports_prompts {
+            return Ok(Vec::new());
+        }
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut commands = Vec::new();
+
+        for _ in 0..MAX_TOOLS_PAGES {
+            let params = match &cursor {
+                Some(next) => json!({ "cursor": next }),
+                None => json!({}),
+            };
+            let result = match self.request("prompts/list", params).await {
+                Ok(val) => val,
+
+                Err(McpError::Rpc {
+                    code: RPC_METHOD_NOT_FOUND,
+                    ..
+                }) => return Ok(Vec::new()),
+
+                Err(err) => return Err(err),
+            };
+            let page: PromptsListResult = serde_json::from_value(result)?;
+            for prompt in page.prompts {
+                commands.push(PluginCommand {
+                    name: qualify_command_name(server_name, &prompt.name),
+                    description: prompt.description.unwrap_or_default(),
+                    default_keybinding: None,
+                    arguments: prompt
+                        .arguments
+                        .into_iter()
+                        .map(|arg| PluginCommandArg {
+                            name: arg.name,
+                            description: arg.description,
+                            required: arg.required,
+                        })
+                        .collect(),
+                });
+            }
+            match page.next_cursor {
+                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
+                    cursor = Some(next);
+                }
+
+                _ => break,
+            }
+        }
+
+        Ok(commands)
+    }
+
+    /// Renders a prompt on the server via `prompts/get` and flattens its messages into text.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+    ) -> Result<CommandInvokeResult, McpError> {
+        let result = self
+            .request(
+                "prompts/get",
+                json!({
+                    "name": name,
+                    "arguments": arguments,
+                }),
+            )
+            .await?;
+        let parsed: McpGetPromptResult = serde_json::from_value(result)?;
+        Ok(parsed.into_command_invoke_result())
+    }
+
     /// Shuts down the underlying transport cleanly.
     pub async fn shutdown(self) {
-        if let Self::Stdio(stdio) = self {
+        if let McpTransport::Stdio(stdio) = self.transport {
             stdio.shutdown().await;
         }
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
-        match self {
-            Self::Stdio(stdio) => stdio.request(method, params).await,
-            Self::Http(http) => http.request(method, params).await,
+        match &self.transport {
+            McpTransport::Stdio(stdio) => stdio.request(method, params).await,
+            McpTransport::Http(http) => http.request(method, params).await,
         }
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        match self {
-            Self::Stdio(stdio) => stdio.notify(method, params).await,
-            Self::Http(http) => http.notify(method, params).await,
+        match &self.transport {
+            McpTransport::Stdio(stdio) => stdio.notify(method, params).await,
+            McpTransport::Http(http) => http.notify(method, params).await,
         }
     }
 }
@@ -519,33 +614,89 @@ struct McpResource {
     text: Option<String>,
 }
 
-impl McpCallToolResult {
-    fn into_tool_call_result(self) -> ToolCallResult {
-        let mut parts = Vec::with_capacity(self.content.len());
-        for block in self.content {
-            match block {
-                McpContentBlock::Text { text } => parts.push(text),
+impl McpContentBlock {
+    fn into_text(self) -> String {
+        match self {
+            Self::Text { text } => text,
 
-                McpContentBlock::Image { mime_type } => {
-                    parts.push(format!("[image: {mime_type}]"));
-                }
+            Self::Image { mime_type } => format!("[image: {mime_type}]"),
 
-                McpContentBlock::Resource { resource } => {
-                    if let Some(text) = resource.text {
-                        parts.push(text);
-                    } else {
-                        parts.push(format!("[resource: {}]", resource.uri));
-                    }
-                }
-
-                McpContentBlock::Unknown => {
-                    parts.push("[unsupported content]".to_owned());
+            Self::Resource { resource } => {
+                if let Some(text) = resource.text {
+                    text
+                } else {
+                    format!("[resource: {}]", resource.uri)
                 }
             }
+
+            Self::Unknown => "[unsupported content]".to_owned(),
         }
+    }
+}
+
+impl McpCallToolResult {
+    fn into_tool_call_result(self) -> ToolCallResult {
+        let parts: Vec<String> = self
+            .content
+            .into_iter()
+            .map(McpContentBlock::into_text)
+            .collect();
         ToolCallResult {
             content: parts.join("\n"),
             is_error: self.is_error,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PromptsListResult {
+    #[serde(default)]
+    prompts: Vec<McpPromptEntry>,
+    #[serde(default, rename = "nextCursor")]
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpPromptEntry {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    arguments: Vec<McpPromptArg>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpPromptArg {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    required: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpGetPromptResult {
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    messages: Vec<McpPromptMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpPromptMessage {
+    content: McpContentBlock,
+}
+
+impl McpGetPromptResult {
+    fn into_command_invoke_result(self) -> CommandInvokeResult {
+        let parts: Vec<String> = self
+            .messages
+            .into_iter()
+            .map(|msg| msg.content.into_text())
+            .collect();
+        CommandInvokeResult {
+            content: parts.join("\n"),
+            description: self.description,
         }
     }
 }

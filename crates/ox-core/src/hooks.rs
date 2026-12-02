@@ -27,10 +27,37 @@ pub enum HookEvent {
     PreToolUse,
     /// Fired after a tool call finishes executing.
     PostToolUse,
+    /// Fired to decide whether a tool call is permitted. May allow, deny, or ask.
+    PermissionRequest,
+    /// Fired before conversation compaction runs. May inject compaction guidance.
+    PreCompact,
+    /// Fired when a spawned subagent finishes executing.
+    SubagentStop,
     /// Fired after each model turn completes.
     TurnEnd,
     /// Fired when the agent loop finishes.
     Stop,
+}
+
+/// Decision returned by a permission hook or fallback permission handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    /// Allow the tool call to proceed without prompting.
+    Allow,
+    /// Deny and block the tool call.
+    Deny,
+    /// Defer to user approval or the fallback permission handler.
+    Ask,
+}
+
+/// Outcome of evaluating the [`HookEvent::PermissionRequest`] hook chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionHookOutcome {
+    /// Decision rendered by the first decisive hook.
+    pub decision: PermissionDecision,
+    /// Optional human-readable reason for the decision.
+    pub reason: Option<String>,
 }
 
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
@@ -140,6 +167,9 @@ pub struct HookInput {
     /// Whether the tool execution reported an error, when firing [`HookEvent::PostToolUse`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_is_error: Option<bool>,
+    /// Optional reason or context attached to [`HookEvent::PermissionRequest`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl HookInput {
@@ -191,6 +221,31 @@ impl HookInput {
         }
     }
 
+    /// Constructs a [`HookEvent::PermissionRequest`] payload.
+    pub fn permission_request(
+        cwd: impl Into<PathBuf>,
+        tool_name: impl Into<String>,
+        tool_input: Value,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            tool_name: Some(tool_name.into()),
+            tool_input: Some(tool_input),
+            reason,
+            ..Self::bare(HookEvent::PermissionRequest, cwd)
+        }
+    }
+
+    /// Constructs a [`HookEvent::PreCompact`] payload.
+    pub fn pre_compact(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::PreCompact, cwd)
+    }
+
+    /// Constructs a [`HookEvent::SubagentStop`] payload.
+    pub fn subagent_stop(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::SubagentStop, cwd)
+    }
+
     /// Constructs a [`HookEvent::TurnEnd`] payload.
     pub fn turn_end(cwd: impl Into<PathBuf>, turn: usize) -> Self {
         Self {
@@ -214,6 +269,7 @@ impl HookInput {
             tool_input: None,
             tool_output: None,
             tool_is_error: None,
+            reason: None,
         }
     }
 }
@@ -226,6 +282,10 @@ pub struct HookSpecificOutput {
     pub updated_input: Option<Value>,
     /// Optional additional context or system message from the hook.
     pub additional_context: Option<String>,
+    /// Optional permission decision (honored on [`HookEvent::PermissionRequest`]).
+    pub permission_decision: Option<PermissionDecision>,
+    /// Optional human-readable reason for [`Self::permission_decision`].
+    pub permission_decision_reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -335,9 +395,13 @@ impl HookRunner {
             }
 
             match execute_hook(hook, &current_input).await {
-                Ok(HookOutcome::Allow {
-                    system_message,
-                    updated_input,
+                Ok(ExecutedHook {
+                    outcome:
+                        HookOutcome::Allow {
+                            system_message,
+                            updated_input,
+                        },
+                    ..
                 }) => {
                     if current_input.event == HookEvent::PreToolUse
                         && let Some(updated) = updated_input
@@ -358,7 +422,10 @@ impl HookRunner {
                     }
                 }
 
-                Ok(outcome @ (HookOutcome::Block { .. } | HookOutcome::Error { .. })) => {
+                Ok(ExecutedHook {
+                    outcome: outcome @ (HookOutcome::Block { .. } | HookOutcome::Error { .. }),
+                    ..
+                }) => {
                     return outcome;
                 }
 
@@ -366,7 +433,9 @@ impl HookRunner {
                     if hook.on_error == HookErrorPolicy::Block
                         && matches!(
                             current_input.event,
-                            HookEvent::PreToolUse | HookEvent::UserPromptSubmit
+                            HookEvent::PreToolUse
+                                | HookEvent::UserPromptSubmit
+                                | HookEvent::PermissionRequest
                         )
                     {
                         return HookOutcome::Block {
@@ -386,9 +455,65 @@ impl HookRunner {
             updated_input: merged_updated_input,
         }
     }
+
+    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks in order.
+    ///
+    /// Returns the first decisive [`PermissionHookOutcome`]:
+    /// - Exit `2` or `permissionDecision: "deny"` yields [`PermissionDecision::Deny`].
+    /// - `permissionDecision: "allow"` yields [`PermissionDecision::Allow`].
+    /// - `permissionDecision: "ask"` yields [`PermissionDecision::Ask`].
+    /// - Exit `0` with no `permissionDecision` has no opinion and falls through to the next hook.
+    /// - Execution errors yield [`PermissionDecision::Deny`] when `on_error = "block"`, otherwise
+    ///   fall through.
+    ///
+    /// Returns `None` when no matching hook renders a decision.
+    pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
+        for hook in &self.hooks {
+            if !hook.matches(input.event, input.tool_name.as_deref()) {
+                continue;
+            }
+
+            match execute_hook(hook, input).await {
+                Ok(ExecutedHook {
+                    outcome: HookOutcome::Block { reason },
+                    ..
+                }) => {
+                    return Some(PermissionHookOutcome {
+                        decision: PermissionDecision::Deny,
+                        reason: Some(reason),
+                    });
+                }
+
+                Ok(ExecutedHook {
+                    permission: Some(decision),
+                    ..
+                }) => {
+                    return Some(decision);
+                }
+
+                Ok(ExecutedHook { .. }) => {}
+
+                Err(err) => {
+                    if hook.on_error == HookErrorPolicy::Block {
+                        return Some(PermissionHookOutcome {
+                            decision: PermissionDecision::Deny,
+                            reason: Some(err.to_string()),
+                        });
+                    }
+                }
+            }
+        }
+
+        None
+    }
 }
 
-async fn execute_hook(hook: &HookConfig, input: &HookInput) -> Result<HookOutcome, HookError> {
+struct ExecutedHook {
+    outcome: HookOutcome,
+    permission: Option<PermissionHookOutcome>,
+}
+
+async fn execute_hook(hook: &HookConfig, input: &HookInput) -> Result<ExecutedHook, HookError> {
     let (program, args) = hook.command.split_first().ok_or(HookError::EmptyCommand)?;
     let payload = serde_json::to_vec(input)?;
 
@@ -447,7 +572,10 @@ async fn execute_hook(hook: &HookConfig, input: &HookInput) -> Result<HookOutcom
         Some(2) => {
             let reason =
                 pick_message(&stderr, &stdout).unwrap_or_else(|| "blocked by hook".to_owned());
-            Ok(HookOutcome::Block { reason })
+            Ok(ExecutedHook {
+                outcome: HookOutcome::Block { reason },
+                permission: None,
+            })
         }
 
         _ => {
@@ -461,25 +589,44 @@ async fn execute_hook(hook: &HookConfig, input: &HookInput) -> Result<HookOutcom
     }
 }
 
-fn parse_allow_stdout(stdout: &str) -> HookOutcome {
+fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
-        return HookOutcome::Allow {
-            system_message: None,
-            updated_input: None,
+        return ExecutedHook {
+            outcome: HookOutcome::Allow {
+                system_message: None,
+                updated_input: None,
+            },
+            permission: None,
         };
     }
 
     let Ok(envelope) = serde_json::from_str::<HookStdoutEnvelope>(trimmed) else {
-        return HookOutcome::Allow {
-            system_message: None,
-            updated_input: None,
+        return ExecutedHook {
+            outcome: HookOutcome::Allow {
+                system_message: None,
+                updated_input: None,
+            },
+            permission: None,
         };
     };
 
-    let (additional_context, updated_input) = match envelope.hook_specific_output {
-        Some(specific) => (specific.additional_context, specific.updated_input),
-        None => (None, None),
+    let (additional_context, updated_input, permission) = match envelope.hook_specific_output {
+        Some(specific) => {
+            let permission = specific
+                .permission_decision
+                .map(|decision| PermissionHookOutcome {
+                    decision,
+                    reason: specific.permission_decision_reason,
+                });
+            (
+                specific.additional_context,
+                specific.updated_input,
+                permission,
+            )
+        }
+
+        None => (None, None, None),
     };
 
     let system_message = match (envelope.system_message, additional_context) {
@@ -489,9 +636,12 @@ fn parse_allow_stdout(stdout: &str) -> HookOutcome {
         (None, None) => None,
     };
 
-    HookOutcome::Allow {
-        system_message,
-        updated_input,
+    ExecutedHook {
+        outcome: HookOutcome::Allow {
+            system_message,
+            updated_input,
+        },
+        permission,
     }
 }
 
@@ -516,7 +666,7 @@ mod tests {
 
     use super::{
         DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
-        HookRunner,
+        HookRunner, PermissionDecision, PermissionHookOutcome,
     };
 
     fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
@@ -588,6 +738,94 @@ mod tests {
         let turn_end = HookInput::turn_end("/tmp", 2);
         assert_eq!(turn_end.event, HookEvent::TurnEnd);
         assert_eq!(turn_end.turn, Some(2));
+
+        let perm = HookInput::permission_request(
+            "/tmp",
+            "mcp__github__list_issues",
+            json!({ "repo": "ox" }),
+            Some("network tool".into()),
+        );
+        assert_eq!(perm.event, HookEvent::PermissionRequest);
+        assert_eq!(perm.tool_name.as_deref(), Some("mcp__github__list_issues"));
+        assert_eq!(perm.reason.as_deref(), Some("network tool"));
+
+        let pre_compact = HookInput::pre_compact("/tmp");
+        assert_eq!(pre_compact.event, HookEvent::PreCompact);
+
+        let subagent_stop = HookInput::subagent_stop("/tmp");
+        assert_eq!(subagent_stop.event, HookEvent::SubagentStop);
+    }
+
+    #[tokio::test]
+    async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
+        let dir = tempdir().expect("create tempdir");
+        let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);
+
+        // No-opinion hook falls through to a decisive allow hook matched by mcp__* glob.
+        let allow_runner = HookRunner::new(vec![
+            sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
+            sh_hook(
+                HookEvent::PermissionRequest,
+                Some("mcp__*"),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
+            ),
+        ]);
+        assert_eq!(
+            allow_runner.evaluate_permission(&input).await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Allow,
+                reason: Some("safe read".into()),
+            })
+        );
+
+        // Ask decision short-circuits.
+        let ask_runner = HookRunner::new(vec![sh_hook(
+            HookEvent::PermissionRequest,
+            Some("mcp__*"),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
+        )]);
+        assert_eq!(
+            ask_runner.evaluate_permission(&input).await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Ask,
+                reason: Some("confirm".into()),
+            })
+        );
+
+        // Exit code 2 maps to Deny.
+        let exit2_runner = HookRunner::new(vec![sh_hook(
+            HookEvent::PermissionRequest,
+            Some("mcp__*"),
+            "printf 'blocked by policy\\n' >&2; exit 2",
+        )]);
+        assert_eq!(
+            exit2_runner.evaluate_permission(&input).await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Deny,
+                reason: Some("blocked by policy".into()),
+            })
+        );
+
+        // on_error = block maps error to Deny; on_error = allow falls through to None.
+        let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
+        fail_closed.on_error = HookErrorPolicy::Block;
+        assert!(matches!(
+            HookRunner::new(vec![fail_closed])
+                .evaluate_permission(&input)
+                .await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Deny,
+                reason: Some(_),
+            })
+        ));
+
+        let fail_open = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
+        assert_eq!(
+            HookRunner::new(vec![fail_open])
+                .evaluate_permission(&input)
+                .await,
+            None
+        );
     }
 
     #[tokio::test]

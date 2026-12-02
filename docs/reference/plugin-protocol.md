@@ -76,6 +76,52 @@ Response:
 {"jsonrpc":"2.0","id":2,"result":{"content":"output text","is_error":false}}
 ```
 
+### `command/list`
+
+Optional request that queries the plugin's current slash commands (for dynamic refresh). If a plugin returns `-32601` (`method not found`), the host falls back to the static `commands` array from `initialize`.
+
+Request:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"command/list","params":{}}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "commands": [
+      {
+        "name": "example:review",
+        "description": "Review a pull request",
+        "arguments": [
+          { "name": "pr", "description": "PR number", "required": true }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### `command/invoke`
+
+Invokes a plugin slash command with named string arguments and returns rendered text content.
+
+Request:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"example:review","arguments":{"pr":"42"}}}
+```
+
+Response:
+
+```json
+{"jsonrpc":"2.0","id":4,"result":{"content":"Review PR #42...","description":"Review a pull request"}}
+```
+
 ### `command/execute`
 
 Invokes a slash command declared in the plugin manifest.
