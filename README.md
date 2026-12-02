@@ -12,10 +12,10 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Highlights
 
-- **Minimal core and out-of-process extensions**
+- **Minimal core and customizable extensions**
 
   - Small Rust core (`ox-core`) with a multi-wire SSE client, 4 built-in tools, SQLite session persistence, and a workspace trust gate.
-  - Subprocess command hooks and language-agnostic stdio JSON-RPC 2.0 plugins.
+  - Customizable subprocess command hooks, language-agnostic stdio JSON-RPC 2.0 plugins, and replaceable system prompt sections.
   - Out-of-process MCP (`ox-plugin-mcp`), external tools, and slash commands, keeping `ox-core` MCP-agnostic.
 
 - **Open, customizable package ecosystem**
@@ -23,20 +23,20 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
   - Read-only, layered declarative configuration with user and project overrides.
   - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix / Home Manager setups.
 
-- **Multi-wire native client and model catalog**
+- **Customizable multi-wire client and model catalog**
 
-  - Direct Google, OpenAI, and Anthropic wires with custom gateways and external credential commands.
-  - Objective model catalog with local overrides and user-defined profiles.
+  - Direct Google, OpenAI, and Anthropic wires with custom gateways, headers, and external credential commands.
+  - Objective model catalog with user and project overrides alongside user-defined profiles.
 
-- **Orthogonal subagents and permission gate**
+- **Customizable subagents and permission gate**
 
-  - Unified context and lifecycle subagent primitives with depth caps and narrowing tool allowlists.
+  - Unified context and lifecycle subagent primitives with configurable depth caps and narrowing tool allowlists.
   - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
 
 - **Native ACP and headless modes**
 
-  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio.
-  - Headless `ox run` alongside interactive `ox chat`.
+  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for custom editor and IDE integrations.
+  - Headless `ox run` alongside interactive `ox chat` with customizable themes, keymaps, and statuslines.
 
 ## Documentation
 
