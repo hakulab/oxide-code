@@ -409,8 +409,7 @@ impl SessionStore {
     }
 }
 
-/// Returns `true` when `message` represents a human user turn rather than a tool-result feedback
-/// message.
+/// Returns `true` when `message` is a human user turn rather than tool-result feedback.
 pub fn is_user_turn(message: &Message) -> bool {
     message.role == Role::User
         && message
