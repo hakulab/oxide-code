@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::hooks::HookRunner;
-use ox_core::plugin::PluginClient;
+use ox_core::plugin::{HostCallback, PluginClient};
 use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 use ox_tui::{App, resolve_tui_config};
@@ -19,8 +19,9 @@ use crate::runtime::{
     resolve_workdir,
 };
 use crate::workspace::{
-    build_system_prompt, build_tool_registry, build_tools_and_plugins, discover_skills,
-    resolve_workspace_trust, shutdown_plugins, spawn_plugins,
+    WorkspaceHostCallback, build_system_prompt, build_tool_registry, build_tools_and_plugins,
+    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    spawn_plugins,
 };
 
 pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
@@ -40,8 +41,12 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     })
     .await?;
     let wire = build_wire(runtime.provider)?;
-    let hook_runner = HookRunner::new(runtime.hooks);
-    let plugins = spawn_plugins(&runtime.plugins).await?;
+    let callback = Arc::new(WorkspaceHostCallback::new(default_workdir.clone()));
+    let host_callback: Arc<dyn HostCallback> = callback.clone();
+    let plugins = spawn_plugins(&runtime.plugins, host_callback).await?;
+    let hook_runner = HookRunner::new(runtime.hooks).with_plugins(plugins.clone());
+    callback.set_hooks(hook_runner.clone());
+    let plugin_sections = collect_plugin_prompt_sections(&plugins, &default_workdir).await;
     let shared_plugins = plugins.clone();
     let explicit_system = acp.provider.system;
     let memory_cfg = runtime.memory;
@@ -68,11 +73,13 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             max_turns,
             &hook_runner,
         );
+        callback.set_tools(Arc::clone(&tools));
         let system = build_system_prompt(
             explicit_system.as_deref(),
             &workdir,
             &memory_cfg,
             &skills,
+            &plugin_sections,
             trust_decision,
         )?;
         let reasoning_effort = resolve_reasoning_effort(
@@ -139,13 +146,32 @@ async fn build_chat_agent_with_default_config(
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
-    let system = build_system_prompt(
+    let (tools, hook_runner, plugins) = build_tools_and_plugins(
+        &workdir,
+        &runtime.plugins,
+        &skills,
+        &wire,
+        &runtime.wire_model,
+        chat.max_turns,
+        runtime.hooks,
+    )
+    .await?;
+    let plugin_sections = collect_plugin_prompt_sections(&plugins, &workdir).await;
+    let system = match build_system_prompt(
         chat.provider.system.as_deref(),
         &workdir,
         &runtime.memory,
         &skills,
+        &plugin_sections,
         trust_decision,
-    )?;
+    ) {
+        Ok(system) => system,
+
+        Err(err) => {
+            shutdown_plugins(&plugins).await;
+            return Err(err);
+        }
+    };
     let agent_cfg = AgentConfig {
         model: runtime.wire_model.clone(),
         system,
@@ -153,16 +179,6 @@ async fn build_chat_agent_with_default_config(
         reasoning_effort,
         max_turns: chat.max_turns,
     };
-    let hook_runner = HookRunner::new(runtime.hooks);
-    let (tools, plugins) = build_tools_and_plugins(
-        &runtime.plugins,
-        &skills,
-        &wire,
-        &runtime.wire_model,
-        chat.max_turns,
-        &hook_runner,
-    )
-    .await?;
     let mut app = App::new(&runtime.wire_model)
         .with_theme(theme)
         .with_tui_config(tui_config)
@@ -184,13 +200,14 @@ async fn build_chat_agent_with_default_config(
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
-    use tempfile::NamedTempFile;
+    use indoc::{formatdoc, indoc};
+    use tempfile::{NamedTempFile, TempDir};
 
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_tui::Theme;
 
+    use crate::workspace::shutdown_plugins;
     use crate::{ChatArgs, ProviderArgs};
 
     use super::build_chat_agent_with_default_config;
@@ -287,5 +304,95 @@ mod tests {
         .err()
         .expect("missing model should fail");
         assert!(err.to_string().contains("pass --model"));
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_wires_plugin_prompt_sections_and_shuts_down() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let script_path = dir.path().join("mock-plugin.sh");
+        let prompt_path = prompt_marker.display();
+        let shutdown_path = shutdown_marker.display();
+        let plugin_script = formatdoc! {r#"
+            #!/bin/sh
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"chat-plugin","version":"0.1.0"}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        touch '{prompt_path}'
+                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"chat_sec","content":"Chat plugin prompt"}}]}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        touch '{shutdown_path}'
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
+        std::fs::write(&script_path, plugin_script).expect("write mock plugin script");
+
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let script_path_display = script_path.display();
+        let cfg_toml = formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+
+            [[plugins]]
+            name = "chat-plugin"
+            command = ["sh", "{script_path_display}"]
+            timeout_ms = 5000
+        "#}
+        .trim_end()
+        .to_owned();
+        tokio::fs::write(cfg_file.path(), cfg_toml)
+            .await
+            .expect("write config");
+
+        let (_agent, _app, plugins) = build_chat_agent_with_default_config(
+            ChatArgs {
+                provider: ProviderArgs {
+                    config: Some(cfg_file.path().to_path_buf()),
+                    model: None,
+                    profile: None,
+                    system: None,
+                    base_url: None,
+                    api_key: None,
+                    reasoning_effort: None,
+                },
+                cwd: Some(dir.path().to_path_buf()),
+                max_turns: DEFAULT_MAX_TURNS,
+                trust: false,
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("build_chat_agent with plugins should succeed");
+
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].manifest().name, "chat-plugin");
+        assert!(
+            prompt_marker.exists(),
+            "build_chat_agent should query plugin prompt/sections"
+        );
+
+        shutdown_plugins(&plugins).await;
+        assert!(
+            shutdown_marker.exists(),
+            "shutdown_plugins should cleanly shut down chat plugins"
+        );
     }
 }

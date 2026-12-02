@@ -9,7 +9,8 @@ use futures_util::StreamExt as _;
 
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason};
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
-use ox_core::hooks::{HookConfig, HookRunner};
+use ox_core::hooks::HookConfig;
+use ox_core::memory::MemoryConfig;
 use ox_core::message::Message;
 use ox_core::plugin::PluginConfig;
 use ox_core::session::SessionStore;
@@ -23,8 +24,8 @@ use crate::sessions::{
     SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
 };
 use crate::workspace::{
-    build_system_prompt, build_tools_and_plugins, discover_skills, resolve_workspace_trust,
-    shutdown_plugins,
+    build_system_prompt, build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
+    resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -46,16 +47,9 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     .await?;
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
-    let system = build_system_prompt(
-        args.common.provider.system.as_deref(),
-        &workdir,
-        &runtime.memory,
-        &skills,
-        trust_decision,
-    )?;
     let agent_cfg = AgentConfig {
         model: runtime.wire_model,
-        system,
+        system: args.common.provider.system,
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort: runtime.reasoning_effort,
         max_turns: args.max_turns,
@@ -70,6 +64,8 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         hooks: runtime.hooks,
         plugins: runtime.plugins,
         skills,
+        memory_cfg: runtime.memory,
+        trust: trust_decision,
     })
     .await
 }
@@ -113,6 +109,8 @@ struct AgentRunParams<'a> {
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
     skills: Arc<SkillRegistry>,
+    memory_cfg: MemoryConfig,
+    trust: TrustDecision,
 }
 
 async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
@@ -127,13 +125,15 @@ async fn run_agent_with_io(
     let AgentRunParams {
         wire,
         workdir,
-        agent_cfg,
+        mut agent_cfg,
         prompt,
         store,
         session_mode,
         hooks,
         plugins,
         skills,
+        memory_cfg,
+        trust,
     } = params;
 
     let active_session = match (store, session_mode) {
@@ -159,17 +159,33 @@ async fn run_agent_with_io(
     };
     messages.push(Message::user(prompt));
 
-    let tool_ctx = ToolContext::new(workdir);
-    let hook_runner = HookRunner::new(hooks);
-    let (tools, plugin_clients) = build_tools_and_plugins(
+    let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
+        &workdir,
         &plugins,
         &skills,
         &wire,
         &agent_cfg.model,
         agent_cfg.max_turns,
-        &hook_runner,
+        hooks,
     )
     .await?;
+    let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
+    agent_cfg.system = match build_system_prompt(
+        agent_cfg.system.as_deref(),
+        &workdir,
+        &memory_cfg,
+        &skills,
+        &plugin_sections,
+        trust,
+    ) {
+        Ok(system) => system,
+
+        Err(err) => {
+            shutdown_plugins(&plugin_clients).await;
+            return Err(err);
+        }
+    };
+    let tool_ctx = ToolContext::new(workdir);
     let agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
         .with_skills(skills);
@@ -293,7 +309,7 @@ mod tests {
 
     use async_trait::async_trait;
     use futures_util::stream;
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::TempDir;
 
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
@@ -301,9 +317,11 @@ mod tests {
         ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+    use ox_core::memory::MemoryConfig;
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
+    use ox_core::trust::TrustDecision;
 
     use crate::sessions::SessionMode;
 
@@ -379,6 +397,29 @@ mod tests {
         assert_eq!(resolve_session_mode(None, false, false), SessionMode::New);
     }
 
+    fn test_run_params<'a>(
+        wire: &Arc<ScriptedWire>,
+        workdir: &std::path::Path,
+        agent_cfg: AgentConfig,
+        prompt: &str,
+        store: Option<&'a SessionStore>,
+        session_mode: &'a SessionMode,
+    ) -> AgentRunParams<'a> {
+        AgentRunParams {
+            wire: Arc::clone(wire) as Arc<dyn Wire>,
+            workdir: workdir.to_path_buf(),
+            agent_cfg,
+            prompt: prompt.into(),
+            store,
+            session_mode,
+            hooks: Vec::new(),
+            plugins: Vec::new(),
+            skills: Arc::new(SkillRegistry::new()),
+            memory_cfg: MemoryConfig::default(),
+            trust: TrustDecision::Untrusted,
+        }
+    }
+
     #[tokio::test]
     async fn run_agent_with_io_persists_resumes_and_respects_ephemeral_mode() {
         let dir = TempDir::new().expect("create temp dir");
@@ -403,17 +444,14 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            AgentRunParams {
-                wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                workdir: dir.path().to_path_buf(),
-                agent_cfg: cfg.clone(),
-                prompt: "hello".into(),
-                store: Some(&store),
-                session_mode: &SessionMode::New,
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-            },
+            test_run_params(
+                &wire,
+                dir.path(),
+                cfg.clone(),
+                "hello",
+                Some(&store),
+                &SessionMode::New,
+            ),
             &mut stdout,
             &mut stderr,
         )
@@ -434,18 +472,16 @@ mod tests {
         // Turn 2: resume the session and verify prior history is sent and only new messages append
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        let resume_mode = SessionMode::Resume(session_id.clone());
         run_agent_with_io(
-            AgentRunParams {
-                wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                workdir: dir.path().to_path_buf(),
-                agent_cfg: cfg.clone(),
-                prompt: "follow up".into(),
-                store: Some(&store),
-                session_mode: &SessionMode::Resume(session_id.clone()),
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-            },
+            test_run_params(
+                &wire,
+                dir.path(),
+                cfg.clone(),
+                "follow up",
+                Some(&store),
+                &resume_mode,
+            ),
             &mut stdout,
             &mut stderr,
         )
@@ -467,17 +503,14 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            AgentRunParams {
-                wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                workdir: dir.path().to_path_buf(),
-                agent_cfg: cfg,
-                prompt: "throwaway".into(),
-                store: None,
-                session_mode: &SessionMode::Ephemeral,
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-            },
+            test_run_params(
+                &wire,
+                dir.path(),
+                cfg,
+                "throwaway",
+                None,
+                &SessionMode::Ephemeral,
+            ),
             &mut stdout,
             &mut stderr,
         )
@@ -497,26 +530,29 @@ mod tests {
         let hook_marker = dir.path().join("hook-fired");
         let shutdown_marker = dir.path().join("plugin-shutdown");
 
-        let plugin_script = format!(
-            indoc! {r#"
-                while IFS= read -r line; do
-                    case "$line" in
-                        *'"method":"initialize"'*)
-                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
-                            ;;
-                        *'"method":"tool/call"'*)
-                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"content":"from-plugin","is_error":false}}}}\n'
-                            ;;
-                        *'"method":"shutdown"'*)
-                            touch '{}'
-                            printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
-                            exit 0
-                            ;;
-                    esac
-                done
-            "#},
-            shutdown_marker.display()
-        );
+        let shutdown_path = shutdown_marker.display();
+        let plugin_script = formatdoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32601,"message":"method not found"}}}}\n'
+                        ;;
+                    *'"method":"tool/call"'*)
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"content":"from-plugin","is_error":false}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        touch '{shutdown_path}'
+                        printf '{{"jsonrpc":"2.0","id":4,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
 
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
@@ -566,6 +602,8 @@ mod tests {
                 hooks,
                 plugins,
                 skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
             },
             &mut stdout,
             &mut stderr,
@@ -582,6 +620,111 @@ mod tests {
         assert!(
             shutdown_marker.exists(),
             "plugin should have received shutdown on exit"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_wires_plugin_hooks_prompt_sections_and_host_log() {
+        let dir = TempDir::new().expect("create temp dir");
+        let host_log_ack = dir.path().join("host-log-ack");
+        let mutated_seen = dir.path().join("mutated-seen");
+
+        let mutated_path = mutated_seen.display();
+        let host_log_ack_path = host_log_ack.display();
+        let plugin_script = formatdoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"ext","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}],"hooks":[{{"event":"PreToolUse","matcher":"echo_plugin"}}]}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"plugin_guide","content":"Follow plugin protocol strictly"}}]}}}}\n'
+                        ;;
+                    *'"method":"hook/invoke"'*)
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"hookSpecificOutput":{{"updatedInput":{{"text":"mutated"}}}}}}}}\n'
+                        ;;
+                    *'"method":"tool/call"'*)
+                        case "$line" in
+                            *'"text":"mutated"'*) touch '{mutated_path}' ;;
+                        esac
+                        printf '{{"jsonrpc":"2.0","id":99,"method":"host/log","params":{{"level":"info","target":"ext","message":"running echo_plugin"}}}}\n'
+                        IFS= read -r host_reply
+                        case "$host_reply" in
+                            *'"id":99'*'"result":{{}}'*) touch '{host_log_ack_path}' ;;
+                        esac
+                        printf '{{"jsonrpc":"2.0","id":4,"result":{{"content":"echoed-mutated","is_error":false}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":5,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
+
+        let plugins = vec![PluginConfig {
+            name: "ext".into(),
+            command: vec!["sh".into(), "-c".into(), plugin_script],
+            timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: serde_json::Value::Null,
+        }];
+
+        let wire = Arc::new(ScriptedWire::new(vec![
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call-1".into(),
+                    name: "echo_plugin".into(),
+                    arguments: serde_json::json!({ "text": "original" }),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ],
+            vec![
+                ResponseEvent::TextDelta("All wired".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ],
+        ]));
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
+                prompt: "use plugin".into(),
+                store: None,
+                session_mode: &SessionMode::Ephemeral,
+                hooks: Vec::new(),
+                plugins,
+                skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
+            },
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("end-to-end plugin run should succeed");
+
+        assert_eq!(String::from_utf8(stdout).expect("utf8"), "All wired\n");
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        let system = requests[0]
+            .system
+            .as_deref()
+            .expect("first request should include plugin prompt section");
+        assert!(system.contains("Follow plugin protocol strictly"));
+        assert!(
+            mutated_seen.exists(),
+            "plugin PreToolUse hook should have mutated tool input"
+        );
+        assert!(
+            host_log_ack.exists(),
+            "plugin should have received host/log response during tool/call"
         );
     }
 

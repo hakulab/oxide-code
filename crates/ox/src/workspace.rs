@@ -1,32 +1,164 @@
 //! Workspace trust gating, skill discovery, system prompt assembly, and plugin / tool wiring.
 
 use std::io::IsTerminal as _;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use anyhow::{Context as _, Result};
+use async_trait::async_trait;
+use serde_json::{Value, json};
 
 use ox_core::client::Wire;
-use ox_core::hooks::HookRunner;
+use ox_core::hooks::{HookConfig, HookInput, HookRunner, PermissionDecision};
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::plugin::{
-    HostCallback, NoopHostCallback, PluginClient, PluginConfig, register_plugin_tools,
+    HOST_METHOD_LOG, HostAskPermissionResult, HostCallback, HostInvokeToolResult, HostLogLevel,
+    HostLogParams, HostRequest, PluginClient, PluginConfig, PromptSectionsParams, RpcError,
+    register_plugin_tools,
 };
-use ox_core::prompt::SystemPromptBuilder;
+use ox_core::prompt::{PromptSection, SystemPromptBuilder};
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
-use ox_core::tools::ToolRegistry;
+use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 
-pub(crate) async fn spawn_plugins(plugins: &[PluginConfig]) -> Result<Vec<Arc<PluginClient>>> {
+pub(crate) struct WorkspaceHostCallback {
+    workdir: PathBuf,
+    hooks: OnceLock<HookRunner>,
+    tools: RwLock<Option<Arc<ToolRegistry>>>,
+}
+
+impl WorkspaceHostCallback {
+    pub(crate) fn new(workdir: PathBuf) -> Self {
+        Self {
+            workdir,
+            hooks: OnceLock::new(),
+            tools: RwLock::new(None),
+        }
+    }
+
+    pub(crate) fn set_hooks(&self, hooks: HookRunner) {
+        _ = self.hooks.set(hooks);
+    }
+
+    pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
+        let mut guard = self.tools.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(tools);
+    }
+}
+
+fn emit_plugin_log(params: &HostLogParams) {
+    let target = params.target.as_deref().unwrap_or("plugin");
+    match params.level {
+        HostLogLevel::Trace => tracing::trace!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Debug => tracing::debug!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Info => tracing::info!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Warn => tracing::warn!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Error => tracing::error!(target, message = %params.message, "plugin log"),
+    }
+}
+
+#[async_trait]
+impl HostCallback for WorkspaceHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::Log(log_params)) => {
+                emit_plugin_log(&log_params);
+                Ok(json!({}))
+            }
+
+            Some(HostRequest::AskPermission(perm)) => {
+                let outcome = if let Some(hooks) = self.hooks.get() {
+                    let input = HookInput::permission_request(
+                        &self.workdir,
+                        perm.tool_name,
+                        perm.arguments,
+                        perm.reason,
+                    );
+                    hooks.evaluate_permission(&input).await
+                } else {
+                    None
+                };
+                let result = match outcome {
+                    Some(outcome) => HostAskPermissionResult {
+                        decision: outcome.decision,
+                        reason: outcome.reason,
+                    },
+
+                    None => HostAskPermissionResult {
+                        decision: PermissionDecision::Ask,
+                        reason: None,
+                    },
+                };
+                serde_json::to_value(result).map_err(|err| {
+                    RpcError::new(
+                        -32603,
+                        format!("failed to serialize permission result: {err}"),
+                    )
+                })
+            }
+
+            Some(HostRequest::InvokeTool(invoke)) => {
+                let tools = self
+                    .tools
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let Some(tools) = tools else {
+                    return Err(RpcError::new(-32603, "tool registry is not initialized"));
+                };
+                let Some(tool) = tools.get(&invoke.name) else {
+                    return Err(RpcError::invalid_params(format!(
+                        "tool not found: {}",
+                        invoke.name
+                    )));
+                };
+                let ctx = ToolContext::new(&self.workdir);
+                let result = match tool.execute(&ctx, invoke.arguments).await {
+                    Ok(output) => HostInvokeToolResult {
+                        content: output.content,
+                        is_error: output.is_error,
+                    },
+
+                    Err(err) => HostInvokeToolResult {
+                        content: err.to_string(),
+                        is_error: true,
+                    },
+                };
+                serde_json::to_value(result).map_err(|err| {
+                    RpcError::new(-32603, format!("failed to serialize tool result: {err}"))
+                })
+            }
+
+            Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
+        }
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        if method == HOST_METHOD_LOG
+            && let Ok(log_params) = serde_json::from_value::<HostLogParams>(params)
+        {
+            emit_plugin_log(&log_params);
+        }
+    }
+}
+
+pub(crate) async fn spawn_plugins(
+    plugins: &[PluginConfig],
+    callback: Arc<dyn HostCallback>,
+) -> Result<Vec<Arc<PluginClient>>> {
     let mut clients = Vec::with_capacity(plugins.len());
-    let callback: Arc<dyn HostCallback> = Arc::new(NoopHostCallback);
 
     for plugin_cfg in plugins {
-        let client = PluginClient::spawn(plugin_cfg, Arc::clone(&callback))
-            .await
-            .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name))?;
-        clients.push(Arc::new(client));
+        match PluginClient::spawn(plugin_cfg, Arc::clone(&callback)).await {
+            Ok(client) => clients.push(Arc::new(client)),
+
+            Err(err) => {
+                shutdown_plugins(&clients).await;
+                return Err(err)
+                    .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name));
+            }
+        }
     }
 
     Ok(clients)
@@ -72,16 +204,47 @@ pub(crate) fn build_tool_registry(
 }
 
 pub(crate) async fn build_tools_and_plugins(
+    workdir: &Path,
     plugins: &[PluginConfig],
     skills: &Arc<SkillRegistry>,
     wire: &Arc<dyn Wire>,
     wire_model: &str,
     max_turns: usize,
-    hooks: &HookRunner,
-) -> Result<(Arc<ToolRegistry>, Vec<Arc<PluginClient>>)> {
-    let clients = spawn_plugins(plugins).await?;
-    let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, hooks);
-    Ok((tools, clients))
+    hooks: Vec<HookConfig>,
+) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
+    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
+    let host_callback: Arc<dyn HostCallback> = callback.clone();
+    let clients = spawn_plugins(plugins, host_callback).await?;
+    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
+    callback.set_hooks(hook_runner.clone());
+    let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, &hook_runner);
+    callback.set_tools(Arc::clone(&tools));
+    Ok((tools, hook_runner, clients))
+}
+
+pub(crate) async fn collect_plugin_prompt_sections(
+    plugins: &[Arc<PluginClient>],
+    workdir: &Path,
+) -> Vec<PromptSection> {
+    let params = PromptSectionsParams {
+        cwd: Some(workdir.to_path_buf()),
+    };
+    let mut sections = Vec::new();
+    for client in plugins {
+        match client.prompt_sections(&params).await {
+            Ok(plugin_sections) => sections.extend(plugin_sections),
+
+            Err(err) => {
+                tracing::warn!(
+                    plugin = %client.manifest().name,
+                    error = %err,
+                    "failed to query plugin prompt sections, falling back to manifest"
+                );
+                sections.extend(client.manifest().prompt_sections.iter().cloned());
+            }
+        }
+    }
+    sections
 }
 
 pub(crate) fn resolve_workspace_trust(
@@ -157,6 +320,7 @@ pub(crate) fn build_system_prompt(
     workdir: &Path,
     memory_cfg: &MemoryConfig,
     skills: &SkillRegistry,
+    plugin_sections: &[PromptSection],
     trust: TrustDecision,
 ) -> Result<Option<String>> {
     let mut builder = SystemPromptBuilder::new();
@@ -178,6 +342,8 @@ pub(crate) fn build_system_prompt(
         builder = builder.with_section("skills", skill_index);
     }
 
+    builder.extend_sections(plugin_sections.iter().cloned());
+
     if trust == TrustDecision::Allowed {
         builder.apply_overrides_from_dir(workdir.join(".ox").join("prompts"))?;
     }
@@ -192,22 +358,32 @@ pub(crate) fn build_system_prompt(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::{ClientError, EventStream, Request, Wire};
-    use ox_core::hooks::HookRunner;
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::memory::MemoryConfig;
+    use ox_core::message::ToolSpec;
+    use ox_core::plugin::{
+        HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG,
+        HostAskPermissionResult, HostCallback, HostInvokeToolResult, PluginConfig,
+        RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
+    };
+    use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_core::trust::{TrustDecision, TrustStore};
 
     use super::{
-        build_system_prompt, build_tools_and_plugins, discover_skills,
-        resolve_workspace_trust_in_store,
+        WorkspaceHostCallback, build_system_prompt, build_tools_and_plugins,
+        collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust_in_store,
+        shutdown_plugins, spawn_plugins,
     };
 
     struct EmptyWire;
@@ -258,6 +434,7 @@ mod tests {
             dir.path(),
             &memory_cfg,
             &trusted_skills,
+            &[],
             TrustDecision::Allowed,
         )
         .expect("build trusted system prompt")
@@ -274,6 +451,7 @@ mod tests {
             dir.path(),
             &memory_cfg,
             &untrusted_skills,
+            &[],
             TrustDecision::Untrusted,
         )
         .expect("build untrusted system prompt")
@@ -355,14 +533,14 @@ mod tests {
 
         let skills = discover_skills(dir.path(), TrustDecision::Allowed);
         let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-        let hooks = HookRunner::new(Vec::new());
-        let (tools, plugins) = build_tools_and_plugins(
+        let (tools, _hooks, plugins) = build_tools_and_plugins(
+            dir.path(),
             &[],
             &skills,
             &wire,
             "gemini-4-hydrogen",
             DEFAULT_MAX_TURNS,
-            &hooks,
+            Vec::new(),
         )
         .await
         .expect("build tools");
@@ -370,5 +548,396 @@ mod tests {
         assert!(plugins.is_empty());
         assert!(tools.get("invoke_subagent").is_some());
         assert!(tools.get("load_skill").is_some());
+    }
+
+    struct StubTool {
+        name: &'static str,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl Tool for StubTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "stub tool".into(),
+                input_schema: json!({ "type": "object" }),
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolOutput, ToolError> {
+            if self.fail {
+                Err(ToolError::InvalidArgs("stub tool failed".into()))
+            } else {
+                let text = input
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                Ok(ToolOutput::ok(format!("echo:{text}")))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_handles_log_requests_and_notifications() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        for level in ["trace", "debug", "info", "warn", "error"] {
+            let result = callback
+                .handle_request(
+                    HOST_METHOD_LOG,
+                    json!({
+                        "level": level,
+                        "target": "test-plugin",
+                        "message": format!("msg-{level}"),
+                    }),
+                )
+                .await
+                .expect("host/log request should succeed");
+            assert_eq!(result, json!({}));
+        }
+
+        callback
+            .handle_notification(
+                HOST_METHOD_LOG,
+                json!({
+                    "level": "info",
+                    "message": "notification message",
+                }),
+            )
+            .await;
+        callback
+            .handle_notification(HOST_METHOD_LOG, json!({ "level": "invalid" }))
+            .await;
+        callback.handle_notification("host/other", json!({})).await;
+
+        let err = callback
+            .handle_request(HOST_METHOD_LOG, json!({ "level": "bogus", "message": "x" }))
+            .await
+            .expect_err("malformed host/log params should fail");
+        assert_eq!(err.code, RPC_INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_delegates_ask_permission_to_hooks() {
+        let dir = TempDir::new().expect("create temp dir");
+
+        let unset = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let unset_val = unset
+            .handle_request(
+                HOST_METHOD_ASK_PERMISSION,
+                json!({
+                    "tool_name": "bash",
+                    "arguments": { "command": "ls" },
+                }),
+            )
+            .await
+            .expect("unset hooks should default to ask");
+        let unset_res: HostAskPermissionResult =
+            serde_json::from_value(unset_val).expect("deserialize ask result");
+        assert_eq!(unset_res.decision, PermissionDecision::Ask);
+        assert_eq!(unset_res.reason, None);
+
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let hooks = HookRunner::new(vec![
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matcher: Some("allow_tool".into()),
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"approved"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matcher: Some("deny_tool".into()),
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+        ]);
+        callback.set_hooks(hooks);
+
+        let allow_val = callback
+            .handle_request(
+                HOST_METHOD_ASK_PERMISSION,
+                json!({
+                    "tool_name": "allow_tool",
+                    "arguments": {},
+                }),
+            )
+            .await
+            .expect("allow hook should succeed");
+        let allow_res: HostAskPermissionResult =
+            serde_json::from_value(allow_val).expect("deserialize allow result");
+        assert_eq!(allow_res.decision, PermissionDecision::Allow);
+        assert_eq!(allow_res.reason.as_deref(), Some("approved"));
+
+        let deny_val = callback
+            .handle_request(
+                HOST_METHOD_ASK_PERMISSION,
+                json!({
+                    "tool_name": "deny_tool",
+                    "arguments": {},
+                    "reason": "needs access",
+                }),
+            )
+            .await
+            .expect("deny hook should succeed");
+        let deny_res: HostAskPermissionResult =
+            serde_json::from_value(deny_val).expect("deserialize deny result");
+        assert_eq!(deny_res.decision, PermissionDecision::Deny);
+        assert_eq!(deny_res.reason.as_deref(), Some("blocked by policy"));
+
+        let nomatch_val = callback
+            .handle_request(
+                HOST_METHOD_ASK_PERMISSION,
+                json!({
+                    "tool_name": "other_tool",
+                    "arguments": {},
+                }),
+            )
+            .await
+            .expect("unmatched tool should default to ask");
+        let nomatch_res: HostAskPermissionResult =
+            serde_json::from_value(nomatch_val).expect("deserialize ask result");
+        assert_eq!(nomatch_res.decision, PermissionDecision::Ask);
+        assert_eq!(nomatch_res.reason, None);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invokes_tools_and_rejects_unknown_methods() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let uninit_err = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("uninitialized tool registry should fail");
+        assert_eq!(uninit_err.code, -32603);
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool {
+            name: "ok_tool",
+            fail: false,
+        }));
+        registry.register(Arc::new(StubTool {
+            name: "err_tool",
+            fail: true,
+        }));
+        callback.set_tools(Arc::new(registry));
+
+        let ok_val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "ping" } }),
+            )
+            .await
+            .expect("registered tool should succeed");
+        let ok_res: HostInvokeToolResult =
+            serde_json::from_value(ok_val).expect("deserialize tool result");
+        assert_eq!(ok_res.content, "echo:ping");
+        assert!(!ok_res.is_error);
+
+        let err_val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "err_tool", "arguments": {} }),
+            )
+            .await
+            .expect("failing tool should return is_error result");
+        let err_res: HostInvokeToolResult =
+            serde_json::from_value(err_val).expect("deserialize error tool result");
+        assert!(err_res.is_error);
+        assert!(err_res.content.contains("stub tool failed"));
+
+        let missing_err = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "missing_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("unknown tool should return invalid params");
+        assert_eq!(missing_err.code, RPC_INVALID_PARAMS);
+
+        let complete_err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
+            .await
+            .expect_err("host/complete should return method not found");
+        assert_eq!(complete_err.code, RPC_METHOD_NOT_FOUND);
+
+        let unknown_err = callback
+            .handle_request("host/does_not_exist", json!({}))
+            .await
+            .expect_err("unknown method should return method not found");
+        assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
+
+        let bad_params_err = callback
+            .handle_request(HOST_METHOD_INVOKE_TOOL, json!({ "wrong": 123 }))
+            .await
+            .expect_err("malformed params should return invalid params");
+        assert_eq!(bad_params_err.code, RPC_INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
+        let dir = TempDir::new().expect("create temp dir");
+        let dynamic_script = indoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{"jsonrpc":"2.0","id":1,"result":{"name":"dyn","version":"0.1.0"}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{"jsonrpc":"2.0","id":2,"result":{"sections":[{"name":"dyn_sec","content":"Dynamic plugin section"}]}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{"jsonrpc":"2.0","id":3,"result":{}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#};
+        let fallback_script = indoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{"jsonrpc":"2.0","id":1,"result":{"name":"static","version":"0.1.0","prompt_sections":[{"name":"static_sec","content":"Manifest fallback section"}]}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{"jsonrpc":"2.0","id":3,"result":{}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#};
+
+        let configs = vec![
+            PluginConfig {
+                name: "dyn".into(),
+                command: vec!["sh".into(), "-c".into(), dynamic_script.into()],
+                timeout_ms: Some(5_000),
+                env: BTreeMap::new(),
+                config: Value::Null,
+            },
+            PluginConfig {
+                name: "static".into(),
+                command: vec!["sh".into(), "-c".into(), fallback_script.into()],
+                timeout_ms: Some(5_000),
+                env: BTreeMap::new(),
+                config: Value::Null,
+            },
+        ];
+
+        let callback: Arc<dyn HostCallback> =
+            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let clients = spawn_plugins(&configs, callback)
+            .await
+            .expect("spawn plugins");
+        let sections = collect_plugin_prompt_sections(&clients, dir.path()).await;
+        shutdown_plugins(&clients).await;
+
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].name, "dyn_sec");
+        assert_eq!(sections[0].content, "Dynamic plugin section");
+        assert_eq!(sections[1].name, "static_sec");
+        assert_eq!(sections[1].content, "Manifest fallback section");
+
+        let prompts_dir = dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
+            .expect("write override");
+
+        let skills = discover_skills(dir.path(), TrustDecision::Untrusted);
+        let untrusted_prompt = build_system_prompt(
+            None,
+            dir.path(),
+            &MemoryConfig::default(),
+            &skills,
+            &sections,
+            TrustDecision::Untrusted,
+        )
+        .expect("build untrusted prompt")
+        .expect("non-empty prompt");
+        assert!(untrusted_prompt.contains("Dynamic plugin section"));
+        assert!(untrusted_prompt.contains("Manifest fallback section"));
+        assert!(!untrusted_prompt.contains("Workspace override"));
+
+        let trusted_prompt = build_system_prompt(
+            None,
+            dir.path(),
+            &MemoryConfig::default(),
+            &skills,
+            &sections,
+            TrustDecision::Allowed,
+        )
+        .expect("build trusted prompt")
+        .expect("non-empty prompt");
+        assert!(trusted_prompt.contains("Workspace override"));
+        assert!(!trusted_prompt.contains("Dynamic plugin section"));
+        assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let mut first = ToolRegistry::new();
+        first.register(Arc::new(StubTool {
+            name: "first_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(first));
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect("first invoke_tool");
+        assert_eq!(reply["is_error"], false);
+
+        let mut second = ToolRegistry::new();
+        second.register(Arc::new(StubTool {
+            name: "second_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(second));
+
+        let missing = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("replaced tool should no longer be found");
+        assert_eq!(missing.code, -32602);
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "second_tool", "arguments": {} }),
+            )
+            .await
+            .expect("second invoke_tool");
+        assert_eq!(reply["is_error"], false);
     }
 }
