@@ -105,6 +105,15 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog tier profiles.
 
+## `[memory]`
+
+Optional per-project memory directory settings. See the [Memory](memory.md) reference for layout and prompt injection details.
+
+| Key    | Type     | Default    | Description                                                                                                                                     |
+| ------ | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode` | `string` | `"global"` | `"global"` (`$XDG_DATA_HOME/ox/memory/<project-key>/` or `~/.local/share/ox/memory/<project-key>/`) or `"local"` (`<project-root>/.ox/memory/`) |
+| `dir`  | `path`   | None       | Explicit directory override (absolute paths are used as-is, and relative paths resolve against the project root)                                |
+
 ## `[[hooks]]`
 
 Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event.
