@@ -233,6 +233,7 @@ mod tests {
     use indoc::indoc;
 
     use crate::client::ReasoningEffort;
+    use crate::memory::MemoryMode;
 
     use super::*;
 
@@ -303,5 +304,33 @@ mod tests {
             cfg.plugins[0].env.get("DEMO_FLAG").map(String::as_str),
             Some("1")
         );
+    }
+
+    #[test]
+    fn merge_preserves_local_memory_mode_on_default_overlay_and_overrides_on_local() {
+        let mut local_base = Config {
+            memory: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: Some(PathBuf::from(".ox/mem")),
+            },
+            ..Config::default()
+        };
+
+        local_base.merge(Config::default());
+        assert_eq!(local_base.memory.mode, MemoryMode::Local);
+        assert_eq!(local_base.memory.dir, Some(PathBuf::from(".ox/mem")));
+
+        let mut global_base = Config::default();
+        let local_overlay = Config {
+            memory: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: Some(PathBuf::from(".ox/override")),
+            },
+            ..Config::default()
+        };
+
+        global_base.merge(local_overlay);
+        assert_eq!(global_base.memory.mode, MemoryMode::Local);
+        assert_eq!(global_base.memory.dir, Some(PathBuf::from(".ox/override")));
     }
 }

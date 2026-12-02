@@ -685,5 +685,12 @@ mod tests {
 
         let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
         assert!(err.to_string().contains("cycle"));
+
+        let both_err = Theme::from_toml(indoc! {r#"
+            inherits = "default"
+            base = "catppuccin-mocha"
+        "#})
+        .expect_err("simultaneous inherits and base must fail");
+        assert!(both_err.to_string().contains("cannot set both"));
     }
 }

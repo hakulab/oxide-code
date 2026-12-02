@@ -329,6 +329,10 @@ mod tests {
     #[test]
     fn defaults_match_minimal_chrome_and_layout() {
         let cfg = TuiConfig::default();
+        assert_eq!(
+            cfg,
+            resolve_tui_config(None, None, &TuiConfigPatch::default())
+        );
         assert_eq!(cfg.layout, TuiLayoutConfig::default());
         assert_eq!(cfg.input, TuiInputConfig::default());
         assert_eq!(cfg.chrome, TuiChromeConfig::default());
@@ -525,6 +529,17 @@ mod tests {
         let cycle_err = load_tui_preset_file(&cycle_a).unwrap_err();
         assert!(cycle_err.to_string().contains("cycle"));
 
+        let self_cycle = dir.path().join("self-cycle.toml");
+        std::fs::write(
+            &self_cycle,
+            indoc! {r#"
+                inherits = "self-cycle.toml"
+            "#},
+        )
+        .expect("write self-cycle.toml");
+        let self_cycle_err = load_tui_preset_file(&self_cycle).unwrap_err();
+        assert!(self_cycle_err.to_string().contains("cycle"));
+
         let missing_parent_err = load_tui_preset_from_toml(indoc! {r#"
             inherits = "missing-parent.toml"
         "#})
@@ -541,5 +556,20 @@ mod tests {
                 .to_string()
                 .contains("failed to read TUI preset file")
         );
+    }
+
+    #[test]
+    fn tui_config_rejects_unknown_fields() {
+        let valid = toml::to_string(&TuiConfig::default()).expect("serialize default TuiConfig");
+
+        let top_level_unknown = format!("{valid}\nextra_top_level = true\n");
+        let err = toml::from_str::<TuiConfig>(&top_level_unknown)
+            .expect_err("unknown top-level field must be rejected");
+        assert!(err.to_string().contains("unknown field"));
+
+        let nested_unknown = valid.replace("[layout]\n", "[layout]\nextra_nested = 1\n");
+        let err = toml::from_str::<TuiConfig>(&nested_unknown)
+            .expect_err("unknown nested field must be rejected");
+        assert!(err.to_string().contains("unknown field"));
     }
 }

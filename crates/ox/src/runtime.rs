@@ -769,6 +769,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_provider_clamps_reasoning_effort_across_user_and_project_catalogs() {
+        let user_dir = TempDir::new().expect("user tempdir");
+        let project_dir = TempDir::new().expect("project tempdir");
+        let project_ox = project_dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+
+        std::fs::write(
+            user_dir.path().join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "user-bounded-model"
+                provider_wire = "openai"
+                context_window = 128000
+                max_output_tokens = 8192
+                supports_reasoning = true
+                supported_efforts = ["low", "medium"]
+
+                [[models]]
+                id = "shared-bounded-model"
+                provider_wire = "openai"
+                context_window = 128000
+                max_output_tokens = 8192
+                supports_reasoning = true
+                supported_efforts = ["low"]
+            "#},
+        )
+        .expect("write user models.toml");
+
+        std::fs::write(
+            project_ox.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "shared-bounded-model"
+                provider_wire = "openai"
+                context_window = 128000
+                max_output_tokens = 8192
+                supports_reasoning = true
+                supported_efforts = ["low", "medium", "high"]
+            "#},
+        )
+        .expect("write project models.toml");
+
+        let default_cfg_path = user_dir.path().join("config.toml");
+
+        // No-config fallback path clamps against both user and project catalogs.
+        for (model_arg, expected) in [
+            ("user-bounded-model", Some(ReasoningEffort::Medium)),
+            ("shared-bounded-model", Some(ReasoningEffort::High)),
+        ] {
+            let runtime = resolve_provider_with_default(ProviderLookup {
+                default_config_path: Some(default_cfg_path.clone()),
+                project_root: Some(project_dir.path()),
+                model_arg: Some(model_arg),
+                reasoning_effort_arg: Some(ReasoningEffort::Xhigh),
+                ..ProviderLookup::default()
+            })
+            .await
+            .expect("no-config catalog clamp");
+            assert_eq!(runtime.reasoning_effort, expected, "{model_arg}");
+        }
+
+        // Config-backed path clamps both model_cfg.reasoning_effort and CLI reasoning_effort_arg.
+        std::fs::write(
+            &default_cfg_path,
+            indoc! {r#"
+                default_model = "user-model"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "test-key"
+
+                [models.user-model]
+                provider = "openai"
+                model = "user-bounded-model"
+                reasoning_effort = "xhigh"
+
+                [models.shared-model]
+                provider = "openai"
+                model = "shared-bounded-model"
+                reasoning_effort = "xhigh"
+            "#},
+        )
+        .expect("write user config.toml");
+
+        for (model_arg, effort_arg, expected) in [
+            (None, None, Some(ReasoningEffort::Medium)),
+            (Some("shared-model"), None, Some(ReasoningEffort::High)),
+            (
+                Some("user-model"),
+                Some(ReasoningEffort::Low),
+                Some(ReasoningEffort::Low),
+            ),
+        ] {
+            let runtime = resolve_provider_with_default(ProviderLookup {
+                default_config_path: Some(default_cfg_path.clone()),
+                project_root: Some(project_dir.path()),
+                model_arg,
+                reasoning_effort_arg: effort_arg,
+                ..ProviderLookup::default()
+            })
+            .await
+            .expect("config-backed catalog clamp");
+            assert_eq!(
+                runtime.reasoning_effort, expected,
+                "{model_arg:?} / {effort_arg:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn resolve_provider_with_default_loads_dir_only_config_root() {
         let dir_only = tempfile::tempdir().expect("create dir-only config root");
         let root = dir_only.path();
