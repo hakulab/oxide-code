@@ -405,6 +405,10 @@ async fn build_chat_agent_with_default_config(
     default_config_path: Option<PathBuf>,
 ) -> Result<(Agent, String, Theme, Vec<Arc<PluginClient>>)> {
     let workdir = resolve_workdir(chat.cwd)?;
+    let user_catalog_path = default_config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("models.toml"));
     let runtime = resolve_provider_with_default(
         chat.provider.config,
         default_config_path,
@@ -413,7 +417,8 @@ async fn build_chat_agent_with_default_config(
         chat.provider.api_key,
     )
     .await?;
-    let reasoning_effort = resolve_reasoning_effort(
+    let reasoning_effort = resolve_reasoning_effort_with_user_catalog(
+        user_catalog_path.as_deref(),
         Some(&workdir),
         &runtime.wire_model,
         chat.provider.reasoning_effort,

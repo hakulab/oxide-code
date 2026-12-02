@@ -32,8 +32,8 @@ supported_efforts = ["low", "medium", "high"]
 | Layer   | Path                          | Scope                             | Notes                                            |
 | ------- | ----------------------------- | --------------------------------- | ------------------------------------------------ |
 | Builtin | Bundled `catalog/models.toml` | All workspaces                    | Always loaded first                              |
-| User    | `~/.config/ox/models.toml`    | Current user (`$XDG_CONFIG_HOME`) | Optional; skipped when the file does not exist   |
-| Project | `.ox/models.toml`             | Active project working directory  | Optional; overrides both built-in and user specs |
+| User    | `~/.config/ox/models.toml`    | Current user (`$XDG_CONFIG_HOME`) | Optional, skipped when the file does not exist   |
+| Project | `.ox/models.toml`             | Active project working directory  | Optional, overrides both built-in and user specs |
 
 You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
 
