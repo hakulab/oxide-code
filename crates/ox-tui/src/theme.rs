@@ -753,4 +753,55 @@ mod tests {
         let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
         assert!(err.to_string().contains("cycle"));
     }
+
+    #[test]
+    fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
+        for name in Theme::builtin_names() {
+            let theme = Theme::by_name(name).expect("built-in palette should load");
+            let tokens = [
+                ("md_table_border", theme.md_table_border),
+                ("md_table_header", theme.md_table_header),
+                ("md_code_keyword", theme.md_code_keyword),
+                ("md_code_string", theme.md_code_string),
+                ("md_code_comment", theme.md_code_comment),
+                ("md_code_number", theme.md_code_number),
+                ("md_code_type", theme.md_code_type),
+            ];
+
+            for (token, style) in tokens {
+                assert_ne!(
+                    style,
+                    ratatui::style::Style::default(),
+                    "palette `{name}` should define style for `{token}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_toml_overrides_table_and_code_tokens_and_inherits_remaining() {
+        let toml = indoc! {r##"
+            base = "catppuccin-mocha"
+
+            [md_table_border]
+            fg = "#112233"
+
+            [md_code_keyword]
+            fg = "#abcdef"
+            bold = true
+        "##};
+
+        let theme = Theme::from_toml(toml).expect("partial override TOML should parse");
+        let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+
+        assert_eq!(theme.md_table_border.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
+        assert_eq!(theme.md_code_keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+        assert!(theme.md_code_keyword.add_modifier.contains(Modifier::BOLD));
+
+        assert_eq!(theme.md_table_header, base.md_table_header);
+        assert_eq!(theme.md_code_string, base.md_code_string);
+        assert_eq!(theme.md_code_comment, base.md_code_comment);
+        assert_eq!(theme.md_code_number, base.md_code_number);
+        assert_eq!(theme.md_code_type, base.md_code_type);
+    }
 }

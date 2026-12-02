@@ -644,4 +644,119 @@ mod tests {
             assert_eq!(spans[0].style, theme.md_code_block);
         }
     }
+
+    #[test]
+    fn highlights_rust_static_lifetime_char_literals_and_numbers() {
+        let theme = Theme::default();
+        let mut state = HighlightState::default();
+
+        let spans = highlight_code_line(
+            "fn f(s: &'static str) -> String { let c = 'a'; let n = 0xff; /* ok */ \"str\" }",
+            "rust",
+            &mut state,
+            &theme,
+        );
+
+        assert!(!state.in_block_comment);
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "static" && s.style == theme.md_code_keyword)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "'a'" && s.style == theme.md_code_string)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "\"str\"" && s.style == theme.md_code_string)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "0xff" && s.style == theme.md_code_number)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "String" && s.style == theme.md_code_type)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "/* ok */" && s.style == theme.md_code_comment)
+        );
+    }
+
+    #[test]
+    fn highlights_keywords_strings_and_comments_across_languages() {
+        let theme = Theme::default();
+        let cases = [
+            (
+                "python",
+                "def greet(name: str): return 'hi' # note",
+                "def",
+                Some("# note"),
+                Some("'hi'"),
+            ),
+            (
+                "json",
+                "{\"enabled\": true, \"count\": 3.14e-2}",
+                "true",
+                None,
+                Some("\"enabled\""),
+            ),
+            (
+                "bash",
+                "if [ -f \"a\" ]; then export X=1; fi # done",
+                "export",
+                Some("# done"),
+                Some("\"a\""),
+            ),
+            (
+                "typescript",
+                "const msg: string = `hi ${x}`; // ts",
+                "const",
+                Some("// ts"),
+                Some("`hi ${x}`"),
+            ),
+            (
+                "sql",
+                "select id from users where active = 1 -- query",
+                "select",
+                Some("-- query"),
+                None,
+            ),
+        ];
+
+        for (lang, line, keyword, comment, string_lit) in cases {
+            let mut state = HighlightState::default();
+            let spans = highlight_code_line(line, lang, &mut state, &theme);
+
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| s.content == keyword && s.style == theme.md_code_keyword),
+                "{lang}: expected keyword `{keyword}`"
+            );
+            if let Some(comment) = comment {
+                assert!(
+                    spans
+                        .iter()
+                        .any(|s| s.content == comment && s.style == theme.md_code_comment),
+                    "{lang}: expected comment `{comment}`"
+                );
+            }
+            if let Some(string_lit) = string_lit {
+                assert!(
+                    spans
+                        .iter()
+                        .any(|s| s.content == string_lit && s.style == theme.md_code_string),
+                    "{lang}: expected string `{string_lit}`"
+                );
+            }
+        }
+    }
 }

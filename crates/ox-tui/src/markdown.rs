@@ -991,4 +991,167 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            | Left | Center | Right |
+            | :--- | :---: | ---: |
+            | `ox` | **hi** | 7 |
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        assert_eq!(lines.len(), 5);
+
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        assert_eq!(rendered[0], "┌──────┬────────┬───────┐");
+        assert_eq!(rendered[1], "│ Left │ Center │ Right │");
+        assert_eq!(rendered[2], "├──────┼────────┼───────┤");
+        assert_eq!(rendered[3], "│ ox   │   hi   │     7 │");
+        assert_eq!(rendered[4], "└──────┴────────┴───────┘");
+
+        // Borders and header use dedicated table theme styles.
+        assert_eq!(lines[0].spans[0].style, theme.md_table_border);
+        assert_eq!(lines[2].spans[0].style, theme.md_table_border);
+        assert_eq!(lines[4].spans[0].style, theme.md_table_border);
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .any(|s| s.content == "Left" && s.style == theme.md_table_header)
+        );
+
+        // Inline code and bold inside body cells retain their styles.
+        assert!(
+            lines[3]
+                .spans
+                .iter()
+                .any(|s| s.content == "ox" && s.style == theme.md_inline_code)
+        );
+        assert!(
+            lines[3]
+                .spans
+                .iter()
+                .any(|s| s.content == "hi" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+    }
+
+    #[test]
+    fn render_markdown_aligns_cjk_and_emoji_table_cells_by_display_width() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            | Lang | Tag |
+            | :--- | ---: |
+            | 日本語 | 🦀 |
+            | Rust | ok |
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        assert_eq!(lines.len(), 6);
+
+        let widths: Vec<usize> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                    .sum()
+            })
+            .collect();
+
+        let expected_width = widths[0];
+        for (idx, w) in widths.iter().enumerate() {
+            assert_eq!(
+                *w, expected_width,
+                "row {idx} display width should match top border"
+            );
+        }
+    }
+
+    #[test]
+    fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            | Column | Description |
+            | --- | --- |
+            | 日本語テスト | 🦀 very long description |
+        "}
+        .trim_end();
+
+        let lines = super::render_markdown_with_width(md, None, &theme, Some(20));
+        assert_eq!(lines.len(), 5);
+
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        assert!(rendered[3].contains('…'));
+        for (idx, row) in rendered.iter().enumerate() {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(row.as_str()) <= 20,
+                "row {idx} exceeded max width 20: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_markdown_handles_uneven_table_row_column_counts() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            | A | B | C |
+            | --- | --- | --- |
+            | only |
+            | x | y | z | extra |
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        assert_eq!(lines.len(), 6);
+
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        // Short row is padded with empty cells so all borders align.
+        assert_eq!(rendered[0].chars().count(), rendered[3].chars().count());
+        assert_eq!(rendered[0].chars().count(), rendered[4].chars().count());
+    }
+
+    #[test]
+    fn render_markdown_incremental_matches_full_for_tables_and_multiline_code() {
+        let theme = Theme::default();
+        let prefix = Some(("ox> ", theme.assistant_prefix));
+        let full = indoc! {"
+            | Key | Value |
+            | :--- | ---: |
+            | `a` | 1 |
+            ```rust
+            /* multi
+            line */
+            fn run() -> usize { 42 }
+            ```
+            Done.
+        "};
+
+        let mut cache = MarkdownCache::new();
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &full[..end];
+            let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
+            let expected = render_markdown(slice, prefix, &theme);
+            assert_eq!(incremental, expected, "mismatch at byte offset {end}");
+        }
+        assert_eq!(cache.cached_len(), full.len());
+    }
 }
