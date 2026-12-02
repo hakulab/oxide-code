@@ -25,8 +25,20 @@ pub enum CatalogError {
         source: std::io::Error,
     },
     /// Failed to parse TOML catalog data.
-    #[error("failed to parse model catalog: {0}")]
-    Toml(#[from] toml::de::Error),
+    #[error("{}", format_toml_error(.path.as_deref(), .source))]
+    Toml {
+        /// Path to the invalid catalog file, when parsed from disk.
+        path: Option<PathBuf>,
+        /// Underlying TOML parse error.
+        source: toml::de::Error,
+    },
+}
+
+fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
+    match path {
+        Some(path) => format!("failed to parse model catalog {}: {source}", path.display()),
+        None => format!("failed to parse model catalog: {source}"),
+    }
 }
 
 /// Objective metadata for a single model in a [`ModelCatalog`].
@@ -103,7 +115,14 @@ impl ModelCatalog {
 
     /// Parses a [`ModelCatalog`] from TOML data.
     pub fn from_toml(input: &str) -> Result<Self, CatalogError> {
-        let raw: RawCatalog = toml::from_str(input)?;
+        Self::from_toml_with_path(input, None)
+    }
+
+    fn from_toml_with_path(input: &str, path: Option<&Path>) -> Result<Self, CatalogError> {
+        let raw: RawCatalog = toml::from_str(input).map_err(|source| CatalogError::Toml {
+            path: path.map(Path::to_path_buf),
+            source,
+        })?;
         let mut models = BTreeMap::new();
         for model in raw.models {
             models.insert(model.id.clone(), model);
@@ -118,20 +137,27 @@ impl ModelCatalog {
             path: path.to_path_buf(),
             source,
         })?;
-        Self::from_toml(&raw)
+        Self::from_toml_with_path(&raw, Some(path))
     }
 
     /// Loads the built-in catalog merged with optional user (`$XDG_CONFIG_HOME/ox/models.toml`)
     /// and project (`<project_root>/.ox/models.toml`) override files.
     pub fn load(project_root: Option<&Path>) -> Result<Self, CatalogError> {
-        let user_path = xdg::config_home().map(|dir| dir.join("ox").join("models.toml"));
+        Self::load_with_config_home(xdg::config_home().as_deref(), project_root)
+    }
+
+    fn load_with_config_home(
+        config_home: Option<&Path>,
+        project_root: Option<&Path>,
+    ) -> Result<Self, CatalogError> {
+        let user_path = config_home.map(|dir| dir.join("ox").join("models.toml"));
         let project_path = project_root.map(|root| root.join(".ox").join("models.toml"));
         Self::load_from(user_path.as_deref(), project_path.as_deref())
     }
 
     /// Loads the built-in catalog merged with explicit optional user and project override files.
     ///
-    /// Missing files are ignored; project entries take precedence over user entries,
+    /// Missing files are ignored. Project entries take precedence over user entries,
     /// which take precedence over built-in entries.
     pub fn load_from(
         user_path: Option<&Path>,
@@ -143,7 +169,7 @@ impl ModelCatalog {
                 path: path.to_path_buf(),
                 source,
             })? {
-                catalog.merge(Self::from_toml(&raw)?);
+                catalog.merge(Self::from_toml_with_path(&raw, Some(path))?);
             }
         }
         Ok(catalog)
@@ -233,7 +259,7 @@ mod tests {
         "#};
         assert!(matches!(
             ModelCatalog::from_toml(bad).unwrap_err(),
-            CatalogError::Toml(_)
+            CatalogError::Toml { path: None, .. }
         ));
     }
 
@@ -320,6 +346,14 @@ mod tests {
             &project_path,
             indoc! {r#"
                 [[models]]
+                id = "gemini-4-carbon"
+                provider_wire = "google"
+                context_window = 3000000
+                max_output_tokens = 65536
+                supports_reasoning = true
+                supported_efforts = ["low", "high"]
+
+                [[models]]
                 id = "my-local-model"
                 provider_wire = "openai"
                 context_window = 65536
@@ -333,14 +367,10 @@ mod tests {
         let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
 
         let carbon = catalog.get("gemini-4-carbon").unwrap();
-        assert_eq!(carbon.context_window, 2_000_000);
+        assert_eq!(carbon.context_window, 3_000_000);
         assert_eq!(
             carbon.supported_efforts,
-            vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ]
+            vec![ReasoningEffort::Low, ReasoningEffort::High]
         );
 
         let local = catalog.get("my-local-model").unwrap();
@@ -366,7 +396,15 @@ mod tests {
         let bad_toml = dir.path().join("bad.toml");
         std::fs::write(&bad_toml, "[[models]]\nunknown = true\n").unwrap();
         let toml_err = ModelCatalog::load_from(None, Some(&bad_toml)).unwrap_err();
-        assert!(matches!(toml_err, CatalogError::Toml(_)));
+        assert!(matches!(
+            &toml_err,
+            CatalogError::Toml { path: Some(p), .. } if p == &bad_toml
+        ));
+        assert!(
+            toml_err
+                .to_string()
+                .contains(&bad_toml.display().to_string())
+        );
     }
 
     #[test]
@@ -387,7 +425,7 @@ mod tests {
         )
         .unwrap();
 
-        let catalog = ModelCatalog::load(Some(dir.path())).unwrap();
+        let catalog = ModelCatalog::load_with_config_home(None, Some(dir.path())).unwrap();
         assert!(catalog.get("project-local-model").is_some());
         assert!(catalog.get("gemini-4-carbon").is_some());
     }
@@ -420,36 +458,36 @@ mod tests {
             Some(ReasoningEffort::Xhigh)
         );
 
-        let bounded = CatalogModel {
+        let bounded_unsorted = CatalogModel {
             id: "my-bounded-model".to_owned(),
             wire: ProviderWire::OpenAi,
             context_window: 128_000,
             max_output_tokens: 16_384,
             supports_reasoning: true,
-            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Low],
         };
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::High),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::High),
             Some(ReasoningEffort::High)
         );
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::Xhigh),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Xhigh),
             Some(ReasoningEffort::High)
         );
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::Max),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Max),
             Some(ReasoningEffort::High)
         );
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::Medium),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Medium),
             Some(ReasoningEffort::Low)
         );
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::Minimal),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Minimal),
             Some(ReasoningEffort::Low)
         );
         assert_eq!(
-            bounded.clamp_reasoning_effort(ReasoningEffort::Off),
+            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Off),
             Some(ReasoningEffort::Low)
         );
     }

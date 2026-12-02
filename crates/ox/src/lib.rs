@@ -348,18 +348,14 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
         acp.provider.api_key,
     )
     .await?;
-    let reasoning_effort = resolve_reasoning_effort(
-        Some(&default_workdir),
-        &runtime.wire_model,
-        acp.provider.reasoning_effort,
-        runtime.reasoning_effort,
-    )?;
     let wire = build_wire(runtime.provider)?;
-    let agent_cfg = AgentConfig {
+    let cli_reasoning_effort = acp.provider.reasoning_effort;
+    let runtime_reasoning_effort = runtime.reasoning_effort;
+    let base_agent_cfg = AgentConfig {
         model: runtime.wire_model,
         system: acp.provider.system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort,
+        reasoning_effort: None,
         max_turns: acp.max_turns,
     };
     let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
@@ -370,11 +366,18 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => default_workdir.clone(),
         };
+        let mut agent_cfg = base_agent_cfg.clone();
+        agent_cfg.reasoning_effort = resolve_reasoning_effort(
+            Some(&workdir),
+            &agent_cfg.model,
+            cli_reasoning_effort,
+            runtime_reasoning_effort,
+        )?;
         Ok(Agent::new(
             Arc::clone(&wire),
             Arc::clone(&tools),
             ToolContext::new(workdir),
-            agent_cfg.clone(),
+            agent_cfg,
         )
         .with_hooks(HookRunner::new(hooks.clone())))
     })
@@ -438,11 +441,30 @@ fn resolve_reasoning_effort(
     cli_effort: Option<ReasoningEffort>,
     runtime_effort: Option<ReasoningEffort>,
 ) -> Result<Option<ReasoningEffort>> {
+    let user_path =
+        ox_core::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join("models.toml"));
+    resolve_reasoning_effort_with_user_catalog(
+        user_path.as_deref(),
+        project_root,
+        model_id,
+        cli_effort,
+        runtime_effort,
+    )
+}
+
+fn resolve_reasoning_effort_with_user_catalog(
+    user_catalog_path: Option<&Path>,
+    project_root: Option<&Path>,
+    model_id: &str,
+    cli_effort: Option<ReasoningEffort>,
+    runtime_effort: Option<ReasoningEffort>,
+) -> Result<Option<ReasoningEffort>> {
     let requested = cli_effort.or(runtime_effort);
     if requested.is_none() {
         return Ok(None);
     }
-    let catalog = ModelCatalog::load(project_root)?;
+    let project_path = project_root.map(|root| root.join(".ox").join("models.toml"));
+    let catalog = ModelCatalog::load_from(user_catalog_path, project_path.as_deref())?;
     Ok(catalog.clamp_reasoning_effort(model_id, requested))
 }
 
@@ -868,8 +890,8 @@ mod tests {
         ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
         build_chat_agent_with_default_config, build_wire, open_session_store, render_agent_stream,
         resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
-        resolve_reasoning_effort, resolve_session_mode, resolve_theme, resolve_workdir,
-        run_agent_with_io, run_sessions_command,
+        resolve_reasoning_effort_with_user_catalog, resolve_session_mode, resolve_theme,
+        resolve_workdir, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -1876,11 +1898,19 @@ mod tests {
         .expect("write project models.toml");
 
         assert_eq!(
-            resolve_reasoning_effort(Some(dir.path()), "my-local-model", None, None).unwrap(),
+            resolve_reasoning_effort_with_user_catalog(
+                None,
+                Some(dir.path()),
+                "my-local-model",
+                None,
+                None,
+            )
+            .unwrap(),
             None
         );
         assert_eq!(
-            resolve_reasoning_effort(
+            resolve_reasoning_effort_with_user_catalog(
+                None,
                 Some(dir.path()),
                 "my-local-model",
                 Some(ReasoningEffort::High),
@@ -1890,7 +1920,8 @@ mod tests {
             None
         );
         assert_eq!(
-            resolve_reasoning_effort(
+            resolve_reasoning_effort_with_user_catalog(
+                None,
                 Some(dir.path()),
                 "my-bounded-model",
                 Some(ReasoningEffort::Xhigh),
@@ -1900,7 +1931,8 @@ mod tests {
             Some(ReasoningEffort::High)
         );
         assert_eq!(
-            resolve_reasoning_effort(
+            resolve_reasoning_effort_with_user_catalog(
+                None,
                 Some(dir.path()),
                 "my-bounded-model",
                 None,
