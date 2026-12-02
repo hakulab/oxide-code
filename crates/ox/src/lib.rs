@@ -5,7 +5,7 @@ mod sessions;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,15 +19,20 @@ use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
-use ox_core::config::{Config, ProviderConfig, ProviderWire};
+use ox_core::config::{Config, ProviderConfig, ProviderWire, StatusLineConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
+use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::message::Message;
 use ox_core::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginConfig, register_plugin_tools,
 };
+use ox_core::prompt::SystemPromptBuilder;
 use ox_core::session::SessionStore;
+use ox_core::skills::{LoadSkillTool, SkillRegistry};
+use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::{ToolContext, ToolRegistry};
-use ox_tui::Theme;
+use ox_core::trust::{TrustDecision, TrustStore};
+use ox_tui::{App, Theme};
 
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::sessions::{
@@ -59,6 +64,9 @@ struct ProviderArgs {
     /// Model name or key in the configuration file.
     #[arg(short, long)]
     model: Option<String>,
+    /// Named profile from `[profiles]` in the configuration file.
+    #[arg(long)]
+    profile: Option<String>,
     /// Optional system instruction.
     #[arg(short, long)]
     system: Option<String>,
@@ -96,6 +104,9 @@ struct ChatArgs {
     /// Maximum number of model turns per prompt.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     max_turns: usize,
+    /// Trust the working directory without prompting (enables project-local skills and prompts).
+    #[arg(long)]
+    trust: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -133,6 +144,9 @@ enum Command {
         /// Override the SQLite session database path.
         #[arg(long)]
         session_db: Option<PathBuf>,
+        /// Trust the working directory (enables project-local skills and prompt overrides).
+        #[arg(long)]
+        trust: bool,
     },
     /// Manage persisted conversation sessions.
     Sessions {
@@ -198,6 +212,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
             let runtime = resolve_provider(
                 common.provider.config,
                 common.provider.model.as_deref(),
+                common.provider.profile.as_deref(),
                 common.provider.base_url,
                 common.provider.api_key,
             )
@@ -229,40 +244,17 @@ async fn dispatch(cli: Cli) -> Result<()> {
             continue_session,
             no_session,
             session_db,
+            trust,
         }) => {
-            let workdir = resolve_workdir(cwd)?;
-            let session_mode = resolve_session_mode(session, continue_session, no_session);
-            let store = open_session_store(&session_mode, session_db)?;
-            let runtime = resolve_provider(
-                common.provider.config,
-                common.provider.model.as_deref(),
-                common.provider.base_url,
-                common.provider.api_key,
-            )
-            .await?;
-            let reasoning_effort = resolve_reasoning_effort(
-                Some(&workdir),
-                &runtime.wire_model,
-                common.provider.reasoning_effort,
-                runtime.reasoning_effort,
-            )?;
-            let wire = build_wire(runtime.provider)?;
-            let agent_cfg = AgentConfig {
-                model: runtime.wire_model,
-                system: common.provider.system,
-                max_output_tokens: runtime.max_output_tokens,
-                reasoning_effort,
+            run_headless(
+                common,
+                cwd,
                 max_turns,
-            };
-            run_agent(
-                wire,
-                workdir,
-                agent_cfg,
-                common.prompt,
-                store.as_ref(),
-                &session_mode,
-                runtime.hooks,
-                runtime.plugins,
+                session,
+                continue_session,
+                no_session,
+                session_db,
+                trust,
             )
             .await
         }
@@ -293,6 +285,68 @@ async fn dispatch(cli: Cli) -> Result<()> {
 
         None => run_chat(cli.chat).await,
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal command entry point forwarding parsed `ox run` CLI flags"
+)]
+async fn run_headless(
+    common: PromptArgs,
+    cwd: Option<PathBuf>,
+    max_turns: usize,
+    session: Option<String>,
+    continue_session: bool,
+    no_session: bool,
+    session_db: Option<PathBuf>,
+    trust: bool,
+) -> Result<()> {
+    let workdir = resolve_workdir(cwd)?;
+    let session_mode = resolve_session_mode(session, continue_session, no_session);
+    let store = open_session_store(&session_mode, session_db)?;
+    let runtime = resolve_provider(
+        common.provider.config,
+        common.provider.model.as_deref(),
+        common.provider.profile.as_deref(),
+        common.provider.base_url,
+        common.provider.api_key,
+    )
+    .await?;
+    let wire = build_wire(runtime.provider)?;
+    let trust_decision = resolve_workspace_trust(&workdir, trust, false);
+    let skills = discover_skills(&workdir, trust_decision);
+    let system = build_system_prompt(
+        common.provider.system.as_deref(),
+        &workdir,
+        &runtime.memory,
+        &skills,
+        trust_decision,
+    )?;
+    let reasoning_effort = resolve_reasoning_effort(
+        Some(&workdir),
+        &runtime.wire_model,
+        common.provider.reasoning_effort,
+        runtime.reasoning_effort,
+    )?;
+    let agent_cfg = AgentConfig {
+        model: runtime.wire_model,
+        system,
+        max_output_tokens: runtime.max_output_tokens,
+        reasoning_effort,
+        max_turns,
+    };
+    run_agent(
+        wire,
+        workdir,
+        agent_cfg,
+        common.prompt,
+        store.as_ref(),
+        &session_mode,
+        runtime.hooks,
+        runtime.plugins,
+        skills,
+    )
+    .await
 }
 
 fn open_session_store(
@@ -344,42 +398,68 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
     let runtime = resolve_provider(
         acp.provider.config,
         acp.provider.model.as_deref(),
+        acp.provider.profile.as_deref(),
         acp.provider.base_url,
         acp.provider.api_key,
     )
     .await?;
     let wire = build_wire(runtime.provider)?;
+    let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
+    let default_skills = discover_skills(&default_workdir, default_trust);
+    let hook_runner = HookRunner::new(runtime.hooks);
+    let (tools, plugins) = build_tools_and_plugins(
+        &runtime.plugins,
+        &default_skills,
+        &wire,
+        &runtime.wire_model,
+        acp.max_turns,
+        &hook_runner,
+    )
+    .await?;
+    let explicit_system = acp.provider.system;
+    let memory_cfg = runtime.memory;
+    let wire_model = runtime.wire_model;
+    let max_output_tokens = runtime.max_output_tokens;
     let cli_reasoning_effort = acp.provider.reasoning_effort;
     let runtime_reasoning_effort = runtime.reasoning_effort;
-    let base_agent_cfg = AgentConfig {
-        model: runtime.wire_model,
-        system: acp.provider.system,
-        max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort: None,
-        max_turns: acp.max_turns,
-    };
-    let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
-    let hooks = runtime.hooks;
+    let max_turns = acp.max_turns;
+    let trust_flag = acp.trust;
 
     let result = ox_acp::run_stdio(move |session_cwd| {
         let workdir = match session_cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => default_workdir.clone(),
         };
-        let mut agent_cfg = base_agent_cfg.clone();
-        agent_cfg.reasoning_effort = resolve_reasoning_effort(
+        let trust_decision = resolve_workspace_trust(&workdir, trust_flag, false);
+        let skills = discover_skills(&workdir, trust_decision);
+        let system = build_system_prompt(
+            explicit_system.as_deref(),
+            &workdir,
+            &memory_cfg,
+            &skills,
+            trust_decision,
+        )?;
+        let reasoning_effort = resolve_reasoning_effort(
             Some(&workdir),
-            &agent_cfg.model,
+            &wire_model,
             cli_reasoning_effort,
             runtime_reasoning_effort,
         )?;
+        let agent_cfg = AgentConfig {
+            model: wire_model.clone(),
+            system,
+            max_output_tokens,
+            reasoning_effort,
+            max_turns,
+        };
         Ok(Agent::new(
             Arc::clone(&wire),
             Arc::clone(&tools),
             ToolContext::new(workdir),
             agent_cfg,
         )
-        .with_hooks(HookRunner::new(hooks.clone())))
+        .with_hooks(hook_runner.clone())
+        .with_skills(skills))
     })
     .await;
 
@@ -388,22 +468,21 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
 }
 
 async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, wire_model, theme, plugins) = build_chat_agent(chat).await?;
-    let result = ox_tui::run_tui_with_theme(agent, wire_model, theme).await;
+    let (agent, app, plugins) = build_chat_agent(chat).await?;
+    let result = ox_tui::run_tui_with_app(agent, app).await;
     shutdown_plugins(&plugins).await;
     result
 }
 
-async fn build_chat_agent(
-    chat: ChatArgs,
-) -> Result<(Agent, String, Theme, Vec<Arc<PluginClient>>)> {
-    build_chat_agent_with_default_config(chat, resolve_default_config_path()).await
+async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
+    build_chat_agent_with_default_config(chat, resolve_default_config_path(), true).await
 }
 
 async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
-) -> Result<(Agent, String, Theme, Vec<Arc<PluginClient>>)> {
+    interactive: bool,
+) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
     let workdir = resolve_workdir(chat.cwd)?;
     let user_catalog_path = default_config_path
         .as_deref()
@@ -413,6 +492,7 @@ async fn build_chat_agent_with_default_config(
         chat.provider.config,
         default_config_path,
         chat.provider.model.as_deref(),
+        chat.provider.profile.as_deref(),
         chat.provider.base_url,
         chat.provider.api_key,
     )
@@ -426,18 +506,45 @@ async fn build_chat_agent_with_default_config(
     )?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let wire = build_wire(runtime.provider)?;
+    let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
+    let skills = discover_skills(&workdir, trust_decision);
+    let system = build_system_prompt(
+        chat.provider.system.as_deref(),
+        &workdir,
+        &runtime.memory,
+        &skills,
+        trust_decision,
+    )?;
     let agent_cfg = AgentConfig {
         model: runtime.wire_model.clone(),
-        system: chat.provider.system,
+        system,
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort,
         max_turns: chat.max_turns,
     };
+    let hook_runner = HookRunner::new(runtime.hooks);
+    let (tools, plugins) = build_tools_and_plugins(
+        &runtime.plugins,
+        &skills,
+        &wire,
+        &runtime.wire_model,
+        chat.max_turns,
+        &hook_runner,
+    )
+    .await?;
+    let mut app = App::new(&runtime.wire_model)
+        .with_theme(theme)
+        .with_cwd(workdir.display().to_string())
+        .with_statusline(runtime.statusline)
+        .with_skills(&skills);
+    if let Some(window) = runtime.context_window {
+        app = app.with_context_window(window);
+    }
     let tool_ctx = ToolContext::new(workdir);
-    let (tools, plugins) = build_tools_and_plugins(&runtime.plugins).await?;
-    let agent =
-        Agent::new(wire, tools, tool_ctx, agent_cfg).with_hooks(HookRunner::new(runtime.hooks));
-    Ok((agent, runtime.wire_model, theme, plugins))
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
+        .with_hooks(hook_runner)
+        .with_skills(skills);
+    Ok((agent, app, plugins))
 }
 
 fn resolve_reasoning_effort(
@@ -529,6 +636,7 @@ async fn run_agent(
     session_mode: &SessionMode,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
+    skills: Arc<SkillRegistry>,
 ) -> Result<()> {
     run_agent_with_io(
         wire,
@@ -539,6 +647,7 @@ async fn run_agent(
         session_mode,
         hooks,
         plugins,
+        skills,
         std::io::stdout(),
         std::io::stderr(),
     )
@@ -547,7 +656,7 @@ async fn run_agent(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal helper injecting store, hooks, plugins, and I/O streams for unit tests"
+    reason = "internal helper injecting store, hooks, plugins, skills, and I/O streams for unit tests"
 )]
 async fn run_agent_with_io(
     wire: Arc<dyn Wire>,
@@ -558,6 +667,7 @@ async fn run_agent_with_io(
     session_mode: &SessionMode,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
+    skills: Arc<SkillRegistry>,
     stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
 ) -> Result<()> {
@@ -585,8 +695,19 @@ async fn run_agent_with_io(
     messages.push(Message::user(prompt));
 
     let tool_ctx = ToolContext::new(workdir);
-    let (tools, plugin_clients) = build_tools_and_plugins(&plugins).await?;
-    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg).with_hooks(HookRunner::new(hooks));
+    let hook_runner = HookRunner::new(hooks);
+    let (tools, plugin_clients) = build_tools_and_plugins(
+        &plugins,
+        &skills,
+        &wire,
+        &agent_cfg.model,
+        agent_cfg.max_turns,
+        &hook_runner,
+    )
+    .await?;
+    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
+        .with_hooks(hook_runner)
+        .with_skills(skills);
     let stream = agent.run(messages);
     let run_result = render_agent_stream(stream, stdout, stderr).await;
     shutdown_plugins(&plugin_clients).await;
@@ -603,8 +724,13 @@ async fn run_agent_with_io(
 
 async fn build_tools_and_plugins(
     plugins: &[PluginConfig],
+    skills: &Arc<SkillRegistry>,
+    wire: &Arc<dyn Wire>,
+    wire_model: &str,
+    max_turns: usize,
+    hooks: &HookRunner,
 ) -> Result<(Arc<ToolRegistry>, Vec<Arc<PluginClient>>)> {
-    let mut registry = ToolRegistry::with_defaults();
+    let mut base_registry = ToolRegistry::with_defaults();
     let mut clients = Vec::with_capacity(plugins.len());
     let callback: Arc<dyn HostCallback> = Arc::new(NoopHostCallback);
 
@@ -613,11 +739,130 @@ async fn build_tools_and_plugins(
             .await
             .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name))?;
         let client = Arc::new(client);
-        register_plugin_tools(&mut registry, &client);
+        register_plugin_tools(&mut base_registry, &client);
         clients.push(client);
     }
 
-    Ok((Arc::new(registry), clients))
+    if !skills.is_empty() {
+        base_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
+    }
+
+    let base_tools = Arc::new(base_registry);
+    let spawner = AgentSpawner::new(Arc::clone(wire), Arc::clone(&base_tools), wire_model)
+        .with_max_turns(max_turns)
+        .with_hooks(hooks.clone());
+
+    let mut root_registry = ToolRegistry::new();
+    for spec in base_tools.specs() {
+        if let Some(tool) = base_tools.get(&spec.name) {
+            root_registry.register(tool);
+        }
+    }
+    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
+
+    Ok((Arc::new(root_registry), clients))
+}
+
+fn resolve_workspace_trust(workdir: &Path, trust_flag: bool, interactive: bool) -> TrustDecision {
+    if trust_flag {
+        return TrustDecision::Allowed;
+    }
+
+    let Ok(mut store) = TrustStore::load_default() else {
+        return TrustDecision::Allowed;
+    };
+
+    let should_prompt =
+        interactive && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    resolve_workspace_trust_in_store(
+        &mut store,
+        workdir,
+        should_prompt,
+        std::io::stdin().lock(),
+        std::io::stderr().lock(),
+    )
+}
+
+fn resolve_workspace_trust_in_store(
+    store: &mut TrustStore,
+    workdir: &Path,
+    prompt_user: bool,
+    mut reader: impl std::io::BufRead,
+    mut writer: impl std::io::Write,
+) -> TrustDecision {
+    if matches!(store.gate_project(workdir), Ok(TrustDecision::Allowed)) {
+        return TrustDecision::Allowed;
+    }
+
+    if prompt_user {
+        _ = write!(
+            writer,
+            "Trust workspace {} to load project-local skills and prompt overrides? [y/N] ",
+            workdir.display()
+        );
+        _ = writer.flush();
+        let mut response = String::new();
+        if reader.read_line(&mut response).is_ok() {
+            let trimmed = response.trim();
+            if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
+                if store.trust(workdir).is_ok() {
+                    _ = store.save();
+                }
+                return TrustDecision::Allowed;
+            }
+        }
+    }
+
+    TrustDecision::Untrusted
+}
+
+fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<SkillRegistry> {
+    let roots = match trust {
+        TrustDecision::Allowed => SkillRegistry::default_roots(workdir),
+        TrustDecision::Untrusted => SkillRegistry::default_roots(workdir)
+            .into_iter()
+            .filter(|root| !root.starts_with(workdir))
+            .collect(),
+    };
+    Arc::new(SkillRegistry::discover(&roots))
+}
+
+fn build_system_prompt(
+    explicit_system: Option<&str>,
+    workdir: &Path,
+    memory_cfg: &MemoryConfig,
+    skills: &SkillRegistry,
+    trust: TrustDecision,
+) -> Result<Option<String>> {
+    let mut builder = SystemPromptBuilder::new();
+
+    if let Some(instructions) = explicit_system
+        && !instructions.trim().is_empty()
+    {
+        builder = builder.with_section("instructions", instructions);
+    }
+
+    if let Some(memory) = MemoryStore::resolve(workdir, memory_cfg)
+        .ok()
+        .and_then(|store| store.prompt_section())
+    {
+        builder = builder.with_section("memory", memory);
+    }
+
+    if let Some(skill_index) = skills.prompt_index() {
+        builder = builder.with_section("skills", skill_index);
+    }
+
+    if trust == TrustDecision::Allowed {
+        builder.apply_overrides_from_dir(workdir.join(".ox").join("prompts"))?;
+    }
+
+    let rendered = builder.render();
+    if rendered.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(rendered))
+    }
 }
 
 async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
@@ -736,15 +981,19 @@ struct ResolvedRuntime {
     provider: ProviderConfig,
     wire_model: String,
     max_output_tokens: Option<u32>,
+    context_window: Option<u64>,
     reasoning_effort: Option<ReasoningEffort>,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
     theme: Option<String>,
+    memory: MemoryConfig,
+    statusline: StatusLineConfig,
 }
 
 async fn resolve_provider(
     config_path: Option<PathBuf>,
     model_arg: Option<&str>,
+    profile_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<ResolvedRuntime> {
@@ -752,6 +1001,7 @@ async fn resolve_provider(
         config_path,
         resolve_default_config_path(),
         model_arg,
+        profile_arg,
         base_url,
         api_key,
     )
@@ -785,13 +1035,20 @@ fn resolve_config_source(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves layered config, profiles, credentials, and model catalog metadata in one flow"
+)]
 async fn resolve_provider_with_default(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
     model_arg: Option<&str>,
+    profile_arg: Option<&str>,
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<ResolvedRuntime> {
+    let catalog = ModelCatalog::builtin();
+
     if let Some(source) = resolve_config_source(config_path, default_config_path) {
         let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
         let path = match &source {
@@ -817,10 +1074,23 @@ async fn resolve_provider_with_default(
             });
             let cfg = loaded.config;
 
-            let model_key = match model_arg {
-                Some(name) => name,
+            let model_key = match (model_arg, profile_arg) {
+                (Some(name), _) => {
+                    if cfg.models.contains_key(name) {
+                        name
+                    } else {
+                        cfg.profiles.get(name).map_or(name, String::as_str)
+                    }
+                }
 
-                None => cfg.default_model.as_deref().with_context(|| {
+                (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
+                    format!(
+                        "profile `{profile}` not found and no default_model set in {}",
+                        path.display()
+                    )
+                })?,
+
+                (None, None) => cfg.default_model.as_deref().with_context(|| {
                     format!(
                         "no --model specified and no default_model set in {}",
                         path.display()
@@ -854,14 +1124,23 @@ async fn resolve_provider_with_default(
                 provider_cfg.api_key = Some(key);
             }
 
+            let catalog_entry = catalog.get(&model_cfg.model);
+            let max_output_tokens = model_cfg
+                .max_output_tokens
+                .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
+            let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+
             return Ok(ResolvedRuntime {
                 provider: provider_cfg,
                 wire_model: model_cfg.model.clone(),
-                max_output_tokens: model_cfg.max_output_tokens,
+                max_output_tokens,
+                context_window,
                 reasoning_effort: model_cfg.reasoning_effort,
                 hooks: cfg.hooks,
                 plugins: cfg.plugins,
                 theme: resolved_theme,
+                memory: cfg.memory,
+                statusline: cfg.statusline,
             });
         }
     }
@@ -869,6 +1148,7 @@ async fn resolve_provider_with_default(
     let model = model_arg
         .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
+    let catalog_entry = catalog.get(&model);
 
     Ok(ResolvedRuntime {
         provider: ProviderConfig {
@@ -885,11 +1165,14 @@ async fn resolve_provider_with_default(
             retry_base_delay_ms: None,
         },
         wire_model: model,
-        max_output_tokens: None,
+        max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
+        context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
         reasoning_effort: None,
         hooks: Vec::new(),
         plugins: Vec::new(),
         theme: None,
+        memory: MemoryConfig::default(),
+        statusline: StatusLineConfig::default(),
     })
 }
 
@@ -912,17 +1195,21 @@ mod tests {
         ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
     use ox_core::config::{ProviderConfig, ProviderWire};
-    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
+    use ox_core::memory::MemoryConfig;
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
+    use ox_core::skills::SkillRegistry;
+    use ox_core::trust::{TrustDecision, TrustStore};
     use ox_tui::Theme;
 
     use super::{
         ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
-        build_chat_agent_with_default_config, build_wire, open_session_store, render_agent_stream,
+        build_chat_agent_with_default_config, build_system_prompt, build_tools_and_plugins,
+        build_wire, discover_skills, open_session_store, render_agent_stream,
         resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
         resolve_reasoning_effort_with_user_catalog, resolve_session_mode, resolve_theme,
-        resolve_workdir, run_agent_with_io, run_sessions_command,
+        resolve_workdir, resolve_workspace_trust_in_store, run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -1042,6 +1329,7 @@ mod tests {
                 continue_session,
                 no_session,
                 session_db,
+                trust,
             }) => {
                 assert_eq!(common.prompt, "hello");
                 assert_eq!(common.provider.model.as_deref(), Some("gemini"));
@@ -1055,6 +1343,7 @@ mod tests {
                 assert!(!continue_session);
                 assert!(!no_session);
                 assert_eq!(session_db, Some(PathBuf::from("/tmp/test.db")));
+                assert!(!trust);
             }
 
             other => panic!("expected Run command, got {other:?}"),
@@ -1205,11 +1494,12 @@ mod tests {
 
     #[tokio::test]
     async fn build_chat_agent_constructs_agent_and_validates_args() {
-        let (_agent, model, theme, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 provider: ProviderArgs {
                     config: None,
                     model: Some("gemini-4-hydrogen".into()),
+                    profile: None,
                     system: Some("be concise".into()),
                     base_url: None,
                     api_key: Some("test-key".into()),
@@ -1217,13 +1507,16 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                trust: false,
             },
             None,
+            false,
         )
         .await
         .expect("build_chat_agent should succeed");
-        assert_eq!(model, "gemini-4-hydrogen");
-        assert_eq!(theme, Theme::default());
+        assert_eq!(app.model(), "gemini-4-hydrogen");
+        assert_eq!(app.theme(), &Theme::default());
+        assert!(app.context_window().is_some());
         assert!(plugins.is_empty());
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
@@ -1242,11 +1535,12 @@ mod tests {
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");
-        let (_agent, model, theme, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 provider: ProviderArgs {
                     config: Some(cfg_file.path().to_path_buf()),
                     model: None,
+                    profile: None,
                     system: None,
                     base_url: None,
                     api_key: None,
@@ -1254,15 +1548,17 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                trust: false,
             },
             None,
+            false,
         )
         .await
         .expect("build_chat_agent with config should succeed");
-        assert_eq!(model, "gemini-4-hydrogen");
+        assert_eq!(app.model(), "gemini-4-hydrogen");
         assert_eq!(
-            theme,
-            Theme::by_name("catppuccin-mocha").expect("builtin theme")
+            app.theme(),
+            &Theme::by_name("catppuccin-mocha").expect("builtin theme")
         );
         assert!(plugins.is_empty());
 
@@ -1271,6 +1567,7 @@ mod tests {
                 provider: ProviderArgs {
                     config: None,
                     model: None,
+                    profile: None,
                     system: None,
                     base_url: None,
                     api_key: None,
@@ -1278,8 +1575,10 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                trust: false,
             },
             None,
+            false,
         )
         .await
         .err()
@@ -1329,6 +1628,7 @@ mod tests {
             &SessionMode::New,
             Vec::new(),
             Vec::new(),
+            Arc::new(SkillRegistry::new()),
             &mut stdout,
             &mut stderr,
         )
@@ -1358,6 +1658,7 @@ mod tests {
             &SessionMode::Resume(session_id.clone()),
             Vec::new(),
             Vec::new(),
+            Arc::new(SkillRegistry::new()),
             &mut stdout,
             &mut stderr,
         )
@@ -1387,6 +1688,7 @@ mod tests {
             &SessionMode::Ephemeral,
             Vec::new(),
             Vec::new(),
+            Arc::new(SkillRegistry::new()),
             &mut stdout,
             &mut stderr,
         )
@@ -1472,6 +1774,7 @@ mod tests {
             &SessionMode::Ephemeral,
             hooks,
             plugins,
+            Arc::new(SkillRegistry::new()),
             &mut stdout,
             &mut stderr,
         )
@@ -1670,6 +1973,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "comprehensive provider resolution test covering defaults, overrides, and error cases"
+    )]
     async fn resolve_provider_loads_config_and_applies_overrides() {
         let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
@@ -1714,6 +2021,7 @@ mod tests {
         let runtime = resolve_provider(
             Some(file.path().to_path_buf()),
             None,
+            None,
             Some("https://override.invalid".into()),
             Some("cli-key".into()),
         )
@@ -1727,6 +2035,7 @@ mod tests {
         assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
         assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
         assert_eq!(runtime.max_output_tokens, Some(2048));
+        assert!(runtime.context_window.is_some());
         assert_eq!(runtime.reasoning_effort, None);
         assert_eq!(runtime.theme.as_deref(), Some("catppuccin-mocha"));
         assert_eq!(runtime.hooks.len(), 1);
@@ -1737,6 +2046,7 @@ mod tests {
             Some(file.path().to_path_buf()),
             Some("claude"),
             None,
+            None,
             Some("cli-key".into()),
         )
         .await
@@ -1744,18 +2054,31 @@ mod tests {
         assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
         assert_eq!(runtime.provider.api_key.as_deref(), Some("from-config"));
         assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
-        assert_eq!(runtime.max_output_tokens, None);
+        assert!(runtime.max_output_tokens.is_some());
+        assert!(runtime.context_window.is_some());
         assert_eq!(runtime.reasoning_effort, None);
 
         // Unknown model and unknown provider return descriptive errors.
-        let err = resolve_provider(Some(file.path().to_path_buf()), Some("unknown"), None, None)
-            .await
-            .expect_err("unknown model must fail");
+        let err = resolve_provider(
+            Some(file.path().to_path_buf()),
+            Some("unknown"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("unknown model must fail");
         assert!(err.to_string().contains("model `unknown` not found"));
 
-        let err = resolve_provider(Some(file.path().to_path_buf()), Some("orphan"), None, None)
-            .await
-            .expect_err("unknown provider must fail");
+        let err = resolve_provider(
+            Some(file.path().to_path_buf()),
+            Some("orphan"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("unknown provider must fail");
         assert!(
             err.to_string()
                 .contains("provider `missing-provider` not found")
@@ -1764,6 +2087,7 @@ mod tests {
         // Missing config file fails with context.
         let err = resolve_provider(
             Some(PathBuf::from("/nonexistent/ox-config.toml")),
+            None,
             None,
             None,
             None,
@@ -1777,9 +2101,15 @@ mod tests {
         tokio::fs::write(no_default.path(), "")
             .await
             .expect("write empty config");
-        let err = resolve_provider(Some(no_default.path().to_path_buf()), None, None, None)
-            .await
-            .expect_err("missing default_model must fail");
+        let err = resolve_provider(
+            Some(no_default.path().to_path_buf()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("missing default_model must fail");
         assert!(err.to_string().contains("no default_model set"));
     }
 
@@ -1789,6 +2119,7 @@ mod tests {
             None,
             None,
             Some("gemini-4-hydrogen"),
+            None,
             Some("https://example.invalid".into()),
             Some("key".into()),
         )
@@ -1801,13 +2132,14 @@ mod tests {
         );
         assert_eq!(runtime.provider.api_key.as_deref(), Some("key"));
         assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
-        assert_eq!(runtime.max_output_tokens, None);
+        assert!(runtime.max_output_tokens.is_some());
+        assert!(runtime.context_window.is_some());
         assert_eq!(runtime.reasoning_effort, None);
         assert_eq!(runtime.hooks, []);
         assert_eq!(runtime.plugins, []);
         assert_eq!(runtime.theme, None);
 
-        let err = resolve_provider_with_default(None, None, None, None, None)
+        let err = resolve_provider_with_default(None, None, None, None, None, None)
             .await
             .expect_err("missing model without config must fail");
         assert!(err.to_string().contains("pass --model"));
@@ -1854,6 +2186,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .expect("auto-discover default config");
@@ -1865,6 +2198,7 @@ mod tests {
         let runtime = resolve_provider_with_default(
             Some(explicit_file.path().to_path_buf()),
             Some(default_file.path().to_path_buf()),
+            None,
             None,
             None,
             None,
@@ -1882,6 +2216,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
         .expect_err("missing explicit config must fail");
@@ -1892,6 +2227,7 @@ mod tests {
             None,
             Some(PathBuf::from("/nonexistent/default-ox.toml")),
             Some("gpt-6.2"),
+            None,
             None,
             Some("cli-key".into()),
         )
@@ -2012,12 +2348,242 @@ mod tests {
         .await
         .unwrap();
 
-        let runtime =
-            resolve_provider_with_default(None, Some(root.join("config.toml")), None, None, None)
-                .await
-                .expect("load directory-only default config root");
+        let runtime = resolve_provider_with_default(
+            None,
+            Some(root.join("config.toml")),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("load directory-only default config root");
         assert_eq!(runtime.provider.wire, ProviderWire::OpenAi);
         assert_eq!(runtime.provider.api_key.as_deref(), Some("dir-key"));
         assert_eq!(runtime.wire_model, "gpt-dir");
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_supports_profiles_catalog_and_statusline() {
+        let file = NamedTempFile::new().expect("create temp config");
+        let toml = indoc! {r#"
+            default_model = "fast"
+
+            [profiles]
+            flagship = "smart"
+
+            [providers.anthropic]
+            wire = "anthropic"
+            api_key = "test-key"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+
+            [models.smart]
+            provider = "anthropic"
+            model = "claude-sonnet-5-5"
+
+            [statusline]
+            command = ["echo", "custom-status"]
+        "#};
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+
+        let by_profile = resolve_provider(
+            Some(file.path().to_path_buf()),
+            None,
+            Some("flagship"),
+            None,
+            None,
+        )
+        .await
+        .expect("resolve via --profile");
+        assert_eq!(by_profile.wire_model, "claude-sonnet-5-5");
+        assert!(by_profile.context_window.is_some());
+        assert!(by_profile.max_output_tokens.is_some());
+        assert_eq!(
+            by_profile.statusline.command,
+            Some(vec!["echo".into(), "custom-status".into()])
+        );
+
+        let by_model_alias = resolve_provider(
+            Some(file.path().to_path_buf()),
+            Some("flagship"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("resolve profile name via --model");
+        assert_eq!(by_model_alias.wire_model, "claude-sonnet-5-5");
+
+        let fallback_profile = resolve_provider(
+            Some(file.path().to_path_buf()),
+            None,
+            Some("unknown-profile"),
+            None,
+            None,
+        )
+        .await
+        .expect("unknown profile falls back to default_model");
+        assert_eq!(fallback_profile.wire_model, "gemini-4-hydrogen");
+    }
+
+    #[test]
+    fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let memory_dir = dir.path().join(".ox").join("memory");
+        std::fs::create_dir_all(&memory_dir).expect("create memory dir");
+        std::fs::write(memory_dir.join("MEMORY.md"), "- Remember clippy rules\n")
+            .expect("write MEMORY.md");
+
+        let skill_dir = dir.path().join(".ox").join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: demo
+                description: Demo skill
+                ---
+                Use demo instructions.
+            "},
+        )
+        .expect("write SKILL.md");
+
+        let prompts_dir = dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("instructions.md"), "Overridden base")
+            .expect("write prompt override");
+
+        let memory_cfg = MemoryConfig {
+            mode: ox_core::memory::MemoryMode::Local,
+            dir: None,
+        };
+
+        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed);
+        assert!(trusted_skills.get("demo").is_some());
+        let trusted_prompt = build_system_prompt(
+            Some("Base instructions"),
+            dir.path(),
+            &memory_cfg,
+            &trusted_skills,
+            TrustDecision::Allowed,
+        )
+        .expect("build trusted system prompt")
+        .expect("non-empty prompt");
+        assert!(trusted_prompt.contains("Overridden base"));
+        assert!(!trusted_prompt.contains("Base instructions"));
+        assert!(trusted_prompt.contains("Remember clippy rules"));
+        assert!(trusted_prompt.contains("- demo: Demo skill"));
+
+        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted);
+        assert!(untrusted_skills.get("demo").is_none());
+        let untrusted_prompt = build_system_prompt(
+            Some("Base instructions"),
+            dir.path(),
+            &memory_cfg,
+            &untrusted_skills,
+            TrustDecision::Untrusted,
+        )
+        .expect("build untrusted system prompt")
+        .expect("non-empty prompt");
+        assert!(untrusted_prompt.contains("Base instructions"));
+        assert!(!untrusted_prompt.contains("Overridden base"));
+    }
+
+    #[test]
+    fn resolve_workspace_trust_in_store_prompts_and_persists_approval() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let trust_file = dir.path().join("trusted.toml");
+        let mut store = TrustStore::load(&trust_file).expect("load empty trust store");
+
+        let mut out = Vec::new();
+        assert_eq!(
+            resolve_workspace_trust_in_store(
+                &mut store,
+                dir.path(),
+                false,
+                std::io::Cursor::new(b""),
+                &mut out,
+            ),
+            TrustDecision::Untrusted
+        );
+        assert_eq!(out, b"");
+
+        let mut out = Vec::new();
+        assert_eq!(
+            resolve_workspace_trust_in_store(
+                &mut store,
+                dir.path(),
+                true,
+                std::io::Cursor::new(b"n\n"),
+                &mut out,
+            ),
+            TrustDecision::Untrusted
+        );
+        assert!(
+            String::from_utf8(out)
+                .expect("utf8")
+                .contains("Trust workspace")
+        );
+
+        let mut out = Vec::new();
+        assert_eq!(
+            resolve_workspace_trust_in_store(
+                &mut store,
+                dir.path(),
+                true,
+                std::io::Cursor::new(b"y\n"),
+                &mut out,
+            ),
+            TrustDecision::Allowed
+        );
+        assert!(store.is_trusted(dir.path()).expect("check trust"));
+
+        let reloaded = TrustStore::load(&trust_file).expect("reload trust store");
+        assert!(reloaded.is_trusted(dir.path()).expect("persisted trust"));
+    }
+
+    #[tokio::test]
+    async fn build_tools_and_plugins_registers_subagent_and_load_skill_tools() {
+        let dir = TempDir::new().expect("create temp dir");
+        let skill_dir = dir.path().join(".ox").join("skills").join("helper");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: helper
+                description: Helper skill
+                ---
+                Help body.
+            "},
+        )
+        .expect("write SKILL.md");
+
+        let skills = discover_skills(dir.path(), TrustDecision::Allowed);
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::new(Vec::new()));
+        let hooks = HookRunner::new(Vec::new());
+        let (tools, plugins) = build_tools_and_plugins(
+            &[],
+            &skills,
+            &wire,
+            "gemini-4-hydrogen",
+            DEFAULT_MAX_TURNS,
+            &hooks,
+        )
+        .await
+        .expect("build tools");
+
+        assert!(plugins.is_empty());
+        assert!(tools.get("invoke_subagent").is_some());
+        assert!(tools.get("load_skill").is_some());
     }
 }

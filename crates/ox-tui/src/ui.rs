@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::app::{App, ToolCallStatus, TranscriptEntry};
-use crate::markdown::render_markdown;
+use crate::markdown::{MarkdownCache, render_markdown_incremental};
 use crate::overlay::Overlay;
 use crate::statusline::render_statusline;
 use crate::theme::RenderCtx;
@@ -61,40 +61,101 @@ pub fn render(app: &App, frame: &mut Frame) {
 }
 
 fn render_transcript(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let lines = build_transcript_lines(app.visible_entries(), app.hidden_turns(), ctx);
+    let mut caches = app.markdown_caches().borrow_mut();
+    let lines = build_transcript_lines(app.visible_entries(), app.hidden_turns(), ctx, &mut caches);
+    let inner_width = area.width.saturating_sub(2);
     let inner_height = usize::from(area.height.saturating_sub(2));
-    let total_lines = lines.len();
+    let total_lines = wrapped_line_count(&lines, inner_width);
     let max_scroll = total_lines.saturating_sub(inner_height);
     let scroll_offset = usize::from(app.scroll()).min(max_scroll);
     let start = max_scroll.saturating_sub(scroll_offset);
-    let end = start.saturating_add(inner_height).min(total_lines);
-    let visible_lines: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect();
+    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
-    let widget = Paragraph::new(visible_lines)
+    let widget = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
         .block(
             Block::bordered()
                 .title(" Transcript ")
                 .border_style(ctx.theme.border),
         )
-        .wrap(Wrap { trim: false });
+        .scroll((scroll_y, 0));
     frame.render_widget(widget, area);
+}
+
+fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
+    let width = usize::from(width);
+    if width == 0 {
+        return lines.len();
+    }
+    lines
+        .iter()
+        .map(|line| wrapped_single_line_count(line, width))
+        .sum()
+}
+
+fn wrapped_single_line_count(line: &Line<'_>, width: usize) -> usize {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    if text.is_empty() {
+        return 1;
+    }
+
+    let mut rows = 1usize;
+    let mut col = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        let is_ws = ch.is_whitespace();
+        let mut token_len = 0usize;
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() != is_ws {
+                break;
+            }
+            chars.next();
+            token_len += 1;
+        }
+        if is_ws {
+            if col + token_len <= width {
+                col += token_len;
+            } else {
+                rows += 1;
+                col = 0;
+            }
+        } else if col == 0 {
+            if token_len > width {
+                rows += (token_len - 1) / width;
+                col = ((token_len - 1) % width) + 1;
+            } else {
+                col = token_len;
+            }
+        } else if col + token_len <= width {
+            col += token_len;
+        } else {
+            rows += 1;
+            if token_len > width {
+                rows += (token_len - 1) / width;
+                col = ((token_len - 1) % width) + 1;
+            } else {
+                col = token_len;
+            }
+        }
+    }
+    rows
 }
 
 fn build_transcript_lines(
     entries: &[TranscriptEntry],
     hidden_turns: usize,
     ctx: RenderCtx<'_>,
+    markdown_caches: &mut Vec<MarkdownCache>,
 ) -> Vec<Line<'static>> {
     if entries.is_empty() && hidden_turns == 0 {
+        markdown_caches.clear();
         return vec![Line::from(Span::styled(
             "Type a prompt below and press Enter to begin (/help for commands).",
             ctx.theme.muted,
         ))];
     }
+
+    markdown_caches.resize_with(entries.len(), MarkdownCache::new);
 
     let mut lines = Vec::new();
     if hidden_turns > 0 {
@@ -136,7 +197,8 @@ fn build_transcript_lines(
             }
 
             TranscriptEntry::Assistant(text) => {
-                lines.extend(render_markdown(
+                lines.extend(render_markdown_incremental(
+                    &mut markdown_caches[idx],
                     text,
                     Some(("ox> ", ctx.theme.assistant_prefix)),
                     ctx.theme,
@@ -605,5 +667,27 @@ mod tests {
         let all_hidden = render_to_string(&app, 80, 16);
         assert!(all_hidden.contains("-- 3 earlier turns hidden --"));
         assert!(!all_hidden.contains("Type a prompt below"));
+    }
+
+    #[test]
+    fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("hi".into());
+        app.apply_agent_event(AgentEvent::TextDelta(
+            "First closed line\nSecond line with enough words to wrap onto multiple visual rows in a narrow viewport TAIL_MARKER".into(),
+        ));
+
+        let narrow = render_to_string(&app, 28, 10);
+        assert!(
+            narrow.contains("TAIL_MARKER"),
+            "wrapped bottom line should stay visible when pinned to bottom: {narrow}"
+        );
+        assert!(
+            app.markdown_caches()
+                .borrow()
+                .iter()
+                .any(|cache| cache.cached_len() > 0),
+            "assistant entry should populate incremental markdown cache"
+        );
     }
 }

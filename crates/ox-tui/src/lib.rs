@@ -17,7 +17,7 @@ pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
 pub use overlay::{Overlay, OverlayOutcome};
-pub use runner::{run_tui, run_tui_with_theme};
+pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use statusline::{
     CommandStatusLine, ContextInput, ContextThresholds, ModelInput, SegmentStatusLine,
     StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusSegment,
