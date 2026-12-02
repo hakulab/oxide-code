@@ -1,7 +1,5 @@
 # Nerd Font glyph preset for patched terminal fonts.
 
-inherits = "default"
-
 [glyphs]
 accent_bar = "▎ "
 tool_collapsed = "\uf054"

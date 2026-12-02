@@ -946,4 +946,50 @@ mod tests {
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(err, ConfigError::ReadDir { .. }));
     }
+
+    #[test]
+    fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_a = dir.path().join("pkg-a");
+        let pkg_b = dir.path().join("pkg-b");
+        let user_root = dir.path().join("user");
+
+        fs::create_dir_all(pkg_a.join("tui")).unwrap();
+        fs::create_dir_all(pkg_b.join("tui")).unwrap();
+        fs::create_dir_all(user_root.join("tui")).unwrap();
+
+        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset\n").unwrap();
+        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared\n").unwrap();
+        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared\n").unwrap();
+        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override\n").unwrap();
+        fs::write(user_root.join("tui/override-me.toml"), "# user override\n").unwrap();
+        fs::write(user_root.join("tui/user-only.toml"), "# user only\n").unwrap();
+
+        let first_pkg = pkg_a.display();
+        let second_pkg = pkg_b.display();
+        fs::write(
+            user_root.join("config.toml"),
+            formatdoc! {r#"
+                package_roots = ["{first_pkg}", "{second_pkg}"]
+            "#},
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(&user_root).unwrap();
+
+        let expected = [
+            ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
+            ("shared", Some(pkg_b.join("tui/shared.toml"))),
+            ("override-me", Some(user_root.join("tui/override-me.toml"))),
+            ("user-only", Some(user_root.join("tui/user-only.toml"))),
+            ("missing", None),
+        ];
+        for (stem, expected_path) in expected {
+            assert_eq!(
+                loaded.resolve_tui_preset(stem),
+                expected_path.as_deref(),
+                "stem `{stem}`"
+            );
+        }
+    }
 }

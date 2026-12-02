@@ -1,7 +1,5 @@
 # Compact TUI preset with zero horizontal padding and dense transcript spacing.
 
-inherits = "default"
-
 [layout]
 padding_x = 0
 

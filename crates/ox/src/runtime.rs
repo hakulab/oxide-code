@@ -371,12 +371,12 @@ mod tests {
 
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
-    use ox_tui::{Theme, load_builtin_tui_preset, load_tui_preset_file};
+    use ox_tui::Theme;
 
     use super::{
         ProviderLookup, build_wire, resolve_default_config_path_from, resolve_provider,
         resolve_provider_with_default, resolve_reasoning_effort_with_user_catalog, resolve_theme,
-        resolve_workdir,
+        resolve_tui_preset, resolve_workdir,
     };
 
     #[test]
@@ -923,5 +923,101 @@ mod tests {
                 .contains("profile `missing-profile` not found"),
             "unexpected error: {err:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_tui_preset_loads_builtin_discovered_stem_file_and_rejects_invalid() {
+        assert_eq!(resolve_tui_preset(None).expect("none preset"), None);
+
+        for name in ["default", "ascii", "nerd", "compact"] {
+            let patch = resolve_tui_preset(Some(name))
+                .expect("built-in preset")
+                .expect("built-in preset patch");
+            assert!(!patch.is_empty(), "built-in preset `{name}`");
+        }
+
+        let file = NamedTempFile::new().expect("create temp preset file");
+        std::fs::write(
+            file.path(),
+            indoc! {r#"
+                inherits = "ascii"
+
+                [input]
+                prompt = "$ "
+            "#},
+        )
+        .expect("write preset file");
+        let file_patch = resolve_tui_preset(Some(file.path().to_str().expect("utf8 path")))
+            .expect("file preset")
+            .expect("file preset patch");
+        assert_eq!(
+            file_patch.input.as_ref().and_then(|i| i.prompt.as_deref()),
+            Some("$ ")
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tui")).expect("mkdir tui");
+        std::fs::write(
+            root.join("config.toml"),
+            indoc! {r#"
+                default_model = "m"
+
+                [providers.p]
+                wire = "openai"
+                api_key = "k"
+
+                [models.m]
+                provider = "p"
+                model = "gpt-test"
+
+                [tui]
+                preset = "custom"
+            "#},
+        )
+        .expect("write config.toml");
+        std::fs::write(
+            root.join("tui/custom.toml"),
+            indoc! {r#"
+                [glyphs]
+                tool_ok = "DONE"
+            "#},
+        )
+        .expect("write tui/custom.toml");
+
+        let config_path = root.join("config.toml");
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            config_path: Some(config_path),
+            default_config_path: None,
+            project_root: None,
+            profile_arg: None,
+            model_arg: None,
+            base_url: None,
+            api_key: None,
+        })
+        .await
+        .expect("resolve runtime with discovered tui preset");
+        assert_eq!(
+            runtime.tui_preset.as_deref(),
+            Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
+        );
+        let discovered_patch = resolve_tui_preset(runtime.tui_preset.as_deref())
+            .expect("discovered preset")
+            .expect("discovered preset patch");
+        assert_eq!(
+            discovered_patch
+                .glyphs
+                .as_ref()
+                .and_then(|g| g.tool_ok.as_deref()),
+            Some("DONE")
+        );
+
+        for invalid in ["nonexistent-preset", "/nonexistent/ox-tui.toml"] {
+            let err = resolve_tui_preset(Some(invalid)).expect_err("invalid preset must fail");
+            assert!(
+                err.to_string().contains("failed to load TUI preset"),
+                "invalid `{invalid}`: {err:#}"
+            );
+        }
     }
 }

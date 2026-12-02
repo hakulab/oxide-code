@@ -1,7 +1,5 @@
 # Pure 7-bit ASCII TUI preset for legacy or minimal terminals.
 
-inherits = "default"
-
 [input]
 prompt = "> "
 

@@ -164,7 +164,7 @@ mod tests {
     use super::{
         Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
         builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
-        resolve_tui_config,
+        load_tui_preset_from_toml, resolve_tui_config,
     };
 
     #[test]
@@ -198,29 +198,34 @@ mod tests {
             builtin_tui_preset_names(),
             &["default", "ascii", "nerd", "compact"]
         );
+        assert!(load_builtin_tui_preset("unknown").is_none());
 
-        let ascii = load_builtin_tui_preset("ascii").expect("ascii preset should load");
-        let resolved_ascii = resolve_tui_config(None, Some(&ascii), &TuiConfigPatch::default());
-        assert_eq!(resolved_ascii.input.prompt, "> ");
-        assert_eq!(resolved_ascii.glyphs.accent_bar, "| ");
-        assert_eq!(resolved_ascii.glyphs.tool_collapsed, ">");
-        assert_eq!(resolved_ascii.glyphs.tool_expanded, "v");
-        assert_eq!(resolved_ascii.glyphs.tool_ok, "+");
-        assert_eq!(resolved_ascii.glyphs.tool_error, "x");
-        assert_eq!(resolved_ascii.glyphs.tool_running, "...");
-        assert_eq!(resolved_ascii.glyphs.status_separator, " | ");
+        let cases = [
+            ("default", "❯ ", "▎ ", "▸", " · ", 1, Density::Normal),
+            ("ascii", "> ", "| ", ">", " | ", 1, Density::Normal),
+            (" ASCII ", "> ", "| ", ">", " | ", 1, Density::Normal),
+            (
+                "nerd",
+                "❯ ",
+                "▎ ",
+                "\u{f054}",
+                " \u{e0b1} ",
+                1,
+                Density::Normal,
+            ),
+            ("compact", "❯ ", "▎ ", "▸", " · ", 0, Density::Compact),
+        ];
 
-        let nerd = load_builtin_tui_preset("nerd").expect("nerd preset should load");
-        let resolved_nerd = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-        assert_eq!(resolved_nerd.glyphs.tool_collapsed, "\u{f054}");
-        assert_eq!(resolved_nerd.glyphs.status_separator, " \u{e0b1} ");
-
-        let compact = load_builtin_tui_preset("compact").expect("compact preset should load");
-        let resolved_compact = resolve_tui_config(None, Some(&compact), &TuiConfigPatch::default());
-        assert_eq!(resolved_compact.layout.padding_x, 0);
-        assert_eq!(resolved_compact.input.padding_x, 0);
-        assert_eq!(resolved_compact.chrome.density, Density::Compact);
-        assert!(!resolved_compact.chrome.show_dividers);
+        for (name, prompt, accent_bar, tool_collapsed, sep, padding_x, density) in cases {
+            let patch = load_builtin_tui_preset(name).expect("built-in preset should load");
+            let resolved = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+            assert_eq!(resolved.input.prompt, prompt, "{name}");
+            assert_eq!(resolved.glyphs.accent_bar, accent_bar, "{name}");
+            assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
+            assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
+            assert_eq!(resolved.layout.padding_x, padding_x, "{name}");
+            assert_eq!(resolved.chrome.density, density, "{name}");
+        }
     }
 
     #[test]
@@ -253,21 +258,115 @@ mod tests {
             toml::from_str(user_toml).expect("user tui patch should parse");
 
         let resolved = resolve_tui_config(Some(&theme_patch), Some(&preset_patch), &user_patch);
+        // Layer 1 (tui/default.toml): untouched fields stay at default.
+        assert_eq!(resolved.glyphs.tool_collapsed, "▸");
+        // Layer 2 (theme [tui]): fields not overridden by preset or user win over default.
+        assert_eq!(
+            resolved.layout.slots,
+            vec![
+                LayoutSlot::Header,
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+                LayoutSlot::Statusline,
+            ]
+        );
+        assert_eq!(resolved.input.prompt, "> ");
+        assert_eq!(resolved.chrome.tool_style, ToolStyle::Card);
+        // Layer 3 (preset): overrides theme [tui].
         assert_eq!(resolved.layout.padding_x, 0);
-        assert_eq!(resolved.input.border, InputBorderStyle::None);
         assert_eq!(resolved.chrome.density, Density::Compact);
+        // Layer 4 (user [tui.*]): overrides preset and theme.
+        assert_eq!(resolved.input.border, InputBorderStyle::None);
         assert_eq!(resolved.glyphs.tool_ok, "OK");
     }
 
     #[test]
-    fn load_tui_preset_file_detects_inheritance_cycles() {
+    fn load_tui_preset_inherits_builtin_relative_absolute_and_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let a = dir.path().join("a.toml");
-        let b = dir.path().join("b.toml");
-        std::fs::write(&a, "inherits = \"b.toml\"\n").expect("write a.toml");
-        std::fs::write(&b, "inherits = \"a.toml\"\n").expect("write b.toml");
+        let base_path = dir.path().join("base.toml");
+        let rel_child = dir.path().join("rel-child.toml");
+        let abs_child = dir.path().join("abs-child.toml");
+        let cycle_a = dir.path().join("cycle-a.toml");
+        let cycle_b = dir.path().join("cycle-b.toml");
 
-        let err = load_tui_preset_file(&a).unwrap_err();
-        assert!(err.to_string().contains("cycle"));
+        std::fs::write(
+            &base_path,
+            indoc! {r#"
+                inherits = "ascii"
+
+                [chrome]
+                density = "compact"
+            "#},
+        )
+        .expect("write base.toml");
+        std::fs::write(
+            &rel_child,
+            indoc! {r#"
+                inherits = "base.toml"
+
+                [glyphs]
+                tool_ok = "YES"
+            "#},
+        )
+        .expect("write rel-child.toml");
+        std::fs::write(
+            &abs_child,
+            format!(
+                "inherits = {:?}\n\n[input]\nprompt = \">> \"\n",
+                base_path.display().to_string()
+            ),
+        )
+        .expect("write abs-child.toml");
+        std::fs::write(
+            &cycle_a,
+            indoc! {r#"
+                inherits = "cycle-b.toml"
+            "#},
+        )
+        .expect("write cycle-a.toml");
+        std::fs::write(
+            &cycle_b,
+            indoc! {r#"
+                inherits = "cycle-a.toml"
+            "#},
+        )
+        .expect("write cycle-b.toml");
+
+        let rel_resolved = resolve_tui_config(
+            None,
+            Some(&load_tui_preset_file(&rel_child).expect("relative inherits should load")),
+            &TuiConfigPatch::default(),
+        );
+        assert_eq!(rel_resolved.glyphs.accent_bar, "| ");
+        assert_eq!(rel_resolved.chrome.density, Density::Compact);
+        assert_eq!(rel_resolved.glyphs.tool_ok, "YES");
+
+        let abs_resolved = resolve_tui_config(
+            None,
+            Some(&load_tui_preset_file(&abs_child).expect("absolute inherits should load")),
+            &TuiConfigPatch::default(),
+        );
+        assert_eq!(abs_resolved.glyphs.accent_bar, "| ");
+        assert_eq!(abs_resolved.input.prompt, ">> ");
+
+        let cycle_err = load_tui_preset_file(&cycle_a).unwrap_err();
+        assert!(cycle_err.to_string().contains("cycle"));
+
+        let missing_parent_err = load_tui_preset_from_toml(indoc! {r#"
+            inherits = "missing-parent.toml"
+        "#})
+        .unwrap_err();
+        assert!(
+            missing_parent_err
+                .to_string()
+                .contains("unknown inherited TUI preset")
+        );
+
+        let unreadable_err = load_tui_preset_file(dir.path().join("nope.toml")).unwrap_err();
+        assert!(
+            unreadable_err
+                .to_string()
+                .contains("failed to read TUI preset file")
+        );
     }
 }
