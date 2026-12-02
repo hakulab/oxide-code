@@ -15,7 +15,8 @@ mod theme;
 mod ui;
 
 pub use app::{
-    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ToolCallStatus, TranscriptEntry,
+    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, SubagentState, SubagentStatus,
+    ToolCallStatus, TranscriptEntry,
 };
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use config::{
@@ -25,7 +26,10 @@ pub use config::{
     load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use keymap::{CommandId, KeyChord, Keymap};
-pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
+pub use markdown::{
+    Hyperlink, MarkdownCache, extract_links, format_osc8, render_markdown,
+    render_markdown_incremental,
+};
 pub use overlay::{Overlay, OverlayOutcome};
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use statusline::{

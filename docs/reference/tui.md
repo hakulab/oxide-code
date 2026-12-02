@@ -80,6 +80,12 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
 | `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
 
+## Mouse Interaction
+
+`ox-tui` enables terminal mouse capture by default so the scroll wheel scrolls the transcript (3 lines per tick). Mouse wheel events are ignored while an inline overlay is open.
+
+To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
+
 ## Related References
 
 - [Themes](themes.md): color palettes, semantic slots, and theme-bundled `[tui]` defaults.
