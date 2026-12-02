@@ -290,8 +290,7 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .any(|k| k.eq_ignore_ascii_case(name))
 }
 
-/// Resolves an API credential from `config` or falls back to the non-empty `env_var` environment
-/// variable.
+/// Resolves an API credential from `config`, or falls back to the non-empty `env_var` env var.
 pub(crate) async fn resolve_credential(
     config: &ProviderConfig,
     env_var: &str,
@@ -471,8 +470,8 @@ fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff,
-/// preferring `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
+/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff, preferring
+/// `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
 fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
     let delay = retry_after.unwrap_or_else(|| {
         let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
@@ -481,8 +480,8 @@ fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) 
     delay.min(MAX_RETRY_DELAY)
 }
 
-/// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses
-/// (`429`, `500`, `502`, `503`, `504`) and connection/timeout errors with exponential backoff.
+/// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses (`429`, `500`,
+/// `502`, `503`, `504`) and connection / timeout errors with exponential backoff.
 pub(crate) async fn send_with_retry<F>(
     config: &ProviderConfig,
     mut build_request: F,
@@ -644,7 +643,12 @@ mod tests {
     fn build_http_client_errors_on_invalid_ca_cert_pem() {
         let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
         file.write_all(
-            b"-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n",
+            indoc::indoc! {"
+                -----BEGIN CERTIFICATE-----
+                !!!not-base64!!!
+                -----END CERTIFICATE-----
+            "}
+            .as_bytes(),
         )
         .expect("write invalid pem");
 

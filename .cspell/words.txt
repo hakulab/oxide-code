@@ -5,6 +5,7 @@ Deque
 devkit
 direnv
 envrc
+esac
 hakula
 hakulattic
 indoc

@@ -38,8 +38,8 @@ pub struct GoogleWire {
 impl GoogleWire {
     /// Creates a new [`GoogleWire`] from a [`ProviderConfig`].
     ///
-    /// Uses `Authorization: Bearer` when `auth_command` is configured without a static API key,
-    /// and `x-goog-api-key` otherwise.
+    /// Uses `Authorization: Bearer` when `auth_command` is configured without a static API key, and
+    /// `x-goog-api-key` otherwise.
     pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
         let has_inline_key = config

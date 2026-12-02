@@ -173,8 +173,8 @@ pub enum PluginError {
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]
 pub trait HostCallback: Send + Sync {
-    /// Handles a plugin-initiated JSON-RPC request such as `ui/select`, `ui/confirm`,
-    /// `ui/input`, `ui/notify`, or `session/list`.
+    /// Handles a plugin-initiated JSON-RPC request such as `ui/select`, `ui/confirm`, `ui/input`,
+    /// `ui/notify`, or `session/list`.
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
 }
 
@@ -303,8 +303,8 @@ impl PluginClient {
 
     /// Queries the plugin's current slash commands via optional `command/list`.
     ///
-    /// If the plugin does not implement `command/list` (returns `-32601`), falls back to the
-    /// static commands advertised in [`PluginManifest::commands`].
+    /// If the plugin does not implement `command/list` (returns `-32601`), falls back to the static
+    /// commands advertised in [`PluginManifest::commands`].
     pub async fn list_commands(&self) -> Result<Vec<PluginCommand>, PluginError> {
         match self.request("command/list", json!({})).await {
             Ok(result) => {
@@ -517,7 +517,6 @@ async fn send_request_locked(
 }
 
 #[cfg(test)]
-// cspell:ignore esac
 mod tests {
     use std::sync::Mutex as StdMutex;
 

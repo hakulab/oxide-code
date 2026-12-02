@@ -894,7 +894,6 @@ async fn resolve_provider_with_default(
 }
 
 #[cfg(test)]
-// cspell:ignore esac
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::ffi::OsStr;
@@ -1562,10 +1561,21 @@ mod tests {
             .await
             .expect("render should succeed");
 
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Working\nDone\n");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            indoc::indoc! {"
+                Working
+                Done
+            "}
+        );
         assert_eq!(
             String::from_utf8(stderr).expect("utf8"),
-            "[tool] read\n[tool] edit\n[tool:error] edit: boom\nwarning: max turns (2) reached\n"
+            indoc::indoc! {"
+                [tool] read
+                [tool] edit
+                [tool:error] edit: boom
+                warning: max turns (2) reached
+            "}
         );
     }
 

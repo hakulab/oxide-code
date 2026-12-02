@@ -29,8 +29,8 @@ const ERR_INTERNAL: i64 = -32603;
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
-/// The `factory` closure builds an [`Agent`] for each prompt turn, receiving the
-/// session's optional working directory override.
+/// The `factory` closure builds an [`Agent`] for each prompt turn, receiving the session's
+/// optional working directory override.
 pub async fn run_stdio<F>(factory: F) -> Result<()>
 where
     F: FnMut(Option<PathBuf>) -> Result<Agent>,
@@ -40,9 +40,8 @@ where
 
 /// Runs the ACP JSON-RPC 2.0 server over arbitrary async streams.
 ///
-/// Reads newline-delimited JSON-RPC 2.0 requests from `reader` and writes
-/// responses and `session/update` notifications to `writer` until `shutdown` is
-/// received or `reader` reaches EOF.
+/// Reads newline-delimited JSON-RPC 2.0 requests from `reader` and writes responses and
+/// `session/update` notifications to `writer` until `shutdown` is received or `reader` reaches EOF.
 pub async fn serve_stdio<R, W, F>(reader: R, writer: W, factory: F) -> Result<()>
 where
     R: AsyncRead + Unpin,

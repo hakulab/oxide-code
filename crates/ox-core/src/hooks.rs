@@ -872,7 +872,13 @@ mod tests {
         assert_eq!(
             outcome,
             HookOutcome::Allow {
-                system_message: Some("note 1\ncontext 1\nnote 2".into()),
+                system_message: Some(
+                    indoc::indoc! {"
+                        note 1
+                        context 1
+                        note 2"}
+                    .into(),
+                ),
                 updated_input: Some(json!({ "command": "echo safe" })),
             }
         );

@@ -138,7 +138,16 @@ mod tests {
     async fn read_full_and_sliced_file_records_tracker() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("notes.txt");
-        fs::write(&file, "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        fs::write(
+            &file,
+            indoc::indoc! {"
+                alpha
+                beta
+                gamma
+                delta
+            "},
+        )
+        .unwrap();
 
         let ctx = ToolContext::new(dir.path());
         let tool = ReadTool;

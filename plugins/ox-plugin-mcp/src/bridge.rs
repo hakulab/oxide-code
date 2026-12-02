@@ -474,7 +474,6 @@ where
 }
 
 #[cfg(test)]
-// cspell:ignore esac
 mod tests {
     use indoc::indoc;
 

@@ -31,7 +31,7 @@ pub enum PromptError {
 /// A single named section within a system prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptSection {
-    /// Stable identifier for the section (for example `identity`, `tools`, `skills`, `instructions`).
+    /// Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).
     pub name: String,
     /// Markdown or plain-text body rendered for this section.
     pub content: String,

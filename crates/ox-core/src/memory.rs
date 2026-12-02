@@ -93,8 +93,8 @@ pub struct MemoryConfig {
     /// Default location strategy when [`Self::dir`] is unset.
     #[serde(default)]
     pub mode: MemoryMode,
-    /// Explicit memory directory override. Absolute paths are used as-is, and relative paths
-    /// are resolved against the project root.
+    /// Explicit memory directory override. Absolute paths are used as-is, and relative paths are
+    /// resolved against the project root.
     pub dir: Option<PathBuf>,
 }
 
@@ -121,9 +121,9 @@ pub fn default_memory_root() -> Result<PathBuf, MemoryError> {
 
 /// Derives a deterministic, filesystem-safe key for `project_root`.
 ///
-/// Canonicalizes `project_root` when it exists on disk so symlinks and relative paths resolve
-/// to the same key. The key combines a sanitized directory-name slug with a 64-bit FNV-1a hash
-/// of the normalized path to avoid collisions and keep directory names bounded.
+/// Canonicalizes `project_root` when it exists on disk so symlinks and relative paths resolve to
+/// the same key. The key combines a sanitized directory-name slug with a 64-bit FNV-1a hash of the
+/// normalized path to avoid collisions and keep directory names bounded.
 pub fn project_key(project_root: impl AsRef<Path>) -> String {
     let path = project_root.as_ref();
     let normalized = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -201,7 +201,7 @@ impl MemoryStore {
     /// Resolution precedence:
     /// 1. `config.dir` when set (used as-is if absolute, or joined to `project_root` if relative).
     /// 2. `<project_root>/.ox/memory` when `config.mode` is [`MemoryMode::Local`].
-    /// 3. `$XDG_DATA_HOME/ox/memory/<project-key>` (fallback `~/.local/share/ox/memory/<project-key>`)
+    /// 3. `$XDG_DATA_HOME/ox/memory/<project-key>` (or `~/.local/share/ox/memory/<project-key>`)
     ///    when `config.mode` is [`MemoryMode::Global`].
     pub fn resolve(
         project_root: impl AsRef<Path>,
@@ -248,8 +248,8 @@ impl MemoryStore {
     /// Returns the validated path for a topic Markdown file.
     ///
     /// Accepts topic names with or without a `.md` suffix (for example `architecture` or
-    /// `architecture.md`). Rejects empty names, path separators, non-identifier characters, and
-    /// the reserved `MEMORY` index name.
+    /// `architecture.md`). Rejects empty names, path separators, non-identifier characters, and the
+    /// reserved `MEMORY` index name.
     pub fn topic_path(&self, name: &str) -> Result<PathBuf, MemoryError> {
         let filename = normalize_topic_filename(name)?;
         Ok(self.dir.join(filename))
@@ -274,7 +274,7 @@ impl MemoryStore {
         ox_fs::read_optional(&path).map_err(|source| MemoryError::ReadFile { path, source })
     }
 
-    /// Writes `content` atomically to a topic Markdown file, creating the memory directory if needed.
+    /// Writes `content` atomically to a topic Markdown file, creating the directory if needed.
     pub fn write_topic(&self, name: &str, content: &str) -> Result<PathBuf, MemoryError> {
         let path = self.topic_path(name)?;
         ox_fs::atomic_write(&path, content).map_err(|source| MemoryError::WriteFile {

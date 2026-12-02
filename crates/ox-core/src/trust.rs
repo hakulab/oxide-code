@@ -18,8 +18,7 @@ use crate::{fs as ox_fs, xdg};
 /// Errors produced while resolving, loading, querying, or saving the trust store.
 #[derive(Debug, Error)]
 pub enum TrustError {
-    /// Failed to resolve the default state directory because neither `XDG_STATE_HOME` nor `HOME`
-    /// is set.
+    /// Failed to resolve the state directory because neither `XDG_STATE_HOME` nor `HOME` is set.
     #[error("cannot determine trust file path: neither XDG_STATE_HOME nor HOME is set")]
     MissingStateDir,
     /// Filesystem operation failed for `path`.
@@ -38,8 +37,8 @@ pub enum TrustError {
     TomlSerialize(#[from] toml::ser::Error),
 }
 
-/// Decision returned by [`TrustStore::gate_project`] when checking whether project-local
-/// hooks, plugins, or commands may load or execute.
+/// Decision returned by [`TrustStore::gate_project`] when checking whether project-local hooks,
+/// plugins, or commands may load or execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustDecision {
     /// The project root is trusted and project-local extensions may run.
