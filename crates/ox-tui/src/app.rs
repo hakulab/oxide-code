@@ -10,6 +10,7 @@ use ox_core::message::Message;
 use ox_core::skills::SkillRegistry;
 
 use crate::command::{CommandEffect, CommandRegistry};
+use crate::config::TuiConfig;
 use crate::keymap::{CommandId, Keymap};
 use crate::markdown::MarkdownCache;
 use crate::overlay::{Overlay, OverlayOutcome};
@@ -84,6 +85,7 @@ pub enum AppAction {
 #[derive(Debug, Clone)]
 pub struct App {
     model: String,
+    model_display_name: Option<String>,
     entries: Vec<TranscriptEntry>,
     visible_start: usize,
     hidden_turns: usize,
@@ -98,6 +100,7 @@ pub struct App {
     cwd: Option<String>,
     expanded: bool,
     theme: Theme,
+    tui_config: TuiConfig,
     statusline: StatusLineConfig,
     external_statusline: Option<String>,
     keymap: Keymap,
@@ -113,6 +116,7 @@ impl App {
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
+            model_display_name: None,
             entries: Vec::new(),
             visible_start: 0,
             hidden_turns: 0,
@@ -127,6 +131,7 @@ impl App {
             cwd: None,
             expanded: false,
             theme: Theme::default(),
+            tui_config: TuiConfig::default(),
             statusline: StatusLineConfig::default(),
             external_statusline: None,
             keymap: Keymap::default(),
@@ -138,10 +143,24 @@ impl App {
         }
     }
 
+    /// Sets a human-friendly model display name shown in the TUI statusline and header.
+    #[must_use]
+    pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
+        self.model_display_name = Some(name.into());
+        self
+    }
+
     /// Sets the active [`Theme`] for rendering.
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
+        self
+    }
+
+    /// Sets the active [`TuiConfig`] controlling layout, input, and chrome.
+    #[must_use]
+    pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        self.tui_config = tui_config;
         self
     }
 
@@ -183,6 +202,11 @@ impl App {
     /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Returns the human-friendly model display name if set, falling back to [`Self::model`].
+    pub fn model_display_name(&self) -> &str {
+        self.model_display_name.as_deref().unwrap_or(&self.model)
     }
 
     /// Returns the transcript entries in chronological order.
@@ -250,6 +274,11 @@ impl App {
         &self.statusline
     }
 
+    /// Returns the active [`TuiConfig`].
+    pub const fn tui_config(&self) -> &TuiConfig {
+        &self.tui_config
+    }
+
     /// Returns the latest cached stdout from an external statusline command, if any.
     pub fn external_statusline(&self) -> Option<&str> {
         self.external_statusline.as_deref()
@@ -264,6 +293,7 @@ impl App {
     pub fn statusline_input(&self) -> StatusLineInput {
         StatusContext {
             model: &self.model,
+            model_display: self.model_display_name(),
             cwd: self.cwd.as_deref(),
             used_tokens: self
                 .usage
@@ -273,6 +303,7 @@ impl App {
             status: &self.status,
             expanded: self.expanded,
             width: 0,
+            separator: self.tui_config.glyphs.status_separator.as_str(),
             external_output: self.external_statusline.as_deref(),
         }
         .to_input()

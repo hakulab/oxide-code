@@ -9,6 +9,7 @@ Each entry in a catalog file is a `[[models]]` table storing objective model cap
 ```toml
 [[models]]
 id = "my-local-model"
+name = "My Local Model"
 provider_wire = "openai"
 context_window = 131072
 max_output_tokens = 16384
@@ -19,6 +20,7 @@ supported_efforts = ["low", "medium", "high"]
 | Field                | Type       | Default  | Description                                         |
 | -------------------- | ---------- | -------- | --------------------------------------------------- |
 | `id`                 | `string`   | Required | Unique wire model identifier                        |
+| `name`               | `string`   | None     | Optional human-friendly display name for the TUI    |
 | `provider_wire`      | `string`   | Required | Wire protocol (`google`, `openai`, or `anthropic`)  |
 | `context_window`     | `integer`  | Required | Maximum input context window in tokens              |
 | `max_output_tokens`  | `integer`  | Required | Maximum output tokens per response                  |

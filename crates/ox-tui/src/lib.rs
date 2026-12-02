@@ -2,6 +2,7 @@
 
 mod app;
 mod command;
+mod config;
 mod keymap;
 mod markdown;
 mod overlay;
@@ -14,6 +15,11 @@ pub use app::{
     App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ToolCallStatus, TranscriptEntry,
 };
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
+pub use config::{
+    Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
+    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, resolve_tui_config,
+};
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};
 pub use overlay::{Overlay, OverlayOutcome};

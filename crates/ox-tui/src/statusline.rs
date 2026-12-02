@@ -97,8 +97,10 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
 /// Snapshot of UI state passed to a [`StatusLineProvider`] during rendering.
 #[derive(Debug, Clone)]
 pub struct StatusContext<'a> {
-    /// Active model identifier.
+    /// Active wire model identifier.
     pub model: &'a str,
+    /// Human-friendly model display name shown in the built-in statusline.
+    pub model_display: &'a str,
     /// Active working directory path, if configured.
     pub cwd: Option<&'a str>,
     /// Cumulative tokens used in the session.
@@ -111,6 +113,8 @@ pub struct StatusContext<'a> {
     pub expanded: bool,
     /// Available statusline width in terminal cells.
     pub width: u16,
+    /// Separator placed between adjacent statusline segments.
+    pub separator: &'a str,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
 }
@@ -122,12 +126,14 @@ impl<'a> StatusContext<'a> {
         let usage = app.usage();
         Self {
             model: app.model(),
+            model_display: app.model_display_name(),
             cwd: app.cwd(),
             used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
             context_window: app.context_window(),
             status: app.status(),
             expanded: ctx.expanded,
             width,
+            separator: app.tui_config().glyphs.status_separator.as_str(),
             external_output: app.external_statusline(),
         }
     }
@@ -284,7 +290,7 @@ fn render_segments(
             continue;
         };
         if !first {
-            out.push(Span::styled("  ", theme.muted));
+            out.push(Span::styled(ctx.separator.to_owned(), theme.muted));
         }
         out.push(span);
         first = false;
@@ -301,7 +307,7 @@ fn render_segment(
 ) -> Option<Span<'static>> {
     match segment {
         StatusSegment::Model => Some(Span::styled(
-            ctx.model.to_owned(),
+            ctx.model_display.to_owned(),
             theme.status_bar.add_modifier(Modifier::BOLD),
         )),
 
@@ -338,7 +344,6 @@ fn render_context_segment(
 
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
-        let window_label = format_tokens_k(window);
         let style = if pct >= u64::from(thresholds.error_pct) {
             theme.tool_error
         } else if pct >= u64::from(thresholds.warn_pct) {
@@ -346,7 +351,7 @@ fn render_context_segment(
         } else {
             theme.tool_ok
         };
-        Span::styled(format!("Ctx: {pct}% ({used_label}/{window_label})"), style)
+        Span::styled(format!("Ctx: {pct}%"), style)
     } else {
         Span::styled(format!("Ctx: {used_label}"), theme.status_bar)
     }
@@ -649,7 +654,7 @@ mod tests {
             .iter()
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
-        assert_eq!(ctx_span.content.as_ref(), "Ctx: 1% (1.5k/100k)");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 1%");
         assert_eq!(ctx_span.style, theme.tool_ok);
 
         // >= 50%: warning
@@ -664,7 +669,7 @@ mod tests {
             .iter()
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
-        assert_eq!(ctx_span.content.as_ref(), "Ctx: 51% (51k/100k)");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 51%");
         assert_eq!(ctx_span.style, theme.tool_running);
 
         // >= 80%: error
@@ -679,7 +684,7 @@ mod tests {
             .iter()
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
-        assert_eq!(ctx_span.content.as_ref(), "Ctx: 81% (81k/100k)");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 81%");
         assert_eq!(ctx_span.style, theme.tool_error);
     }
 
@@ -706,7 +711,7 @@ mod tests {
             .iter()
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
-        assert_eq!(warn_span.content.as_ref(), "Ctx: 25% (25k/100k)");
+        assert_eq!(warn_span.content.as_ref(), "Ctx: 25%");
         assert_eq!(warn_span.style, theme.tool_running);
 
         // 45% triggers error under custom thresholds
@@ -721,7 +726,7 @@ mod tests {
             .iter()
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
-        assert_eq!(err_span.content.as_ref(), "Ctx: 45% (45k/100k)");
+        assert_eq!(err_span.content.as_ref(), "Ctx: 45%");
         assert_eq!(err_span.style, theme.tool_error);
 
         // Serde defaults populate 50 / 80 when omitted

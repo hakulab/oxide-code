@@ -47,6 +47,9 @@ fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
 pub struct CatalogModel {
     /// Unique wire model identifier (for example `gemini-4-carbon`).
     pub id: String,
+    /// Optional human-friendly display name shown in the TUI (for example `Gemini 4 Carbon`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Provider wire protocol used to talk to this model.
     #[serde(rename = "provider_wire")]
     pub wire: ProviderWire,
@@ -65,6 +68,12 @@ pub struct CatalogModel {
 }
 
 impl CatalogModel {
+    /// Returns the human-friendly display name if set, falling back to [`Self::id`].
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+
     /// Clamps a requested [`ReasoningEffort`] to what this model supports.
     ///
     /// - Returns `None` when `supports_reasoning` is `false`.
@@ -439,12 +448,14 @@ mod tests {
     fn clamp_reasoning_effort_handles_non_reasoning_and_supported_efforts() {
         let non_reasoning = CatalogModel {
             id: "my-local-model".to_owned(),
+            name: None,
             wire: ProviderWire::OpenAi,
             context_window: 32_768,
             max_output_tokens: 4_096,
             supports_reasoning: false,
             supported_efforts: vec![ReasoningEffort::Low],
         };
+        assert_eq!(non_reasoning.display_name(), "my-local-model");
         assert_eq!(
             non_reasoning.clamp_reasoning_effort(ReasoningEffort::High),
             None
@@ -452,12 +463,14 @@ mod tests {
 
         let unconstrained = CatalogModel {
             id: "my-reasoning-model".to_owned(),
+            name: Some("My Reasoning Model".to_owned()),
             wire: ProviderWire::OpenAi,
             context_window: 128_000,
             max_output_tokens: 16_384,
             supports_reasoning: true,
             supported_efforts: Vec::new(),
         };
+        assert_eq!(unconstrained.display_name(), "My Reasoning Model");
         assert_eq!(
             unconstrained.clamp_reasoning_effort(ReasoningEffort::Xhigh),
             Some(ReasoningEffort::Xhigh)
@@ -465,6 +478,7 @@ mod tests {
 
         let bounded_unsorted = CatalogModel {
             id: "my-bounded-model".to_owned(),
+            name: None,
             wire: ProviderWire::OpenAi,
             context_window: 128_000,
             max_output_tokens: 16_384,

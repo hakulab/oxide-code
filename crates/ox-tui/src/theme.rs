@@ -1,13 +1,17 @@
 //! Semantic color palette, TOML theme loading, and rendering context for the terminal UI.
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
+use crate::config::TuiConfigPatch;
+
 const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
+const DEFAULT_TOML: &str = include_str!("../themes/default.toml");
 const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../themes/catppuccin-mocha.toml");
 const CATPPUCCIN_LATTE_TOML: &str = include_str!("../themes/catppuccin-latte.toml");
 
@@ -64,58 +68,55 @@ pub struct Theme {
     pub overlay_item: Style,
     /// Status bar background and foreground.
     pub status_bar: Style,
+    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
+    pub tui: Option<TuiConfigPatch>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            border: Style::default().fg(Color::DarkGray),
-            border_focused: Style::default().fg(Color::Cyan),
-            muted: Style::default().fg(Color::DarkGray),
-            user_prefix: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            user_body: Style::default().fg(Color::White),
-            thinking_prefix: Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::ITALIC),
-            thinking_body: Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::ITALIC),
-            assistant_prefix: Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-            assistant_body: Style::default(),
-            tool_running: Style::default().fg(Color::Yellow),
-            tool_ok: Style::default().fg(Color::Blue),
-            tool_error: Style::default().fg(Color::Red),
-            tool_body: Style::default().fg(Color::Gray),
-            system: Style::default().fg(Color::Magenta),
-            md_heading: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            md_bullet: Style::default().fg(Color::Cyan),
-            md_inline_code: Style::default().fg(Color::Yellow),
-            md_code_block: Style::default().fg(Color::Gray),
-            md_code_fence: Style::default().fg(Color::DarkGray),
-            md_blockquote: Style::default()
-                .fg(Color::Gray)
-                .add_modifier(Modifier::ITALIC),
-            md_rule: Style::default().fg(Color::DarkGray),
-            overlay_title: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            overlay_selected: Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            overlay_item: Style::default(),
-            status_bar: Style::default().fg(Color::Black).bg(Color::Gray),
-        }
+        Self::load_builtin_root(DEFAULT_TOML)
     }
 }
 
 impl Theme {
+    /// Returns an empty theme with unstyled slots, used as the root when loading `default.toml`.
+    fn empty() -> Self {
+        Self {
+            border: Style::default(),
+            border_focused: Style::default(),
+            muted: Style::default(),
+            user_prefix: Style::default(),
+            user_body: Style::default(),
+            thinking_prefix: Style::default(),
+            thinking_body: Style::default(),
+            assistant_prefix: Style::default(),
+            assistant_body: Style::default(),
+            tool_running: Style::default(),
+            tool_ok: Style::default(),
+            tool_error: Style::default(),
+            tool_body: Style::default(),
+            system: Style::default(),
+            md_heading: Style::default(),
+            md_bullet: Style::default(),
+            md_inline_code: Style::default(),
+            md_code_block: Style::default(),
+            md_code_fence: Style::default(),
+            md_blockquote: Style::default(),
+            md_rule: Style::default(),
+            overlay_title: Style::default(),
+            overlay_selected: Style::default(),
+            overlay_item: Style::default(),
+            status_bar: Style::default(),
+            tui: None,
+        }
+    }
+
+    /// Returns the optional `[tui]` defaults declared by this theme.
+    #[must_use]
+    pub const fn tui_overrides(&self) -> Option<&TuiConfigPatch> {
+        self.tui.as_ref()
+    }
+
     /// Returns the names of all built-in palettes.
     pub const fn builtin_names() -> &'static [&'static str] {
         BUILTIN_THEME_NAMES
@@ -131,33 +132,90 @@ impl Theme {
         }
     }
 
+    fn load_builtin_root(toml: &str) -> Self {
+        let spec: ThemeFile =
+            toml::from_str(toml).expect("bundled default theme TOML must be valid");
+        Self::apply_file_spec(Self::empty(), &spec)
+            .expect("bundled default theme TOML must resolve cleanly")
+    }
+
     fn load_builtin(toml: &str) -> Self {
         Self::from_toml(toml).expect("bundled built-in theme TOML must be valid")
     }
 
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
     pub fn from_toml(input: &str) -> Result<Self> {
-        let spec: ThemeFile = toml::from_str(input).context("failed to parse theme TOML")?;
-        Self::from_file_spec(&spec)
+        let mut visited = HashSet::new();
+        Self::from_toml_with_context(input, None, &mut visited)
     }
 
-    /// Loads a TOML theme file from disk.
+    /// Loads a TOML theme file from disk, resolving `inherits` against built-in palettes or
+    /// relative / absolute theme file paths with cycle detection.
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        let mut visited = HashSet::new();
+        Self::load_file_inner(path.as_ref(), &mut visited)
+    }
+
+    fn load_file_inner(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<Self> {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !visited.insert(canonical.clone()) {
+            bail!(
+                "theme inheritance cycle detected at `{}`",
+                canonical.display()
+            );
+        }
         let content = fs::read_to_string(path)
             .with_context(|| format!("failed to read theme file `{}`", path.display()))?;
-        Self::from_toml(&content)
+        let base_dir = path.parent();
+        let result = Self::from_toml_with_context(&content, base_dir, visited);
+        visited.remove(&canonical);
+        result
     }
 
-    fn from_file_spec(spec: &ThemeFile) -> Result<Self> {
-        let mut theme = match spec.base.as_deref() {
-            Some(name) => {
-                Self::by_name(name).ok_or_else(|| anyhow!("unknown base theme `{name}`"))?
+    fn from_toml_with_context(
+        input: &str,
+        base_dir: Option<&Path>,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<Self> {
+        let spec: ThemeFile = toml::from_str(input).context("failed to parse theme TOML")?;
+        Self::from_file_spec(&spec, base_dir, visited)
+    }
+
+    fn from_file_spec(
+        spec: &ThemeFile,
+        base_dir: Option<&Path>,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<Self> {
+        if spec.inherits.is_some() && spec.base.is_some() {
+            bail!("theme file cannot set both `inherits` and `base`");
+        }
+
+        let base = if let Some(parent) = spec.inherits.as_deref() {
+            if let Some(builtin) = Self::by_name(parent) {
+                builtin
+            } else {
+                let parent_path = Path::new(parent);
+                let resolved = if parent_path.is_absolute() {
+                    parent_path.to_path_buf()
+                } else if let Some(dir) = base_dir {
+                    dir.join(parent_path)
+                } else {
+                    parent_path.to_path_buf()
+                };
+                if !resolved.exists() {
+                    bail!("unknown inherited theme `{parent}`");
+                }
+                Self::load_file_inner(&resolved, visited)?
             }
-
-            None => Self::default(),
+        } else if let Some(name) = spec.base.as_deref() {
+            Self::by_name(name).ok_or_else(|| anyhow!("unknown base theme `{name}`"))?
+        } else {
+            Self::default()
         };
+        Self::apply_file_spec(base, spec)
+    }
 
+    fn apply_file_spec(mut theme: Self, spec: &ThemeFile) -> Result<Self> {
         apply_optional_style(&mut theme.border, spec.border.as_ref())?;
         apply_optional_style(&mut theme.border_focused, spec.border_focused.as_ref())?;
         apply_optional_style(&mut theme.muted, spec.muted.as_ref())?;
@@ -183,6 +241,13 @@ impl Theme {
         apply_optional_style(&mut theme.overlay_selected, spec.overlay_selected.as_ref())?;
         apply_optional_style(&mut theme.overlay_item, spec.overlay_item.as_ref())?;
         apply_optional_style(&mut theme.status_bar, spec.status_bar.as_ref())?;
+
+        if let Some(tui_patch) = &spec.tui {
+            match &mut theme.tui {
+                Some(existing) => existing.merge(tui_patch.clone()),
+                None => theme.tui = Some(tui_patch.clone()),
+            }
+        }
 
         Ok(theme)
     }
@@ -210,6 +275,10 @@ pub struct StyleSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeFile {
+    /// Optional parent theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or file path
+    /// inherited for both colors and `[tui]` defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherits: Option<String>,
     /// Optional base built-in palette name (`default`, `catppuccin-mocha`, `catppuccin-latte`).
     pub base: Option<String>,
     /// Border style override.
@@ -262,6 +331,8 @@ pub struct ThemeFile {
     pub overlay_item: Option<StyleSpec>,
     /// Status bar style override.
     pub status_bar: Option<StyleSpec>,
+    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
+    pub tui: Option<TuiConfigPatch>,
 }
 
 /// Read-only rendering parameters passed down to transcript and widget builders.
@@ -352,9 +423,11 @@ mod tests {
     fn default_theme_sets_distinct_semantic_styles() {
         let theme = Theme::default();
         assert_eq!(theme.user_prefix.fg, Some(Color::Cyan));
+        assert_eq!(theme.user_body.fg, Some(Color::Reset));
         assert_eq!(theme.assistant_prefix.fg, Some(Color::Green));
         assert_eq!(theme.tool_error.fg, Some(Color::Red));
-        assert_eq!(theme.status_bar.bg, Some(Color::Gray));
+        assert_eq!(theme.status_bar.bg, None);
+        assert!(theme.muted.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -509,5 +582,137 @@ mod tests {
             parse_color("reset").expect("reset should parse"),
             Color::Reset
         );
+    }
+
+    #[test]
+    fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
+        let theme_toml = indoc! {r#"
+            base = "catppuccin-mocha"
+
+            [tui.layout]
+            slots = ["header", "transcript", "input", "statusline", "hints"]
+            padding_x = 2
+
+            [tui.input]
+            border = "rounded"
+            prompt = "» "
+
+            [tui.chrome]
+            message_style = "box"
+            tool_style = "card"
+            density = "relaxed"
+            show_dividers = true
+        "#};
+        let user_toml = indoc! {r#"
+            [input]
+            border = "none"
+
+            [chrome]
+            density = "compact"
+            show_dividers = false
+        "#};
+
+        let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
+        let user_patch: crate::config::TuiConfigPatch =
+            toml::from_str(user_toml).expect("user tui patch should parse");
+        let resolved = crate::config::resolve_tui_config(theme.tui_overrides(), &user_patch);
+
+        assert!(theme.tui_overrides().is_some());
+        assert_eq!(
+            resolved.layout.slots,
+            vec![
+                crate::config::LayoutSlot::Header,
+                crate::config::LayoutSlot::Transcript,
+                crate::config::LayoutSlot::Input,
+                crate::config::LayoutSlot::Statusline,
+                crate::config::LayoutSlot::Hints,
+            ]
+        );
+        assert_eq!(resolved.layout.padding_x, 2);
+        assert_eq!(resolved.input.border, crate::config::InputBorderStyle::None);
+        assert_eq!(resolved.input.prompt, "» ");
+        assert_eq!(
+            resolved.chrome.message_style,
+            crate::config::MessageStyle::Box
+        );
+        assert_eq!(resolved.chrome.tool_style, crate::config::ToolStyle::Card);
+        assert_eq!(resolved.chrome.density, crate::config::Density::Compact);
+        assert!(!resolved.chrome.show_dividers);
+    }
+
+    #[test]
+    fn default_theme_bundles_full_tui_defaults() {
+        let theme = Theme::default();
+        let tui_patch = theme
+            .tui_overrides()
+            .expect("default.toml should bundle [tui] defaults");
+        assert_eq!(tui_patch.resolve(), crate::config::TuiConfig::default());
+    }
+
+    #[test]
+    fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
+        let partial = indoc! {r##"
+            inherits = "default"
+
+            [user_prefix]
+            fg = "#00ffaa"
+
+            [tui.input]
+            border = "rounded"
+        "##};
+        let theme = Theme::from_toml(partial).expect("inherits default should parse");
+        assert_eq!(theme.user_prefix.fg, Some(Color::Rgb(0x00, 0xff, 0xaa)));
+        let resolved = theme
+            .tui_overrides()
+            .expect("inherited [tui] should be present")
+            .resolve();
+        assert_eq!(
+            resolved.input.border,
+            crate::config::InputBorderStyle::Rounded
+        );
+        assert_eq!(resolved.chrome.density, crate::config::Density::Normal);
+
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let parent_path = dir.path().join("parent.toml");
+        let child_path = dir.path().join("child.toml");
+        std::fs::write(
+            &parent_path,
+            indoc! {r#"
+                inherits = "catppuccin-mocha"
+
+                [tui.chrome]
+                density = "relaxed"
+            "#},
+        )
+        .expect("write parent theme");
+        std::fs::write(
+            &child_path,
+            indoc! {r#"
+                inherits = "parent.toml"
+
+                [tui.input]
+                border = "none"
+            "#},
+        )
+        .expect("write child theme");
+
+        let child = Theme::load_file(&child_path).expect("child theme should load");
+        let child_tui = child
+            .tui_overrides()
+            .expect("child should inherit [tui]")
+            .resolve();
+        assert_eq!(child_tui.chrome.density, crate::config::Density::Relaxed);
+        assert_eq!(
+            child_tui.input.border,
+            crate::config::InputBorderStyle::None
+        );
+
+        let cycle_a = dir.path().join("a.toml");
+        let cycle_b = dir.path().join("b.toml");
+        std::fs::write(&cycle_a, "inherits = \"b.toml\"\n").expect("write a.toml");
+        std::fs::write(&cycle_b, "inherits = \"a.toml\"\n").expect("write b.toml");
+
+        let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
+        assert!(err.to_string().contains("cycle"));
     }
 }

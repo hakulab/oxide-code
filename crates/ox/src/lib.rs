@@ -19,7 +19,9 @@ use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
-use ox_core::config::{Config, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig};
+use ox_core::config::{
+    Config, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig, TuiConfigPatch,
+};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::message::Message;
@@ -32,7 +34,7 @@ use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
-use ox_tui::{App, Theme};
+use ox_tui::{App, Theme, resolve_tui_config};
 
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::sessions::{
@@ -491,6 +493,7 @@ async fn build_chat_agent_with_default_config(
         runtime.reasoning_effort,
     )?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
+    let tui_config = resolve_tui_config(theme.tui_overrides(), &runtime.tui);
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
     let system = build_system_prompt(
@@ -519,9 +522,13 @@ async fn build_chat_agent_with_default_config(
     .await?;
     let mut app = App::new(&runtime.wire_model)
         .with_theme(theme)
+        .with_tui_config(tui_config)
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
         .with_skills(&skills);
+    if let Some(name) = runtime.model_display_name {
+        app = app.with_model_display_name(name);
+    }
     if let Some(window) = runtime.context_window {
         app = app.with_context_window(window);
     }
@@ -969,6 +976,7 @@ fn resolve_default_config_path_from(
 struct ResolvedRuntime {
     provider: ProviderConfig,
     wire_model: String,
+    model_display_name: Option<String>,
     max_output_tokens: Option<u32>,
     context_window: Option<u64>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -977,6 +985,7 @@ struct ResolvedRuntime {
     theme: Option<String>,
     memory: MemoryConfig,
     statusline: StatusLineConfig,
+    tui: TuiConfigPatch,
 }
 
 #[derive(Default)]
@@ -1087,6 +1096,7 @@ async fn resolve_provider_with_default(lookup: ProviderLookup<'_>) -> Result<Res
             retry_base_delay_ms: None,
         },
         wire_model: model,
+        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
         context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
         reasoning_effort: None,
@@ -1095,6 +1105,7 @@ async fn resolve_provider_with_default(lookup: ProviderLookup<'_>) -> Result<Res
         theme: None,
         memory: MemoryConfig::default(),
         statusline: StatusLineConfig::default(),
+        tui: TuiConfigPatch::default(),
     })
 }
 
@@ -1173,6 +1184,7 @@ fn resolve_runtime_from_config(
     Ok(ResolvedRuntime {
         provider: provider_cfg,
         wire_model: model_cfg.model.clone(),
+        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
         max_output_tokens,
         context_window,
         reasoning_effort: model_cfg.reasoning_effort,
@@ -1181,6 +1193,7 @@ fn resolve_runtime_from_config(
         theme: resolved_theme,
         memory: cfg.memory,
         statusline: cfg.statusline,
+        tui: cfg.tui,
     })
 }
 

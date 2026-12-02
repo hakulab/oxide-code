@@ -6,14 +6,14 @@ The `ox` TUI renders a single-row statusline at the bottom of the screen in one 
 
 By default, the statusline displays a clean, icon-free layout split into left and right groups:
 
-- **Left**: Active model identifier and context usage formatted as `Ctx: <pct>% (<used>k/<window>k)` when the context window size is known, or `Ctx: <used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
+- **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `Ctx: <pct>%` when the context window size is known, or `Ctx: <used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`), plus the active agent state (`thinking`, `streaming`, or the running tool name) only while busy.
 
 `StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `left` and `right` vectors of `StatusSegment` values so callers can reorder or customize the bar:
 
 | Segment                 | Description                                                |
 | ----------------------- | ---------------------------------------------------------- |
-| `model`                 | Active model identifier                                    |
+| `model`                 | Active model display name (or wire model identifier)       |
 | `context`               | Context token usage with 3-tier color thresholds           |
 | `expanded`              | Shown as `expanded` when tool call details are expanded    |
 | `status`                | Active agent state (`thinking`, `streaming`, or tool name) |
