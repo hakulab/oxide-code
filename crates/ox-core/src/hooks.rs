@@ -877,7 +877,9 @@ mod tests {
                     indoc! {"
                         note 1
                         context 1
-                        note 2"}
+                        note 2
+                    "}
+                    .trim_end()
                     .into(),
                 ),
                 updated_input: Some(json!({ "command": "echo safe" })),

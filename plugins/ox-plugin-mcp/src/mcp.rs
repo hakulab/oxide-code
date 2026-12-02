@@ -756,7 +756,9 @@ mod tests {
             indoc! {"
                 hello
                 [image: image/png]
-                body"}
+                body
+            "}
+            .trim_end()
         );
         assert!(mapped.is_error);
     }
