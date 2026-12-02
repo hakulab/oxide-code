@@ -102,7 +102,7 @@ See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/ca
 
 ## Bundled `[tui.glyphs]` Overrides
 
-Themes and user configuration can override individual icons under `[tui.glyphs]` (for full icon sets such as ASCII or Nerd Font, select a `[tui] preset` in `config.toml` or a `tui/<name>.toml` file):
+Themes and user configuration can override individual icons under `[tui.glyphs]`:
 
 | Field              | Type     | Default | Description                                             |
 | ------------------ | -------- | ------- | ------------------------------------------------------- |
@@ -113,3 +113,5 @@ Themes and user configuration can override individual icons under `[tui.glyphs]`
 | `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
 | `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
 | `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+
+For full icon sets such as ASCII or Nerd Font, select a `[tui] preset` in `config.toml` or a `tui/<name>.toml` file.
