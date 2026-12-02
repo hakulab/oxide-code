@@ -1,6 +1,7 @@
 cachix
 Catppuccin
 clippy
+cmark
 Deque
 devkit
 direnv
@@ -23,6 +24,7 @@ rustc
 rustls
 serde
 shfmt
+ssize
 stdenv
 substituters
 taplo

@@ -60,6 +60,20 @@ pub struct Theme {
     pub md_blockquote: Style,
     /// Markdown thematic break horizontal rule.
     pub md_rule: Style,
+    /// Markdown table box-drawing borders.
+    pub md_table_border: Style,
+    /// Markdown table header cells.
+    pub md_table_header: Style,
+    /// Syntax-highlighted keywords in fenced code blocks.
+    pub md_code_keyword: Style,
+    /// Syntax-highlighted strings in fenced code blocks.
+    pub md_code_string: Style,
+    /// Syntax-highlighted comments in fenced code blocks.
+    pub md_code_comment: Style,
+    /// Syntax-highlighted numbers in fenced code blocks.
+    pub md_code_number: Style,
+    /// Syntax-highlighted types in fenced code blocks.
+    pub md_code_type: Style,
     /// Overlay title and prompt text.
     pub overlay_title: Style,
     /// Highlighted item in an overlay list or confirmation bar.
@@ -103,6 +117,13 @@ impl Theme {
             md_code_fence: Style::default(),
             md_blockquote: Style::default(),
             md_rule: Style::default(),
+            md_table_border: Style::default(),
+            md_table_header: Style::default(),
+            md_code_keyword: Style::default(),
+            md_code_string: Style::default(),
+            md_code_comment: Style::default(),
+            md_code_number: Style::default(),
+            md_code_type: Style::default(),
             overlay_title: Style::default(),
             overlay_selected: Style::default(),
             overlay_item: Style::default(),
@@ -237,6 +258,13 @@ impl Theme {
         apply_optional_style(&mut theme.md_code_fence, spec.md_code_fence.as_ref())?;
         apply_optional_style(&mut theme.md_blockquote, spec.md_blockquote.as_ref())?;
         apply_optional_style(&mut theme.md_rule, spec.md_rule.as_ref())?;
+        apply_optional_style(&mut theme.md_table_border, spec.md_table_border.as_ref())?;
+        apply_optional_style(&mut theme.md_table_header, spec.md_table_header.as_ref())?;
+        apply_optional_style(&mut theme.md_code_keyword, spec.md_code_keyword.as_ref())?;
+        apply_optional_style(&mut theme.md_code_string, spec.md_code_string.as_ref())?;
+        apply_optional_style(&mut theme.md_code_comment, spec.md_code_comment.as_ref())?;
+        apply_optional_style(&mut theme.md_code_number, spec.md_code_number.as_ref())?;
+        apply_optional_style(&mut theme.md_code_type, spec.md_code_type.as_ref())?;
         apply_optional_style(&mut theme.overlay_title, spec.overlay_title.as_ref())?;
         apply_optional_style(&mut theme.overlay_selected, spec.overlay_selected.as_ref())?;
         apply_optional_style(&mut theme.overlay_item, spec.overlay_item.as_ref())?;
@@ -323,6 +351,20 @@ pub struct ThemeFile {
     pub md_blockquote: Option<StyleSpec>,
     /// Markdown thematic break style override.
     pub md_rule: Option<StyleSpec>,
+    /// Markdown table border style override.
+    pub md_table_border: Option<StyleSpec>,
+    /// Markdown table header style override.
+    pub md_table_header: Option<StyleSpec>,
+    /// Syntax-highlighted code keyword style override.
+    pub md_code_keyword: Option<StyleSpec>,
+    /// Syntax-highlighted code string style override.
+    pub md_code_string: Option<StyleSpec>,
+    /// Syntax-highlighted code comment style override.
+    pub md_code_comment: Option<StyleSpec>,
+    /// Syntax-highlighted code number style override.
+    pub md_code_number: Option<StyleSpec>,
+    /// Syntax-highlighted code type style override.
+    pub md_code_type: Option<StyleSpec>,
     /// Overlay title style override.
     pub overlay_title: Option<StyleSpec>,
     /// Highlighted overlay item style override.

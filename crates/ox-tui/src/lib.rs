@@ -3,6 +3,7 @@
 mod app;
 mod command;
 mod config;
+mod highlight;
 mod keymap;
 mod markdown;
 mod overlay;

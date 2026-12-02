@@ -70,6 +70,29 @@ italic = true
 [md_rule]
 fg = "#9ca0b0"
 
+[md_table_border]
+fg = "#9ca0b0"
+
+[md_table_header]
+fg = "#1e66f5"
+bold = true
+
+[md_code_keyword]
+fg = "#8839ef"
+
+[md_code_string]
+fg = "#40a02b"
+
+[md_code_comment]
+fg = "#9ca0b0"
+italic = true
+
+[md_code_number]
+fg = "#fe640b"
+
+[md_code_type]
+fg = "#df8e1d"
+
 [overlay_title]
 fg = "#1e66f5"
 bold = true
