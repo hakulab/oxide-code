@@ -2246,4 +2246,225 @@ mod tests {
         assert_eq!(removed, 2);
         assert_eq!(agent.history(), &[Message::user("turn 0")]);
     }
+
+    #[tokio::test]
+    async fn steering_whitespace_only_is_ignored_without_extra_turn() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("Done.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        tx.send("   ").expect("queue spaces");
+        tx.send("\n\t").expect("queue newline and tab");
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Hello")], rx)
+            .collect()
+            .await;
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
+        );
+        assert_eq!(wire.recorded_requests().len(), 1);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn steering_not_injected_pre_completion_when_max_turns_reached() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("Final.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+
+        let mut config = AgentConfig::new("claude-sonnet-5-5");
+        config.max_turns = 1;
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            config,
+        );
+
+        let (tx, rx) = steering_channel();
+        tx.send("Follow up after limit").expect("queue steering");
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Hello")], rx)
+            .collect()
+            .await;
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
+        );
+        assert_eq!(wire.recorded_requests().len(), 1);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+
+        let tool_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_1".into(),
+                name: "write".into(),
+                arguments: json!({ "path": "note.txt", "content": "hi" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ])]));
+        let tool_agent = Agent::new(
+            Arc::clone(&tool_wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(Arc::clone(&store), "missing-session");
+
+        let (tx, rx) = steering_channel();
+        tx.send("persist at tool boundary").expect("queue steering");
+        let tool_events: Vec<AgentEvent> = tool_agent
+            .run_with_steering(vec![Message::user("Write note.txt")], rx)
+            .collect()
+            .await;
+
+        assert!(tool_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error(msg) if msg.contains("missing-session")
+        )));
+        assert!(
+            !tool_events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
+        );
+        assert!(
+            !tool_events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Done { .. }))
+        );
+        assert_eq!(tool_wire.recorded_requests().len(), 1);
+
+        let completion_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("First answer.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+        let completion_agent = Agent::new(
+            Arc::clone(&completion_wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(store, "missing-session");
+
+        let (tx, rx) = steering_channel();
+        tx.send("persist before completion")
+            .expect("queue steering");
+        let completion_events: Vec<AgentEvent> = completion_agent
+            .run_with_steering(vec![Message::user("Hello")], rx)
+            .collect()
+            .await;
+
+        assert!(completion_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Error(msg) if msg.contains("missing-session")
+        )));
+        assert!(
+            !completion_events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
+        );
+        assert!(
+            !completion_events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Done { .. }))
+        );
+        assert_eq!(completion_wire.recorded_requests().len(), 1);
+    }
+
+    #[test]
+    fn agent_rewind_to_user_message_preserves_history_when_sqlite_fails_or_in_memory_oob() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        let history = vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+        ];
+
+        let mut agent_with_missing_session = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(store, "missing-session")
+        .with_history(history.clone());
+
+        let sqlite_err = agent_with_missing_session
+            .rewind_to_user_message(0)
+            .expect_err("missing session in store");
+        assert!(matches!(
+            sqlite_err,
+            SessionError::NotFound { id } if id == "missing-session"
+        ));
+        assert_eq!(agent_with_missing_session.history(), history.as_slice());
+
+        let mut in_memory_agent = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_history(vec![Message::user("turn 0"), Message::assistant("reply 0")]);
+
+        let oob_err = in_memory_agent
+            .rewind_to_user_message(1)
+            .expect_err("out of bounds in-memory rewind");
+        assert!(matches!(
+            oob_err,
+            SessionError::InvalidRewindTarget {
+                session_id,
+                user_turn_index: 1,
+                available_turns: 1,
+            } if session_id.is_empty()
+        ));
+        assert_eq!(
+            in_memory_agent.history(),
+            &[Message::user("turn 0"), Message::assistant("reply 0")]
+        );
+    }
 }

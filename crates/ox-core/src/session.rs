@@ -917,4 +917,66 @@ mod tests {
             .expect_err("missing session");
         assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
     }
+
+    #[test]
+    fn rewind_to_last_message_is_noop_and_preserves_seq_contiguity() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        let m0 = store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append m0");
+        let m1 = store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append m1");
+
+        let deleted = store
+            .rewind_to_message("session-1", m1.id)
+            .expect("rewind to last message");
+        assert_eq!(deleted, 0);
+
+        let remaining = store.load_messages("session-1").expect("load messages");
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].id, m0.id);
+        assert_eq!(remaining[1].id, m1.id);
+
+        let m2 = store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append m2 after noop rewind");
+        assert_eq!(m2.seq, 2);
+    }
+
+    #[test]
+    fn rewind_to_user_turn_preserves_seq_contiguity_on_append() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append turn 0");
+        store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append reply 0");
+        store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append turn 1");
+
+        let deleted = store
+            .rewind_to_user_turn("session-1", 0)
+            .expect("rewind to turn 0");
+        assert_eq!(deleted, 2);
+
+        let next = store
+            .append_message("session-1", &Message::assistant("new reply 0"))
+            .expect("append after rewind");
+        assert_eq!(next.seq, 1);
+
+        let loaded = store.load_messages("session-1").expect("load messages");
+        let sequences: Vec<i64> = loaded.iter().map(|msg| msg.seq).collect();
+        assert_eq!(sequences, vec![0, 1]);
+    }
 }
