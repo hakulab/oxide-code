@@ -29,7 +29,6 @@ pub struct RpcRequest {
     /// JSON-RPC version string (`"2.0"`).
     pub jsonrpc: String,
     /// Request identifier (`None` for notifications).
-    #[serde(default)]
     pub id: Option<Value>,
     /// Target RPC method name.
     pub method: String,
@@ -120,7 +119,7 @@ pub struct PluginCommandArg {
     /// Argument name.
     pub name: String,
     /// Optional human-readable description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Whether the argument must be supplied when invoking the command.
     #[serde(default)]
@@ -135,7 +134,6 @@ pub struct PluginCommand {
     /// Short description shown in help output.
     pub description: String,
     /// Optional default keybinding hint.
-    #[serde(default)]
     pub default_keybinding: Option<String>,
     /// Optional argument declarations accepted by `command/invoke`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -192,7 +190,7 @@ pub struct CommandInvokeResult {
     /// Rendered prompt text returned to the host.
     pub content: String,
     /// Optional short description returned by the MCP prompt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 

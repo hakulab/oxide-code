@@ -70,7 +70,6 @@ pub struct StdioServerConfig {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Per-request timeout in milliseconds.
-    #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 
@@ -110,7 +109,6 @@ pub struct HttpServerConfig {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// Per-request timeout in milliseconds.
-    #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
 

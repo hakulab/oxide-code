@@ -18,12 +18,12 @@ const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderWire {
-    /// Native Google Gemini HTTP/SSE API.
+    /// Native Google Gemini HTTP / SSE API.
     Google,
-    /// OpenAI-compatible HTTP/SSE API.
+    /// OpenAI-compatible HTTP / SSE API.
     #[serde(rename = "openai", alias = "open-ai")]
     OpenAi,
-    /// Anthropic Messages HTTP/SSE API.
+    /// Anthropic Messages HTTP / SSE API.
     Anthropic,
 }
 
@@ -51,13 +51,10 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub no_proxy: bool,
     /// Optional per-request HTTP timeout in milliseconds.
-    #[serde(default)]
     pub timeout_ms: Option<u64>,
     /// Maximum number of retry attempts for transient HTTP or transport errors.
-    #[serde(default)]
     pub max_retries: Option<u32>,
     /// Base backoff delay in milliseconds between retry attempts.
-    #[serde(default)]
     pub retry_base_delay_ms: Option<u64>,
 }
 

@@ -390,7 +390,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         Some(other) => {
             return Err(SkillError::MalformedFrontmatter {
                 path: path.to_path_buf(),
-                reason: format!("invalid activation `{other}`; expected `on_demand` or `always`"),
+                reason: format!("invalid activation `{other}`: expected `on_demand` or `always`"),
             });
         }
     };
@@ -423,7 +423,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         Some(other) => {
             return Err(SkillError::MalformedFrontmatter {
                 path: path.to_path_buf(),
-                reason: format!("invalid user_invocable `{other}`; expected `true` or `false`"),
+                reason: format!("invalid user_invocable `{other}`: expected `true` or `false`"),
             });
         }
     };

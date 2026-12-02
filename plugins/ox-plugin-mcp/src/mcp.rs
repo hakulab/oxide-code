@@ -568,16 +568,15 @@ fn extract_rpc_result(msg: &Value) -> Result<Value, McpError> {
 struct ToolsListResult {
     #[serde(default)]
     tools: Vec<McpToolEntry>,
-    #[serde(default, rename = "nextCursor")]
+    #[serde(rename = "nextCursor")]
     next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct McpToolEntry {
     name: String,
-    #[serde(default)]
     description: Option<String>,
-    #[serde(default, rename = "inputSchema")]
+    #[serde(rename = "inputSchema")]
     input_schema: Option<Value>,
 }
 
@@ -610,7 +609,6 @@ enum McpContentBlock {
 struct McpResource {
     #[serde(default)]
     uri: String,
-    #[serde(default)]
     text: Option<String>,
 }
 
@@ -652,14 +650,13 @@ impl McpCallToolResult {
 struct PromptsListResult {
     #[serde(default)]
     prompts: Vec<McpPromptEntry>,
-    #[serde(default, rename = "nextCursor")]
+    #[serde(rename = "nextCursor")]
     next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct McpPromptEntry {
     name: String,
-    #[serde(default)]
     description: Option<String>,
     #[serde(default)]
     arguments: Vec<McpPromptArg>,
@@ -668,7 +665,6 @@ struct McpPromptEntry {
 #[derive(Debug, Deserialize)]
 struct McpPromptArg {
     name: String,
-    #[serde(default)]
     description: Option<String>,
     #[serde(default)]
     required: bool,
@@ -676,7 +672,6 @@ struct McpPromptArg {
 
 #[derive(Debug, Deserialize)]
 struct McpGetPromptResult {
-    #[serde(default)]
     description: Option<String>,
     #[serde(default)]
     messages: Vec<McpPromptMessage>,

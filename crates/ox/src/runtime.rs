@@ -734,7 +734,7 @@ mod tests {
             ..ProviderLookup::default()
         })
         .await
-        .unwrap();
+        .expect("resolve non-reasoning model without effort");
         assert_eq!(runtime.reasoning_effort, None);
 
         let runtime = resolve_provider_with_default(ProviderLookup {
@@ -744,7 +744,7 @@ mod tests {
             ..ProviderLookup::default()
         })
         .await
-        .unwrap();
+        .expect("resolve non-reasoning model with high effort");
         assert_eq!(runtime.reasoning_effort, None);
 
         let runtime = resolve_provider_with_default(ProviderLookup {
@@ -754,7 +754,7 @@ mod tests {
             ..ProviderLookup::default()
         })
         .await
-        .unwrap();
+        .expect("resolve bounded model with clamped effort");
         assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::High));
 
         let runtime = resolve_provider_with_default(ProviderLookup {
@@ -764,7 +764,7 @@ mod tests {
             ..ProviderLookup::default()
         })
         .await
-        .unwrap();
+        .expect("resolve bounded model with supported effort");
         assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::Medium));
     }
 
@@ -884,19 +884,19 @@ mod tests {
         let root = dir_only.path();
         tokio::fs::create_dir_all(root.join("config.d"))
             .await
-            .unwrap();
+            .expect("create config.d");
         tokio::fs::create_dir_all(root.join("providers"))
             .await
-            .unwrap();
+            .expect("create providers");
         tokio::fs::create_dir_all(root.join("models"))
             .await
-            .unwrap();
+            .expect("create models");
         tokio::fs::write(
             root.join("config.d/01-main.toml"),
             "default_model = \"dir\"\n",
         )
         .await
-        .unwrap();
+        .expect("write config.d/01-main.toml");
         tokio::fs::write(
             root.join("providers/openai.toml"),
             indoc! {r#"
@@ -905,7 +905,7 @@ mod tests {
             "#},
         )
         .await
-        .unwrap();
+        .expect("write providers/openai.toml");
         tokio::fs::write(
             root.join("models/dir.toml"),
             indoc! {r#"
@@ -914,7 +914,7 @@ mod tests {
             "#},
         )
         .await
-        .unwrap();
+        .expect("write models/dir.toml");
 
         let runtime = resolve_provider_with_default(ProviderLookup {
             default_config_path: Some(root.join("config.toml")),

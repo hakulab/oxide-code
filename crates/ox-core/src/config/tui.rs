@@ -167,84 +167,56 @@ impl TuiConfigPatch {
 
     /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
     pub fn merge(&mut self, overlay: Self) {
+        fn merge_opt<T>(target: &mut Option<T>, overlay: Option<T>) {
+            if overlay.is_some() {
+                *target = overlay;
+            }
+        }
+
         if let Some(preset) = overlay.preset.filter(|s| !s.trim().is_empty()) {
             self.preset = Some(preset);
         }
 
         if let Some(overlay_layout) = overlay.layout {
             let target = self.layout.get_or_insert_with(TuiLayoutPatch::default);
-            if overlay_layout.slots.is_some() {
-                target.slots = overlay_layout.slots;
-            }
-            if overlay_layout.padding_x.is_some() {
-                target.padding_x = overlay_layout.padding_x;
-            }
+            merge_opt(&mut target.slots, overlay_layout.slots);
+            merge_opt(&mut target.padding_x, overlay_layout.padding_x);
         }
 
         if let Some(overlay_input) = overlay.input {
             let target = self.input.get_or_insert_with(TuiInputPatch::default);
-            if overlay_input.border.is_some() {
-                target.border = overlay_input.border;
-            }
-            if overlay_input.prompt.is_some() {
-                target.prompt = overlay_input.prompt;
-            }
-            if overlay_input.placeholder.is_some() {
-                target.placeholder = overlay_input.placeholder;
-            }
-            if overlay_input.padding_x.is_some() {
-                target.padding_x = overlay_input.padding_x;
-            }
-            if overlay_input.min_height.is_some() {
-                target.min_height = overlay_input.min_height;
-            }
-            if overlay_input.max_height.is_some() {
-                target.max_height = overlay_input.max_height;
-            }
+            merge_opt(&mut target.border, overlay_input.border);
+            merge_opt(&mut target.prompt, overlay_input.prompt);
+            merge_opt(&mut target.placeholder, overlay_input.placeholder);
+            merge_opt(&mut target.padding_x, overlay_input.padding_x);
+            merge_opt(&mut target.min_height, overlay_input.min_height);
+            merge_opt(&mut target.max_height, overlay_input.max_height);
         }
 
         if let Some(overlay_chrome) = overlay.chrome {
             let target = self.chrome.get_or_insert_with(TuiChromePatch::default);
-            if overlay_chrome.transcript_border.is_some() {
-                target.transcript_border = overlay_chrome.transcript_border;
-            }
-            if overlay_chrome.message_style.is_some() {
-                target.message_style = overlay_chrome.message_style;
-            }
-            if overlay_chrome.tool_style.is_some() {
-                target.tool_style = overlay_chrome.tool_style;
-            }
-            if overlay_chrome.density.is_some() {
-                target.density = overlay_chrome.density;
-            }
-            if overlay_chrome.show_dividers.is_some() {
-                target.show_dividers = overlay_chrome.show_dividers;
-            }
+            merge_opt(
+                &mut target.transcript_border,
+                overlay_chrome.transcript_border,
+            );
+            merge_opt(&mut target.message_style, overlay_chrome.message_style);
+            merge_opt(&mut target.tool_style, overlay_chrome.tool_style);
+            merge_opt(&mut target.density, overlay_chrome.density);
+            merge_opt(&mut target.show_dividers, overlay_chrome.show_dividers);
         }
 
         if let Some(overlay_glyphs) = overlay.glyphs {
             let target = self.glyphs.get_or_insert_with(TuiGlyphsPatch::default);
-            if overlay_glyphs.accent_bar.is_some() {
-                target.accent_bar = overlay_glyphs.accent_bar;
-            }
-            if overlay_glyphs.tool_collapsed.is_some() {
-                target.tool_collapsed = overlay_glyphs.tool_collapsed;
-            }
-            if overlay_glyphs.tool_expanded.is_some() {
-                target.tool_expanded = overlay_glyphs.tool_expanded;
-            }
-            if overlay_glyphs.tool_ok.is_some() {
-                target.tool_ok = overlay_glyphs.tool_ok;
-            }
-            if overlay_glyphs.tool_error.is_some() {
-                target.tool_error = overlay_glyphs.tool_error;
-            }
-            if overlay_glyphs.tool_running.is_some() {
-                target.tool_running = overlay_glyphs.tool_running;
-            }
-            if overlay_glyphs.status_separator.is_some() {
-                target.status_separator = overlay_glyphs.status_separator;
-            }
+            merge_opt(&mut target.accent_bar, overlay_glyphs.accent_bar);
+            merge_opt(&mut target.tool_collapsed, overlay_glyphs.tool_collapsed);
+            merge_opt(&mut target.tool_expanded, overlay_glyphs.tool_expanded);
+            merge_opt(&mut target.tool_ok, overlay_glyphs.tool_ok);
+            merge_opt(&mut target.tool_error, overlay_glyphs.tool_error);
+            merge_opt(&mut target.tool_running, overlay_glyphs.tool_running);
+            merge_opt(
+                &mut target.status_separator,
+                overlay_glyphs.status_separator,
+            );
         }
     }
 }

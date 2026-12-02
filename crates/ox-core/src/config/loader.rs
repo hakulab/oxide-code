@@ -625,16 +625,21 @@ mod tests {
         };
 
         fs::create_dir_all(&user_root).unwrap();
+        let first_pkg = pkg_a.display();
+        let second_pkg = pkg_b.display();
         #[cfg(unix)]
-        let packages_toml = formatdoc! {r#"
-            package_roots = ["{}", "{}", "{}"]
-            default_model = "m1"
-        "#, pkg_a.display(), pkg_a_link.display(), pkg_b.display()};
+        let packages_toml = {
+            let linked_pkg = pkg_a_link.display();
+            formatdoc! {r#"
+                package_roots = ["{first_pkg}", "{linked_pkg}", "{second_pkg}"]
+                default_model = "m1"
+            "#}
+        };
         #[cfg(not(unix))]
         let packages_toml = formatdoc! {r#"
-            package_roots = ["{}", "{}"]
+            package_roots = ["{first_pkg}", "{second_pkg}"]
             default_model = "m1"
-        "#, pkg_a.display(), pkg_b.display()};
+        "#};
         fs::write(user_root.join("config.toml"), packages_toml).unwrap();
 
         let loaded = Config::load_from_dir(&user_root).unwrap();
