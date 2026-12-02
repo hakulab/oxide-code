@@ -19,7 +19,7 @@ static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// How `ox run` interacts with the SQLite session store.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionMode {
+pub(crate) enum SessionMode {
     /// Do not read or write any session state (`--no-session`).
     Ephemeral,
     /// Create a brand-new session (default).
@@ -32,15 +32,15 @@ pub enum SessionMode {
 
 /// Active session state prepared before running the agent loop.
 #[derive(Debug)]
-pub struct ActiveSession {
+pub(crate) struct ActiveSession {
     /// Session identifier being created or resumed.
-    pub id: String,
+    pub(crate) id: String,
     /// Previously stored messages loaded for this session.
-    pub prior_messages: Vec<Message>,
+    pub(crate) prior_messages: Vec<Message>,
 }
 
 /// Resolves the SQLite session database path, honoring an explicit override or XDG defaults.
-pub fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<PathBuf> {
+pub(crate) fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = override_path {
         return Ok(path);
     }
@@ -63,7 +63,7 @@ fn default_session_db_path_from(
 }
 
 /// Generates a unique, human-readable session identifier.
-pub fn generate_session_id() -> String {
+fn generate_session_id() -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis());
@@ -73,7 +73,7 @@ pub fn generate_session_id() -> String {
 }
 
 /// Derives a compact single-line session title from the initial user prompt.
-pub fn derive_session_title(prompt: &str) -> String {
+fn derive_session_title(prompt: &str) -> String {
     let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return "Untitled".to_owned();
@@ -89,7 +89,7 @@ pub fn derive_session_title(prompt: &str) -> String {
 }
 
 /// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
-pub fn format_timestamp_millis(millis: i64) -> String {
+fn format_timestamp_millis(millis: i64) -> String {
     let secs = millis.div_euclid(1_000);
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);
@@ -118,7 +118,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 }
 
 /// Opens or creates the session selected by `mode` and prints its status to `stderr`.
-pub fn prepare_session(
+pub(crate) fn prepare_session(
     store: &SessionStore,
     mode: &SessionMode,
     model: &str,
@@ -186,7 +186,7 @@ pub fn prepare_session(
 }
 
 /// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.
-pub fn persist_new_messages(
+pub(crate) fn persist_new_messages(
     store: &SessionStore,
     session_id: &str,
     new_messages: &[Message],
@@ -200,7 +200,7 @@ pub fn persist_new_messages(
 }
 
 /// Lists persisted sessions ordered by `updated_at` descending.
-pub fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
+pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
     let sessions = store.list_sessions().context("failed to list sessions")?;
     if sessions.is_empty() {
         writeln!(stdout, "No sessions found.")?;
@@ -224,7 +224,11 @@ pub fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result
 }
 
 /// Deletes a persisted session and its messages by identifier.
-pub fn run_sessions_delete(store: &SessionStore, id: &str, mut stdout: impl Write) -> Result<()> {
+pub(crate) fn run_sessions_delete(
+    store: &SessionStore,
+    id: &str,
+    mut stdout: impl Write,
+) -> Result<()> {
     let deleted = store
         .delete_session(id)
         .with_context(|| format!("failed to delete session {id}"))?;
