@@ -103,7 +103,7 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 ## `[profiles]`
 
-An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog tier profiles.
+An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog and profile details.
 
 ## `[memory]`
 

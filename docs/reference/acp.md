@@ -13,14 +13,14 @@ ox acp --config ~/.config/ox/config.toml -C /path/to/repo
 
 ## Supported Methods
 
-| Method           | Direction | Description                                                               |
-| ---------------- | --------- | ------------------------------------------------------------------------- |
-| `initialize`     | Request   | Returns `protocolVersion`, `serverInfo`, and `capabilities`.              |
-| `session/new`    | Request   | Creates a session with an optional `cwd` and returns `{ sessionId }`.     |
-| `session/prompt` | Request   | Runs a prompt turn, streams `session/update`, and returns `stopReason`.   |
-| `session/cancel` | Request   | Cancels an active prompt turn or acknowledges an idle session.            |
-| `shutdown`       | Request   | Acknowledges shutdown and exits the stdio server loop.                    |
-| `session/update` | Notify    | Streams `agent_message_chunk`, `agent_thought_chunk`, and tool lifecycle. |
+| Method           | Direction | Description                                                              |
+| ---------------- | --------- | ------------------------------------------------------------------------ |
+| `initialize`     | Request   | Returns `protocolVersion`, `serverInfo`, and `capabilities`              |
+| `session/new`    | Request   | Creates a session with an optional `cwd` and returns `{ sessionId }`     |
+| `session/prompt` | Request   | Runs a prompt turn, streams `session/update`, and returns `stopReason`   |
+| `session/cancel` | Request   | Cancels an active prompt turn or acknowledges an idle session            |
+| `shutdown`       | Request   | Acknowledges shutdown and exits the stdio server loop                    |
+| `session/update` | Notify    | Streams `agent_message_chunk`, `agent_thought_chunk`, and tool lifecycle |
 
 ## Streaming Updates
 
