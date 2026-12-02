@@ -2,6 +2,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::text_input::TextCursor;
+
 /// Interactive overlay primitive shown above the input box without obscuring the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -153,7 +155,18 @@ fn handle_select_key(
             None
         }
 
-        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL => {
+            if !filtered.is_empty() {
+                *selected = (*selected + 1) % filtered.len();
+            }
+            None
+        }
+
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
             filter.push(ch);
             *selected = 0;
             None
@@ -191,54 +204,66 @@ fn handle_input_key(
     cursor: &mut usize,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    match key.code {
-        KeyCode::Enter => Some(OverlayOutcome::Submitted(value.clone())),
-
-        KeyCode::Backspace => {
-            if *cursor > 0 {
-                let prev = value.floor_char_boundary(*cursor - 1);
-                value.drain(prev..*cursor);
-                *cursor = prev;
-            }
-            None
+    let mut editor = TextCursor::new(value, cursor);
+    match (key.code, key.modifiers) {
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            return Some(OverlayOutcome::Submitted(value.clone()));
         }
 
-        KeyCode::Delete => {
-            if *cursor < value.len() {
-                let next = value.ceil_char_boundary(*cursor + 1);
-                value.drain(*cursor..next);
-            }
-            None
+        (KeyCode::Backspace, KeyModifiers::NONE) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
+            editor.backspace();
         }
 
-        KeyCode::Left => {
-            *cursor = value.floor_char_boundary(cursor.saturating_sub(1));
-            None
+        (KeyCode::Delete, KeyModifiers::NONE) | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
+            editor.delete();
         }
 
-        KeyCode::Right => {
-            *cursor = value.ceil_char_boundary(cursor.saturating_add(1));
-            None
+        (KeyCode::Left, KeyModifiers::NONE) | (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
+            editor.move_left();
         }
 
-        KeyCode::Home => {
-            *cursor = 0;
-            None
+        (KeyCode::Right, KeyModifiers::NONE) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
+            editor.move_right();
         }
 
-        KeyCode::End => {
-            *cursor = value.len();
-            None
+        (KeyCode::Home, KeyModifiers::NONE) => editor.move_home(),
+
+        (KeyCode::End, KeyModifiers::NONE) => editor.move_end(),
+
+        (KeyCode::Char('a'), KeyModifiers::CONTROL) => editor.move_line_start(),
+
+        (KeyCode::Char('e'), KeyModifiers::CONTROL) => editor.move_line_end(),
+
+        (KeyCode::Char('b'), KeyModifiers::ALT) | (KeyCode::Left, KeyModifiers::CONTROL) => {
+            editor.move_word_left();
         }
 
-        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            value.insert(*cursor, ch);
-            *cursor += ch.len_utf8();
-            None
+        (KeyCode::Char('f'), KeyModifiers::ALT) | (KeyCode::Right, KeyModifiers::CONTROL) => {
+            editor.move_word_right();
         }
 
-        _ => None,
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => editor.kill_to_line_start(),
+
+        (KeyCode::Char('k'), KeyModifiers::CONTROL) => editor.kill_to_line_end(),
+
+        (KeyCode::Char('w'), KeyModifiers::CONTROL)
+        | (KeyCode::Backspace, KeyModifiers::ALT | KeyModifiers::CONTROL) => {
+            editor.kill_word_left();
+        }
+
+        (KeyCode::Char('d'), KeyModifiers::ALT) | (KeyCode::Delete, KeyModifiers::CONTROL) => {
+            editor.kill_word_right();
+        }
+
+        (KeyCode::Char(ch), mods)
+            if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            editor.insert_char(ch);
+        }
+
+        _ => {}
     }
+    None
 }
 
 #[cfg(test)]

@@ -188,10 +188,21 @@ impl CommandRegistry {
 
     fn format_help(&self) -> String {
         const KEYBINDINGS: &[(&str, &str)] = &[
-            ("Ctrl+C", "Quit"),
+            ("Ctrl+A / Ctrl+E", "Move cursor to start / end of line"),
+            ("Ctrl+B / Ctrl+F", "Move cursor left / right"),
+            ("Alt+B / Alt+F", "Move cursor one word left / right"),
+            ("Ctrl+U / Ctrl+K", "Kill to start / end of line"),
+            ("Ctrl+W / Alt+D", "Kill word left / right"),
+            ("Ctrl+Y", "Yank killed text"),
+            ("Ctrl+P / Ctrl+N", "Previous / next prompt in history"),
+            ("Ctrl+R", "Reverse search prompt history"),
+            ("Ctrl+G", "Edit prompt in $VISUAL / $EDITOR"),
+            ("Ctrl+J", "Insert newline"),
             ("Ctrl+L", "Clear screen (keep recent turns)"),
             ("Ctrl+O", "Toggle tool output"),
             ("Esc", "Dismiss overlay"),
+            ("Ctrl+C", "Quit"),
+            ("Ctrl+D", "Delete char or quit when empty"),
         ];
 
         let rows: Vec<(String, &str)> = self
@@ -302,11 +313,23 @@ mod tests {
                   /quit (/exit, /q)  Exit the TUI
 
                 Keybindings:
-                  Ctrl+C             Quit
+                  Ctrl+A / Ctrl+E    Move cursor to start / end of line
+                  Ctrl+B / Ctrl+F    Move cursor left / right
+                  Alt+B / Alt+F      Move cursor one word left / right
+                  Ctrl+U / Ctrl+K    Kill to start / end of line
+                  Ctrl+W / Alt+D     Kill word left / right
+                  Ctrl+Y             Yank killed text
+                  Ctrl+P / Ctrl+N    Previous / next prompt in history
+                  Ctrl+R             Reverse search prompt history
+                  Ctrl+G             Edit prompt in $VISUAL / $EDITOR
+                  Ctrl+J             Insert newline
                   Ctrl+L             Clear screen (keep recent turns)
                   Ctrl+O             Toggle tool output
-                  Esc                Dismiss overlay"
-            }
+                  Esc                Dismiss overlay
+                  Ctrl+C             Quit
+                  Ctrl+D             Delete char or quit when empty
+            "}
+            .trim_end()
         );
 
         assert_eq!(
