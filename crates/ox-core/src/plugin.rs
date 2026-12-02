@@ -50,7 +50,20 @@ impl PluginConfig {
     }
 }
 
-/// Slash command advertised by a plugin in its [`PluginManifest`].
+/// Argument declaration for a plugin-provided slash command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandArg {
+    /// Argument name.
+    pub name: String,
+    /// Optional human-readable description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the argument must be supplied when invoking the command.
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommand {
     /// Command name (without leading slash).
@@ -60,6 +73,19 @@ pub struct PluginCommand {
     /// Optional default keybinding hint.
     #[serde(default)]
     pub default_keybinding: Option<String>,
+    /// Optional argument declarations accepted by `command/invoke`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PluginCommandArg>,
+}
+
+/// Rendered output returned by a plugin in response to `command/invoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandOutput {
+    /// Rendered prompt or text returned by the command.
+    pub content: String,
+    /// Optional short description of the rendered command output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
@@ -275,6 +301,44 @@ impl PluginClient {
         .await
     }
 
+    /// Queries the plugin's current slash commands via optional `command/list`.
+    ///
+    /// If the plugin does not implement `command/list` (returns `-32601`), falls back to the
+    /// static commands advertised in [`PluginManifest::commands`].
+    pub async fn list_commands(&self) -> Result<Vec<PluginCommand>, PluginError> {
+        match self.request("command/list", json!({})).await {
+            Ok(result) => {
+                let parsed: CommandListResult = serde_json::from_value(result)?;
+                Ok(parsed.commands)
+            }
+
+            Err(PluginError::Rpc {
+                code: RPC_METHOD_NOT_FOUND,
+                ..
+            }) => Ok(self.manifest.commands.clone()),
+
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Invokes a plugin slash command with named arguments via `command/invoke`.
+    pub async fn invoke_command(
+        &self,
+        name: &str,
+        arguments: BTreeMap<String, String>,
+    ) -> Result<PluginCommandOutput, PluginError> {
+        let result = self
+            .request(
+                "command/invoke",
+                json!({
+                    "name": name,
+                    "arguments": arguments,
+                }),
+            )
+            .await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
     /// Sends a graceful `shutdown` request to the plugin.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         let _: Value = self.request("shutdown", json!({})).await?;
@@ -341,6 +405,12 @@ struct ToolCallResult {
     content: String,
     #[serde(default)]
     is_error: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommandListResult {
+    #[serde(default)]
+    commands: Vec<PluginCommand>,
 }
 
 async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Result<(), PluginError> {
@@ -560,6 +630,87 @@ mod tests {
         assert_eq!(cmd_out, json!({ "status": "ran", "env": "from-env" }));
 
         client.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_commands_and_invoke_command_with_fallback() {
+        let dynamic_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"prompts","version":"0.1.0","commands":[{"name":"srv:old","description":"Old"}]}}\n'
+                  ;;
+                *'"method":"command/list"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"result":{"commands":[{"name":"srv:review","description":"Review PR","arguments":[{"name":"pr","description":"PR number","required":true}]}]}}\n'
+                  ;;
+                *'"method":"command/invoke"'*)
+                  printf '{"jsonrpc":"2.0","id":3,"result":{"content":"Review PR #42","description":"Review PR"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let cfg = shell_plugin_config("prompts", dynamic_script, Some(5_000));
+        let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+
+        let cmds = client.list_commands().await.unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].name, "srv:review");
+        assert_eq!(cmds[0].arguments.len(), 1);
+        assert!(cmds[0].arguments[0].required);
+
+        let mut args = BTreeMap::new();
+        args.insert("pr".into(), "42".into());
+        let output = client.invoke_command("srv:review", args).await.unwrap();
+        assert_eq!(
+            output,
+            PluginCommandOutput {
+                content: "Review PR #42".into(),
+                description: Some("Review PR".into()),
+            }
+        );
+
+        // Fallback to manifest commands when plugin does not implement command/list (-32601).
+        let static_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"static","version":"0.1.0","commands":[{"name":"hello","description":"Say hello"}]}}\n'
+                  ;;
+                *'"method":"command/list"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let static_cfg = shell_plugin_config("static", static_script, Some(5_000));
+        let static_client = PluginClient::spawn(&static_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        let fallback_cmds = static_client.list_commands().await.unwrap();
+        assert_eq!(fallback_cmds.len(), 1);
+        assert_eq!(fallback_cmds[0].name, "hello");
+
+        // Non--32601 RPC errors from command/list propagate instead of falling back.
+        let error_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"broken","version":"0.1.0","commands":[{"name":"hello","description":"Say hello"}]}}\n'
+                  ;;
+                *'"method":"command/list"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal failure"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let error_cfg = shell_plugin_config("broken", error_script, Some(5_000));
+        let error_client = PluginClient::spawn(&error_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        let err = error_client.list_commands().await.unwrap_err();
+        assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
     }
 
     #[tokio::test]

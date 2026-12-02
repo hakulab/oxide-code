@@ -13,8 +13,9 @@ use tokio::sync::Mutex;
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{
-    PluginManifest, RPC_INTERNAL_ERROR, RPC_INVALID_PARAMS, RPC_PARSE_ERROR, RpcError, RpcRequest,
-    RpcResponse, ToolCallParams, ToolDefinition, split_tool_name,
+    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, RPC_INTERNAL_ERROR,
+    RPC_INVALID_PARAMS, RPC_PARSE_ERROR, RpcError, RpcRequest, RpcResponse, ToolCallParams,
+    ToolDefinition, split_command_name, split_tool_name,
 };
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
@@ -22,6 +23,7 @@ pub struct McpBridge {
     config: McpConfig,
     clients: BTreeMap<String, McpClient>,
     tools: Vec<ToolDefinition>,
+    commands: Vec<PluginCommand>,
     initialized: bool,
 }
 
@@ -32,6 +34,7 @@ impl McpBridge {
             config,
             clients: BTreeMap::new(),
             tools: Vec::new(),
+            commands: Vec::new(),
             initialized: false,
         }
     }
@@ -126,6 +129,13 @@ impl McpBridge {
                 }
             }
 
+            "command/list" => (Some(self.handle_command_list(id).await), false),
+
+            "command/invoke" => (
+                Some(self.handle_command_invoke(id, req.params).await),
+                false,
+            ),
+
             "shutdown" => {
                 self.shutdown().await;
                 (Some(RpcResponse::ok(id, json!({}))), true)
@@ -141,6 +151,7 @@ impl McpBridge {
     async fn initialize(&mut self) -> Result<PluginManifest, String> {
         self.shutdown().await;
         let mut tools = Vec::new();
+        let mut commands = Vec::new();
 
         for (name, server_config) in &self.config.servers {
             let client = McpClient::connect(server_config)
@@ -150,19 +161,138 @@ impl McpBridge {
                 .list_tools(name)
                 .await
                 .map_err(|err| format!("failed to list tools from MCP server `{name}`: {err}"))?;
+            let server_commands = client
+                .list_prompts(name)
+                .await
+                .map_err(|err| format!("failed to list prompts from MCP server `{name}`: {err}"))?;
             tools.extend(server_tools);
+            commands.extend(server_commands);
             self.clients.insert(name.clone(), client);
         }
 
         self.tools.clone_from(&tools);
+        self.commands.clone_from(&commands);
         self.initialized = true;
 
         Ok(PluginManifest {
             name: env!("CARGO_PKG_NAME").to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             tools,
-            commands: Vec::new(),
+            commands,
         })
+    }
+
+    async fn handle_command_list(&mut self, id: Value) -> RpcResponse {
+        if !self.initialized
+            && let Err(err) = self.initialize().await
+        {
+            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+        }
+        if let Err(err) = self.refresh_commands().await {
+            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+        }
+        match serde_json::to_value(&self.commands) {
+            Ok(commands) => RpcResponse::ok(id, json!({ "commands": commands })),
+
+            Err(err) => RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string())),
+        }
+    }
+
+    async fn handle_command_invoke(&mut self, id: Value, raw_params: Value) -> RpcResponse {
+        if !self.initialized
+            && let Err(err) = self.initialize().await
+        {
+            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+        }
+        let params: CommandInvokeParams = match serde_json::from_value(raw_params) {
+            Ok(parsed) => parsed,
+
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    RpcError::new(
+                        RPC_INVALID_PARAMS,
+                        format!("invalid command/invoke params: {err}"),
+                    ),
+                );
+            }
+        };
+        match self.invoke_command(params).await {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(val) => RpcResponse::ok(id, val),
+
+                Err(err) => {
+                    RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string()))
+                }
+            },
+
+            Err(err) => RpcResponse::err(id, err),
+        }
+    }
+
+    async fn refresh_commands(&mut self) -> Result<(), String> {
+        let mut commands = Vec::new();
+        for (name, client) in &self.clients {
+            let server_commands = client
+                .list_prompts(name)
+                .await
+                .map_err(|err| format!("failed to list prompts from MCP server `{name}`: {err}"))?;
+            commands.extend(server_commands);
+        }
+        self.commands = commands;
+        Ok(())
+    }
+
+    async fn invoke_command(
+        &self,
+        params: CommandInvokeParams,
+    ) -> Result<CommandInvokeResult, RpcError> {
+        let Some((server_name, prompt_name)) = split_command_name(&params.name) else {
+            return Err(RpcError::new(
+                RPC_INVALID_PARAMS,
+                format!(
+                    "command name `{}` must be qualified as `<server>:<prompt>`",
+                    params.name
+                ),
+            ));
+        };
+
+        let Some(client) = self.clients.get(server_name) else {
+            return Err(RpcError::new(
+                RPC_INVALID_PARAMS,
+                format!("unknown MCP server `{server_name}`"),
+            ));
+        };
+
+        if let Some(cmd) = self.commands.iter().find(|c| c.name == params.name) {
+            let missing: Vec<&str> = cmd
+                .arguments
+                .iter()
+                .filter(|arg| {
+                    arg.required
+                        && params
+                            .arguments
+                            .get(&arg.name)
+                            .is_none_or(|v| v.trim().is_empty())
+                })
+                .map(|arg| arg.name.as_str())
+                .collect();
+            if !missing.is_empty() {
+                return Err(RpcError::new(
+                    RPC_INVALID_PARAMS,
+                    format!(
+                        "missing required arguments for `{}`: {}",
+                        params.name,
+                        missing.join(", ")
+                    ),
+                ));
+            }
+        }
+
+        client
+            .get_prompt(prompt_name, &params.arguments)
+            .await
+            .map_err(|err| RpcError::new(RPC_INTERNAL_ERROR, err.to_string()))
     }
 
     async fn call_tool(
@@ -196,6 +326,7 @@ impl McpBridge {
     pub async fn shutdown(&mut self) {
         self.initialized = false;
         self.tools.clear();
+        self.commands.clear();
         let clients = std::mem::take(&mut self.clients);
         for (_, client) in clients {
             client.shutdown().await;
@@ -343,6 +474,7 @@ where
 }
 
 #[cfg(test)]
+// cspell:ignore esac
 mod tests {
     use indoc::indoc;
 
@@ -546,5 +678,86 @@ mod tests {
             .await
             .expect("server task")
             .expect("serve_with_socket succeeds");
+    }
+
+    #[tokio::test]
+    async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
+        use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
+
+        let mock_mcp_script = indoc! {r#"
+            while IFS= read -r line; do
+              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"prompts":{}}}}\n' "$id"
+                  ;;
+                *'"method":"tools/list"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+                  ;;
+                *'"method":"prompts/list"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"prompts":[{"name":"review","description":"Review PR","arguments":[{"name":"pr","description":"PR number","required":true}]}]}}\n' "$id"
+                  ;;
+                *'"method":"prompts/get"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"description":"Review PR","messages":[{"role":"user","content":{"type":"text","text":"Please review PR #42"}}]}}\n' "$id"
+                  ;;
+              esac
+            done
+        "#};
+
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "gh".to_owned(),
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec!["sh".into(), "-c".into(), mock_mcp_script.into()]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: Some(5_000),
+            }),
+        );
+        let config = McpConfig { servers };
+
+        let input = indoc! {r#"
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
+            {"jsonrpc":"2.0","id":2,"method":"command/list","params":{}}
+            {"jsonrpc":"2.0","id":3,"method":"command/invoke","params":{"name":"gh:review","arguments":{}}}
+            {"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"gh:review","arguments":{"pr":"42"}}}
+            {"jsonrpc":"2.0","id":5,"method":"command/invoke","params":{"name":"bad_name","arguments":{}}}
+            {"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}
+        "#};
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output, config)
+            .await
+            .expect("serve succeeds");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json line"))
+            .collect();
+        assert_eq!(lines.len(), 6);
+        // initialize includes discovered prompt command
+        assert_eq!(
+            lines[0]["result"]["commands"][0]["name"],
+            json!("gh:review")
+        );
+        // command/list returns refreshed commands
+        assert_eq!(
+            lines[1]["result"]["commands"][0]["name"],
+            json!("gh:review")
+        );
+        // command/invoke missing required arg `pr` returns -32602 naming `pr`
+        assert_eq!(lines[2]["error"]["code"], json!(RPC_INVALID_PARAMS));
+        assert!(
+            lines[2]["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("pr")
+        );
+        // command/invoke with required arg succeeds
+        assert_eq!(lines[3]["result"]["content"], json!("Please review PR #42"));
+        // unqualified command name returns -32602
+        assert_eq!(lines[4]["error"]["code"], json!(RPC_INVALID_PARAMS));
+        // shutdown succeeds
+        assert_eq!(lines[5]["result"], json!({}));
     }
 }

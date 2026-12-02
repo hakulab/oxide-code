@@ -5,12 +5,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use async_trait::async_trait;
 use futures_util::{Stream, StreamExt as _};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
-use crate::hooks::{HookInput, HookOutcome, HookRunner};
+use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
@@ -100,6 +101,21 @@ pub enum AgentEvent {
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 
+/// Fallback permission handler consulted when [`HookEvent::PermissionRequest`] hooks ask for
+/// approval or render no decision.
+///
+/// [`HookEvent::PermissionRequest`]: crate::hooks::HookEvent::PermissionRequest
+#[async_trait]
+pub trait PermissionHandler: Send + Sync {
+    /// Decides whether `tool_name` with `arguments` may execute.
+    async fn check(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        reason: Option<&str>,
+    ) -> PermissionDecision;
+}
+
 /// Multi-turn streaming agent that coordinates a [`Wire`] and a [`ToolRegistry`].
 pub struct Agent {
     wire: Arc<dyn Wire>,
@@ -108,6 +124,7 @@ pub struct Agent {
     config: AgentConfig,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    permission_handler: Option<Arc<dyn PermissionHandler>>,
 }
 
 impl Agent {
@@ -125,6 +142,7 @@ impl Agent {
             config,
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
+            permission_handler: None,
         }
     }
 
@@ -142,6 +160,29 @@ impl Agent {
         self
     }
 
+    /// Attaches a fallback [`PermissionHandler`] consulted after `PermissionRequest` hooks.
+    #[must_use]
+    pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
+        self.permission_handler = Some(handler);
+        self
+    }
+
+    /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
+    /// injected compaction guidance.
+    pub async fn run_pre_compact_hooks(&self) -> Option<String> {
+        if self.hooks.is_empty() {
+            return None;
+        }
+        match self
+            .hooks
+            .run(&HookInput::pre_compact(&self.tool_ctx.cwd))
+            .await
+        {
+            HookOutcome::Allow { system_message, .. } => system_message,
+            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+        }
+    }
+
     /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
     pub fn run(&self, messages: Vec<Message>) -> AgentEventStream {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -151,6 +192,7 @@ impl Agent {
             tool_ctx: self.tool_ctx.clone(),
             hooks: self.hooks.clone(),
             skills: Arc::clone(&self.skills),
+            permission_handler: self.permission_handler.clone(),
             tx,
         };
         let config = self.config.clone();
@@ -169,6 +211,7 @@ struct RunContext {
     tool_ctx: ToolContext,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    permission_handler: Option<Arc<dyn PermissionHandler>>,
     tx: mpsc::UnboundedSender<AgentEvent>,
 }
 
@@ -485,29 +528,10 @@ async fn execute_tools(
             return None;
         }
 
-        let mut pre_context = None;
-        let blocked = if ctx.hooks.is_empty() {
-            None
-        } else {
-            let pre_input = HookInput::pre_tool_use(&ctx.tool_ctx.cwd, &name, arguments.clone());
-            match ctx.hooks.run(&pre_input).await {
-                HookOutcome::Block { reason } => {
-                    Some(ToolOutput::error(format!("Blocked by hook: {reason}")))
-                }
-
-                HookOutcome::Allow {
-                    system_message,
-                    updated_input,
-                } => {
-                    if let Some(updated) = updated_input {
-                        arguments = updated;
-                    }
-                    pre_context = system_message;
-                    None
-                }
-
-                HookOutcome::Error { .. } => None,
-            }
+        let (blocked, pre_context) = run_pre_tool_hooks(ctx, &name, &mut arguments).await;
+        let blocked = match blocked {
+            Some(out) => Some(out),
+            None => check_tool_permission(ctx, &name, &arguments).await,
         };
 
         let output = if let Some(out) = blocked {
@@ -575,6 +599,86 @@ async fn execute_tools(
     }
 
     Some(tool_results)
+}
+
+async fn run_pre_tool_hooks(
+    ctx: &RunContext,
+    name: &str,
+    arguments: &mut Value,
+) -> (Option<ToolOutput>, Option<String>) {
+    if ctx.hooks.is_empty() {
+        return (None, None);
+    }
+    let pre_input = HookInput::pre_tool_use(&ctx.tool_ctx.cwd, name, arguments.clone());
+    match ctx.hooks.run(&pre_input).await {
+        HookOutcome::Block { reason } => (
+            Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
+            None,
+        ),
+
+        HookOutcome::Allow {
+            system_message,
+            updated_input,
+        } => {
+            if let Some(updated) = updated_input {
+                *arguments = updated;
+            }
+            (None, system_message)
+        }
+
+        HookOutcome::Error { .. } => (None, None),
+    }
+}
+
+async fn check_tool_permission(
+    ctx: &RunContext,
+    tool_name: &str,
+    arguments: &Value,
+) -> Option<ToolOutput> {
+    let hook_decision = if ctx.hooks.is_empty() {
+        None
+    } else {
+        let perm_input =
+            HookInput::permission_request(&ctx.tool_ctx.cwd, tool_name, arguments.clone(), None);
+        ctx.hooks.evaluate_permission(&perm_input).await
+    };
+
+    let (decision, reason) = match hook_decision {
+        Some(outcome) => (Some(outcome.decision), outcome.reason),
+        None => (None, None),
+    };
+
+    match decision {
+        Some(PermissionDecision::Allow) => None,
+
+        Some(PermissionDecision::Deny) => {
+            let msg = match reason {
+                Some(r) => format!("Permission denied: {r}"),
+                None => "Permission denied".to_owned(),
+            };
+            Some(ToolOutput::error(msg))
+        }
+
+        Some(PermissionDecision::Ask) | None => {
+            let Some(handler) = &ctx.permission_handler else {
+                if decision == Some(PermissionDecision::Ask) {
+                    let msg = match reason {
+                        Some(r) => format!("Permission denied: approval required ({r})"),
+                        None => "Permission denied: approval required".to_owned(),
+                    };
+                    return Some(ToolOutput::error(msg));
+                }
+                return None;
+            };
+            match handler.check(tool_name, arguments, reason.as_deref()).await {
+                PermissionDecision::Allow => None,
+                PermissionDecision::Deny => Some(ToolOutput::error("Permission denied")),
+                PermissionDecision::Ask => {
+                    Some(ToolOutput::error("Permission denied: approval required"))
+                }
+            }
+        }
+    }
 }
 
 fn append_system_context(system: &mut Option<String>, ctx: &str) {
@@ -693,14 +797,14 @@ mod tests {
 
     use async_trait::async_trait;
     use futures_util::{StreamExt as _, stream};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tempfile::tempdir;
 
-    use super::{Agent, AgentConfig, AgentEvent, AgentStopReason};
+    use super::{Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler};
     use crate::client::{
         ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
     };
-    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
+    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use crate::message::{ContentBlock, Message, Role};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -1609,5 +1713,176 @@ mod tests {
 
         // Second read does not re-inject already loaded skills.
         assert!(!tool_results[2].contains("<skill name="));
+    }
+
+    struct FixedPermissionHandler(PermissionDecision);
+
+    #[async_trait]
+    impl PermissionHandler for FixedPermissionHandler {
+        async fn check(
+            &self,
+            _tool_name: &str,
+            _arguments: &Value,
+            _reason: Option<&str>,
+        ) -> PermissionDecision {
+            self.0
+        }
+    }
+
+    fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
+        HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matcher: Some(matcher.into()),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }])
+    }
+
+    fn single_read_tool_wire() -> Arc<dyn Wire> {
+        Arc::new(MockWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "note.txt" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("ok".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]))
+    }
+
+    #[tokio::test]
+    async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
+        let dir = tempdir().expect("create tempdir");
+        std::fs::write(dir.path().join("note.txt"), "hello").expect("write note");
+        let registry = Arc::new(ToolRegistry::with_defaults());
+
+        let allow = r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#;
+        let deny = r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}'"#;
+        let ask = r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"check"}}'"#;
+
+        let cases = [
+            (
+                "hook deny overrides fallback allow",
+                Some(("read", deny)),
+                Some(PermissionDecision::Allow),
+                true,
+                "Permission denied: disallowed",
+            ),
+            (
+                "hook allow short-circuits fallback deny",
+                Some(("read", allow)),
+                Some(PermissionDecision::Deny),
+                false,
+                "hello",
+            ),
+            (
+                "hook ask with fallback allow",
+                Some(("*", ask)),
+                Some(PermissionDecision::Allow),
+                false,
+                "hello",
+            ),
+            (
+                "hook ask with fallback deny",
+                Some(("*", ask)),
+                Some(PermissionDecision::Deny),
+                true,
+                "Permission denied",
+            ),
+            (
+                "hook ask with fallback ask fails closed",
+                Some(("*", ask)),
+                Some(PermissionDecision::Ask),
+                true,
+                "approval required",
+            ),
+            (
+                "hook ask without fallback fails closed",
+                Some(("*", ask)),
+                None,
+                true,
+                "approval required (check)",
+            ),
+            (
+                "no hook with fallback allow",
+                None,
+                Some(PermissionDecision::Allow),
+                false,
+                "hello",
+            ),
+            (
+                "no hook with fallback deny",
+                None,
+                Some(PermissionDecision::Deny),
+                true,
+                "Permission denied",
+            ),
+            (
+                "no hook with fallback ask fails closed",
+                None,
+                Some(PermissionDecision::Ask),
+                true,
+                "approval required",
+            ),
+        ];
+
+        for (label, hook, handler, expect_error, expect_substr) in cases {
+            let mut agent = Agent::new(
+                single_read_tool_wire(),
+                Arc::clone(&registry),
+                ToolContext::new(dir.path()),
+                AgentConfig::new("claude-sonnet-5-5"),
+            );
+            if let Some((matcher, script)) = hook {
+                agent = agent.with_hooks(permission_hook_runner(matcher, script));
+            }
+            if let Some(decision) = handler {
+                agent = agent.with_permission_handler(Arc::new(FixedPermissionHandler(decision)));
+            }
+
+            let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    AgentEvent::ToolResult { content, is_error, .. }
+                    if *is_error == expect_error && content.contains(expect_substr)
+                )),
+                "case `{label}` expected is_error={expect_error} containing `{expect_substr}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_compact_hook_returns_compaction_guidance() {
+        let dir = tempdir().expect("create tempdir");
+        let compact_hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PreCompact,
+            matcher: None,
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"printf '{"systemMessage":"Keep error traces."}'"#.into(),
+            ],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }]);
+        let agent = Agent::new(
+            Arc::new(MockWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_hooks(compact_hooks);
+        assert_eq!(
+            agent.run_pre_compact_hooks().await.as_deref(),
+            Some("Keep error traces.")
+        );
     }
 }

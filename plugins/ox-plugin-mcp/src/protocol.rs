@@ -1,10 +1,15 @@
 //! Standalone `oxide-code` stdio JSON-RPC 2.0 plugin protocol types.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Separator placed between the MCP server name and the MCP tool name.
 pub const TOOL_NAME_SEPARATOR: &str = "__";
+
+/// Separator placed between the MCP server name and the MCP prompt name.
+pub const COMMAND_NAME_SEPARATOR: &str = ":";
 
 /// JSON-RPC 2.0 standard error code for invalid JSON.
 pub const RPC_PARSE_ERROR: i64 = -32700;
@@ -109,16 +114,32 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
-/// Slash command advertised by the plugin manifest.
+/// Argument declaration for a plugin-provided slash command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandArg {
+    /// Argument name.
+    pub name: String,
+    /// Optional human-readable description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the argument must be supplied when invoking the command.
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// Slash command advertised by the plugin manifest or `command/list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommand {
-    /// Command name without leading slash.
+    /// Command name without leading slash (`<server>:<prompt>`).
     pub name: String,
     /// Short description shown in help output.
     pub description: String,
     /// Optional default keybinding hint.
     #[serde(default)]
     pub default_keybinding: Option<String>,
+    /// Optional argument declarations accepted by `command/invoke`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PluginCommandArg>,
 }
 
 /// Plugin metadata and capabilities returned by `initialize`.
@@ -155,6 +176,26 @@ pub struct ToolCallResult {
     pub is_error: bool,
 }
 
+/// Parameters for the `command/invoke` host request.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CommandInvokeParams {
+    /// Qualified command name (`<server>:<prompt>`).
+    pub name: String,
+    /// Named string arguments passed to the prompt template.
+    #[serde(default)]
+    pub arguments: BTreeMap<String, String>,
+}
+
+/// Result payload for the `command/invoke` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInvokeResult {
+    /// Rendered prompt text returned to the host.
+    pub content: String,
+    /// Optional short description returned by the MCP prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// Namespaces an MCP tool name under its server identifier (`<server>__<tool>`).
 pub fn qualify_tool_name(server: &str, tool: &str) -> String {
     format!("{server}{TOOL_NAME_SEPARATOR}{tool}")
@@ -167,6 +208,20 @@ pub fn split_tool_name(qualified: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((server, tool))
+}
+
+/// Namespaces an MCP prompt name under its server identifier (`<server>:<prompt>`).
+pub fn qualify_command_name(server: &str, prompt: &str) -> String {
+    format!("{server}{COMMAND_NAME_SEPARATOR}{prompt}")
+}
+
+/// Splits a qualified command name (`<server>:<prompt>`) into `(server, prompt)`.
+pub fn split_command_name(qualified: &str) -> Option<(&str, &str)> {
+    let (server, prompt) = qualified.split_once(COMMAND_NAME_SEPARATOR)?;
+    if server.is_empty() || prompt.is_empty() {
+        return None;
+    }
+    Some((server, prompt))
 }
 
 #[cfg(test)]
@@ -195,5 +250,15 @@ mod tests {
         assert_eq!(split_tool_name("no_separator"), None);
         assert_eq!(split_tool_name("__leading"), None);
         assert_eq!(split_tool_name("trailing__"), None);
+    }
+
+    #[test]
+    fn qualify_and_split_command_name_roundtrip() {
+        let qualified = qualify_command_name("github", "review");
+        assert_eq!(qualified, "github:review");
+        assert_eq!(split_command_name(&qualified), Some(("github", "review")));
+        assert_eq!(split_command_name("no_separator"), None);
+        assert_eq!(split_command_name(":leading"), None);
+        assert_eq!(split_command_name("trailing:"), None);
     }
 }
