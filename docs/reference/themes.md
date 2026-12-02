@@ -42,14 +42,14 @@ bg = "#313244"
 
 Each slot table accepts any subset of these fields:
 
-| Field        | Type    | Description                                         |
-| ------------ | ------- | --------------------------------------------------- |
-| `fg`         | string  | Foreground color (`#RRGGBB` hex or ANSI color name) |
-| `bg`         | string  | Background color (`#RRGGBB` hex or ANSI color name) |
-| `bold`       | boolean | Add (`true`) or remove (`false`) bold modifier      |
-| `italic`     | boolean | Add (`true`) or remove (`false`) italic modifier    |
-| `dim`        | boolean | Add (`true`) or remove (`false`) dim modifier       |
-| `underlined` | boolean | Add (`true`) or remove (`false`) underline modifier |
+| Field        | Type      | Default | Description                                         |
+| ------------ | --------- | ------- | --------------------------------------------------- |
+| `fg`         | `string`  | None    | Foreground color (`#RRGGBB` hex or ANSI color name) |
+| `bg`         | `string`  | None    | Background color (`#RRGGBB` hex or ANSI color name) |
+| `bold`       | `boolean` | None    | Add (`true`) or remove (`false`) bold modifier      |
+| `italic`     | `boolean` | None    | Add (`true`) or remove (`false`) italic modifier    |
+| `dim`        | `boolean` | None    | Add (`true`) or remove (`false`) dim modifier       |
+| `underlined` | `boolean` | None    | Add (`true`) or remove (`false`) underline modifier |
 
 ### Color Values
 

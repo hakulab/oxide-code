@@ -6,13 +6,13 @@
 
 Run `ox` without installing it:
 
-```sh
+```bash
 nix run github:hakulab/oxide-code
 ```
 
 Run the MCP plugin package:
 
-```sh
+```bash
 nix run github:hakulab/oxide-code#ox-plugin-mcp
 ```
 

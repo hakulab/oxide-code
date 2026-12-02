@@ -1,4 +1,4 @@
-# Plugin Protocol Reference
+# Plugin Protocol
 
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host inherits plugin stderr for diagnostics and terminates the child process on drop (`kill_on_drop`).
 
@@ -14,12 +14,12 @@ timeout_ms = 30000
 env = { EXAMPLE_MODE = "strict" }
 ```
 
-| Field        | Type                    | Required | Description                                           |
-| ------------ | ----------------------- | -------- | ----------------------------------------------------- |
-| `name`       | `string`                | yes      | Human-readable plugin name                            |
-| `command`    | `string[]`              | yes      | Executable and arguments to spawn                     |
-| `timeout_ms` | `integer`               | no       | Per-request timeout in milliseconds (default `30000`) |
-| `env`        | `table<string, string>` | no       | Extra environment variables for the child process     |
+| Field        | Type                  | Default  | Description                                       |
+| ------------ | --------------------- | -------- | ------------------------------------------------- |
+| `name`       | `string`              | Required | Human-readable plugin name                        |
+| `command`    | `string[]`            | Required | Executable and arguments to spawn                 |
+| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds               |
+| `env`        | `map<string, string>` | None     | Extra environment variables for the child process |
 
 ## Host-to-Plugin Requests
 

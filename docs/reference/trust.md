@@ -22,9 +22,9 @@ trusted_roots = [
 ]
 ```
 
-| Field           | Type            | Default | Description                                        |
-| --------------- | --------------- | ------- | -------------------------------------------------- |
-| `trusted_roots` | array of string | `[]`    | Canonicalized absolute paths of trusted workspaces |
+| Field           | Type       | Default | Description                                        |
+| --------------- | ---------- | ------- | -------------------------------------------------- |
+| `trusted_roots` | `string[]` | `[]`    | Canonicalized absolute paths of trusted workspaces |
 
 ## Behavior
 

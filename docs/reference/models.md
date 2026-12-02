@@ -15,13 +15,13 @@ max_output_tokens = 65536
 supports_reasoning = true
 ```
 
-| Field                | Type    | Required | Description                                               |
-| -------------------- | ------- | -------- | --------------------------------------------------------- |
-| `id`                 | string  | yes      | Unique wire model identifier                              |
-| `provider_wire`      | string  | yes      | Wire protocol (`google`, `openai`, or `anthropic`)        |
-| `context_window`     | integer | yes      | Maximum input context window in tokens                    |
-| `max_output_tokens`  | integer | yes      | Maximum output tokens per response                        |
-| `supports_reasoning` | boolean | no       | Whether reasoning effort controls apply (default `false`) |
+| Field                | Type      | Default  | Description                                        |
+| -------------------- | --------- | -------- | -------------------------------------------------- |
+| `id`                 | `string`  | Required | Unique wire model identifier                       |
+| `provider_wire`      | `string`  | Required | Wire protocol (`google`, `openai`, or `anthropic`) |
+| `context_window`     | `integer` | Required | Maximum input context window in tokens             |
+| `max_output_tokens`  | `integer` | Required | Maximum output tokens per response                 |
+| `supports_reasoning` | `boolean` | `false`  | Whether reasoning effort controls apply            |
 
 ## Extending or Overriding the Built-in Catalog
 

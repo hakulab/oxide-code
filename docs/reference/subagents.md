@@ -6,7 +6,7 @@
 
 `SpawnSpec` configures how `AgentSpawner::spawn` (or `spawn_agent`) runs a child `Agent`:
 
-| Field           | Type                  | Default                   | Purpose                                                            |
+| Field           | Type                  | Default                   | Description                                                        |
 | --------------- | --------------------- | ------------------------- | ------------------------------------------------------------------ |
 | `prompt`        | `String`              | Required                  | Initial user prompt sent to the spawned agent                      |
 | `context`       | `SpawnContext`        | `SpawnContext::Fresh`     | `Fresh` for a clean history, or `Fork(Vec<Message>)` to continue   |
@@ -28,12 +28,12 @@ When `allowed_tools` is set, only tools whose names appear in the allowlist are 
 
 `InvokeSubagentTool` implements `Tool` under the name `invoke_subagent` so any `Agent` can delegate tasks through the same `AgentSpawner` pipeline.
 
-| Argument        | Type              | Required | Notes                                           |
+| Argument        | Type              | Default  | Description                                     |
 | --------------- | ----------------- | -------- | ----------------------------------------------- |
-| `prompt`        | `string`          | Yes      | Non-empty task instructions for the subagent    |
-| `model`         | `string`          | No       | Model override for this delegation              |
-| `system_prompt` | `string`          | No       | System prompt override for this delegation      |
-| `allowed_tools` | `array<string>`   | No       | Allowlist of tool names exposed to the subagent |
-| `max_turns`     | `integer` (`>=1`) | No       | Maximum number of model turns for the subagent  |
+| `prompt`        | `string`          | Required | Non-empty task instructions for the subagent    |
+| `model`         | `string`          | None     | Model override for this delegation              |
+| `system_prompt` | `string`          | None     | System prompt override for this delegation      |
+| `allowed_tools` | `string[]`        | None     | Allowlist of tool names exposed to the subagent |
+| `max_turns`     | `integer` (`≥ 1`) | None     | Maximum number of model turns for the subagent  |
 
 On success, `invoke_subagent` returns the child's final assistant text. Validation errors return `ToolError::InvalidArgs`, while runtime or depth-limit failures return a tool error output so the parent model can recover.
