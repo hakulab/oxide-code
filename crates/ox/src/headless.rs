@@ -247,7 +247,9 @@ async fn render_agent_stream(
                 return Err(anyhow!("{err}"));
             }
 
-            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => {}
+            AgentEvent::ThinkingDelta(_)
+            | AgentEvent::TurnUsage(_)
+            | AgentEvent::SteeringInjected { .. } => {}
         }
     }
 

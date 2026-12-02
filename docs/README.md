@@ -23,6 +23,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [Configuration](reference/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
 | [Memory](reference/memory.md)               | Per-project Markdown memory directory and prompt index injection       |
 | [Models](reference/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
+| [Sessions](reference/sessions.md)           | SQLite session schema, `seq` invariants, rewind, and steering          |
 | [System Prompt](reference/system-prompt.md) | Named system prompt sections and declarative Markdown overrides        |
 | [Trust](reference/trust.md)                 | Project root trust store (`trusted.toml`) and extension gating         |
 

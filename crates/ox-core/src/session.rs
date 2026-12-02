@@ -37,6 +37,27 @@ pub enum SessionError {
         /// Identifier of the missing session.
         id: String,
     },
+    /// Requested message does not exist in the target session.
+    #[error("message {message_id} not found in session {session_id}")]
+    MessageNotFound {
+        /// Identifier of the target session.
+        session_id: String,
+        /// Row identifier of the missing message.
+        message_id: i64,
+    },
+    /// Requested user turn index is out of bounds for the session.
+    #[error(
+        "invalid rewind target turn {user_turn_index} for session {session_id} \
+         (available turns: {available_turns})"
+    )]
+    InvalidRewindTarget {
+        /// Identifier of the target session.
+        session_id: String,
+        /// Zero-based user turn index requested by the caller.
+        user_turn_index: usize,
+        /// Total number of user turns present in the session.
+        available_turns: usize,
+    },
     /// Stored message row contained an unrecognized role string.
     #[error("invalid stored message role: {role}")]
     InvalidRole {
@@ -273,11 +294,128 @@ impl SessionStore {
         Ok(messages)
     }
 
+    /// Rewinds `session_id` to `message_id`, deleting all messages with a greater `seq` and
+    /// bumping the session's `updated_at` timestamp. Returns the number of deleted rows.
+    pub fn rewind_to_message(
+        &self,
+        session_id: &str,
+        message_id: i64,
+    ) -> Result<usize, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+
+        let updated = tx.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        if updated == 0 {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            });
+        }
+
+        let target_seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM messages WHERE session_id = ?1 AND id = ?2",
+                params![session_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(target_seq) = target_seq else {
+            return Err(SessionError::MessageNotFound {
+                session_id: session_id.to_owned(),
+                message_id,
+            });
+        };
+
+        let deleted = tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
+            params![session_id, target_seq],
+        )?;
+
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Rewinds `session_id` to the zero-based `user_turn_index`, deleting all messages after that
+    /// user turn and bumping the session's `updated_at` timestamp. Tool-result-only user messages
+    /// are excluded from the turn count. Returns the number of deleted rows.
+    pub fn rewind_to_user_turn(
+        &self,
+        session_id: &str,
+        user_turn_index: usize,
+    ) -> Result<usize, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+
+        let updated = tx.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        if updated == 0 {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            });
+        }
+
+        let user_turn_sequences = {
+            let mut stmt = tx.prepare(
+                "SELECT seq, role, content
+                 FROM messages
+                 WHERE session_id = ?1
+                 ORDER BY seq ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+
+            let mut sequences = Vec::new();
+            for row in rows {
+                let (seq, role_raw, content_raw) = row?;
+                let role = role_from_str(&role_raw)?;
+                let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+                if is_user_turn(&Message { role, content }) {
+                    sequences.push(seq);
+                }
+            }
+            sequences
+        };
+
+        let Some(&target_seq) = user_turn_sequences.get(user_turn_index) else {
+            return Err(SessionError::InvalidRewindTarget {
+                session_id: session_id.to_owned(),
+                user_turn_index,
+                available_turns: user_turn_sequences.len(),
+            });
+        };
+
+        let deleted = tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
+            params![session_id, target_seq],
+        )?;
+
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     fn initialize(mut conn: Connection) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
         Ok(Self { conn })
     }
+}
+
+/// Returns `true` when `message` is a human user turn rather than tool-result feedback.
+pub fn is_user_turn(message: &Message) -> bool {
+    message.role == Role::User
+        && message
+            .content
+            .iter()
+            .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
@@ -621,5 +759,223 @@ mod tests {
         let db_path = blocker.join("sessions.db");
         let err = SessionStore::open(&db_path).expect_err("parent is a regular file");
         assert!(matches!(err, SessionError::CreateDir { .. }));
+    }
+
+    #[test]
+    fn is_user_turn_excludes_tool_result_only_and_assistant_messages() {
+        assert!(is_user_turn(&Message::user("hello")));
+        assert!(!is_user_turn(&Message::assistant("hi")));
+        assert!(!is_user_turn(&Message {
+            role: Role::User,
+            content: Vec::new(),
+        }));
+        assert!(!is_user_turn(&Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "call-1".into(),
+                content: "ok".into(),
+                is_error: false,
+            }],
+        }));
+        assert!(is_user_turn(&Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "call-1".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                },
+                ContentBlock::Text {
+                    text: "follow up".into(),
+                },
+            ],
+        }));
+    }
+
+    #[test]
+    fn rewind_to_message_deletes_subsequent_rows_and_preserves_seq_order() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+        store
+            .create_session("session-2", "Other", "model-a", "/work")
+            .expect("create session-2");
+
+        let m0 = store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append m0");
+        let m1 = store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append m1");
+        let _m2 = store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append m2");
+        let other = store
+            .append_message("session-2", &Message::user("other"))
+            .expect("append other");
+
+        let deleted = store
+            .rewind_to_message("session-1", m1.id)
+            .expect("rewind to m1");
+        assert_eq!(deleted, 1);
+
+        let remaining = store.load_messages("session-1").expect("load messages");
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].id, m0.id);
+        assert_eq!(remaining[1].id, m1.id);
+
+        let next = store
+            .append_message("session-1", &Message::user("new turn 1"))
+            .expect("append after rewind");
+        assert_eq!(next.seq, 2);
+
+        let missing_session = store
+            .rewind_to_message("missing", m0.id)
+            .expect_err("missing session");
+        assert!(matches!(missing_session, SessionError::NotFound { id } if id == "missing"));
+
+        let wrong_session = store
+            .rewind_to_message("session-1", other.id)
+            .expect_err("message belongs to another session");
+        assert!(matches!(
+            wrong_session,
+            SessionError::MessageNotFound {
+                session_id,
+                message_id,
+            } if session_id == "session-1" && message_id == other.id
+        ));
+    }
+
+    #[test]
+    fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append turn 0");
+        store
+            .append_message("session-1", &Message::assistant("tool call"))
+            .expect("append tool call");
+        store
+            .append_message(
+                "session-1",
+                &Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        call_id: "call-1".into(),
+                        content: "tool output".into(),
+                        is_error: false,
+                    }],
+                },
+            )
+            .expect("append tool result");
+        store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append reply 0");
+        store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append turn 1");
+        store
+            .append_message("session-1", &Message::assistant("reply 1"))
+            .expect("append reply 1");
+
+        let oob = store
+            .rewind_to_user_turn("session-1", 2)
+            .expect_err("turn index out of bounds");
+        assert!(matches!(
+            oob,
+            SessionError::InvalidRewindTarget {
+                session_id,
+                user_turn_index: 2,
+                available_turns: 2,
+            } if session_id == "session-1"
+        ));
+
+        let deleted = store
+            .rewind_to_user_turn("session-1", 1)
+            .expect("rewind to turn 1");
+        assert_eq!(deleted, 1);
+        let after_turn_1 = store.load_messages("session-1").expect("load messages");
+        assert_eq!(after_turn_1.len(), 5);
+        assert_eq!(after_turn_1[4].message, Message::user("turn 1"));
+
+        let deleted_zero = store
+            .rewind_to_user_turn("session-1", 0)
+            .expect("rewind to turn 0");
+        assert_eq!(deleted_zero, 4);
+        let after_turn_0 = store.load_messages("session-1").expect("load messages");
+        assert_eq!(after_turn_0.len(), 1);
+        assert_eq!(after_turn_0[0].message, Message::user("turn 0"));
+
+        let missing = store
+            .rewind_to_user_turn("missing", 0)
+            .expect_err("missing session");
+        assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
+    }
+
+    #[test]
+    fn rewind_to_last_message_is_noop_and_preserves_seq_contiguity() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        let m0 = store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append m0");
+        let m1 = store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append m1");
+
+        let deleted = store
+            .rewind_to_message("session-1", m1.id)
+            .expect("rewind to last message");
+        assert_eq!(deleted, 0);
+
+        let remaining = store.load_messages("session-1").expect("load messages");
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].id, m0.id);
+        assert_eq!(remaining[1].id, m1.id);
+
+        let m2 = store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append m2 after noop rewind");
+        assert_eq!(m2.seq, 2);
+    }
+
+    #[test]
+    fn rewind_to_user_turn_preserves_seq_contiguity_on_append() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append turn 0");
+        store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append reply 0");
+        store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append turn 1");
+
+        let deleted = store
+            .rewind_to_user_turn("session-1", 0)
+            .expect("rewind to turn 0");
+        assert_eq!(deleted, 2);
+
+        let next = store
+            .append_message("session-1", &Message::assistant("new reply 0"))
+            .expect("append after rewind");
+        assert_eq!(next.seq, 1);
+
+        let loaded = store.load_messages("session-1").expect("load messages");
+        let sequences: Vec<i64> = loaded.iter().map(|msg| msg.seq).collect();
+        assert_eq!(sequences, vec![0, 1]);
     }
 }
