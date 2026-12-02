@@ -24,7 +24,16 @@ theme = "catppuccin-mocha"
 
 ## Writing a Custom Theme
 
-Start from an optional `inherits` (or `base`) parent theme (defaults to `default`) and override only the semantic slots or `[tui]` sections you want to change. `inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection. Unknown keys are rejected. Effective TUI settings resolve with 4-layer precedence: built-in `tui/default.toml`, then theme `[tui]` defaults, then any selected `[tui] preset`, then user `[tui]` overrides in `config.toml` or `config.d/`.
+Start from an optional `inherits` (or `base`) parent theme, which defaults to `default`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
+
+`inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
+
+Effective TUI settings resolve from lowest to highest precedence:
+
+1. Built-in `tui/default.toml`
+2. Theme `[tui]` defaults
+3. Selected `[tui] preset`
+4. User `[tui]` overrides in `config.toml` or `config.d/`
 
 ```toml
 inherits = "catppuccin-mocha"
