@@ -371,6 +371,373 @@ fn default_right_segments() -> Vec<StatusSegment> {
     vec![StatusSegment::Expanded, StatusSegment::Status]
 }
 
+/// Named vertical slot rendered in the TUI layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutSlot {
+    /// Single-row header bar showing model and workspace info.
+    Header,
+    /// Scrollable conversation transcript.
+    Transcript,
+    /// Multi-line prompt input box.
+    Input,
+    /// Single-row statusline bar.
+    Statusline,
+    /// Single-row keybinding hints bar.
+    Hints,
+}
+
+/// Border style for the TUI prompt input box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputBorderStyle {
+    /// Hairline horizontal rules above and below the input area.
+    #[default]
+    TopBottom,
+    /// Full rounded box border.
+    Rounded,
+    /// Full plain box border.
+    Plain,
+    /// No border around the input area.
+    None,
+}
+
+/// Visual style for user, assistant, and thinking messages in the transcript.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStyle {
+    /// Left accent bar (`▎ `) on user and thinking messages, unprefixed assistant prose.
+    #[default]
+    AccentBar,
+    /// Prompt glyph (`❯ `) on user messages, unprefixed assistant prose.
+    Prompt,
+    /// Classic text prefixes (`you> `, `thinking> `, `ox> `).
+    Prefix,
+    /// Boxed user messages with unprefixed assistant prose.
+    Box,
+}
+
+/// Visual style for tool call entries in the transcript.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStyle {
+    /// Single-line collapsible summary with an indented gutter when expanded.
+    #[default]
+    Compact,
+    /// Bordered card presentation for tool calls.
+    Card,
+}
+
+/// Vertical spacing density between transcript entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    /// No blank lines between entries.
+    Compact,
+    /// One blank line between entries.
+    #[default]
+    Normal,
+    /// Two blank lines between entries.
+    Relaxed,
+}
+
+/// Resolved vertical layout and horizontal padding settings for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiLayoutConfig {
+    /// Ordered list of vertical slots to render.
+    #[serde(default = "default_layout_slots")]
+    pub slots: Vec<LayoutSlot>,
+    /// Horizontal padding in terminal columns applied to borderless panes.
+    #[serde(default = "default_padding_x")]
+    pub padding_x: u16,
+}
+
+impl Default for TuiLayoutConfig {
+    fn default() -> Self {
+        Self {
+            slots: default_layout_slots(),
+            padding_x: default_padding_x(),
+        }
+    }
+}
+
+/// Resolved prompt input box settings for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiInputConfig {
+    /// Border style around the input box.
+    #[serde(default)]
+    pub border: InputBorderStyle,
+    /// Prompt prefix rendered before the first input line.
+    #[serde(default = "default_input_prompt")]
+    pub prompt: String,
+    /// Muted placeholder text shown when the input buffer is empty.
+    #[serde(default = "default_input_placeholder")]
+    pub placeholder: String,
+    /// Horizontal padding in terminal columns inside the input box.
+    #[serde(default = "default_padding_x")]
+    pub padding_x: u16,
+    /// Minimum visible content rows in the input box.
+    #[serde(default = "default_input_min_height")]
+    pub min_height: u16,
+    /// Maximum visible content rows in the input box.
+    #[serde(default = "default_input_max_height")]
+    pub max_height: u16,
+}
+
+impl Default for TuiInputConfig {
+    fn default() -> Self {
+        Self {
+            border: InputBorderStyle::default(),
+            prompt: default_input_prompt(),
+            placeholder: default_input_placeholder(),
+            padding_x: default_padding_x(),
+            min_height: default_input_min_height(),
+            max_height: default_input_max_height(),
+        }
+    }
+}
+
+/// Resolved visual chrome settings for the TUI transcript.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiChromeConfig {
+    /// Whether to draw a border around the transcript pane.
+    #[serde(default)]
+    pub transcript_border: bool,
+    /// Visual presentation for conversation messages.
+    #[serde(default)]
+    pub message_style: MessageStyle,
+    /// Visual presentation for tool calls.
+    #[serde(default)]
+    pub tool_style: ToolStyle,
+    /// Vertical spacing density between transcript entries.
+    #[serde(default)]
+    pub density: Density,
+    /// Whether to draw horizontal divider rules between transcript entries.
+    #[serde(default)]
+    pub show_dividers: bool,
+}
+
+/// Resolved declarative TUI layout, input, and chrome configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiConfig {
+    /// Vertical slot ordering and horizontal padding.
+    #[serde(default)]
+    pub layout: TuiLayoutConfig,
+    /// Prompt input box appearance and sizing.
+    #[serde(default)]
+    pub input: TuiInputConfig,
+    /// Transcript chrome and message presentation.
+    #[serde(default)]
+    pub chrome: TuiChromeConfig,
+}
+
+impl TuiConfig {
+    /// Applies every set field from `patch` onto `self`.
+    pub fn apply(&mut self, patch: &TuiConfigPatch) {
+        if let Some(layout) = &patch.layout {
+            if let Some(slots) = &layout.slots {
+                self.layout.slots.clone_from(slots);
+            }
+            if let Some(padding_x) = layout.padding_x {
+                self.layout.padding_x = padding_x;
+            }
+        }
+
+        if let Some(input) = &patch.input {
+            if let Some(border) = input.border {
+                self.input.border = border;
+            }
+            if let Some(prompt) = &input.prompt {
+                self.input.prompt.clone_from(prompt);
+            }
+            if let Some(placeholder) = &input.placeholder {
+                self.input.placeholder.clone_from(placeholder);
+            }
+            if let Some(padding_x) = input.padding_x {
+                self.input.padding_x = padding_x;
+            }
+            if let Some(min_height) = input.min_height {
+                self.input.min_height = min_height;
+            }
+            if let Some(max_height) = input.max_height {
+                self.input.max_height = max_height;
+            }
+        }
+
+        if let Some(chrome) = &patch.chrome {
+            if let Some(transcript_border) = chrome.transcript_border {
+                self.chrome.transcript_border = transcript_border;
+            }
+            if let Some(message_style) = chrome.message_style {
+                self.chrome.message_style = message_style;
+            }
+            if let Some(tool_style) = chrome.tool_style {
+                self.chrome.tool_style = tool_style;
+            }
+            if let Some(density) = chrome.density {
+                self.chrome.density = density;
+            }
+            if let Some(show_dividers) = chrome.show_dividers {
+                self.chrome.show_dividers = show_dividers;
+            }
+        }
+    }
+}
+
+/// Partial override for [`TuiLayoutConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiLayoutPatch {
+    /// Override for vertical slot ordering.
+    pub slots: Option<Vec<LayoutSlot>>,
+    /// Override for horizontal padding.
+    pub padding_x: Option<u16>,
+}
+
+/// Partial override for [`TuiInputConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiInputPatch {
+    /// Override for input box border style.
+    pub border: Option<InputBorderStyle>,
+    /// Override for input prompt prefix.
+    pub prompt: Option<String>,
+    /// Override for input placeholder text.
+    pub placeholder: Option<String>,
+    /// Override for input horizontal padding.
+    pub padding_x: Option<u16>,
+    /// Override for minimum input height.
+    pub min_height: Option<u16>,
+    /// Override for maximum input height.
+    pub max_height: Option<u16>,
+}
+
+/// Partial override for [`TuiChromeConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiChromePatch {
+    /// Override for transcript border visibility.
+    pub transcript_border: Option<bool>,
+    /// Override for conversation message style.
+    pub message_style: Option<MessageStyle>,
+    /// Override for tool call presentation style.
+    pub tool_style: Option<ToolStyle>,
+    /// Override for transcript vertical density.
+    pub density: Option<Density>,
+    /// Override for divider rules between entries.
+    pub show_dividers: Option<bool>,
+}
+
+/// Partial override for [`TuiConfig`], used in theme files and layered user configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiConfigPatch {
+    /// Partial layout overrides (`[tui.layout]`).
+    pub layout: Option<TuiLayoutPatch>,
+    /// Partial input overrides (`[tui.input]`).
+    pub input: Option<TuiInputPatch>,
+    /// Partial chrome overrides (`[tui.chrome]`).
+    pub chrome: Option<TuiChromePatch>,
+}
+
+impl TuiConfigPatch {
+    /// Returns `true` when no override field is set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.layout.is_none() && self.input.is_none() && self.chrome.is_none()
+    }
+
+    /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
+    pub fn merge(&mut self, overlay: Self) {
+        if let Some(overlay_layout) = overlay.layout {
+            let target = self.layout.get_or_insert_with(TuiLayoutPatch::default);
+            if overlay_layout.slots.is_some() {
+                target.slots = overlay_layout.slots;
+            }
+            if overlay_layout.padding_x.is_some() {
+                target.padding_x = overlay_layout.padding_x;
+            }
+        }
+
+        if let Some(overlay_input) = overlay.input {
+            let target = self.input.get_or_insert_with(TuiInputPatch::default);
+            if overlay_input.border.is_some() {
+                target.border = overlay_input.border;
+            }
+            if overlay_input.prompt.is_some() {
+                target.prompt = overlay_input.prompt;
+            }
+            if overlay_input.placeholder.is_some() {
+                target.placeholder = overlay_input.placeholder;
+            }
+            if overlay_input.padding_x.is_some() {
+                target.padding_x = overlay_input.padding_x;
+            }
+            if overlay_input.min_height.is_some() {
+                target.min_height = overlay_input.min_height;
+            }
+            if overlay_input.max_height.is_some() {
+                target.max_height = overlay_input.max_height;
+            }
+        }
+
+        if let Some(overlay_chrome) = overlay.chrome {
+            let target = self.chrome.get_or_insert_with(TuiChromePatch::default);
+            if overlay_chrome.transcript_border.is_some() {
+                target.transcript_border = overlay_chrome.transcript_border;
+            }
+            if overlay_chrome.message_style.is_some() {
+                target.message_style = overlay_chrome.message_style;
+            }
+            if overlay_chrome.tool_style.is_some() {
+                target.tool_style = overlay_chrome.tool_style;
+            }
+            if overlay_chrome.density.is_some() {
+                target.density = overlay_chrome.density;
+            }
+            if overlay_chrome.show_dividers.is_some() {
+                target.show_dividers = overlay_chrome.show_dividers;
+            }
+        }
+    }
+
+    /// Resolves this patch onto [`TuiConfig::default`].
+    #[must_use]
+    pub fn resolve(&self) -> TuiConfig {
+        let mut config = TuiConfig::default();
+        config.apply(self);
+        config
+    }
+}
+
+fn default_layout_slots() -> Vec<LayoutSlot> {
+    vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ]
+}
+
+const fn default_padding_x() -> u16 {
+    1
+}
+
+fn default_input_prompt() -> String {
+    "❯ ".to_owned()
+}
+
+fn default_input_placeholder() -> String {
+    "Ask anything... (/help)".to_owned()
+}
+
+const fn default_input_min_height() -> u16 {
+    1
+}
+
+const fn default_input_max_height() -> u16 {
+    6
+}
+
 /// Top-level `oxide-code` configuration.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -400,6 +767,9 @@ pub struct Config {
     /// TUI statusline configuration (`[statusline]` in `config.toml`).
     #[serde(default)]
     pub statusline: StatusLineConfig,
+    /// Declarative TUI layout, input, and chrome overrides (`[tui]` in `config.toml`).
+    #[serde(default)]
+    pub tui: TuiConfigPatch,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
     #[serde(default, alias = "packages")]
@@ -502,6 +872,7 @@ struct RawConfig {
     plugins: Vec<PluginConfig>,
     memory: Option<RawMemoryConfig>,
     statusline: Option<StatusLineConfig>,
+    tui: Option<TuiConfigPatch>,
     #[serde(default, alias = "packages")]
     package_roots: Vec<PathBuf>,
 }
@@ -547,6 +918,9 @@ impl Config {
         if overlay.statusline != StatusLineConfig::default() {
             self.statusline = overlay.statusline;
         }
+        if !overlay.tui.is_empty() {
+            self.tui.merge(overlay.tui);
+        }
 
         for root in overlay.package_roots {
             if !self.package_roots.contains(&root) {
@@ -580,6 +954,9 @@ impl Config {
         }
         if let Some(statusline) = overlay.statusline {
             self.statusline = statusline;
+        }
+        if let Some(tui) = overlay.tui {
+            self.tui.merge(tui);
         }
 
         for root in overlay.package_roots {

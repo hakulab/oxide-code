@@ -4,82 +4,198 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 
 use crate::app::{App, ToolCallStatus, TranscriptEntry};
-use crate::markdown::{MarkdownCache, render_markdown_incremental};
+use crate::config::{
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
+    TuiInputConfig,
+};
+use crate::markdown::{MarkdownCache, render_markdown_incremental_with_width};
 use crate::overlay::Overlay;
 use crate::statusline::render_statusline;
 use crate::theme::RenderCtx;
 
-/// Minimum height of the input box (including top and bottom borders).
-const MIN_INPUT_HEIGHT: u16 = 3;
-/// Maximum height of the input box (including top and bottom borders).
-const MAX_INPUT_HEIGHT: u16 = 6;
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
+/// Default keybinding hint text when the `hints` layout slot is enabled.
+const HINTS_TEXT: &str = "Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit";
 
-/// Renders the transcript pane, optional inline overlay, input box, and status bar into `frame`.
+/// Resolved vertical slot entry, including an optional inline overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolvedSlot {
+    Configured(LayoutSlot),
+    Overlay,
+}
+
+/// Renders the configured TUI layout slots and optional inline overlay into `frame`.
 pub fn render(app: &App, frame: &mut Frame) {
     let ctx = RenderCtx {
         width: frame.area().width,
         theme: app.theme(),
         expanded: app.expanded(),
     };
+    let config = app.tui_config();
+    let input_height = compute_input_height(app.input(), &config.input);
 
-    let input_lines = u16::try_from(app.input().split('\n').count()).unwrap_or(MAX_INPUT_HEIGHT);
-    let input_height = input_lines
-        .saturating_add(2)
-        .clamp(MIN_INPUT_HEIGHT, MAX_INPUT_HEIGHT);
+    let (slots, constraints) = build_layout_plan(config, app.overlay(), input_height);
+    let areas = Layout::vertical(constraints).split(frame.area());
 
-    if let Some(overlay) = app.overlay() {
-        let overlay_height = overlay_height(overlay);
-        let [transcript_area, overlay_area, input_area, status_area] = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(overlay_height),
-            Constraint::Length(input_height),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
+    for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
+        match slot {
+            ResolvedSlot::Configured(LayoutSlot::Header) => {
+                render_header(app, ctx, config, frame, area);
+            }
 
-        render_transcript(app, ctx, frame, transcript_area);
-        render_overlay(overlay, ctx, frame, overlay_area);
-        render_input(app, ctx, frame, input_area);
-        render_status(app, ctx, frame, status_area);
-    } else {
-        let [transcript_area, input_area, status_area] = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(input_height),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
+                render_transcript(app, ctx, config, frame, area);
+            }
 
-        render_transcript(app, ctx, frame, transcript_area);
-        render_input(app, ctx, frame, input_area);
-        render_status(app, ctx, frame, status_area);
+            ResolvedSlot::Configured(LayoutSlot::Input) => {
+                render_input(app, ctx, &config.input, frame, area);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
+                render_status(app, ctx, frame, area);
+            }
+
+            ResolvedSlot::Configured(LayoutSlot::Hints) => {
+                render_hints(ctx, config, frame, area);
+            }
+
+            ResolvedSlot::Overlay => {
+                if let Some(overlay) = app.overlay() {
+                    render_overlay(overlay, ctx, frame, area);
+                }
+            }
+        }
     }
 }
 
-fn render_transcript(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
+fn build_layout_plan(
+    config: &TuiConfig,
+    overlay: Option<&Overlay>,
+    input_height: u16,
+) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
+    let mut slots = Vec::with_capacity(config.layout.slots.len() + usize::from(overlay.is_some()));
+    let mut overlay_inserted = overlay.is_none();
+
+    for &slot in &config.layout.slots {
+        if !overlay_inserted && slot == LayoutSlot::Input {
+            slots.push(ResolvedSlot::Overlay);
+            overlay_inserted = true;
+        }
+        slots.push(ResolvedSlot::Configured(slot));
+    }
+
+    if !overlay_inserted {
+        slots.push(ResolvedSlot::Overlay);
+    }
+
+    let overlay_h = overlay.map_or(0, overlay_height);
+    let constraints = slots
+        .iter()
+        .map(|slot| match slot {
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => Constraint::Min(3),
+            ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(input_height),
+            ResolvedSlot::Configured(
+                LayoutSlot::Header | LayoutSlot::Statusline | LayoutSlot::Hints,
+            ) => Constraint::Length(1),
+            ResolvedSlot::Overlay => Constraint::Length(overlay_h),
+        })
+        .collect();
+
+    (slots, constraints)
+}
+
+fn compute_input_height(input: &str, cfg: &TuiInputConfig) -> u16 {
+    let min_rows = cfg.min_height.max(1);
+    let max_rows = cfg.max_height.max(min_rows);
+    let content_lines = u16::try_from(input.split('\n').count())
+        .unwrap_or(max_rows)
+        .clamp(min_rows, max_rows);
+    let border_rows = match cfg.border {
+        InputBorderStyle::TopBottom | InputBorderStyle::Rounded | InputBorderStyle::Plain => 2,
+        InputBorderStyle::None => 0,
+    };
+    content_lines.saturating_add(border_rows)
+}
+
+fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {
+    let pad = padding_x.min(area.width / 2);
+    Rect {
+        x: area.x.saturating_add(pad),
+        y: area.y,
+        width: area.width.saturating_sub(pad.saturating_mul(2)),
+        height: area.height,
+    }
+}
+
+fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let mut spans = vec![
+        Span::styled("ox", ctx.theme.overlay_title),
+        Span::styled(" · ", ctx.theme.muted),
+        Span::styled(app.model().to_owned(), ctx.theme.muted),
+    ];
+    if let Some(cwd) = app.cwd() {
+        spans.push(Span::styled(" · ", ctx.theme.muted));
+        spans.push(Span::styled(cwd.to_owned(), ctx.theme.muted));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_hints(ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let widget = Paragraph::new(Line::from(Span::styled(HINTS_TEXT, ctx.theme.muted)));
+    frame.render_widget(widget, inner);
+}
+
+fn render_transcript(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let (render_area, block) = if config.chrome.transcript_border {
+        (area, Some(Block::bordered().border_style(ctx.theme.border)))
+    } else {
+        (inset_horizontal(area, config.layout.padding_x), None)
+    };
+
+    let (inner_width, inner_height) = if config.chrome.transcript_border {
+        (
+            render_area.width.saturating_sub(2),
+            usize::from(render_area.height.saturating_sub(2)),
+        )
+    } else {
+        (render_area.width, usize::from(render_area.height))
+    };
+
     let mut caches = app.markdown_caches().borrow_mut();
-    let lines = build_transcript_lines(app.visible_entries(), app.hidden_turns(), ctx, &mut caches);
-    let inner_width = area.width.saturating_sub(2);
-    let inner_height = usize::from(area.height.saturating_sub(2));
+    let lines = build_transcript_lines(
+        app.visible_entries(),
+        app.hidden_turns(),
+        ctx,
+        &config.chrome,
+        inner_width,
+        &mut caches,
+    );
+
     let total_lines = wrapped_line_count(&lines, inner_width);
     let max_scroll = total_lines.saturating_sub(inner_height);
     let scroll_offset = usize::from(app.scroll()).min(max_scroll);
     let start = max_scroll.saturating_sub(scroll_offset);
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
-    let widget = Paragraph::new(lines)
+    let mut widget = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .block(
-            Block::bordered()
-                .title(" Transcript ")
-                .border_style(ctx.theme.border),
-        )
         .scroll((scroll_y, 0));
-    frame.render_widget(widget, area);
+    if let Some(block) = block {
+        widget = widget.block(block);
+    }
+    frame.render_widget(widget, render_area);
 }
 
 fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
@@ -145,6 +261,8 @@ fn build_transcript_lines(
     entries: &[TranscriptEntry],
     hidden_turns: usize,
     ctx: RenderCtx<'_>,
+    chrome: &TuiChromeConfig,
+    inner_width: u16,
     markdown_caches: &mut Vec<MarkdownCache>,
 ) -> Vec<Line<'static>> {
     if entries.is_empty() && hidden_turns == 0 {
@@ -160,9 +278,9 @@ fn build_transcript_lines(
     let mut lines = Vec::new();
     if hidden_turns > 0 {
         let label = if hidden_turns == 1 {
-            "-- 1 earlier turn hidden --".to_owned()
+            "── 1 earlier turn hidden ──".to_owned()
         } else {
-            format!("-- {hidden_turns} earlier turns hidden --")
+            format!("── {hidden_turns} earlier turns hidden ──")
         };
         lines.push(Line::from(Span::styled(label, ctx.theme.muted)));
         if !entries.is_empty() {
@@ -170,38 +288,46 @@ fn build_transcript_lines(
         }
     }
 
+    let gap_lines = match chrome.density {
+        Density::Compact => 0,
+        Density::Normal => 1,
+        Density::Relaxed => 2,
+    };
+
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
-            lines.push(Line::default());
+            if chrome.show_dividers {
+                let rule_len = usize::from(inner_width).clamp(1, 80);
+                lines.push(Line::from(Span::styled(
+                    "─".repeat(rule_len),
+                    ctx.theme.border,
+                )));
+            }
+            for _ in 0..gap_lines {
+                lines.push(Line::default());
+            }
         }
 
         match entry {
             TranscriptEntry::User(text) => {
-                push_prefixed_lines(
-                    &mut lines,
-                    "you> ",
-                    text,
-                    ctx.theme.user_prefix,
-                    ctx.theme.user_body,
-                );
+                render_user_entry(&mut lines, text, ctx, chrome.message_style);
             }
 
             TranscriptEntry::Thinking(text) => {
-                push_prefixed_lines(
-                    &mut lines,
-                    "thinking> ",
-                    text,
-                    ctx.theme.thinking_prefix,
-                    ctx.theme.thinking_body,
-                );
+                render_thinking_entry(&mut lines, text, ctx, chrome.message_style);
             }
 
             TranscriptEntry::Assistant(text) => {
-                lines.extend(render_markdown_incremental(
+                let first_prefix = match chrome.message_style {
+                    MessageStyle::Prefix => Some(("ox> ", ctx.theme.assistant_prefix)),
+                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
+                };
+                lines.extend(render_markdown_incremental_with_width(
                     &mut markdown_caches[idx],
                     text,
-                    Some(("ox> ", ctx.theme.assistant_prefix)),
+                    first_prefix,
                     ctx.theme,
+                    Some(inner_width),
                 ));
             }
 
@@ -211,21 +337,88 @@ fn build_transcript_lines(
                 status,
                 ..
             } => {
-                render_tool_call(&mut lines, name, arguments, status, ctx);
+                render_tool_call(&mut lines, name, arguments, status, ctx, chrome.tool_style);
             }
 
             TranscriptEntry::System(text) => {
-                push_prefixed_lines(
-                    &mut lines,
-                    "[system] ",
-                    text,
-                    ctx.theme.system,
-                    ctx.theme.system,
-                );
+                let prefix = match chrome.message_style {
+                    MessageStyle::Prefix => "[system] ",
+                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => "· ",
+                };
+                push_prefixed_lines(&mut lines, prefix, text, ctx.theme.system, ctx.theme.system);
             }
         }
     }
     lines
+}
+
+fn render_user_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    ctx: RenderCtx<'_>,
+    style: MessageStyle,
+) {
+    match style {
+        MessageStyle::AccentBar => {
+            push_gutter_lines(out, "▎ ", text, ctx.theme.user_prefix, ctx.theme.user_body);
+        }
+
+        MessageStyle::Prompt => {
+            push_hanging_lines(
+                out,
+                "❯ ",
+                "  ",
+                text,
+                ctx.theme.user_prefix,
+                ctx.theme.user_body,
+            );
+        }
+
+        MessageStyle::Prefix => {
+            push_prefixed_lines(
+                out,
+                "you> ",
+                text,
+                ctx.theme.user_prefix,
+                ctx.theme.user_body,
+            );
+        }
+
+        MessageStyle::Box => {
+            out.push(Line::from(Span::styled("╭───", ctx.theme.user_prefix)));
+            push_gutter_lines(out, "│ ", text, ctx.theme.user_prefix, ctx.theme.user_body);
+            out.push(Line::from(Span::styled("╰───", ctx.theme.user_prefix)));
+        }
+    }
+}
+
+fn render_thinking_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    ctx: RenderCtx<'_>,
+    style: MessageStyle,
+) {
+    match style {
+        MessageStyle::Prefix => {
+            push_prefixed_lines(
+                out,
+                "thinking> ",
+                text,
+                ctx.theme.thinking_prefix,
+                ctx.theme.thinking_body,
+            );
+        }
+
+        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
+            push_gutter_lines(
+                out,
+                "▎ ",
+                text,
+                ctx.theme.thinking_prefix,
+                ctx.theme.thinking_body,
+            );
+        }
+    }
 }
 
 fn render_tool_call(
@@ -234,12 +427,27 @@ fn render_tool_call(
     arguments: &str,
     status: &ToolCallStatus,
     ctx: RenderCtx<'_>,
+    tool_style: ToolStyle,
 ) {
     let marker = if ctx.expanded { "▾" } else { "▸" };
+    match tool_style {
+        ToolStyle::Compact => render_tool_call_compact(out, marker, name, arguments, status, ctx),
+        ToolStyle::Card => render_tool_call_card(out, marker, name, arguments, status, ctx),
+    }
+}
+
+fn render_tool_call_compact(
+    out: &mut Vec<Line<'static>>,
+    marker: &str,
+    name: &str,
+    arguments: &str,
+    status: &ToolCallStatus,
+    ctx: RenderCtx<'_>,
+) {
     match status {
         ToolCallStatus::Running => {
             out.push(Line::from(Span::styled(
-                format!("{marker} [tool] {name} (running...)"),
+                format!("{marker} ◌ {name}"),
                 ctx.theme.tool_running,
             )));
             if ctx.expanded && !arguments.is_empty() {
@@ -250,7 +458,7 @@ fn render_tool_call(
         ToolCallStatus::Ok(output) => {
             if ctx.expanded {
                 out.push(Line::from(Span::styled(
-                    format!("{marker} [tool] {name}"),
+                    format!("{marker} ✓ {name}"),
                     ctx.theme.tool_ok,
                 )));
                 if !arguments.is_empty() {
@@ -259,17 +467,17 @@ fn render_tool_call(
                 push_tool_body(out, "out", output, ctx.theme.tool_body);
             } else {
                 let summary = first_line_preview(output);
-                out.push(Line::from(Span::styled(
-                    format!("{marker} [tool] {name}: {summary}"),
-                    ctx.theme.tool_ok,
-                )));
+                out.push(Line::from(vec![
+                    Span::styled(format!("{marker} ✓ {name}"), ctx.theme.tool_ok),
+                    Span::styled(format!("  {summary}"), ctx.theme.muted),
+                ]));
             }
         }
 
         ToolCallStatus::Error(err) => {
             if ctx.expanded {
                 out.push(Line::from(Span::styled(
-                    format!("{marker} [tool:error] {name}"),
+                    format!("{marker} ✗ {name}"),
                     ctx.theme.tool_error,
                 )));
                 if !arguments.is_empty() {
@@ -278,12 +486,110 @@ fn render_tool_call(
                 push_tool_body(out, "err", err, ctx.theme.tool_error);
             } else {
                 let summary = first_line_preview(err);
-                out.push(Line::from(Span::styled(
-                    format!("{marker} [tool:error] {name}: {summary}"),
-                    ctx.theme.tool_error,
-                )));
+                out.push(Line::from(vec![
+                    Span::styled(format!("{marker} ✗ {name}"), ctx.theme.tool_error),
+                    Span::styled(format!("  {summary}"), ctx.theme.tool_error),
+                ]));
             }
         }
+    }
+}
+
+fn render_tool_call_card(
+    out: &mut Vec<Line<'static>>,
+    marker: &str,
+    name: &str,
+    arguments: &str,
+    status: &ToolCallStatus,
+    ctx: RenderCtx<'_>,
+) {
+    let (icon, header_style) = match status {
+        ToolCallStatus::Running => ("◌", ctx.theme.tool_running),
+        ToolCallStatus::Ok(_) => ("✓", ctx.theme.tool_ok),
+        ToolCallStatus::Error(_) => ("✗", ctx.theme.tool_error),
+    };
+    out.push(Line::from(vec![
+        Span::styled("╭─ ", ctx.theme.border),
+        Span::styled(format!("{marker} {icon} {name}"), header_style),
+    ]));
+
+    match status {
+        ToolCallStatus::Running => {
+            if ctx.expanded && !arguments.is_empty() {
+                push_card_body(
+                    out,
+                    "args",
+                    arguments,
+                    ctx.theme.border,
+                    ctx.theme.tool_body,
+                );
+            }
+        }
+
+        ToolCallStatus::Ok(output) => {
+            if ctx.expanded {
+                if !arguments.is_empty() {
+                    push_card_body(
+                        out,
+                        "args",
+                        arguments,
+                        ctx.theme.border,
+                        ctx.theme.tool_body,
+                    );
+                }
+                push_card_body(out, "out", output, ctx.theme.border, ctx.theme.tool_body);
+            } else {
+                let summary = first_line_preview(output);
+                out.push(Line::from(vec![
+                    Span::styled("│ ", ctx.theme.border),
+                    Span::styled(summary, ctx.theme.muted),
+                ]));
+            }
+        }
+
+        ToolCallStatus::Error(err) => {
+            if ctx.expanded {
+                if !arguments.is_empty() {
+                    push_card_body(
+                        out,
+                        "args",
+                        arguments,
+                        ctx.theme.border,
+                        ctx.theme.tool_body,
+                    );
+                }
+                push_card_body(out, "err", err, ctx.theme.border, ctx.theme.tool_error);
+            } else {
+                let summary = first_line_preview(err);
+                out.push(Line::from(vec![
+                    Span::styled("│ ", ctx.theme.border),
+                    Span::styled(summary, ctx.theme.tool_error),
+                ]));
+            }
+        }
+    }
+
+    out.push(Line::from(Span::styled("╰───", ctx.theme.border)));
+}
+
+fn push_card_body(
+    out: &mut Vec<Line<'static>>,
+    label: &str,
+    text: &str,
+    border_style: Style,
+    body_style: Style,
+) {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default();
+    out.push(Line::from(vec![
+        Span::styled("│ ", border_style),
+        Span::styled(format!("{label}: {first}"), body_style),
+    ]));
+    for rest in lines {
+        out.push(Line::from(vec![
+            Span::styled("│ ", border_style),
+            Span::styled(rest.to_owned(), body_style),
+        ]));
     }
 }
 
@@ -296,6 +602,43 @@ fn push_tool_body(out: &mut Vec<Line<'static>>, label: &str, text: &str, style: 
     )));
     for rest in lines {
         out.push(Line::from(Span::styled(format!("  │ {rest}"), style)));
+    }
+}
+
+fn push_gutter_lines(
+    out: &mut Vec<Line<'static>>,
+    gutter: &str,
+    text: &str,
+    gutter_style: Style,
+    body_style: Style,
+) {
+    for line in text.split('\n') {
+        out.push(Line::from(vec![
+            Span::styled(gutter.to_owned(), gutter_style),
+            Span::styled(line.to_owned(), body_style),
+        ]));
+    }
+}
+
+fn push_hanging_lines(
+    out: &mut Vec<Line<'static>>,
+    first_prefix: &str,
+    continuation_prefix: &str,
+    text: &str,
+    prefix_style: Style,
+    body_style: Style,
+) {
+    let mut iter = text.split('\n');
+    let first = iter.next().unwrap_or_default();
+    out.push(Line::from(vec![
+        Span::styled(first_prefix.to_owned(), prefix_style),
+        Span::styled(first.to_owned(), body_style),
+    ]));
+    for rest in iter {
+        out.push(Line::from(vec![
+            Span::styled(continuation_prefix.to_owned(), prefix_style),
+            Span::styled(rest.to_owned(), body_style),
+        ]));
     }
 }
 
@@ -388,6 +731,7 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
             }
             let widget = Paragraph::new(lines).block(
                 Block::bordered()
+                    .border_type(BorderType::Rounded)
                     .title(format!(" {title} (Enter select, Esc cancel) "))
                     .border_style(ctx.theme.border_focused),
             );
@@ -419,6 +763,7 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
             ];
             let widget = Paragraph::new(lines).block(
                 Block::bordered()
+                    .border_type(BorderType::Rounded)
                     .title(format!(" {title} (y/n, Esc cancel) "))
                     .border_style(ctx.theme.border_focused),
             );
@@ -428,6 +773,7 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
         Overlay::Input { title, value, .. } => {
             let widget = Paragraph::new(value.as_str()).block(
                 Block::bordered()
+                    .border_type(BorderType::Rounded)
                     .title(format!(" {title} (Enter confirm, Esc cancel) "))
                     .border_style(ctx.theme.border_focused),
             );
@@ -436,31 +782,106 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
     }
 }
 
-fn render_input(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let title = if app.is_busy() {
-        " Input (busy...) "
-    } else {
-        " Input (Enter send, /help commands, Ctrl+C quit) "
-    };
-    let border_style = if app.overlay().is_none() && !app.is_busy() {
+fn render_input(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    cfg: &TuiInputConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let focused = app.overlay().is_none() && !app.is_busy();
+    let border_style = if focused {
         ctx.theme.border_focused
     } else {
         ctx.theme.border
     };
-    let widget = Paragraph::new(app.input())
-        .block(Block::bordered().title(title).border_style(border_style))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(widget, area);
 
-    if app.overlay().is_none() && !app.is_busy() && area.width > 2 && area.height > 2 {
+    let inner = match cfg.border {
+        InputBorderStyle::TopBottom => {
+            let block = Block::default()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_style(border_style);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            inner
+        }
+
+        InputBorderStyle::Rounded => {
+            let block = Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(border_style);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            inner
+        }
+
+        InputBorderStyle::Plain => {
+            let block = Block::bordered().border_style(border_style);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            inner
+        }
+
+        InputBorderStyle::None => area,
+    };
+
+    let content_area = inset_horizontal(inner, cfg.padding_x);
+    let prompt_style = if focused {
+        ctx.theme.user_prefix
+    } else {
+        ctx.theme.muted
+    };
+    let prompt_width = u16::try_from(cfg.prompt.chars().count()).unwrap_or(0);
+    let continuation_pad = " ".repeat(usize::from(prompt_width));
+
+    let lines = if app.input().is_empty() {
+        let placeholder = if app.is_busy() {
+            "Working..."
+        } else {
+            cfg.placeholder.as_str()
+        };
+        vec![Line::from(vec![
+            Span::styled(cfg.prompt.clone(), prompt_style),
+            Span::styled(placeholder.to_owned(), ctx.theme.muted),
+        ])]
+    } else {
+        app.input()
+            .split('\n')
+            .enumerate()
+            .map(|(idx, line)| {
+                let prefix = if idx == 0 {
+                    Span::styled(cfg.prompt.clone(), prompt_style)
+                } else {
+                    Span::raw(continuation_pad.clone())
+                };
+                Line::from(vec![
+                    prefix,
+                    Span::styled(line.to_owned(), ctx.theme.user_body),
+                ])
+            })
+            .collect()
+    };
+
+    let widget = Paragraph::new(lines).wrap(Wrap { trim: false });
+    frame.render_widget(widget, content_area);
+
+    if focused && content_area.width > 0 && content_area.height > 0 {
         let prefix = &app.input()[..app.cursor().min(app.input().len())];
         let row = u16::try_from(prefix.matches('\n').count()).unwrap_or(0);
         let col_str = prefix.split('\n').next_back().unwrap_or_default();
         let col = u16::try_from(col_str.chars().count()).unwrap_or(0);
-        let max_x = area.x.saturating_add(area.width.saturating_sub(2));
-        let max_y = area.y.saturating_add(area.height.saturating_sub(2));
-        let cursor_x = area.x.saturating_add(1).saturating_add(col).min(max_x);
-        let cursor_y = area.y.saturating_add(1).saturating_add(row).min(max_y);
+        let max_x = content_area
+            .x
+            .saturating_add(content_area.width.saturating_sub(1));
+        let max_y = content_area
+            .y
+            .saturating_add(content_area.height.saturating_sub(1));
+        let cursor_x = content_area
+            .x
+            .saturating_add(prompt_width)
+            .saturating_add(col)
+            .min(max_x);
+        let cursor_y = content_area.y.saturating_add(row).min(max_y);
         frame.set_cursor_position(Position::new(cursor_x, cursor_y));
     }
 }
@@ -476,18 +897,28 @@ mod tests {
     use ox_core::client::{StopReason, Usage};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
 
     use crate::app::App;
+    use crate::config::{
+        Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
+    };
     use crate::overlay::Overlay;
 
     use super::render;
 
     fn render_to_string(app: &App, width: u16, height: u16) -> String {
+        let (screen, _) = render_with_cursor(app, width, height);
+        screen
+    }
+
+    fn render_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         terminal
             .draw(|frame| render(app, frame))
             .expect("draw frame");
+        let cursor = terminal.get_cursor_position().expect("cursor position");
         let buf = terminal.backend().buffer();
         let mut out = String::new();
         for y in 0..height {
@@ -496,25 +927,29 @@ mod tests {
             }
             out.push('\n');
         }
-        out
+        (out, cursor)
     }
 
     #[test]
-    fn render_shows_empty_placeholder_and_status_bar() {
+    fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
         let app = App::new("gemini-4-hydrogen");
-        let screen = render_to_string(&app, 90, 12);
+        let (screen, cursor) = render_with_cursor(&app, 90, 12);
 
-        assert!(screen.contains("Transcript"));
+        assert!(!screen.contains(" Transcript "));
+        assert!(!screen.contains(" Input ("));
         assert!(screen.contains("Type a prompt below"));
+        assert!(screen.contains("❯ Ask anything... (/help)"));
         assert!(screen.contains("gemini-4-hydrogen"));
         assert!(screen.contains("Ctx: 0k"));
         assert!(!screen.contains("idle"));
+        // padding_x (1) + prompt width (2) = x=3
+        assert_eq!(cursor.x, 3);
     }
 
     #[test]
     fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("check files".into());
+        app.submit_user_message("check files\nline two".into());
         app.apply_agent_event(AgentEvent::ThinkingDelta("reading repo".into()));
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c1".into(),
@@ -523,9 +958,8 @@ mod tests {
         });
 
         let running_screen = render_to_string(&app, 90, 16);
-        assert!(running_screen.contains("▸ [tool] read (running...)"));
-        assert!(running_screen.contains("read"));
-        assert!(running_screen.contains("Input (busy...)"));
+        assert!(running_screen.contains("▸ ◌ read"));
+        assert!(running_screen.contains("Working..."));
 
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c1".into(),
@@ -551,24 +985,69 @@ mod tests {
             messages: Vec::new(),
         });
 
-        let compact_screen = render_to_string(&app, 90, 22);
-        assert!(compact_screen.contains("you> check files"));
-        assert!(compact_screen.contains("thinking> reading repo"));
-        assert!(compact_screen.contains("▸ [tool] read: first line"));
+        let compact_screen = render_to_string(&app, 90, 24);
+        assert!(compact_screen.contains("▎ check files"));
+        assert!(compact_screen.contains("▎ line two"));
+        assert!(compact_screen.contains("▎ reading repo"));
+        assert!(compact_screen.contains("▸ ✓ read  first line"));
         assert!(!compact_screen.contains("second line"));
-        assert!(compact_screen.contains("▸ [tool:error] bash: permission denied"));
-        assert!(compact_screen.contains("ox> Done"));
+        assert!(compact_screen.contains("▸ ✗ bash  permission denied"));
+        assert!(compact_screen.contains("Done"));
+        assert!(!compact_screen.contains("ox> Done"));
         assert!(compact_screen.contains("• item ok"));
-        assert!(compact_screen.contains("[system] max turns (2) reached"));
+        assert!(compact_screen.contains("· max turns (2) reached"));
         assert!(compact_screen.contains("Ctx: 0.1k"));
 
         // Toggle Ctrl+O to expand tool arguments and full output
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
         let expanded_screen = render_to_string(&app, 90, 28);
         assert!(expanded_screen.contains("expanded"));
-        assert!(expanded_screen.contains("▾ [tool] read"));
+        assert!(expanded_screen.contains("▾ ✓ read"));
         assert!(expanded_screen.contains(r#"args: {"path":"Cargo.toml"}"#));
         assert!(expanded_screen.contains("second line"));
+    }
+
+    #[test]
+    fn render_respects_configurable_slots_chrome_and_input_borders() {
+        let mut cfg = TuiConfig::default();
+        cfg.layout.slots = vec![
+            LayoutSlot::Header,
+            LayoutSlot::Transcript,
+            LayoutSlot::Input,
+            LayoutSlot::Statusline,
+            LayoutSlot::Hints,
+        ];
+        cfg.input.border = InputBorderStyle::Rounded;
+        cfg.input.prompt = "» ".to_owned();
+        cfg.chrome.transcript_border = true;
+        cfg.chrome.message_style = MessageStyle::Prefix;
+        cfg.chrome.tool_style = ToolStyle::Card;
+        cfg.chrome.density = Density::Compact;
+        cfg.chrome.show_dividers = true;
+
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.submit_user_message("hello".into());
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+        });
+        app.apply_agent_event(AgentEvent::TextDelta("world".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+
+        let (screen, cursor) = render_with_cursor(&app, 90, 20);
+        assert!(screen.contains("ox · gemini-4-hydrogen"));
+        assert!(screen.contains("you> hello"));
+        assert!(screen.contains("╭─ ▸ ✓ read"));
+        assert!(screen.contains("ox> world"));
+        assert!(screen.contains("Enter send"));
+        // Rounded border (1) + padding_x (1) + prompt width (2) = x=4
+        assert_eq!(cursor.x, 4);
     }
 
     #[test]
@@ -650,7 +1129,7 @@ mod tests {
         // Default keeps 2 turns, hiding 1 earlier turn.
         app.clear_screen(None);
         let one_hidden = render_to_string(&app, 80, 16);
-        assert!(one_hidden.contains("-- 1 earlier turn hidden --"));
+        assert!(one_hidden.contains("── 1 earlier turn hidden ──"));
         assert!(!one_hidden.contains("turn-1"));
         assert!(one_hidden.contains("turn-2"));
         assert!(one_hidden.contains("turn-3"));
@@ -658,14 +1137,14 @@ mod tests {
         // Keeping 1 turn hides 2 earlier turns (plural label).
         app.clear_screen(Some(1));
         let two_hidden = render_to_string(&app, 80, 16);
-        assert!(two_hidden.contains("-- 2 earlier turns hidden --"));
+        assert!(two_hidden.contains("── 2 earlier turns hidden ──"));
         assert!(!two_hidden.contains("turn-2"));
         assert!(two_hidden.contains("turn-3"));
 
         // Keeping 0 turns still renders the divider instead of the empty placeholder.
         app.clear_screen(Some(0));
         let all_hidden = render_to_string(&app, 80, 16);
-        assert!(all_hidden.contains("-- 3 earlier turns hidden --"));
+        assert!(all_hidden.contains("── 3 earlier turns hidden ──"));
         assert!(!all_hidden.contains("Type a prompt below"));
     }
 

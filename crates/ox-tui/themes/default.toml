@@ -1,0 +1,86 @@
+# Default dark/light-safe ANSI palette for oxide-code.
+# Uses terminal default foreground/background with semantic ANSI accents and modifiers.
+
+[border]
+dim = true
+
+[border_focused]
+fg = "cyan"
+
+[muted]
+dim = true
+
+[user_prefix]
+fg = "cyan"
+bold = true
+
+[user_body]
+fg = "reset"
+
+[thinking_prefix]
+dim = true
+italic = true
+
+[thinking_body]
+dim = true
+italic = true
+
+[assistant_prefix]
+fg = "green"
+bold = true
+
+[assistant_body]
+fg = "reset"
+
+[tool_running]
+fg = "yellow"
+
+[tool_ok]
+fg = "green"
+
+[tool_error]
+fg = "red"
+
+[tool_body]
+dim = true
+
+[system]
+fg = "magenta"
+
+[md_heading]
+fg = "cyan"
+bold = true
+
+[md_bullet]
+fg = "cyan"
+
+[md_inline_code]
+fg = "yellow"
+
+[md_code_block]
+dim = true
+
+[md_code_fence]
+dim = true
+
+[md_blockquote]
+dim = true
+italic = true
+
+[md_rule]
+dim = true
+
+[overlay_title]
+fg = "cyan"
+bold = true
+
+[overlay_selected]
+fg = "black"
+bg = "cyan"
+bold = true
+
+[overlay_item]
+fg = "reset"
+
+[status_bar]
+fg = "reset"

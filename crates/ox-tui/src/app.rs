@@ -10,6 +10,7 @@ use ox_core::message::Message;
 use ox_core::skills::SkillRegistry;
 
 use crate::command::{CommandEffect, CommandRegistry};
+use crate::config::TuiConfig;
 use crate::keymap::{CommandId, Keymap};
 use crate::markdown::MarkdownCache;
 use crate::overlay::{Overlay, OverlayOutcome};
@@ -98,6 +99,7 @@ pub struct App {
     cwd: Option<String>,
     expanded: bool,
     theme: Theme,
+    tui_config: TuiConfig,
     statusline: StatusLineConfig,
     external_statusline: Option<String>,
     keymap: Keymap,
@@ -127,6 +129,7 @@ impl App {
             cwd: None,
             expanded: false,
             theme: Theme::default(),
+            tui_config: TuiConfig::default(),
             statusline: StatusLineConfig::default(),
             external_statusline: None,
             keymap: Keymap::default(),
@@ -142,6 +145,13 @@ impl App {
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
+        self
+    }
+
+    /// Sets the active [`TuiConfig`] controlling layout, input, and chrome.
+    #[must_use]
+    pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        self.tui_config = tui_config;
         self
     }
 
@@ -248,6 +258,11 @@ impl App {
     /// Returns the active [`StatusLineConfig`].
     pub const fn statusline(&self) -> &StatusLineConfig {
         &self.statusline
+    }
+
+    /// Returns the active [`TuiConfig`].
+    pub const fn tui_config(&self) -> &TuiConfig {
+        &self.tui_config
     }
 
     /// Returns the latest cached stdout from an external statusline command, if any.

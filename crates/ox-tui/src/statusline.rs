@@ -284,7 +284,7 @@ fn render_segments(
             continue;
         };
         if !first {
-            out.push(Span::styled("  ", theme.muted));
+            out.push(Span::styled(" · ", theme.muted));
         }
         out.push(span);
         first = false;

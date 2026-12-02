@@ -7,7 +7,10 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
+use crate::config::TuiConfigPatch;
+
 const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
+const DEFAULT_TOML: &str = include_str!("../themes/default.toml");
 const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../themes/catppuccin-mocha.toml");
 const CATPPUCCIN_LATTE_TOML: &str = include_str!("../themes/catppuccin-latte.toml");
 
@@ -64,58 +67,55 @@ pub struct Theme {
     pub overlay_item: Style,
     /// Status bar background and foreground.
     pub status_bar: Style,
+    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
+    pub tui: Option<TuiConfigPatch>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            border: Style::default().fg(Color::DarkGray),
-            border_focused: Style::default().fg(Color::Cyan),
-            muted: Style::default().fg(Color::DarkGray),
-            user_prefix: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            user_body: Style::default().fg(Color::White),
-            thinking_prefix: Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::ITALIC),
-            thinking_body: Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::ITALIC),
-            assistant_prefix: Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-            assistant_body: Style::default(),
-            tool_running: Style::default().fg(Color::Yellow),
-            tool_ok: Style::default().fg(Color::Blue),
-            tool_error: Style::default().fg(Color::Red),
-            tool_body: Style::default().fg(Color::Gray),
-            system: Style::default().fg(Color::Magenta),
-            md_heading: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            md_bullet: Style::default().fg(Color::Cyan),
-            md_inline_code: Style::default().fg(Color::Yellow),
-            md_code_block: Style::default().fg(Color::Gray),
-            md_code_fence: Style::default().fg(Color::DarkGray),
-            md_blockquote: Style::default()
-                .fg(Color::Gray)
-                .add_modifier(Modifier::ITALIC),
-            md_rule: Style::default().fg(Color::DarkGray),
-            overlay_title: Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            overlay_selected: Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-            overlay_item: Style::default(),
-            status_bar: Style::default().fg(Color::Black).bg(Color::Gray),
-        }
+        Self::load_builtin_root(DEFAULT_TOML)
     }
 }
 
 impl Theme {
+    /// Returns an empty theme with unstyled slots, used as the root when loading `default.toml`.
+    fn empty() -> Self {
+        Self {
+            border: Style::default(),
+            border_focused: Style::default(),
+            muted: Style::default(),
+            user_prefix: Style::default(),
+            user_body: Style::default(),
+            thinking_prefix: Style::default(),
+            thinking_body: Style::default(),
+            assistant_prefix: Style::default(),
+            assistant_body: Style::default(),
+            tool_running: Style::default(),
+            tool_ok: Style::default(),
+            tool_error: Style::default(),
+            tool_body: Style::default(),
+            system: Style::default(),
+            md_heading: Style::default(),
+            md_bullet: Style::default(),
+            md_inline_code: Style::default(),
+            md_code_block: Style::default(),
+            md_code_fence: Style::default(),
+            md_blockquote: Style::default(),
+            md_rule: Style::default(),
+            overlay_title: Style::default(),
+            overlay_selected: Style::default(),
+            overlay_item: Style::default(),
+            status_bar: Style::default(),
+            tui: None,
+        }
+    }
+
+    /// Returns the optional `[tui]` defaults declared by this theme.
+    #[must_use]
+    pub const fn tui_overrides(&self) -> Option<&TuiConfigPatch> {
+        self.tui.as_ref()
+    }
+
     /// Returns the names of all built-in palettes.
     pub const fn builtin_names() -> &'static [&'static str] {
         BUILTIN_THEME_NAMES
@@ -129,6 +129,13 @@ impl Theme {
             "catppuccin-latte" => Some(Self::load_builtin(CATPPUCCIN_LATTE_TOML)),
             _ => None,
         }
+    }
+
+    fn load_builtin_root(toml: &str) -> Self {
+        let spec: ThemeFile =
+            toml::from_str(toml).expect("bundled default theme TOML must be valid");
+        Self::apply_file_spec(Self::empty(), &spec)
+            .expect("bundled default theme TOML must resolve cleanly")
     }
 
     fn load_builtin(toml: &str) -> Self {
@@ -150,14 +157,17 @@ impl Theme {
     }
 
     fn from_file_spec(spec: &ThemeFile) -> Result<Self> {
-        let mut theme = match spec.base.as_deref() {
+        let base = match spec.base.as_deref() {
             Some(name) => {
                 Self::by_name(name).ok_or_else(|| anyhow!("unknown base theme `{name}`"))?
             }
 
             None => Self::default(),
         };
+        Self::apply_file_spec(base, spec)
+    }
 
+    fn apply_file_spec(mut theme: Self, spec: &ThemeFile) -> Result<Self> {
         apply_optional_style(&mut theme.border, spec.border.as_ref())?;
         apply_optional_style(&mut theme.border_focused, spec.border_focused.as_ref())?;
         apply_optional_style(&mut theme.muted, spec.muted.as_ref())?;
@@ -183,6 +193,13 @@ impl Theme {
         apply_optional_style(&mut theme.overlay_selected, spec.overlay_selected.as_ref())?;
         apply_optional_style(&mut theme.overlay_item, spec.overlay_item.as_ref())?;
         apply_optional_style(&mut theme.status_bar, spec.status_bar.as_ref())?;
+
+        if let Some(tui_patch) = &spec.tui {
+            match &mut theme.tui {
+                Some(existing) => existing.merge(tui_patch.clone()),
+                None => theme.tui = Some(tui_patch.clone()),
+            }
+        }
 
         Ok(theme)
     }
@@ -262,6 +279,8 @@ pub struct ThemeFile {
     pub overlay_item: Option<StyleSpec>,
     /// Status bar style override.
     pub status_bar: Option<StyleSpec>,
+    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
+    pub tui: Option<TuiConfigPatch>,
 }
 
 /// Read-only rendering parameters passed down to transcript and widget builders.
@@ -352,9 +371,11 @@ mod tests {
     fn default_theme_sets_distinct_semantic_styles() {
         let theme = Theme::default();
         assert_eq!(theme.user_prefix.fg, Some(Color::Cyan));
+        assert_eq!(theme.user_body.fg, Some(Color::Reset));
         assert_eq!(theme.assistant_prefix.fg, Some(Color::Green));
         assert_eq!(theme.tool_error.fg, Some(Color::Red));
-        assert_eq!(theme.status_bar.bg, Some(Color::Gray));
+        assert_eq!(theme.status_bar.bg, None);
+        assert!(theme.muted.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]

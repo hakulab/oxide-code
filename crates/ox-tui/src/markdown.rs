@@ -18,6 +18,7 @@ pub struct MarkdownCache {
     cached_lines: Vec<Line<'static>>,
     theme: Option<Theme>,
     first_prefix: Option<(String, Style)>,
+    width: Option<u16>,
 }
 
 impl MarkdownCache {
@@ -28,6 +29,7 @@ impl MarkdownCache {
             cached_lines: Vec::new(),
             theme: None,
             first_prefix: None,
+            width: None,
         }
     }
 
@@ -37,6 +39,7 @@ impl MarkdownCache {
         self.cached_lines.clear();
         self.theme = None;
         self.first_prefix = None;
+        self.width = None;
     }
 
     /// Returns the byte length of the cached closed-block prefix.
@@ -54,21 +57,27 @@ pub fn render_markdown(
     first_prefix: Option<(&str, Style)>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    render_markdown_with_width(text, first_prefix, theme, None)
+}
+
+/// Renders a Markdown string into styled Ratatui lines using an optional viewport `width` for
+/// horizontal rules and code fence headers.
+pub fn render_markdown_with_width(
+    text: &str,
+    first_prefix: Option<(&str, Style)>,
+    theme: &Theme,
+    width: Option<u16>,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut in_code_block = false;
     let mut is_first = true;
+    let rule_width = width.map(|w| usize::from(w).clamp(12, 60));
 
     for raw_line in text.split('\n') {
         let trimmed = raw_line.trim_start();
         if let Some(lang) = trimmed.strip_prefix("```") {
             in_code_block = !in_code_block;
-            let fence_label = if in_code_block && !lang.trim().is_empty() {
-                format!("┌─ {} ", lang.trim())
-            } else if in_code_block {
-                "┌───".to_owned()
-            } else {
-                "└───".to_owned()
-            };
+            let fence_label = format_code_fence(in_code_block, lang.trim(), rule_width);
             push_with_prefix(
                 &mut out,
                 &mut is_first,
@@ -92,11 +101,12 @@ pub fn render_markdown(
         }
 
         if is_thematic_break(trimmed) {
+            let rule = rule_width.map_or_else(|| THEMATIC_BREAK_RULE.to_owned(), |w| "─".repeat(w));
             push_with_prefix(
                 &mut out,
                 &mut is_first,
                 first_prefix,
-                vec![Span::styled(THEMATIC_BREAK_RULE, theme.md_rule)],
+                vec![Span::styled(rule, theme.md_rule)],
             );
             continue;
         }
@@ -142,6 +152,17 @@ pub fn render_markdown_incremental(
     first_prefix: Option<(&str, Style)>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    render_markdown_incremental_with_width(cache, text, first_prefix, theme, None)
+}
+
+/// Incrementally renders a Markdown string using `cache` and an optional viewport `width`.
+pub fn render_markdown_incremental_with_width(
+    cache: &mut MarkdownCache,
+    text: &str,
+    first_prefix: Option<(&str, Style)>,
+    theme: &Theme,
+    width: Option<u16>,
+) -> Vec<Line<'static>> {
     let prefix_changed = match (&cache.first_prefix, first_prefix) {
         (Some((cached_text, cached_style)), Some((prefix, style))) => {
             cached_text != prefix || *cached_style != style
@@ -153,12 +174,14 @@ pub fn render_markdown_incremental(
     };
 
     if cache.theme.as_ref() != Some(theme)
+        || cache.width != width
         || prefix_changed
         || !text.starts_with(&cache.cached_prefix)
     {
         cache.clear();
         cache.theme = Some(theme.clone());
         cache.first_prefix = first_prefix.map(|(prefix, style)| (prefix.to_owned(), style));
+        cache.width = width;
     }
 
     let remaining = &text[cache.cached_prefix.len()..];
@@ -169,7 +192,8 @@ pub fn render_markdown_incremental(
         } else {
             None
         };
-        let closed_lines = render_markdown(&remaining[..newly_closed - 1], block_prefix, theme);
+        let closed_lines =
+            render_markdown_with_width(&remaining[..newly_closed - 1], block_prefix, theme, width);
         cache.cached_lines.extend(closed_lines);
         cache.cached_prefix.push_str(&remaining[..newly_closed]);
     }
@@ -180,12 +204,32 @@ pub fn render_markdown_incremental(
     } else {
         None
     };
-    let tail_lines = render_markdown(tail, tail_prefix, theme);
+    let tail_lines = render_markdown_with_width(tail, tail_prefix, theme, width);
 
     let mut out = Vec::with_capacity(cache.cached_lines.len() + tail_lines.len());
     out.extend(cache.cached_lines.iter().cloned());
     out.extend(tail_lines);
     out
+}
+
+fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>) -> String {
+    match (opening, rule_width) {
+        (true, Some(w)) if !lang.is_empty() => {
+            let header = format!("╭─ {lang} ");
+            let pad = w.saturating_sub(header.chars().count());
+            format!("{header}{}", "─".repeat(pad))
+        }
+
+        (true, Some(w)) => format!("╭{}", "─".repeat(w.saturating_sub(1))),
+
+        (false, Some(w)) => format!("╰{}", "─".repeat(w.saturating_sub(1))),
+
+        (true, None) if !lang.is_empty() => format!("┌─ {lang} "),
+
+        (true, None) => "┌───".to_owned(),
+
+        (false, None) => "└───".to_owned(),
+    }
 }
 
 /// Returns the byte length of the longest prefix of `text` ending with `'\n'` whose top-level

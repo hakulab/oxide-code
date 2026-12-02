@@ -16,15 +16,15 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                               | Source                                                                      |
-| ------------------ | ----------------------------------------- | --------------------------------------------------------------------------- |
-| `default`          | ANSI terminal default palette             | Built in                                                                    |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette  | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
+| Name               | Description                                   | Source                                                                      |
+| ------------------ | --------------------------------------------- | --------------------------------------------------------------------------- |
+| `default`          | Dark/light-safe ANSI terminal default palette | [`default.toml`](../../crates/ox-tui/themes/default.toml)                   |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette      | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette     | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
 
 ## Writing a Custom Theme
 
-Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected.
+Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected. A theme file may also include an optional `[tui]` table (`[tui.layout]`, `[tui.input]`, `[tui.chrome]`) to provide layout and chrome defaults, which user `[tui]` settings in `config.toml` or `config.d/` override.
 
 ```toml
 base = "catppuccin-mocha"
@@ -36,6 +36,9 @@ bold = true
 [status_bar]
 fg = "white"
 bg = "#313244"
+
+[tui.input]
+border = "rounded"
 ```
 
 ### Style Fields
