@@ -200,7 +200,7 @@ async fn build_chat_agent_with_default_config(
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::{NamedTempFile, TempDir};
 
     use ox_core::agent::DEFAULT_MAX_TURNS;
@@ -312,51 +312,51 @@ mod tests {
         let prompt_marker = dir.path().join("prompt-queried");
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let script_path = dir.path().join("mock-plugin.sh");
-        let plugin_script = format!(
-            indoc! {r#"
-                #!/bin/sh
-                while IFS= read -r line; do
-                    case "$line" in
-                        *'"method":"initialize"'*)
-                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"chat-plugin","version":"0.1.0"}}}}\n'
-                            ;;
-                        *'"method":"prompt/sections"'*)
-                            touch '{}'
-                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"chat_sec","content":"Chat plugin prompt"}}]}}}}\n'
-                            ;;
-                        *'"method":"shutdown"'*)
-                            touch '{}'
-                            printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
-                            exit 0
-                            ;;
-                    esac
-                done
-            "#},
-            prompt_marker.display(),
-            shutdown_marker.display()
-        );
+        let prompt_path = prompt_marker.display();
+        let shutdown_path = shutdown_marker.display();
+        let plugin_script = formatdoc! {r#"
+            #!/bin/sh
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"chat-plugin","version":"0.1.0"}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        touch '{prompt_path}'
+                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"chat_sec","content":"Chat plugin prompt"}}]}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        touch '{shutdown_path}'
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
         std::fs::write(&script_path, plugin_script).expect("write mock plugin script");
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
-        let cfg_toml = format!(
-            indoc! {r#"
-                default_model = "fast"
+        let script_path_display = script_path.display();
+        let cfg_toml = formatdoc! {r#"
+            default_model = "fast"
 
-                [providers.google]
-                wire = "google"
-                api_key = "test-key"
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
 
-                [models.fast]
-                provider = "google"
-                model = "gemini-4-hydrogen"
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
 
-                [[plugins]]
-                name = "chat-plugin"
-                command = ["sh", "{}"]
-                timeout_ms = 5000
-            "#},
-            script_path.display()
-        );
+            [[plugins]]
+            name = "chat-plugin"
+            command = ["sh", "{script_path_display}"]
+            timeout_ms = 5000
+        "#}
+        .trim_end()
+        .to_owned();
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");

@@ -2,7 +2,7 @@
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
@@ -25,7 +25,7 @@ use ox_core::trust::{TrustDecision, TrustStore};
 pub(crate) struct WorkspaceHostCallback {
     workdir: PathBuf,
     hooks: OnceLock<HookRunner>,
-    tools: OnceLock<Arc<ToolRegistry>>,
+    tools: RwLock<Option<Arc<ToolRegistry>>>,
 }
 
 impl WorkspaceHostCallback {
@@ -33,7 +33,7 @@ impl WorkspaceHostCallback {
         Self {
             workdir,
             hooks: OnceLock::new(),
-            tools: OnceLock::new(),
+            tools: RwLock::new(None),
         }
     }
 
@@ -42,7 +42,8 @@ impl WorkspaceHostCallback {
     }
 
     pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
-        _ = self.tools.set(tools);
+        let mut guard = self.tools.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(tools);
     }
 }
 
@@ -98,7 +99,12 @@ impl HostCallback for WorkspaceHostCallback {
             }
 
             Some(HostRequest::InvokeTool(invoke)) => {
-                let Some(tools) = self.tools.get() else {
+                let tools = self
+                    .tools
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let Some(tools) = tools else {
                     return Err(RpcError::new(-32603, "tool registry is not initialized"));
                 };
                 let Some(tool) = tools.get(&invoke.name) else {
@@ -144,10 +150,15 @@ pub(crate) async fn spawn_plugins(
     let mut clients = Vec::with_capacity(plugins.len());
 
     for plugin_cfg in plugins {
-        let client = PluginClient::spawn(plugin_cfg, Arc::clone(&callback))
-            .await
-            .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name))?;
-        clients.push(Arc::new(client));
+        match PluginClient::spawn(plugin_cfg, Arc::clone(&callback)).await {
+            Ok(client) => clients.push(Arc::new(client)),
+
+            Err(err) => {
+                shutdown_plugins(&clients).await;
+                return Err(err)
+                    .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name));
+            }
+        }
     }
 
     Ok(clients)
@@ -881,5 +892,52 @@ mod tests {
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));
         assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let mut first = ToolRegistry::new();
+        first.register(Arc::new(StubTool {
+            name: "first_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(first));
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect("first invoke_tool");
+        assert_eq!(reply["is_error"], false);
+
+        let mut second = ToolRegistry::new();
+        second.register(Arc::new(StubTool {
+            name: "second_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(second));
+
+        let missing = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("replaced tool should no longer be found");
+        assert_eq!(missing.code, -32602);
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "second_tool", "arguments": {} }),
+            )
+            .await
+            .expect("second invoke_tool");
+        assert_eq!(reply["is_error"], false);
     }
 }

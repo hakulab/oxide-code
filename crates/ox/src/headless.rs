@@ -307,7 +307,7 @@ mod tests {
 
     use async_trait::async_trait;
     use futures_util::stream;
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::TempDir;
 
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
@@ -528,29 +528,29 @@ mod tests {
         let hook_marker = dir.path().join("hook-fired");
         let shutdown_marker = dir.path().join("plugin-shutdown");
 
-        let plugin_script = format!(
-            indoc! {r#"
-                while IFS= read -r line; do
-                    case "$line" in
-                        *'"method":"initialize"'*)
-                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
-                            ;;
-                        *'"method":"prompt/sections"'*)
-                            printf '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32601,"message":"method not found"}}}}\n'
-                            ;;
-                        *'"method":"tool/call"'*)
-                            printf '{{"jsonrpc":"2.0","id":3,"result":{{"content":"from-plugin","is_error":false}}}}\n'
-                            ;;
-                        *'"method":"shutdown"'*)
-                            touch '{}'
-                            printf '{{"jsonrpc":"2.0","id":4,"result":{{}}}}\n'
-                            exit 0
-                            ;;
-                    esac
-                done
-            "#},
-            shutdown_marker.display()
-        );
+        let shutdown_path = shutdown_marker.display();
+        let plugin_script = formatdoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32601,"message":"method not found"}}}}\n'
+                        ;;
+                    *'"method":"tool/call"'*)
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"content":"from-plugin","is_error":false}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        touch '{shutdown_path}'
+                        printf '{{"jsonrpc":"2.0","id":4,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
 
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
@@ -627,40 +627,40 @@ mod tests {
         let host_log_ack = dir.path().join("host-log-ack");
         let mutated_seen = dir.path().join("mutated-seen");
 
-        let plugin_script = format!(
-            indoc! {r#"
-                while IFS= read -r line; do
-                    case "$line" in
-                        *'"method":"initialize"'*)
-                            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"ext","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}],"hooks":[{{"event":"PreToolUse","matcher":"echo_plugin"}}]}}}}\n'
-                            ;;
-                        *'"method":"prompt/sections"'*)
-                            printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"plugin_guide","content":"Follow plugin protocol strictly"}}]}}}}\n'
-                            ;;
-                        *'"method":"hook/invoke"'*)
-                            printf '{{"jsonrpc":"2.0","id":3,"result":{{"hookSpecificOutput":{{"updatedInput":{{"text":"mutated"}}}}}}}}\n'
-                            ;;
-                        *'"method":"tool/call"'*)
-                            case "$line" in
-                                *'"text":"mutated"'*) touch '{}' ;;
-                            esac
-                            printf '{{"jsonrpc":"2.0","id":99,"method":"host/log","params":{{"level":"info","target":"ext","message":"running echo_plugin"}}}}\n'
-                            IFS= read -r host_reply
-                            case "$host_reply" in
-                                *'"id":99'*'"result":{{}}'*) touch '{}' ;;
-                            esac
-                            printf '{{"jsonrpc":"2.0","id":4,"result":{{"content":"echoed-mutated","is_error":false}}}}\n'
-                            ;;
-                        *'"method":"shutdown"'*)
-                            printf '{{"jsonrpc":"2.0","id":5,"result":{{}}}}\n'
-                            exit 0
-                            ;;
-                    esac
-                done
-            "#},
-            mutated_seen.display(),
-            host_log_ack.display()
-        );
+        let mutated_path = mutated_seen.display();
+        let host_log_ack_path = host_log_ack.display();
+        let plugin_script = formatdoc! {r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"ext","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}],"hooks":[{{"event":"PreToolUse","matcher":"echo_plugin"}}]}}}}\n'
+                        ;;
+                    *'"method":"prompt/sections"'*)
+                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"plugin_guide","content":"Follow plugin protocol strictly"}}]}}}}\n'
+                        ;;
+                    *'"method":"hook/invoke"'*)
+                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"hookSpecificOutput":{{"updatedInput":{{"text":"mutated"}}}}}}}}\n'
+                        ;;
+                    *'"method":"tool/call"'*)
+                        case "$line" in
+                            *'"text":"mutated"'*) touch '{mutated_path}' ;;
+                        esac
+                        printf '{{"jsonrpc":"2.0","id":99,"method":"host/log","params":{{"level":"info","target":"ext","message":"running echo_plugin"}}}}\n'
+                        IFS= read -r host_reply
+                        case "$host_reply" in
+                            *'"id":99'*'"result":{{}}'*) touch '{host_log_ack_path}' ;;
+                        esac
+                        printf '{{"jsonrpc":"2.0","id":4,"result":{{"content":"echoed-mutated","is_error":false}}}}\n'
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":5,"result":{{}}}}\n'
+                        exit 0
+                        ;;
+                esac
+            done
+        "#}
+        .trim_end()
+        .to_owned();
 
         let plugins = vec![PluginConfig {
             name: "ext".into(),
