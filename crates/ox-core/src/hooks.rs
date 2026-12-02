@@ -1150,4 +1150,335 @@ mod tests {
             HookOutcome::Error { message } if message.contains("timed out")
         ));
     }
+
+    async fn spawn_hook_plugin(
+        name: &str,
+        script: &str,
+    ) -> std::sync::Arc<crate::plugin::PluginClient> {
+        let cfg = crate::plugin::PluginConfig {
+            name: name.into(),
+            command: vec!["sh".into(), "-c".into(), script.into()],
+            timeout_ms: Some(5_000),
+            env: std::collections::BTreeMap::new(),
+            config: serde_json::Value::Null,
+        };
+        std::sync::Arc::new(
+            crate::plugin::PluginClient::spawn(
+                &cfg,
+                std::sync::Arc::new(crate::plugin::NoopHostCallback),
+            )
+            .await
+            .expect("spawn mock hook plugin"),
+        )
+    }
+
+    #[tokio::test]
+    async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher() {
+        let dir = tempdir().expect("create tempdir");
+
+        let no_hooks_plugin = spawn_hook_plugin(
+            "silent",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"silent","version":"0.1.0"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        assert!(
+            HookRunner::new(Vec::new())
+                .with_plugins(vec![no_hooks_plugin])
+                .is_empty()
+        );
+
+        let chaining_plugin = spawn_hook_plugin(
+            "chain",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"chain","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      case "$line" in
+                        *'"step":1'*)
+                          printf '{"jsonrpc":"2.0","id":2,"result":{"systemMessage":"plugin note","hookSpecificOutput":{"updatedInput":{"step":2}}}}\n'
+                          ;;
+                        *)
+                          printf '{"jsonrpc":"2.0","id":2,"result":{"block":true,"reason":"shell hook did not run first"}}\n'
+                          ;;
+                      esac
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+
+        let shell_hook = sh_hook(
+            HookEvent::PreToolUse,
+            Some("mcp__*"),
+            r#"printf '{"systemMessage":"shell note","hookSpecificOutput":{"updatedInput":{"step":1}}}'"#,
+        );
+        let mut runner = HookRunner::new(vec![shell_hook]);
+        runner.add_plugin(chaining_plugin);
+        assert!(!runner.is_empty());
+
+        let matched =
+            HookInput::pre_tool_use(dir.path(), "mcp__github__list", json!({ "step": 0 }));
+        let outcome = runner.run(&matched).await;
+        assert_eq!(
+            outcome,
+            HookOutcome::Allow {
+                system_message: Some("shell note\nplugin note".into()),
+                updated_input: Some(json!({ "step": 2 })),
+            }
+        );
+
+        let unmatched = HookInput::pre_tool_use(dir.path(), "bash", json!({ "step": 0 }));
+        assert_eq!(
+            runner.run(&unmatched).await,
+            HookOutcome::Allow {
+                system_message: None,
+                updated_input: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_plugin_hooks_block_and_error_policies() {
+        let dir = tempdir().expect("create tempdir");
+        let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
+
+        let blocking_plugin = spawn_hook_plugin(
+            "blocker",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"blocker","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"block":true,"reason":"policy forbids rm"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        let block_runner = HookRunner::new(Vec::new()).with_plugins(vec![blocking_plugin]);
+        assert_eq!(
+            block_runner.run(&input).await,
+            HookOutcome::Block {
+                reason: "policy forbids rm".into(),
+            }
+        );
+
+        let fail_closed_plugin = spawn_hook_plugin(
+            "fail-closed",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"fail-closed","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash","on_error":"block"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"guard crashed"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        let fail_closed_runner = HookRunner::new(Vec::new()).with_plugins(vec![fail_closed_plugin]);
+        assert!(matches!(
+            fail_closed_runner.run(&input).await,
+            HookOutcome::Block { reason } if reason.contains("guard crashed")
+        ));
+
+        let fail_open_plugin = spawn_hook_plugin(
+            "fail-open",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"fail-open","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"soft failure"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        let fail_open_runner = HookRunner::new(Vec::new()).with_plugins(vec![fail_open_plugin]);
+        assert!(matches!(
+            fail_open_runner.run(&input).await,
+            HookOutcome::Error { message } if message.contains("soft failure")
+        ));
+    }
+
+    #[tokio::test]
+    async fn runner_plugin_permission_request_decisions_and_fallthrough() {
+        let dir = tempdir().expect("create tempdir");
+        let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
+
+        let no_opinion_plugin = spawn_hook_plugin(
+            "noop",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"noop","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        let allow_plugin = spawn_hook_plugin(
+            "allow",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"allow","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"trusted"}}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        let fallthrough_runner =
+            HookRunner::new(Vec::new()).with_plugins(vec![no_opinion_plugin, allow_plugin]);
+        assert_eq!(
+            fallthrough_runner.evaluate_permission(&input).await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Allow,
+                reason: Some("trusted".into()),
+            })
+        );
+
+        let ask_plugin = spawn_hook_plugin(
+            "ask",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"ask","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm write"}}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        assert_eq!(
+            HookRunner::new(Vec::new())
+                .with_plugins(vec![ask_plugin])
+                .evaluate_permission(&input)
+                .await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Ask,
+                reason: Some("confirm write".into()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_plugin_permission_request_block_and_error_policies() {
+        let dir = tempdir().expect("create tempdir");
+        let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
+
+        let block_plugin = spawn_hook_plugin(
+            "block-perm",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"block-perm","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"block":true}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        assert_eq!(
+            HookRunner::new(Vec::new())
+                .with_plugins(vec![block_plugin])
+                .evaluate_permission(&input)
+                .await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Deny,
+                reason: Some("blocked by hook".into()),
+            })
+        );
+
+        let err_block_plugin = spawn_hook_plugin(
+            "err-block",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err-block","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*","on_error":"block"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"perm boom"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        assert!(matches!(
+            HookRunner::new(Vec::new())
+                .with_plugins(vec![err_block_plugin])
+                .evaluate_permission(&input)
+                .await,
+            Some(PermissionHookOutcome {
+                decision: PermissionDecision::Deny,
+                reason: Some(reason),
+            }) if reason.contains("perm boom")
+        ));
+
+        let err_allow_plugin = spawn_hook_plugin(
+            "err-allow",
+            indoc! {r#"
+                while IFS= read -r line; do
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err-allow","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
+                      ;;
+                    *'"method":"hook/invoke"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"ignored"}}\n'
+                      ;;
+                  esac
+                done
+            "#},
+        )
+        .await;
+        assert_eq!(
+            HookRunner::new(Vec::new())
+                .with_plugins(vec![err_allow_plugin])
+                .evaluate_permission(&input)
+                .await,
+            None
+        );
+    }
 }

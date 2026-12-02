@@ -368,4 +368,44 @@ mod tests {
 
         assert_eq!(builder.render(), expected);
     }
+
+    #[test]
+    fn add_section_and_extend_sections_compose_with_dir_overrides() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("plugin_ctx.md"),
+            "Overridden plugin context.\n",
+        )
+        .unwrap();
+
+        let mut builder = SystemPromptBuilder::new().with_section("identity", "Base identity.");
+        builder.add_section(PromptSection::new("plugin_ctx", "Initial plugin context."));
+        builder.extend_sections([
+            PromptSection::new("identity", "Replaced identity."),
+            PromptSection::new("extra", "Extra section."),
+        ]);
+
+        assert_eq!(
+            builder.sections(),
+            &[
+                PromptSection::new("identity", "Replaced identity."),
+                PromptSection::new("plugin_ctx", "Initial plugin context."),
+                PromptSection::new("extra", "Extra section."),
+            ]
+        );
+
+        let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+        assert_eq!(applied, 1);
+
+        let expected = indoc! {"
+            Replaced identity.
+
+            Overridden plugin context.
+
+            Extra section.
+        "}
+        .trim_end();
+
+        assert_eq!(builder.render(), expected);
+    }
 }
