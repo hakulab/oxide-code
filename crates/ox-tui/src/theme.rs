@@ -641,12 +641,8 @@ mod tests {
     }
 
     #[test]
-    fn default_theme_bundles_full_tui_defaults() {
-        let theme = Theme::default();
-        let tui_patch = theme
-            .tui_overrides()
-            .expect("default.toml should bundle [tui] defaults");
-        assert_eq!(tui_patch.resolve(), crate::config::TuiConfig::default());
+    fn default_theme_defers_tui_defaults_to_tui_preset() {
+        assert!(Theme::default().tui_overrides().is_none());
     }
 
     #[test]
