@@ -1562,6 +1562,8 @@ mod tests {
         assert!(app.mouse_capture());
         let disabled = App::new("gemini-4-hydrogen").with_mouse_capture(false);
         assert!(!disabled.mouse_capture());
+        let reenabled = disabled.with_mouse_capture(true);
+        assert!(reenabled.mouse_capture());
 
         let scroll_up = MouseEvent {
             kind: MouseEventKind::ScrollUp,

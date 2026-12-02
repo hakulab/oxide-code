@@ -1505,16 +1505,99 @@ mod tests {
         let md = indoc! {"
             | Item | Link |
             | --- | --- |
-            | Guide | [TUI](https://example.com/tui) |
+            | Guide | [docs](https://example.com) |
+            | Plain | text |
         "}
         .trim_end();
 
         let lines = render_markdown(md, None, &theme);
-        let tui_span = lines
+        assert_eq!(lines.len(), 6);
+        for line in &lines {
+            for span in &line.spans {
+                assert!(
+                    !span.content.contains('\x1b'),
+                    "table spans must never contain escape bytes: {:?}",
+                    span.content
+                );
+            }
+        }
+
+        let docs_span = lines
             .iter()
             .flat_map(|line| &line.spans)
-            .find(|span| span.content == "TUI")
+            .find(|span| span.content == "docs")
             .expect("table link span");
-        assert!(tui_span.style.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(docs_span.style.add_modifier.contains(Modifier::UNDERLINED));
+
+        let row_widths: Vec<usize> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| unicode_width::UnicodeWidthStr::width(span.content.as_ref()))
+                    .sum()
+            })
+            .collect();
+        assert!(
+            row_widths.iter().all(|&w| w == row_widths[0]),
+            "all table rows must preserve exact column alignment: {row_widths:?}"
+        );
+    }
+
+    #[test]
+    fn extract_links_handles_http_file_punctuation_and_rejects_malformed_inputs() {
+        let md = indoc! {"
+            Visit http://example.com/a, (file:///tmp/notes.md), and [ok](https://example.com/ok).
+            Ignore https:// and http://. and [empty]() and [bad](https://a b).
+            Reject foo/bar#123abc foo/#123 /bar#123 bad!owner/repo#123 .owner/repo#123 owner/.repo#123.
+            Accept (owner/repo#42) at boundary.
+        "}
+        .trim_end();
+
+        let extracted = super::extract_links(md);
+        assert_eq!(
+            extracted,
+            vec![
+                super::Hyperlink {
+                    label: "http://example.com/a".into(),
+                    url: "http://example.com/a".into(),
+                },
+                super::Hyperlink {
+                    label: "file:///tmp/notes.md".into(),
+                    url: "file:///tmp/notes.md".into(),
+                },
+                super::Hyperlink {
+                    label: "ok".into(),
+                    url: "https://example.com/ok".into(),
+                },
+                super::Hyperlink {
+                    label: "owner/repo#42".into(),
+                    url: "https://github.com/owner/repo/issues/42".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn render_markdown_incremental_matches_full_with_inline_links() {
+        let theme = Theme::default();
+        let prefix = Some(("ox> ", theme.assistant_prefix));
+        let full = indoc! {"
+            See [docs](https://example.com) and http://example.com/path.
+            Ref hakula139/oxide-code#1007 and `https://ignored.example.com`.
+            Done.
+        "};
+
+        let mut cache = MarkdownCache::new();
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &full[..end];
+            let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
+            let expected = render_markdown(slice, prefix, &theme);
+            assert_eq!(incremental, expected, "mismatch at byte offset {end}");
+        }
+        assert_eq!(cache.cached_len(), full.len());
     }
 }

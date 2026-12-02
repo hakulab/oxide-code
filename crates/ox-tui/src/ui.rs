@@ -1855,5 +1855,20 @@ mod tests {
             .position(|r| r.contains("Ask anything..."))
             .expect("input row");
         assert!(strip_row < input_row);
+
+        // Running subagent with empty detail omits the colon separator.
+        app.upsert_subagent(SubagentStatus {
+            id: "sub-1".into(),
+            role: "reviewer".into(),
+            state: SubagentState::Running(String::new()),
+        });
+        let compact_screen = render_to_string(&app, 80, 12);
+        assert!(compact_screen.contains("reviewer"));
+        assert!(!compact_screen.contains("reviewer:"));
+
+        // Removing all subagents restores the exact zero-chrome idle layout.
+        assert!(app.remove_subagent("sub-1"));
+        assert!(app.remove_subagent("sub-2"));
+        assert_eq!(render_to_string(&app, 80, 12), idle_screen);
     }
 }

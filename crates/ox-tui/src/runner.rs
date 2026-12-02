@@ -877,8 +877,28 @@ mod tests {
         let mut app = App::new("gemini-4-hydrogen");
 
         let mut events = Box::pin(stream::iter(vec![
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('h'),
+                KeyModifiers::NONE,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('i'),
+                KeyModifiers::NONE,
+            ))),
             Ok(Event::Mouse(MouseEvent {
                 kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })),
+            Ok(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })),
+            Ok(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
                 column: 0,
                 row: 0,
                 modifiers: KeyModifiers::NONE,
@@ -899,6 +919,7 @@ mod tests {
         .await
         .expect("run_loop should handle mouse wheel events");
 
+        assert_eq!(app.input(), "hi");
         assert_eq!(app.scroll(), 3);
         assert!(app.should_quit());
     }
