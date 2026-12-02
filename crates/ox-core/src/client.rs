@@ -537,7 +537,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::VecDeque;
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -554,7 +554,8 @@ mod tests {
         SseParser, SseStreamState, StopReason, build_http_client, parse_retry_after,
         resolve_credential, retry_delay, send_with_retry,
     };
-    use crate::config::{ProviderConfig, ProviderWire};
+    use crate::config::ProviderWire;
+    use crate::test_support::test_provider_config;
 
     const TEST_CA_PEM: &str = indoc! {"
         -----BEGIN CERTIFICATE-----
@@ -572,22 +573,6 @@ mod tests {
         Gbktu40=
         -----END CERTIFICATE-----
     "};
-
-    fn base_provider_config() -> ProviderConfig {
-        ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            auth_command: None,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        }
-    }
 
     #[test]
     fn reasoning_effort_parses_and_formats() {
@@ -622,7 +607,7 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
         file.write_all(TEST_CA_PEM.as_bytes()).expect("write pem");
 
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.extra_ca_certs.push(file.path().to_path_buf());
         cfg.no_proxy = true;
 
@@ -631,7 +616,7 @@ mod tests {
 
     #[test]
     fn build_http_client_errors_on_missing_ca_cert() {
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.extra_ca_certs
             .push(PathBuf::from("/nonexistent/path/to/ca.pem"));
 
@@ -652,7 +637,7 @@ mod tests {
         )
         .expect("write invalid pem");
 
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.extra_ca_certs.push(file.path().to_path_buf());
 
         let err = build_http_client(&cfg).expect_err("invalid pem must fail");
@@ -661,14 +646,14 @@ mod tests {
 
     #[test]
     fn build_http_client_errors_on_invalid_extra_headers() {
-        let mut bad_name = base_provider_config();
+        let mut bad_name = test_provider_config(ProviderWire::Google);
         bad_name
             .extra_headers
             .insert("Invalid Header Name".into(), "ok".into());
         let err = build_http_client(&bad_name).expect_err("invalid header name must fail");
         assert!(matches!(err, ClientError::InvalidHeader { .. }));
 
-        let mut bad_value = base_provider_config();
+        let mut bad_value = test_provider_config(ProviderWire::Google);
         bad_value
             .extra_headers
             .insert("X-Test".into(), "line1\r\nline2".into());
@@ -732,7 +717,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.max_retries = Some(3);
         cfg.retry_base_delay_ms = Some(1);
         let http = build_http_client(&cfg).unwrap();
@@ -758,7 +743,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let mut cfg = base_provider_config();
+            let mut cfg = test_provider_config(ProviderWire::Google);
             cfg.max_retries = Some(3);
             cfg.retry_base_delay_ms = Some(1);
             let http = build_http_client(&cfg).unwrap();
@@ -786,7 +771,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.max_retries = Some(2);
         cfg.retry_base_delay_ms = Some(1);
         let http = build_http_client(&cfg).unwrap();
@@ -813,7 +798,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.timeout_ms = Some(40);
         cfg.max_retries = Some(1);
         cfg.retry_base_delay_ms = Some(1);
@@ -913,7 +898,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_credential_uses_config_and_returns_none_when_unset() {
-        let mut cfg = base_provider_config();
+        let mut cfg = test_provider_config(ProviderWire::Google);
         cfg.api_key = Some("config-secret".into());
         let resolved = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
             .await

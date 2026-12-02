@@ -612,8 +612,6 @@ struct AnthropicStreamError {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use futures_util::StreamExt as _;
     use indoc::indoc;
     use wiremock::matchers::{header, method, path};
@@ -621,20 +619,14 @@ mod tests {
 
     use super::*;
     use crate::config::ProviderWire;
+    use crate::test_support::test_provider_config;
 
     fn test_config(base_url: String, api_key: Option<&str>) -> ProviderConfig {
         ProviderConfig {
-            wire: ProviderWire::Anthropic,
             base_url: Some(base_url),
             api_key: api_key.map(str::to_owned),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Anthropic)
         }
     }
 
