@@ -20,18 +20,18 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 - **Open, customizable package ecosystem**
 
-  - Read-only, layered declarative configuration across `config.toml`, `config.d/`, and per-kind directories.
+  - Read-only, layered declarative configuration with user and project overrides.
   - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix / Home Manager setups.
 
 - **Multi-wire native client and model catalog**
 
-  - Direct Google, OpenAI, and Anthropic wires with custom gateways and external `auth_command` credentials.
-  - Objective `models.toml` catalog with local user / project overrides, user-defined `[profiles]`, and automatic `reasoning_effort` downward clamping.
+  - Direct Google, OpenAI, and Anthropic wires with custom gateways and external credential commands.
+  - Objective model catalog with local overrides and user-defined profiles.
 
 - **Orthogonal subagents and permission gate**
 
-  - Unified `fresh` / `fork` context and `one_shot` / `persistent` lifecycle subagent primitives with depth caps and narrowing tool allowlists.
-  - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks.
+  - Unified context and lifecycle subagent primitives with depth caps and narrowing tool allowlists.
+  - Minimal `allow` / `deny` / `ask` permission gate routed through external hooks.
 
 - **Native ACP and headless modes**
 
