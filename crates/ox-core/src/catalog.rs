@@ -48,7 +48,7 @@ pub struct CatalogModel {
     /// Unique wire model identifier (for example `gemini-4-carbon`).
     pub id: String,
     /// Optional human-friendly display name shown in the TUI (for example `Gemini 4 Carbon`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Provider wire protocol used to talk to this model.
     #[serde(rename = "provider_wire")]
