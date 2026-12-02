@@ -84,3 +84,32 @@ fg = "reset"
 
 [status_bar]
 fg = "reset"
+
+[tui.layout]
+slots = ["transcript", "input", "statusline"]
+padding_x = 1
+
+[tui.input]
+border = "top_bottom"
+prompt = "❯ "
+placeholder = "Ask anything... (/help)"
+padding_x = 1
+min_height = 1
+max_height = 6
+
+[tui.chrome]
+transcript_border = false
+message_style = "accent_bar"
+tool_style = "compact"
+density = "normal"
+show_dividers = false
+
+[tui.glyphs]
+preset = "unicode"
+accent_bar = "▎ "
+tool_collapsed = "▸"
+tool_expanded = "▾"
+tool_ok = "✓"
+tool_error = "✗"
+tool_running = "⋯"
+status_separator = " · "

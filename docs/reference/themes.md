@@ -24,10 +24,10 @@ theme = "catppuccin-mocha"
 
 ## Writing a Custom Theme
 
-Start from an optional `base` palette (defaults to `default`) and override only the semantic slots you want to change. Unknown keys are rejected. A theme file may also include an optional `[tui]` table (`[tui.layout]`, `[tui.input]`, `[tui.chrome]`, `[tui.glyphs]`) to provide layout, chrome, and glyph defaults, which user `[tui]` settings in `config.toml` or `config.d/` override.
+Start from an optional `inherits` (or `base`) parent theme (defaults to `default`) and override only the semantic slots or `[tui]` sections you want to change. `inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection. Unknown keys are rejected. User `[tui]` settings in `config.toml` or `config.d/` always override theme `[tui]` defaults.
 
 ```toml
-base = "catppuccin-mocha"
+inherits = "catppuccin-mocha"
 
 [user_prefix]
 fg = "#74c7ec"
