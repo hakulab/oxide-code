@@ -183,6 +183,7 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use async_trait::async_trait;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -194,12 +195,110 @@ mod tests {
     };
     use ox_core::tools::{ToolContext, ToolRegistry};
     use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
+    use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
+    use ratatui::buffer::Cell;
+    use ratatui::layout::{Position, Size};
     use tokio::sync::mpsc;
 
     use crate::app::{App, AppStatus, TranscriptEntry};
 
     use super::run_loop;
+
+    const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// [`TestBackend`] wrapper that sends `Ctrl+C` once the rendered buffer satisfies `predicate`.
+    struct QuitOnRenderBackend<P> {
+        inner: TestBackend,
+        predicate: P,
+        quit_tx: Option<mpsc::UnboundedSender<io::Result<Event>>>,
+    }
+
+    impl<P: Fn(&str) -> bool> QuitOnRenderBackend<P> {
+        fn new(
+            width: u16,
+            height: u16,
+            quit_tx: mpsc::UnboundedSender<io::Result<Event>>,
+            predicate: P,
+        ) -> Self {
+            Self {
+                inner: TestBackend::new(width, height),
+                predicate,
+                quit_tx: Some(quit_tx),
+            }
+        }
+
+        fn buffer_text(&self) -> String {
+            let buf = self.inner.buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push_str(buf[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        }
+    }
+
+    impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
+        type Error = <TestBackend as Backend>::Error;
+
+        fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
+        where
+            I: Iterator<Item = (u16, u16, &'a Cell)>,
+        {
+            self.inner.draw(content)
+        }
+
+        fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+            self.inner.hide_cursor()
+        }
+
+        fn show_cursor(&mut self) -> Result<(), Self::Error> {
+            self.inner.show_cursor()
+        }
+
+        fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
+            self.inner.get_cursor_position()
+        }
+
+        fn set_cursor_position<Pos: Into<Position>>(
+            &mut self,
+            position: Pos,
+        ) -> Result<(), Self::Error> {
+            self.inner.set_cursor_position(position)
+        }
+
+        fn clear(&mut self) -> Result<(), Self::Error> {
+            self.inner.clear()
+        }
+
+        fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
+            self.inner.clear_region(clear_type)
+        }
+
+        fn size(&self) -> Result<Size, Self::Error> {
+            self.inner.size()
+        }
+
+        fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
+            self.inner.window_size()
+        }
+
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.inner.flush()?;
+            if self.quit_tx.is_some()
+                && (self.predicate)(&self.buffer_text())
+                && let Some(tx) = self.quit_tx.take()
+            {
+                _ = tx.send(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Char('c'),
+                    KeyModifiers::CONTROL,
+                ))));
+            }
+            Ok(())
+        }
+    }
 
     struct StaticWire;
 
@@ -221,8 +320,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_submits_prompt_streams_response_and_quits() {
-        let backend = TestBackend::new(80, 12);
-        let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gemini-4-hydrogen");
 
         let agent = Agent::new(
@@ -233,6 +330,11 @@ mod tests {
         );
 
         let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
+            text.contains("pong") && !text.contains("streaming") && !text.contains("thinking")
+        });
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+
         tx.send(Ok(Event::Key(KeyEvent::new(
             KeyCode::Char('p'),
             KeyModifiers::NONE,
@@ -246,20 +348,14 @@ mod tests {
 
         let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-        // Spawn a task to send Ctrl+C shortly after the agent finishes
-        let quit_tx = tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char('c'),
-                KeyModifiers::CONTROL,
-            ))));
-        });
-
-        run_loop(&mut terminal, &mut app, &mut events, |messages| {
-            agent.run(messages)
-        })
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(&mut terminal, &mut app, &mut events, |messages| {
+                agent.run(messages)
+            }),
+        )
         .await
+        .expect("run_loop should quit once response finishes")
         .expect("run_loop should succeed");
 
         assert!(app.should_quit());
@@ -277,11 +373,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
-        let backend = TestBackend::new(80, 12);
-        let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gpt-6.2");
 
         let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
+            text.contains("agent stream ended unexpectedly")
+        });
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+
         tx.send(Ok(Event::Key(KeyEvent::new(
             KeyCode::Char('a'),
             KeyModifiers::NONE,
@@ -295,19 +394,14 @@ mod tests {
 
         let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-        let quit_tx = tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char('c'),
-                KeyModifiers::CONTROL,
-            ))));
-        });
-
-        run_loop(&mut terminal, &mut app, &mut events, |_| {
-            Box::pin(stream::empty())
-        })
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(&mut terminal, &mut app, &mut events, |_| {
+                Box::pin(stream::empty())
+            }),
+        )
         .await
+        .expect("run_loop should quit once stream error renders")
         .expect("run_loop should succeed");
 
         assert_eq!(app.status(), &AppStatus::Idle);
@@ -381,8 +475,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_updates_external_statusline_asynchronously() {
-        let backend = TestBackend::new(80, 12);
-        let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gemini-4-hydrogen").with_statusline(
             crate::statusline::StatusLineConfig::with_command(vec![
                 "sh".into(),
@@ -392,21 +484,18 @@ mod tests {
         );
 
         let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx, |text| text.contains("async-status-ok"));
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-        let quit_tx = tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char('c'),
-                KeyModifiers::CONTROL,
-            ))));
-        });
-
-        run_loop(&mut terminal, &mut app, &mut events, |_| {
-            Box::pin(stream::empty())
-        })
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(&mut terminal, &mut app, &mut events, |_| {
+                Box::pin(stream::empty())
+            }),
+        )
         .await
+        .expect("run_loop should quit once external statusline renders")
         .expect("run_loop should succeed");
 
         assert_eq!(app.external_statusline(), Some("async-status-ok"));

@@ -1,6 +1,6 @@
 //! Dual-mode TUI statusline: built-in configurable segments and external ANSI command mode.
 
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
@@ -73,10 +73,11 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
         .spawn()
         .with_context(|| format!("spawn statusline command `{program}`"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&payload)
-            .with_context(|| format!("write stdin to `{program}`"))?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(err) = stdin.write_all(&payload)
+        && err.kind() != ErrorKind::BrokenPipe
+    {
+        return Err(err).with_context(|| format!("write stdin to `{program}`"));
     }
 
     let output = child
@@ -575,6 +576,33 @@ mod tests {
         let out = run_statusline_command(&["cat".into()], &input).expect("run cat");
         let parsed: StatusLineInput = serde_json::from_str(&out).expect("parse echoed json");
         assert_eq!(parsed, input);
+    }
+
+    #[test]
+    fn run_statusline_command_ignores_broken_pipe_when_child_exits_early() {
+        let input = StatusLineInput {
+            cwd: format!("/tmp/{}", "a".repeat(128 * 1024)),
+            workspace: WorkspaceInput {
+                current_dir: "/tmp".into(),
+            },
+            model: ModelInput { id: "m".into() },
+            context: ContextInput {
+                used_tokens: 0,
+                window_size: None,
+            },
+            status: "idle".into(),
+        };
+
+        let out = run_statusline_command(
+            &[
+                "sh".into(),
+                "-c".into(),
+                "exec <&-; printf 'fast-ok'".into(),
+            ],
+            &input,
+        )
+        .expect("broken pipe on stdin should be ignored");
+        assert_eq!(out, "fast-ok");
     }
 
     #[test]
