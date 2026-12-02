@@ -661,6 +661,7 @@ fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -873,7 +874,7 @@ mod tests {
             outcome,
             HookOutcome::Allow {
                 system_message: Some(
-                    indoc::indoc! {"
+                    indoc! {"
                         note 1
                         context 1
                         note 2"}

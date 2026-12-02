@@ -753,7 +753,7 @@ mod tests {
         let mapped = parsed.into_tool_call_result();
         assert_eq!(
             mapped.content,
-            indoc::indoc! {"
+            indoc! {"
                 hello
                 [image: image/png]
                 body"}

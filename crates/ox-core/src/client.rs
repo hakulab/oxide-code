@@ -643,7 +643,7 @@ mod tests {
     fn build_http_client_errors_on_invalid_ca_cert_pem() {
         let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
         file.write_all(
-            indoc::indoc! {"
+            indoc! {"
                 -----BEGIN CERTIFICATE-----
                 !!!not-base64!!!
                 -----END CERTIFICATE-----

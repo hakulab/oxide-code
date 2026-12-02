@@ -394,7 +394,7 @@ mod tests {
         let bad_toml = dir.path().join("bad.toml");
         std::fs::write(
             &bad_toml,
-            indoc::indoc! {"
+            indoc! {"
                 [[models]]
                 unknown = true
             "},

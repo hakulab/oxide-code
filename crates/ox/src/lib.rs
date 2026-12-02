@@ -1563,14 +1563,14 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(stdout).expect("utf8"),
-            indoc::indoc! {"
+            indoc! {"
                 Working
                 Done
             "}
         );
         assert_eq!(
             String::from_utf8(stderr).expect("utf8"),
-            indoc::indoc! {"
+            indoc! {"
                 [tool] read
                 [tool] edit
                 [tool:error] edit: boom

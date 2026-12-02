@@ -129,6 +129,7 @@ impl Tool for ReadTool {
 mod tests {
     use std::fs;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -140,7 +141,7 @@ mod tests {
         let file = dir.path().join("notes.txt");
         fs::write(
             &file,
-            indoc::indoc! {"
+            indoc! {"
                 alpha
                 beta
                 gamma
