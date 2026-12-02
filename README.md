@@ -5,20 +5,38 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![WakaTime coding time for oxide-code](https://wakatime.com/badge/user/f4a35a1f-0e29-4093-a647-e66aad164737/project/12cf90d4-91c9-44ab-b8a9-57954dba9812.svg)
 
-A minimal Rust coding agent harness (`ox`) with external plugins and multi-wire LLM providers.
+A minimal, extensible Rust coding agent harness (`ox`) built for experienced engineers who want direct control over models, gateways, configuration, and extensions in an open, customizable ecosystem.
 
 > [!NOTE]
 > `oxide-code` is under active v0.2 development. The previous v0.1 codebase is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1).
 
 ## Highlights
 
-- **Minimal Rust core**: Single-binary core (`ox-core`, `ox-tui`, `ox-acp`, `ox`) with strict crate boundaries and no Node / JS runtime overhead.
-- **Native ACP server**: Serve Agent Client Protocol clients over stdio via `ox acp` from the thin `ox-acp` frontend crate.
-- **Multi-wire and custom gateways**: Native Google, OpenAI Responses, and Anthropic wires with custom gateways, headers, CA certs, and external auth commands.
-- **Deterministic skills and subagents**: Auto-load skills via `always`, `on_files`, and `on_tools` matchers with session deduplication and `/<skill-name>` slash commands, and spawn subagents through a unified `Agent` and `SpawnSpec` model.
-- **Out-of-process extensions and composable MCP**: Language-agnostic stdio JSON-RPC 2.0 plugins (`ox-plugin-mcp`), subprocess command hooks, and `ox mcp call` over a local Unix socket for shell and script pipelines.
-- **Extensible Elm / TEA TUI**: Pure `ratatui` interface with semantic themes, data-driven keymaps, pluggable commands, inline `Overlay` primitives, customizable system prompt sections, and an external ANSI statusline.
-- **Local-first persistence and trust boundaries**: XDG config auto-discovery, Nix-friendly setup, SQLite session persistence, and per-project memory with trust boundaries.
+- **Minimal core and customizable extensions**
+
+  - Small Rust core (`ox-core`) with a multi-wire SSE client, 4 built-in tools, SQLite session persistence, and a workspace trust gate.
+  - Customizable subprocess command hooks, language-agnostic stdio JSON-RPC 2.0 plugins, and replaceable system prompt sections.
+  - Out-of-process MCP (`ox-plugin-mcp`), external tools, and slash commands, keeping `ox-core` MCP-agnostic.
+
+- **Open, customizable package ecosystem**
+
+  - Read-only, layered declarative configuration with user and project overrides.
+  - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix / Home Manager setups.
+
+- **Customizable multi-wire client and model catalog**
+
+  - Direct Google, OpenAI, and Anthropic wires with custom gateways, headers, and external credential commands.
+  - Objective model catalog with user and project overrides alongside user-defined profiles.
+
+- **Customizable subagents and permission gate**
+
+  - Unified context and lifecycle subagent primitives with configurable depth caps and narrowing tool allowlists.
+  - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
+
+- **Native ACP and headless modes**
+
+  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for custom editor and IDE integrations.
+  - Headless `ox run` alongside interactive `ox chat` with customizable themes, keymaps, and statuslines.
 
 ## Documentation
 
