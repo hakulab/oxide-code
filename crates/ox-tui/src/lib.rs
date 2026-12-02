@@ -16,9 +16,10 @@ pub use app::{
 };
 pub use command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use config::{
-    Density, GlyphPreset, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, resolve_tui_config,
+    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiPresetFile, builtin_tui_preset_names,
+    load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use keymap::{CommandId, KeyChord, Keymap};
 pub use markdown::{MarkdownCache, render_markdown, render_markdown_incremental};

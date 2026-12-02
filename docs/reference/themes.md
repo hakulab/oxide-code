@@ -24,7 +24,16 @@ theme = "catppuccin-mocha"
 
 ## Writing a Custom Theme
 
-Start from an optional `inherits` (or `base`) parent theme (defaults to `default`) and override only the semantic slots or `[tui]` sections you want to change. `inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection. Unknown keys are rejected. User `[tui]` settings in `config.toml` or `config.d/` always override theme `[tui]` defaults.
+Start from an optional `inherits` (or `base`) parent theme, which defaults to `default`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
+
+`inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
+
+Effective TUI settings resolve from lowest to highest precedence:
+
+1. Built-in `tui/default.toml`
+2. Theme `[tui]` defaults
+3. Selected `[tui] preset`
+4. User `[tui]` overrides in `config.toml` or `config.d/`
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -93,15 +102,16 @@ See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/ca
 
 ## Bundled `[tui.glyphs]` Overrides
 
-Themes and user configuration can select a glyph preset or override individual icons under `[tui.glyphs]`:
+Themes and user configuration can override individual icons under `[tui.glyphs]`:
 
-| Field              | Type     | Default     | Description                                             |
-| ------------------ | -------- | ----------- | ------------------------------------------------------- |
-| `preset`           | `string` | `"unicode"` | Base icon preset: `"unicode"`, `"ascii"`, or `"nerd"`   |
-| `accent_bar`       | `string` | `"▎ "`      | Left accent bar prefix for user and thinking messages   |
-| `tool_collapsed`   | `string` | `"▸"`       | Fold marker for collapsed tool calls                    |
-| `tool_expanded`    | `string` | `"▾"`       | Fold marker for expanded tool calls                     |
-| `tool_ok`          | `string` | `"✓"`       | Status icon for successful tool calls                   |
-| `tool_error`       | `string` | `"✗"`       | Status icon for failed tool calls                       |
-| `tool_running`     | `string` | `"⋯"`       | Status icon for running tool calls                      |
-| `status_separator` | `string` | `" · "`     | Separator placed between statusline and header segments |
+| Field              | Type     | Default | Description                                             |
+| ------------------ | -------- | ------- | ------------------------------------------------------- |
+| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
+| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
+| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
+| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
+| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
+| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
+| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+
+For full icon sets such as ASCII or Nerd Font, select a `[tui] preset` in `config.toml` or a `tui/<name>.toml` file.

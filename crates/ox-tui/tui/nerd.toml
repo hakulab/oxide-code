@@ -1,0 +1,10 @@
+# Nerd Font glyph preset for patched terminal fonts.
+
+[glyphs]
+accent_bar = "▎ "
+tool_collapsed = "\uf054"
+tool_expanded = "\uf078"
+tool_ok = "\uf00c"
+tool_error = "\uf00d"
+tool_running = "\uf110"
+status_separator = " \ue0b1 "

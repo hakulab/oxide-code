@@ -36,6 +36,8 @@ pub struct PackageRoot {
     pub instructions_file: Option<PathBuf>,
     /// Theme files discovered under `themes/<name>.toml`, keyed by file stem.
     pub themes: BTreeMap<String, PathBuf>,
+    /// TUI preset files discovered under `tui/<name>.toml`, keyed by file stem.
+    pub tui_presets: BTreeMap<String, PathBuf>,
 }
 
 /// Result of loading a layered configuration root and any declared package roots.
@@ -49,6 +51,8 @@ pub struct LoadedConfig {
     pub package_roots: Vec<PackageRoot>,
     /// Discovered `themes/<name>.toml` files across package roots and the config root.
     pub themes: BTreeMap<String, PathBuf>,
+    /// Discovered `tui/<name>.toml` preset files across package roots and the config root.
+    pub tui_presets: BTreeMap<String, PathBuf>,
 }
 
 impl LoadedConfig {
@@ -56,6 +60,12 @@ impl LoadedConfig {
     #[must_use]
     pub fn resolve_theme(&self, name: &str) -> Option<&Path> {
         self.themes.get(name).map(PathBuf::as_path)
+    }
+
+    /// Resolves a bare TUI preset name against discovered `tui/<name>.toml` files.
+    #[must_use]
+    pub fn resolve_tui_preset(&self, name: &str) -> Option<&Path> {
+        self.tui_presets.get(name).map(PathBuf::as_path)
     }
 
     /// Returns all discovered `skills/` directories from package roots in precedence order.
@@ -173,6 +183,7 @@ fn load_layered_root(
     let mut user_cfg = Config::default();
     let mut user_sources = Vec::new();
     let mut user_themes = BTreeMap::new();
+    let mut user_tui_presets = BTreeMap::new();
 
     if let Some(path) = config_file {
         let parsed: RawConfig = read_toml_file(path)?;
@@ -186,11 +197,13 @@ fn load_layered_root(
         &mut user_cfg,
         &mut user_sources,
         &mut user_themes,
+        &mut user_tui_presets,
     )?;
 
     let mut final_cfg = Config::default();
     let mut all_sources = Vec::new();
     let mut all_themes = BTreeMap::new();
+    let mut all_tui_presets = BTreeMap::new();
     let mut discovered_packages = Vec::new();
     let mut seen_canonical = BTreeSet::new();
 
@@ -210,18 +223,21 @@ fn load_layered_root(
 
         let pkg = load_package_root(&resolved, canonical, &mut final_cfg, &mut all_sources)?;
         all_themes.extend(pkg.themes.clone());
+        all_tui_presets.extend(pkg.tui_presets.clone());
         discovered_packages.push(pkg);
     }
 
     final_cfg.merge(user_cfg);
     all_sources.extend(user_sources);
     all_themes.extend(user_themes);
+    all_tui_presets.extend(user_tui_presets);
 
     Ok(LoadedConfig {
         config: final_cfg,
         sources: all_sources,
         package_roots: discovered_packages,
         themes: all_themes,
+        tui_presets: all_tui_presets,
     })
 }
 
@@ -256,7 +272,15 @@ fn load_package_root(
     }
 
     let mut themes = BTreeMap::new();
-    load_root_fragments(root, Some(&name), target_cfg, sources, &mut themes)?;
+    let mut tui_presets = BTreeMap::new();
+    load_root_fragments(
+        root,
+        Some(&name),
+        target_cfg,
+        sources,
+        &mut themes,
+        &mut tui_presets,
+    )?;
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
@@ -270,6 +294,7 @@ fn load_package_root(
         prompts_dir,
         instructions_file,
         themes,
+        tui_presets,
     })
 }
 
@@ -279,6 +304,7 @@ fn load_root_fragments(
     target_cfg: &mut Config,
     sources: &mut Vec<PathBuf>,
     themes: &mut BTreeMap<String, PathBuf>,
+    tui_presets: &mut BTreeMap<String, PathBuf>,
 ) -> Result<(), ConfigError> {
     for path in list_toml_files(&root_dir.join("config.d"))? {
         let parsed: RawConfig = read_toml_file(&path)?;
@@ -321,6 +347,10 @@ fn load_root_fragments(
 
     for (stem, path) in list_named_toml_files(&root_dir.join("themes"))? {
         themes.insert(stem, path);
+    }
+
+    for (stem, path) in list_named_toml_files(&root_dir.join("tui"))? {
+        tui_presets.insert(stem, path);
     }
 
     Ok(())
@@ -915,5 +945,51 @@ mod tests {
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(err, ConfigError::ReadDir { .. }));
+    }
+
+    #[test]
+    fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_a = dir.path().join("pkg-a");
+        let pkg_b = dir.path().join("pkg-b");
+        let user_root = dir.path().join("user");
+
+        fs::create_dir_all(pkg_a.join("tui")).unwrap();
+        fs::create_dir_all(pkg_b.join("tui")).unwrap();
+        fs::create_dir_all(user_root.join("tui")).unwrap();
+
+        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset\n").unwrap();
+        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared\n").unwrap();
+        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared\n").unwrap();
+        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override\n").unwrap();
+        fs::write(user_root.join("tui/override-me.toml"), "# user override\n").unwrap();
+        fs::write(user_root.join("tui/user-only.toml"), "# user only\n").unwrap();
+
+        let first_pkg = pkg_a.display();
+        let second_pkg = pkg_b.display();
+        fs::write(
+            user_root.join("config.toml"),
+            formatdoc! {r#"
+                package_roots = ["{first_pkg}", "{second_pkg}"]
+            "#},
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(&user_root).unwrap();
+
+        let expected = [
+            ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
+            ("shared", Some(pkg_b.join("tui/shared.toml"))),
+            ("override-me", Some(user_root.join("tui/override-me.toml"))),
+            ("user-only", Some(user_root.join("tui/user-only.toml"))),
+            ("missing", None),
+        ];
+        for (stem, expected_path) in expected {
+            assert_eq!(
+                loaded.resolve_tui_preset(stem),
+                expected_path.as_deref(),
+                "stem `{stem}`"
+            );
+        }
     }
 }
