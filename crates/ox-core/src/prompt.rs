@@ -88,7 +88,7 @@ impl SystemPromptBuilder {
         }
     }
 
-    /// Adds every section from `sections`, replacing existing sections with matching names in place.
+    /// Adds every section from `sections`, replacing matching names in place.
     pub fn extend_sections(&mut self, sections: impl IntoIterator<Item = PromptSection>) {
         for section in sections {
             self.add_section(section);
