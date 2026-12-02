@@ -152,11 +152,7 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
         return input.to_owned();
     }
 
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-
+    let end = input.floor_char_boundary(max_bytes);
     let mut truncated = input[..end].to_owned();
     truncated.push_str(TRUNCATION_NOTICE);
     truncated

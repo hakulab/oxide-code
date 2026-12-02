@@ -6,16 +6,15 @@
 //! provides gating helpers so untrusted repositories cannot run project-local extensions.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Monotonic counter used to generate unique temporary filenames for atomic writes.
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+use crate::{fs as ox_fs, xdg};
 
 /// Errors produced while resolving, loading, querying, or saving the trust store.
 #[derive(Debug, Error)]
@@ -61,28 +60,18 @@ struct TrustedFile {
 /// Uses `$XDG_STATE_HOME/ox/trusted.toml` when `XDG_STATE_HOME` is set and non-empty, otherwise
 /// falls back to `$HOME/.local/state/ox/trusted.toml`.
 pub fn default_trust_file_path() -> Result<PathBuf, TrustError> {
-    let xdg_state_home = std::env::var("XDG_STATE_HOME").ok();
-    let home = std::env::var("HOME").ok();
+    let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
+    let home = std::env::var_os("HOME");
     resolve_trust_file_path(xdg_state_home.as_deref(), home.as_deref())
 }
 
 fn resolve_trust_file_path(
-    xdg_state_home: Option<&str>,
-    home: Option<&str>,
+    xdg_state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
 ) -> Result<PathBuf, TrustError> {
-    if let Some(dir) = xdg_state_home.filter(|dir| !dir.is_empty()) {
-        return Ok(PathBuf::from(dir).join("ox").join("trusted.toml"));
-    }
-
-    if let Some(dir) = home.filter(|dir| !dir.is_empty()) {
-        return Ok(PathBuf::from(dir)
-            .join(".local")
-            .join("state")
-            .join("ox")
-            .join("trusted.toml"));
-    }
-
-    Err(TrustError::MissingStateDir)
+    xdg::state_home_from(xdg_state_home, home)
+        .map(|dir| dir.join("ox").join("trusted.toml"))
+        .ok_or(TrustError::MissingStateDir)
 }
 
 /// Persistent store of canonicalized trusted project root directories.
@@ -104,22 +93,22 @@ impl TrustStore {
     /// Returns an empty store if `path` does not yet exist.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, TrustError> {
         let path = path.into();
-        match fs::read_to_string(&path) {
-            Ok(content) => {
-                let parsed: TrustedFile = toml::from_str(&content)?;
-                Ok(Self {
-                    path,
-                    roots: parsed.trusted_roots,
-                })
-            }
-
-            Err(source) if source.kind() == ErrorKind::NotFound => Ok(Self {
+        let Some(content) = ox_fs::read_optional(&path).map_err(|source| TrustError::Io {
+            path: path.clone(),
+            source,
+        })?
+        else {
+            return Ok(Self {
                 path,
                 roots: BTreeSet::new(),
-            }),
+            });
+        };
 
-            Err(source) => Err(TrustError::Io { path, source }),
-        }
+        let parsed: TrustedFile = toml::from_str(&content)?;
+        Ok(Self {
+            path,
+            roots: parsed.trusted_roots,
+        })
     }
 
     /// Returns the backing TOML file path for this store.
@@ -169,37 +158,14 @@ impl TrustStore {
 
     /// Persists the trust store to disk using an atomic temporary-file write and rename.
     pub fn save(&self) -> Result<(), TrustError> {
-        if let Some(parent) = self
-            .path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent).map_err(|source| TrustError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-
         let payload = TrustedFile {
             trusted_roots: self.roots.clone(),
         };
         let encoded = toml::to_string_pretty(&payload)?;
-        let temp_path = temp_path_for(&self.path);
-
-        fs::write(&temp_path, encoded).map_err(|source| TrustError::Io {
-            path: temp_path.clone(),
+        ox_fs::atomic_write(&self.path, encoded).map_err(|source| TrustError::Io {
+            path: self.path.clone(),
             source,
-        })?;
-
-        if let Err(source) = fs::rename(&temp_path, &self.path) {
-            let _: std::io::Result<()> = fs::remove_file(&temp_path);
-            return Err(TrustError::Io {
-                path: self.path.clone(),
-                source,
-            });
-        }
-
-        Ok(())
+        })
     }
 
     /// Checks whether project-local hooks, plugins, or commands may run for `root`.
@@ -237,22 +203,9 @@ fn canonicalize_path(path: &Path) -> Result<PathBuf, TrustError> {
     })
 }
 
-fn temp_path_for(target: &Path) -> PathBuf {
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("trusted.toml");
-    let temp_name = format!(".{file_name}.tmp.{pid}.{seq}");
-    match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
-        _ => PathBuf::from(temp_name),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
@@ -261,17 +214,22 @@ mod tests {
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{TrustDecision, TrustError, TrustStore, resolve_trust_file_path, temp_path_for};
+    use super::{TrustDecision, TrustError, TrustStore, resolve_trust_file_path};
 
     #[test]
     fn resolve_trust_file_path_prefers_xdg_state_home() {
-        let path = resolve_trust_file_path(Some("/tmp/state"), Some("/home/alice")).unwrap();
+        let path = resolve_trust_file_path(
+            Some(OsStr::new("/tmp/state")),
+            Some(OsStr::new("/home/alice")),
+        )
+        .unwrap();
         assert_eq!(path, PathBuf::from("/tmp/state/ox/trusted.toml"));
     }
 
     #[test]
     fn resolve_trust_file_path_falls_back_to_home() {
-        let path = resolve_trust_file_path(Some(""), Some("/home/alice")).unwrap();
+        let path =
+            resolve_trust_file_path(Some(OsStr::new("")), Some(OsStr::new("/home/alice"))).unwrap();
         assert_eq!(
             path,
             PathBuf::from("/home/alice/.local/state/ox/trusted.toml")
@@ -463,13 +421,5 @@ mod tests {
             .unwrap();
         assert_eq!(allowed, Some(42));
         assert!(ran);
-    }
-
-    #[test]
-    fn temp_path_for_handles_filename_without_parent() {
-        let temp = temp_path_for(Path::new("trusted.toml"));
-        assert_eq!(temp.parent(), Some(Path::new("")));
-        let name = temp.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(".trusted.toml.tmp."));
     }
 }

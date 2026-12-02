@@ -1,6 +1,6 @@
 //! Session persistence helpers and `ox sessions` subcommand handlers.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,28 +45,21 @@ pub fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<PathBuf
         return Ok(path);
     }
 
-    default_session_db_path_from(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+    default_session_db_path_from(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
 }
 
 fn default_session_db_path_from(
-    xdg_data_home: Option<OsString>,
-    home: Option<OsString>,
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&OsStr>,
 ) -> Result<PathBuf> {
-    if let Some(dir) = xdg_data_home.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(dir)
-            .join(SESSION_DIR_NAME)
-            .join(SESSION_DB_FILENAME));
-    }
+    let Some(dir) = ox_core::xdg::data_home_from(xdg_data_home, home) else {
+        bail!("cannot determine session database path: set --session-db, XDG_DATA_HOME, or HOME");
+    };
 
-    if let Some(dir) = home.filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(dir)
-            .join(".local")
-            .join("share")
-            .join(SESSION_DIR_NAME)
-            .join(SESSION_DB_FILENAME));
-    }
-
-    bail!("cannot determine session database path: set --session-db, XDG_DATA_HOME, or HOME")
+    Ok(dir.join(SESSION_DIR_NAME).join(SESSION_DB_FILENAME))
 }
 
 /// Generates a unique, human-readable session identifier.
@@ -245,7 +238,7 @@ pub fn run_sessions_delete(store: &SessionStore, id: &str, mut stdout: impl Writ
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
     use ox_core::message::{ContentBlock, Message, Role};
@@ -271,14 +264,14 @@ mod tests {
     #[test]
     fn default_session_db_path_from_uses_xdg_then_home() {
         let xdg = default_session_db_path_from(
-            Some(OsString::from("/xdg/data")),
-            Some(OsString::from("/home/user")),
+            Some(OsStr::new("/xdg/data")),
+            Some(OsStr::new("/home/user")),
         )
         .expect("xdg path should resolve");
         assert_eq!(xdg, PathBuf::from("/xdg/data/ox/sessions.db"));
 
         let fallback =
-            default_session_db_path_from(Some(OsString::new()), Some(OsString::from("/home/user")))
+            default_session_db_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/user")))
                 .expect("home fallback should resolve");
         assert_eq!(
             fallback,

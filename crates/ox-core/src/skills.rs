@@ -1,6 +1,7 @@
 //! Skill discovery (`SKILL.md`), frontmatter parsing, and on-demand loading.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use crate::frontmatter::{self, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::xdg;
 
 /// Filename searched inside each skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";
@@ -134,8 +136,8 @@ impl SkillRegistry {
     /// 3. `$XDG_CONFIG_HOME/ox/skills`
     /// 4. `~/.config/ox/skills`
     pub fn default_roots(cwd: &Path) -> Vec<PathBuf> {
-        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-        let home = std::env::var("HOME").ok();
+        let xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let home = std::env::var_os("HOME");
         default_roots_from_env(cwd, xdg.as_deref(), home.as_deref())
     }
 
@@ -314,23 +316,20 @@ impl Tool for LoadSkillTool {
 
 fn default_roots_from_env(
     cwd: &Path,
-    xdg_config_home: Option<&str>,
-    home: Option<&str>,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
 ) -> Vec<PathBuf> {
     let mut roots = vec![
         cwd.join(".agents").join("skills"),
         cwd.join(".ox").join("skills"),
     ];
 
-    if let Some(xdg) = xdg_config_home.filter(|value| !value.trim().is_empty()) {
-        roots.push(PathBuf::from(xdg).join("ox").join("skills"));
+    if let Some(config_dir) = xdg::config_home_from(xdg_config_home, home) {
+        roots.push(config_dir.join("ox").join("skills"));
     }
 
-    if let Some(home_dir) = home.filter(|value| !value.trim().is_empty()) {
-        let fallback = PathBuf::from(home_dir)
-            .join(".config")
-            .join("ox")
-            .join("skills");
+    if let Some(home_config_dir) = xdg::config_home_from(None, home) {
+        let fallback = home_config_dir.join("ox").join("skills");
         if !roots.contains(&fallback) {
             roots.push(fallback);
         }
@@ -444,7 +443,11 @@ mod tests {
     #[test]
     fn default_roots_orders_project_before_global_and_deduplicates_home() {
         let cwd = Path::new("/repo");
-        let roots = default_roots_from_env(cwd, Some("/xdg"), Some("/home/user"));
+        let roots = default_roots_from_env(
+            cwd,
+            Some(OsStr::new("/xdg")),
+            Some(OsStr::new("/home/user")),
+        );
         assert_eq!(
             roots,
             vec![
@@ -455,7 +458,11 @@ mod tests {
             ]
         );
 
-        let deduped = default_roots_from_env(cwd, Some("/home/user/.config"), Some("/home/user"));
+        let deduped = default_roots_from_env(
+            cwd,
+            Some(OsStr::new("/home/user/.config")),
+            Some(OsStr::new("/home/user")),
+        );
         assert_eq!(
             deduped,
             vec![
