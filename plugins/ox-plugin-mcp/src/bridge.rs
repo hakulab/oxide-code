@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
@@ -363,6 +363,20 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    serve_with_socket_ready(reader, writer, config, listen_path, None).await
+}
+
+async fn serve_with_socket_ready<R, W>(
+    reader: R,
+    writer: W,
+    config: McpConfig,
+    listen_path: Option<PathBuf>,
+    ready: Option<oneshot::Sender<()>>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
     let mut socket_guard = None;
     let mut accept_task = None;
@@ -387,6 +401,9 @@ where
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         socket_guard = Some(SocketGuard(path));
+        if let Some(tx) = ready {
+            let _: Result<(), ()> = tx.send(());
+        }
         let socket_bridge = Arc::clone(&bridge);
         accept_task = Some(tokio::spawn(async move {
             loop {
@@ -537,26 +554,22 @@ mod tests {
         let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
 
         let sock_for_server = sock_path.clone();
+        let (ready_tx, ready_rx) = oneshot::channel();
         let server_task = tokio::spawn(async move {
-            serve_with_socket(
+            serve_with_socket_ready(
                 stdio_server,
                 stdio_out_server,
                 McpConfig::default(),
                 Some(sock_for_server),
+                Some(ready_tx),
             )
             .await
         });
 
-        // Wait briefly for the Unix socket listener to bind.
-        let mut stream = None;
-        for _ in 0..20 {
-            if let Ok(conn) = UnixStream::connect(&sock_path).await {
-                stream = Some(conn);
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        let mut stream = stream.expect("connect to Unix socket");
+        ready_rx.await.expect("socket listener bound");
+        let mut stream = UnixStream::connect(&sock_path)
+            .await
+            .expect("connect to Unix socket");
 
         stream
             .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n")
@@ -611,26 +624,23 @@ mod tests {
         let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
         let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
 
+        let (ready_tx, ready_rx) = oneshot::channel();
         let sock_for_server = sock_path.clone();
         let server_task = tokio::spawn(async move {
-            serve_with_socket(
+            serve_with_socket_ready(
                 stdio_server,
                 stdio_out_server,
                 McpConfig::default(),
                 Some(sock_for_server),
+                Some(ready_tx),
             )
             .await
         });
 
-        let mut stream = None;
-        for _ in 0..20 {
-            if let Ok(conn) = UnixStream::connect(&sock_path).await {
-                stream = Some(conn);
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        let stream = stream.expect("connect to Unix socket");
+        ready_rx.await.expect("socket listener bound");
+        let stream = UnixStream::connect(&sock_path)
+            .await
+            .expect("connect to Unix socket");
 
         let mode = std::fs::metadata(&sock_path)
             .expect("socket metadata")

@@ -55,7 +55,7 @@ impl FileTracker {
         let current = read_stamp(&canonical)?;
         if current != expected {
             return Err(ToolError::PreconditionFailed(format!(
-                "file '{}' has been modified since it was last read; read it again before editing",
+                "file '{}' has been modified since it was last read: read it again before editing",
                 path.display()
             )));
         }

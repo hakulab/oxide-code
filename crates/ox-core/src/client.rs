@@ -276,7 +276,7 @@ pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
 /// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
 pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Default TCP/TLS connection timeout applied by [`build_http_client`].
+/// Default TCP / TLS connection timeout applied by [`build_http_client`].
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum backoff delay capped to avoid excessively long sleeps.
@@ -792,14 +792,14 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         Mock::given(method("POST"))
             .respond_with(SequenceResponder {
-                responses: vec![ResponseTemplate::new(200).set_delay(Duration::from_millis(200))],
+                responses: vec![ResponseTemplate::new(200).set_delay(Duration::from_millis(500))],
                 calls: Arc::clone(&calls),
             })
             .mount(&server)
             .await;
 
         let mut cfg = test_provider_config(ProviderWire::Google);
-        cfg.timeout_ms = Some(40);
+        cfg.timeout_ms = Some(100);
         cfg.max_retries = Some(1);
         cfg.retry_base_delay_ms = Some(1);
         let http = build_http_client(&cfg).unwrap();

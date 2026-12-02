@@ -525,10 +525,8 @@ fn is_cancel_for(params: Option<&Value>, session_id: &str) -> bool {
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
     jsonrpc: String,
-    #[serde(default)]
     id: Option<Value>,
     method: String,
-    #[serde(default)]
     params: Option<Value>,
 }
 
@@ -551,7 +549,6 @@ struct RpcError {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionNewParams {
-    #[serde(default)]
     cwd: Option<PathBuf>,
 }
 
@@ -594,7 +591,6 @@ impl PromptInput {
 struct PromptBlock {
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default)]
     text: Option<String>,
 }
 

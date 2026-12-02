@@ -283,7 +283,7 @@ mod tests {
 
             Follow conventions.
         "}
-        .trim();
+        .trim_end();
 
         assert_eq!(builder.render(), expected);
     }
@@ -324,7 +324,7 @@ mod tests {
 
             Default instructions.
         "}
-        .trim();
+        .trim_end();
 
         assert_eq!(builder.render(), expected);
     }
@@ -364,7 +364,7 @@ mod tests {
 
             Be concise.
         "}
-        .trim();
+        .trim_end();
 
         assert_eq!(builder.render(), expected);
     }

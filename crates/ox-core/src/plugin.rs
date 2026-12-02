@@ -81,7 +81,7 @@ pub struct PluginCommandArg {
     /// Argument name.
     pub name: String,
     /// Optional human-readable description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Whether the argument must be supplied when invoking the command.
     #[serde(default)]
@@ -96,7 +96,6 @@ pub struct PluginCommand {
     /// Short description shown in command palettes or help output.
     pub description: String,
     /// Optional default keybinding hint.
-    #[serde(default)]
     pub default_keybinding: Option<String>,
     /// Optional argument declarations accepted by `command/invoke`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -109,7 +108,7 @@ pub struct PluginCommandOutput {
     /// Rendered prompt or text returned by the command.
     pub content: String,
     /// Optional short description of the rendered command output.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
@@ -321,30 +320,29 @@ impl HostRequest {
     /// Returns `Ok(None)` for methods outside the standardized `host/*` set, or `Err(RpcError)`
     /// with [`RPC_INVALID_PARAMS`] when a known method receives invalid params.
     pub fn parse(method: &str, params: Value) -> Result<Option<Self>, RpcError> {
+        fn parse_params<T: serde::de::DeserializeOwned>(
+            method: &str,
+            params: Value,
+        ) -> Result<T, RpcError> {
+            serde_json::from_value(params).map_err(|err| {
+                RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+            })
+        }
+
         match method {
-            HOST_METHOD_LOG => serde_json::from_value(params)
-                .map(|parsed| Some(Self::Log(parsed)))
-                .map_err(|err| {
-                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
-                }),
+            HOST_METHOD_LOG => parse_params(method, params).map(|parsed| Some(Self::Log(parsed))),
 
-            HOST_METHOD_ASK_PERMISSION => serde_json::from_value(params)
-                .map(|parsed| Some(Self::AskPermission(parsed)))
-                .map_err(|err| {
-                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
-                }),
+            HOST_METHOD_ASK_PERMISSION => {
+                parse_params(method, params).map(|parsed| Some(Self::AskPermission(parsed)))
+            }
 
-            HOST_METHOD_INVOKE_TOOL => serde_json::from_value(params)
-                .map(|parsed| Some(Self::InvokeTool(parsed)))
-                .map_err(|err| {
-                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
-                }),
+            HOST_METHOD_INVOKE_TOOL => {
+                parse_params(method, params).map(|parsed| Some(Self::InvokeTool(parsed)))
+            }
 
-            HOST_METHOD_COMPLETE => serde_json::from_value(params)
-                .map(|parsed| Some(Self::Complete(parsed)))
-                .map_err(|err| {
-                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
-                }),
+            HOST_METHOD_COMPLETE => {
+                parse_params(method, params).map(|parsed| Some(Self::Complete(parsed)))
+            }
 
             _ => Ok(None),
         }
@@ -1158,10 +1156,11 @@ mod tests {
               esac
             done
         "#};
-        let cfg = shell_plugin_config("slow", script, Some(100));
-        let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        let cfg = shell_plugin_config("slow", script, Some(5_000));
+        let mut client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .unwrap();
+        client.timeout = Duration::from_millis(100);
 
         assert!(matches!(
             client.call_tool("hang", json!({})).await,
@@ -1175,6 +1174,17 @@ mod tests {
 
     #[tokio::test]
     async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
+        fn capture_init_script(path: &std::path::Path, name: &str) -> String {
+            let path_str = path.display();
+            formatdoc! {r#"
+                IFS= read -r line
+                printf '%s\n' "$line" > '{path_str}'
+                printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"{name}","version":"0.1.0"}}}}\n'
+            "#}
+            .trim_end()
+            .to_owned()
+        }
+
         let dir = tempdir().unwrap();
 
         let bare = shell_plugin_config("bare", "exit 0", None);
@@ -1183,14 +1193,7 @@ mod tests {
         assert!(serialized_bare.get("config").is_none());
 
         let empty_path = dir.path().join("init-empty.json");
-        let empty_path_str = empty_path.display();
-        let empty_script = formatdoc! {r#"
-            IFS= read -r line
-            printf '%s\n' "$line" > '{empty_path_str}'
-            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"bare","version":"0.1.0"}}}}\n'
-        "#}
-        .trim_end()
-        .to_owned();
+        let empty_script = capture_init_script(&empty_path, "bare");
         let empty_cfg = shell_plugin_config("bare", &empty_script, Some(5_000));
         let empty_client = PluginClient::spawn(&empty_cfg, Arc::new(NoopHostCallback))
             .await
@@ -1202,14 +1205,7 @@ mod tests {
         assert_eq!(captured_empty["params"]["config"], json!({}));
 
         let custom_path = dir.path().join("init-custom.json");
-        let custom_path_str = custom_path.display();
-        let custom_script = formatdoc! {r#"
-            IFS= read -r line
-            printf '%s\n' "$line" > '{custom_path_str}'
-            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"cfg","version":"0.1.0"}}}}\n'
-        "#}
-        .trim_end()
-        .to_owned();
+        let custom_script = capture_init_script(&custom_path, "cfg");
         let mut custom_cfg = shell_plugin_config("cfg", &custom_script, Some(5_000));
         custom_cfg.config = json!({
             "endpoint": "https://example.com",
