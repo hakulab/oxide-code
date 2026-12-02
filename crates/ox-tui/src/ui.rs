@@ -690,4 +690,41 @@ mod tests {
             "assistant entry should populate incremental markdown cache"
         );
     }
+
+    #[test]
+    fn wrapped_line_count_handles_zero_width_long_tokens_and_whitespace() {
+        let cases = [
+            (
+                "zero width falls back to logical line count",
+                vec!["hello", "world"],
+                0,
+                2,
+            ),
+            ("empty line occupies one row", vec![""], 10, 1),
+            (
+                "single token wider than viewport wraps across rows",
+                vec!["abcdefghij"],
+                4,
+                3,
+            ),
+            (
+                "long token after short word breaks to new row then wraps",
+                vec!["hi abcdefgh"],
+                4,
+                3,
+            ),
+            (
+                "whitespace overflowing row wraps cleanly",
+                vec!["abc   x"],
+                4,
+                2,
+            ),
+        ];
+
+        for (name, raw_lines, width, expected) in cases {
+            let lines: Vec<super::Line<'static>> =
+                raw_lines.into_iter().map(super::Line::from).collect();
+            assert_eq!(super::wrapped_line_count(&lines, width), expected, "{name}");
+        }
+    }
 }

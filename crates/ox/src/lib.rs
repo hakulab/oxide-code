@@ -19,7 +19,7 @@ use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
-use ox_core::config::{Config, ProviderConfig, ProviderWire, StatusLineConfig};
+use ox_core::config::{Config, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::message::Message;
@@ -104,7 +104,36 @@ struct ChatArgs {
     /// Maximum number of model turns per prompt.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     max_turns: usize,
-    /// Trust the working directory without prompting (enables project-local skills and prompts).
+    /// Trust the working directory (enables project-local skills, memory, models, and prompts).
+    #[arg(long)]
+    trust: bool,
+}
+
+/// Headless agent execution flags.
+#[derive(Debug, Args)]
+struct RunArgs {
+    /// Prompt and provider flags.
+    #[command(flatten)]
+    common: PromptArgs,
+    /// Working directory for built-in tools (defaults to current directory).
+    #[arg(short = 'C', long)]
+    cwd: Option<PathBuf>,
+    /// Maximum number of model turns.
+    #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
+    max_turns: usize,
+    /// Resume an existing session by identifier.
+    #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
+    session: Option<String>,
+    /// Resume the most recently updated session.
+    #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
+    continue_session: bool,
+    /// Run without reading or persisting session state.
+    #[arg(long, conflicts_with_all = ["session", "continue_session"])]
+    no_session: bool,
+    /// Override the SQLite session database path.
+    #[arg(long)]
+    session_db: Option<PathBuf>,
+    /// Trust the working directory (enables project-local skills, memory, models, and prompts).
     #[arg(long)]
     trust: bool,
 }
@@ -122,32 +151,7 @@ enum Command {
         common: PromptArgs,
     },
     /// Run the multi-turn agent with built-in tools and stream output.
-    Run {
-        /// Prompt and provider flags.
-        #[command(flatten)]
-        common: PromptArgs,
-        /// Working directory for built-in tools (defaults to current directory).
-        #[arg(short = 'C', long)]
-        cwd: Option<PathBuf>,
-        /// Maximum number of model turns.
-        #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
-        max_turns: usize,
-        /// Resume an existing session by identifier.
-        #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
-        session: Option<String>,
-        /// Resume the most recently updated session.
-        #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
-        continue_session: bool,
-        /// Run without reading or persisting session state.
-        #[arg(long, conflicts_with_all = ["session", "continue_session"])]
-        no_session: bool,
-        /// Override the SQLite session database path.
-        #[arg(long)]
-        session_db: Option<PathBuf>,
-        /// Trust the working directory (enables project-local skills and prompt overrides).
-        #[arg(long)]
-        trust: bool,
-    },
+    Run(RunArgs),
     /// Manage persisted conversation sessions.
     Sessions {
         /// Session management action.
@@ -209,17 +213,22 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Chat(chat)) => run_chat(chat).await,
 
         Some(Command::Complete { common }) => {
-            let runtime = resolve_provider(
-                common.provider.config,
-                common.provider.model.as_deref(),
-                common.provider.profile.as_deref(),
-                common.provider.base_url,
-                common.provider.api_key,
-            )
-            .await?;
             let cwd = std::env::current_dir().ok();
+            let project_root = cwd
+                .as_deref()
+                .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
+            let runtime = resolve_provider(ProviderLookup {
+                config_path: common.provider.config,
+                default_config_path: None,
+                project_root,
+                model_arg: common.provider.model.as_deref(),
+                profile_arg: common.provider.profile.as_deref(),
+                base_url: common.provider.base_url,
+                api_key: common.provider.api_key,
+            })
+            .await?;
             let reasoning_effort = resolve_reasoning_effort(
-                cwd.as_deref(),
+                project_root,
                 &runtime.wire_model,
                 common.provider.reasoning_effort,
                 runtime.reasoning_effort,
@@ -236,28 +245,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
             .await
         }
 
-        Some(Command::Run {
-            common,
-            cwd,
-            max_turns,
-            session,
-            continue_session,
-            no_session,
-            session_db,
-            trust,
-        }) => {
-            run_headless(
-                common,
-                cwd,
-                max_turns,
-                session,
-                continue_session,
-                no_session,
-                session_db,
-                trust,
-            )
-            .await
-        }
+        Some(Command::Run(args)) => run_headless(args).await,
 
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
@@ -287,45 +275,35 @@ async fn dispatch(cli: Cli) -> Result<()> {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal command entry point forwarding parsed `ox run` CLI flags"
-)]
-async fn run_headless(
-    common: PromptArgs,
-    cwd: Option<PathBuf>,
-    max_turns: usize,
-    session: Option<String>,
-    continue_session: bool,
-    no_session: bool,
-    session_db: Option<PathBuf>,
-    trust: bool,
-) -> Result<()> {
-    let workdir = resolve_workdir(cwd)?;
-    let session_mode = resolve_session_mode(session, continue_session, no_session);
-    let store = open_session_store(&session_mode, session_db)?;
-    let runtime = resolve_provider(
-        common.provider.config,
-        common.provider.model.as_deref(),
-        common.provider.profile.as_deref(),
-        common.provider.base_url,
-        common.provider.api_key,
-    )
+async fn run_headless(args: RunArgs) -> Result<()> {
+    let workdir = resolve_workdir(args.cwd)?;
+    let session_mode = resolve_session_mode(args.session, args.continue_session, args.no_session);
+    let store = open_session_store(&session_mode, args.session_db)?;
+    let trust_decision = resolve_workspace_trust(&workdir, args.trust, false);
+    let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
+    let runtime = resolve_provider(ProviderLookup {
+        config_path: args.common.provider.config,
+        default_config_path: None,
+        project_root,
+        model_arg: args.common.provider.model.as_deref(),
+        profile_arg: args.common.provider.profile.as_deref(),
+        base_url: args.common.provider.base_url,
+        api_key: args.common.provider.api_key,
+    })
     .await?;
     let wire = build_wire(runtime.provider)?;
-    let trust_decision = resolve_workspace_trust(&workdir, trust, false);
     let skills = discover_skills(&workdir, trust_decision);
     let system = build_system_prompt(
-        common.provider.system.as_deref(),
+        args.common.provider.system.as_deref(),
         &workdir,
         &runtime.memory,
         &skills,
         trust_decision,
     )?;
     let reasoning_effort = resolve_reasoning_effort(
-        Some(&workdir),
+        project_root,
         &runtime.wire_model,
-        common.provider.reasoning_effort,
+        args.common.provider.reasoning_effort,
         runtime.reasoning_effort,
     )?;
     let agent_cfg = AgentConfig {
@@ -333,19 +311,19 @@ async fn run_headless(
         system,
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort,
-        max_turns,
+        max_turns: args.max_turns,
     };
-    run_agent(
+    run_agent(AgentRunParams {
         wire,
         workdir,
         agent_cfg,
-        common.prompt,
-        store.as_ref(),
-        &session_mode,
-        runtime.hooks,
-        runtime.plugins,
+        prompt: args.common.prompt,
+        store: store.as_ref(),
+        session_mode: &session_mode,
+        hooks: runtime.hooks,
+        plugins: runtime.plugins,
         skills,
-    )
+    })
     .await
 }
 
@@ -395,27 +373,23 @@ fn resolve_session_mode(
 
 async fn run_acp(acp: ChatArgs) -> Result<()> {
     let default_workdir = resolve_workdir(acp.cwd)?;
-    let runtime = resolve_provider(
-        acp.provider.config,
-        acp.provider.model.as_deref(),
-        acp.provider.profile.as_deref(),
-        acp.provider.base_url,
-        acp.provider.api_key,
-    )
+    let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
+    let default_project_root =
+        (default_trust == TrustDecision::Allowed).then_some(default_workdir.as_path());
+    let runtime = resolve_provider(ProviderLookup {
+        config_path: acp.provider.config,
+        default_config_path: None,
+        project_root: default_project_root,
+        model_arg: acp.provider.model.as_deref(),
+        profile_arg: acp.provider.profile.as_deref(),
+        base_url: acp.provider.base_url,
+        api_key: acp.provider.api_key,
+    })
     .await?;
     let wire = build_wire(runtime.provider)?;
-    let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
-    let default_skills = discover_skills(&default_workdir, default_trust);
     let hook_runner = HookRunner::new(runtime.hooks);
-    let (tools, plugins) = build_tools_and_plugins(
-        &runtime.plugins,
-        &default_skills,
-        &wire,
-        &runtime.wire_model,
-        acp.max_turns,
-        &hook_runner,
-    )
-    .await?;
+    let plugins = spawn_plugins(&runtime.plugins).await?;
+    let shared_plugins = plugins.clone();
     let explicit_system = acp.provider.system;
     let memory_cfg = runtime.memory;
     let wire_model = runtime.wire_model;
@@ -431,7 +405,16 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
             None => default_workdir.clone(),
         };
         let trust_decision = resolve_workspace_trust(&workdir, trust_flag, false);
+        let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
         let skills = discover_skills(&workdir, trust_decision);
+        let tools = build_tool_registry(
+            &shared_plugins,
+            &skills,
+            &wire,
+            &wire_model,
+            max_turns,
+            &hook_runner,
+        );
         let system = build_system_prompt(
             explicit_system.as_deref(),
             &workdir,
@@ -440,7 +423,7 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
             trust_decision,
         )?;
         let reasoning_effort = resolve_reasoning_effort(
-            Some(&workdir),
+            project_root,
             &wire_model,
             cli_reasoning_effort,
             runtime_reasoning_effort,
@@ -454,7 +437,7 @@ async fn run_acp(acp: ChatArgs) -> Result<()> {
         };
         Ok(Agent::new(
             Arc::clone(&wire),
-            Arc::clone(&tools),
+            tools,
             ToolContext::new(workdir),
             agent_cfg,
         )
@@ -484,29 +467,31 @@ async fn build_chat_agent_with_default_config(
     interactive: bool,
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
     let workdir = resolve_workdir(chat.cwd)?;
+    let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
+    let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
     let user_catalog_path = default_config_path
         .as_deref()
         .and_then(Path::parent)
         .map(|dir| dir.join("models.toml"));
-    let runtime = resolve_provider_with_default(
-        chat.provider.config,
+    let runtime = resolve_provider_with_default(ProviderLookup {
+        config_path: chat.provider.config,
         default_config_path,
-        chat.provider.model.as_deref(),
-        chat.provider.profile.as_deref(),
-        chat.provider.base_url,
-        chat.provider.api_key,
-    )
+        project_root,
+        model_arg: chat.provider.model.as_deref(),
+        profile_arg: chat.provider.profile.as_deref(),
+        base_url: chat.provider.base_url,
+        api_key: chat.provider.api_key,
+    })
     .await?;
     let reasoning_effort = resolve_reasoning_effort_with_user_catalog(
         user_catalog_path.as_deref(),
-        Some(&workdir),
+        project_root,
         &runtime.wire_model,
         chat.provider.reasoning_effort,
         runtime.reasoning_effort,
     )?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let wire = build_wire(runtime.provider)?;
-    let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
     let skills = discover_skills(&workdir, trust_decision);
     let system = build_system_prompt(
         chat.provider.system.as_deref(),
@@ -623,22 +608,28 @@ async fn run_complete(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal command entry point forwarding resolved CLI and config state"
-)]
-async fn run_agent(
+struct AgentRunParams<'a> {
     wire: Arc<dyn Wire>,
     workdir: PathBuf,
     agent_cfg: AgentConfig,
     prompt: String,
-    store: Option<&SessionStore>,
-    session_mode: &SessionMode,
+    store: Option<&'a SessionStore>,
+    session_mode: &'a SessionMode,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
     skills: Arc<SkillRegistry>,
+}
+
+async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
+    run_agent_with_io(params, std::io::stdout(), std::io::stderr()).await
+}
+
+async fn run_agent_with_io(
+    params: AgentRunParams<'_>,
+    stdout: impl std::io::Write,
+    mut stderr: impl std::io::Write,
 ) -> Result<()> {
-    run_agent_with_io(
+    let AgentRunParams {
         wire,
         workdir,
         agent_cfg,
@@ -648,29 +639,8 @@ async fn run_agent(
         hooks,
         plugins,
         skills,
-        std::io::stdout(),
-        std::io::stderr(),
-    )
-    .await
-}
+    } = params;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper injecting store, hooks, plugins, skills, and I/O streams for unit tests"
-)]
-async fn run_agent_with_io(
-    wire: Arc<dyn Wire>,
-    workdir: PathBuf,
-    agent_cfg: AgentConfig,
-    prompt: String,
-    store: Option<&SessionStore>,
-    session_mode: &SessionMode,
-    hooks: Vec<HookConfig>,
-    plugins: Vec<PluginConfig>,
-    skills: Arc<SkillRegistry>,
-    stdout: impl std::io::Write,
-    mut stderr: impl std::io::Write,
-) -> Result<()> {
     let active_session = match (store, session_mode) {
         (Some(store), mode) if *mode != SessionMode::Ephemeral => Some(prepare_session(
             store,
@@ -722,15 +692,7 @@ async fn run_agent_with_io(
     Ok(())
 }
 
-async fn build_tools_and_plugins(
-    plugins: &[PluginConfig],
-    skills: &Arc<SkillRegistry>,
-    wire: &Arc<dyn Wire>,
-    wire_model: &str,
-    max_turns: usize,
-    hooks: &HookRunner,
-) -> Result<(Arc<ToolRegistry>, Vec<Arc<PluginClient>>)> {
-    let mut base_registry = ToolRegistry::with_defaults();
+async fn spawn_plugins(plugins: &[PluginConfig]) -> Result<Vec<Arc<PluginClient>>> {
     let mut clients = Vec::with_capacity(plugins.len());
     let callback: Arc<dyn HostCallback> = Arc::new(NoopHostCallback);
 
@@ -738,9 +700,23 @@ async fn build_tools_and_plugins(
         let client = PluginClient::spawn(plugin_cfg, Arc::clone(&callback))
             .await
             .with_context(|| format!("failed to start plugin `{}`", plugin_cfg.name))?;
-        let client = Arc::new(client);
-        register_plugin_tools(&mut base_registry, &client);
-        clients.push(client);
+        clients.push(Arc::new(client));
+    }
+
+    Ok(clients)
+}
+
+fn build_tool_registry(
+    plugins: &[Arc<PluginClient>],
+    skills: &Arc<SkillRegistry>,
+    wire: &Arc<dyn Wire>,
+    wire_model: &str,
+    max_turns: usize,
+    hooks: &HookRunner,
+) -> Arc<ToolRegistry> {
+    let mut base_registry = ToolRegistry::with_defaults();
+    for client in plugins {
+        register_plugin_tools(&mut base_registry, client);
     }
 
     if !skills.is_empty() {
@@ -760,7 +736,20 @@ async fn build_tools_and_plugins(
     }
     root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
 
-    Ok((Arc::new(root_registry), clients))
+    Arc::new(root_registry)
+}
+
+async fn build_tools_and_plugins(
+    plugins: &[PluginConfig],
+    skills: &Arc<SkillRegistry>,
+    wire: &Arc<dyn Wire>,
+    wire_model: &str,
+    max_turns: usize,
+    hooks: &HookRunner,
+) -> Result<(Arc<ToolRegistry>, Vec<Arc<PluginClient>>)> {
+    let clients = spawn_plugins(plugins).await?;
+    let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, hooks);
+    Ok((tools, clients))
 }
 
 fn resolve_workspace_trust(workdir: &Path, trust_flag: bool, interactive: bool) -> TrustDecision {
@@ -769,7 +758,7 @@ fn resolve_workspace_trust(workdir: &Path, trust_flag: bool, interactive: bool) 
     }
 
     let Ok(mut store) = TrustStore::load_default() else {
-        return TrustDecision::Allowed;
+        return TrustDecision::Untrusted;
     };
 
     let should_prompt =
@@ -842,9 +831,9 @@ fn build_system_prompt(
         builder = builder.with_section("instructions", instructions);
     }
 
-    if let Some(memory) = MemoryStore::resolve(workdir, memory_cfg)
-        .ok()
-        .and_then(|store| store.prompt_section())
+    if let Ok(store) = MemoryStore::resolve(workdir, memory_cfg)
+        && (trust == TrustDecision::Allowed || !store.dir().starts_with(workdir))
+        && let Some(memory) = store.prompt_section()
     {
         builder = builder.with_section("memory", memory);
     }
@@ -990,22 +979,20 @@ struct ResolvedRuntime {
     statusline: StatusLineConfig,
 }
 
-async fn resolve_provider(
+#[derive(Default)]
+struct ProviderLookup<'a> {
     config_path: Option<PathBuf>,
-    model_arg: Option<&str>,
-    profile_arg: Option<&str>,
+    default_config_path: Option<PathBuf>,
+    project_root: Option<&'a Path>,
+    model_arg: Option<&'a str>,
+    profile_arg: Option<&'a str>,
     base_url: Option<String>,
     api_key: Option<String>,
-) -> Result<ResolvedRuntime> {
-    resolve_provider_with_default(
-        config_path,
-        resolve_default_config_path(),
-        model_arg,
-        profile_arg,
-        base_url,
-        api_key,
-    )
-    .await
+}
+
+async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
+    lookup.default_config_path = resolve_default_config_path();
+    resolve_provider_with_default(lookup).await
 }
 
 enum ConfigSource {
@@ -1035,21 +1022,21 @@ fn resolve_config_source(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "resolves layered config, profiles, credentials, and model catalog metadata in one flow"
-)]
-async fn resolve_provider_with_default(
-    config_path: Option<PathBuf>,
-    default_config_path: Option<PathBuf>,
-    model_arg: Option<&str>,
-    profile_arg: Option<&str>,
-    base_url: Option<String>,
-    api_key: Option<String>,
-) -> Result<ResolvedRuntime> {
-    let catalog = ModelCatalog::builtin();
+async fn resolve_provider_with_default(lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
+    let user_catalog_path = lookup
+        .default_config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("models.toml"));
+    let project_catalog_path = lookup
+        .project_root
+        .map(|root| root.join(".ox").join("models.toml"));
+    let catalog = ModelCatalog::load_from(
+        user_catalog_path.as_deref(),
+        project_catalog_path.as_deref(),
+    )?;
 
-    if let Some(source) = resolve_config_source(config_path, default_config_path) {
+    if let Some(source) = resolve_config_source(lookup.config_path, lookup.default_config_path) {
         let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
         let path = match &source {
             ConfigSource::File(path) | ConfigSource::Dir(path) => path.clone(),
@@ -1067,85 +1054,20 @@ async fn resolve_provider_with_default(
             || !loaded.package_roots.is_empty()
             || !loaded.themes.is_empty()
         {
-            let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
-                loaded
-                    .resolve_theme(theme)
-                    .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
-            });
-            let cfg = loaded.config;
-
-            let model_key = match (model_arg, profile_arg) {
-                (Some(name), _) => {
-                    if cfg.models.contains_key(name) {
-                        name
-                    } else {
-                        cfg.profiles.get(name).map_or(name, String::as_str)
-                    }
-                }
-
-                (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
-                    format!(
-                        "profile `{profile}` not found and no default_model set in {}",
-                        path.display()
-                    )
-                })?,
-
-                (None, None) => cfg.default_model.as_deref().with_context(|| {
-                    format!(
-                        "no --model specified and no default_model set in {}",
-                        path.display()
-                    )
-                })?,
-            };
-
-            let model_cfg = cfg
-                .models
-                .get(model_key)
-                .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
-            let mut provider_cfg = cfg
-                .providers
-                .get(&model_cfg.provider)
-                .with_context(|| {
-                    format!(
-                        "provider `{}` not found in {}",
-                        model_cfg.provider,
-                        path.display()
-                    )
-                })?
-                .clone();
-
-            if let Some(url) = base_url {
-                provider_cfg.base_url = Some(url);
-            }
-            let has_config_credentials = provider_cfg.api_key.is_some()
-                || provider_cfg.api_key_file.is_some()
-                || provider_cfg.auth_command.is_some();
-            if !has_config_credentials && let Some(key) = api_key {
-                provider_cfg.api_key = Some(key);
-            }
-
-            let catalog_entry = catalog.get(&model_cfg.model);
-            let max_output_tokens = model_cfg
-                .max_output_tokens
-                .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-            let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
-
-            return Ok(ResolvedRuntime {
-                provider: provider_cfg,
-                wire_model: model_cfg.model.clone(),
-                max_output_tokens,
-                context_window,
-                reasoning_effort: model_cfg.reasoning_effort,
-                hooks: cfg.hooks,
-                plugins: cfg.plugins,
-                theme: resolved_theme,
-                memory: cfg.memory,
-                statusline: cfg.statusline,
-            });
+            return resolve_runtime_from_config(
+                loaded,
+                &path,
+                lookup.model_arg,
+                lookup.profile_arg,
+                lookup.base_url,
+                lookup.api_key,
+                &catalog,
+            );
         }
     }
 
-    let model = model_arg
+    let model = lookup
+        .model_arg
         .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
     let catalog_entry = catalog.get(&model);
@@ -1153,8 +1075,8 @@ async fn resolve_provider_with_default(
     Ok(ResolvedRuntime {
         provider: ProviderConfig {
             wire: ProviderWire::Google,
-            base_url,
-            api_key,
+            base_url: lookup.base_url,
+            api_key: lookup.api_key,
             api_key_file: None,
             auth_command: None,
             extra_headers: BTreeMap::new(),
@@ -1173,6 +1095,92 @@ async fn resolve_provider_with_default(
         theme: None,
         memory: MemoryConfig::default(),
         statusline: StatusLineConfig::default(),
+    })
+}
+
+fn resolve_runtime_from_config(
+    loaded: LoadedConfig,
+    path: &Path,
+    model_arg: Option<&str>,
+    profile_arg: Option<&str>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    catalog: &ModelCatalog,
+) -> Result<ResolvedRuntime> {
+    let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
+        loaded
+            .resolve_theme(theme)
+            .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
+    });
+    let cfg = loaded.config;
+
+    let model_key = match (model_arg, profile_arg) {
+        (Some(name), _) => {
+            if cfg.models.contains_key(name) {
+                name
+            } else {
+                cfg.profiles.get(name).map_or(name, String::as_str)
+            }
+        }
+
+        (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
+            format!(
+                "profile `{profile}` not found and no default_model set in {}",
+                path.display()
+            )
+        })?,
+
+        (None, None) => cfg.default_model.as_deref().with_context(|| {
+            format!(
+                "no --model specified and no default_model set in {}",
+                path.display()
+            )
+        })?,
+    };
+
+    let model_cfg = cfg
+        .models
+        .get(model_key)
+        .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
+    let mut provider_cfg = cfg
+        .providers
+        .get(&model_cfg.provider)
+        .with_context(|| {
+            format!(
+                "provider `{}` not found in {}",
+                model_cfg.provider,
+                path.display()
+            )
+        })?
+        .clone();
+
+    if let Some(url) = base_url {
+        provider_cfg.base_url = Some(url);
+    }
+    let has_config_credentials = provider_cfg.api_key.is_some()
+        || provider_cfg.api_key_file.is_some()
+        || provider_cfg.auth_command.is_some();
+    if !has_config_credentials && let Some(key) = api_key {
+        provider_cfg.api_key = Some(key);
+    }
+
+    let catalog_entry = catalog.get(&model_cfg.model);
+    let max_output_tokens = model_cfg
+        .max_output_tokens
+        .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
+    let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+
+    Ok(ResolvedRuntime {
+        provider: provider_cfg,
+        wire_model: model_cfg.model.clone(),
+        max_output_tokens,
+        context_window,
+        reasoning_effort: model_cfg.reasoning_effort,
+        hooks: cfg.hooks,
+        plugins: cfg.plugins,
+        theme: resolved_theme,
+        memory: cfg.memory,
+        statusline: cfg.statusline,
     })
 }
 
@@ -1204,12 +1212,13 @@ mod tests {
     use ox_tui::Theme;
 
     use super::{
-        ChatArgs, Cli, Command, ProviderArgs, SessionsCommand,
-        build_chat_agent_with_default_config, build_system_prompt, build_tools_and_plugins,
-        build_wire, discover_skills, open_session_store, render_agent_stream,
-        resolve_default_config_path_from, resolve_provider, resolve_provider_with_default,
-        resolve_reasoning_effort_with_user_catalog, resolve_session_mode, resolve_theme,
-        resolve_workdir, resolve_workspace_trust_in_store, run_agent_with_io, run_sessions_command,
+        AgentRunParams, ChatArgs, Cli, Command, ProviderArgs, ProviderLookup, RunArgs,
+        SessionsCommand, build_chat_agent_with_default_config, build_system_prompt,
+        build_tools_and_plugins, build_wire, discover_skills, open_session_store,
+        render_agent_stream, resolve_default_config_path_from, resolve_provider,
+        resolve_provider_with_default, resolve_reasoning_effort_with_user_catalog,
+        resolve_session_mode, resolve_theme, resolve_workdir, resolve_workspace_trust_in_store,
+        run_agent_with_io, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -1321,7 +1330,7 @@ mod tests {
         .expect("parse ox run");
 
         match cli.command {
-            Some(Command::Run {
+            Some(Command::Run(RunArgs {
                 common,
                 cwd,
                 max_turns,
@@ -1330,7 +1339,7 @@ mod tests {
                 no_session,
                 session_db,
                 trust,
-            }) => {
+            })) => {
                 assert_eq!(common.prompt, "hello");
                 assert_eq!(common.provider.model.as_deref(), Some("gemini"));
                 assert_eq!(
@@ -1352,7 +1361,7 @@ mod tests {
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
         assert!(matches!(
             cli.command,
-            Some(Command::Run {
+            Some(Command::Run(RunArgs {
                 max_turns: DEFAULT_MAX_TURNS,
                 cwd: None,
                 session: None,
@@ -1360,27 +1369,27 @@ mod tests {
                 no_session: false,
                 session_db: None,
                 ..
-            })
+            }))
         ));
 
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
             .expect("parse ox run --continue");
         assert!(matches!(
             cli.command,
-            Some(Command::Run {
+            Some(Command::Run(RunArgs {
                 continue_session: true,
                 ..
-            })
+            }))
         ));
 
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
             .expect("parse ox run --no-session");
         assert!(matches!(
             cli.command,
-            Some(Command::Run {
+            Some(Command::Run(RunArgs {
                 no_session: true,
                 ..
-            })
+            }))
         ));
 
         assert!(
@@ -1620,15 +1629,17 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            dir.path().to_path_buf(),
-            cfg.clone(),
-            "hello".into(),
-            Some(&store),
-            &SessionMode::New,
-            Vec::new(),
-            Vec::new(),
-            Arc::new(SkillRegistry::new()),
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: cfg.clone(),
+                prompt: "hello".into(),
+                store: Some(&store),
+                session_mode: &SessionMode::New,
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -1650,15 +1661,17 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            dir.path().to_path_buf(),
-            cfg.clone(),
-            "follow up".into(),
-            Some(&store),
-            &SessionMode::Resume(session_id.clone()),
-            Vec::new(),
-            Vec::new(),
-            Arc::new(SkillRegistry::new()),
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: cfg.clone(),
+                prompt: "follow up".into(),
+                store: Some(&store),
+                session_mode: &SessionMode::Resume(session_id.clone()),
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -1680,15 +1693,17 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            dir.path().to_path_buf(),
-            cfg,
-            "throwaway".into(),
-            None,
-            &SessionMode::Ephemeral,
-            Vec::new(),
-            Vec::new(),
-            Arc::new(SkillRegistry::new()),
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: cfg,
+                prompt: "throwaway".into(),
+                store: None,
+                session_mode: &SessionMode::Ephemeral,
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -1766,15 +1781,17 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            dir.path().to_path_buf(),
-            AgentConfig::new("gemini-4-hydrogen"),
-            "run plugin".into(),
-            None,
-            &SessionMode::Ephemeral,
-            hooks,
-            plugins,
-            Arc::new(SkillRegistry::new()),
+            AgentRunParams {
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                workdir: dir.path().to_path_buf(),
+                agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
+                prompt: "run plugin".into(),
+                store: None,
+                session_mode: &SessionMode::Ephemeral,
+                hooks,
+                plugins,
+                skills: Arc::new(SkillRegistry::new()),
+            },
             &mut stdout,
             &mut stderr,
         )
@@ -1973,10 +1990,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "comprehensive provider resolution test covering defaults, overrides, and error cases"
-    )]
     async fn resolve_provider_loads_config_and_applies_overrides() {
         let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
@@ -2000,10 +2013,6 @@ mod tests {
             model = "gemini-4-hydrogen"
             max_output_tokens = 2048
 
-            [models.orphan]
-            provider = "missing-provider"
-            model = "x"
-
             [[hooks]]
             event = "PreToolUse"
             matcher = "bash"
@@ -2018,13 +2027,12 @@ mod tests {
             .expect("write config");
 
         // Uses default_model, overrides base_url, and applies fallback api_key when config has none
-        let runtime = resolve_provider(
-            Some(file.path().to_path_buf()),
-            None,
-            None,
-            Some("https://override.invalid".into()),
-            Some("cli-key".into()),
-        )
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            base_url: Some("https://override.invalid".into()),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("resolve default model");
         assert_eq!(runtime.provider.wire, ProviderWire::Google);
@@ -2042,13 +2050,12 @@ mod tests {
         assert_eq!(runtime.plugins.len(), 1);
 
         // Explicit model with existing config credentials does not get overwritten by cli api_key
-        let runtime = resolve_provider(
-            Some(file.path().to_path_buf()),
-            Some("claude"),
-            None,
-            None,
-            Some("cli-key".into()),
-        )
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            model_arg: Some("claude"),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("resolve explicit model");
         assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
@@ -2057,26 +2064,34 @@ mod tests {
         assert!(runtime.max_output_tokens.is_some());
         assert!(runtime.context_window.is_some());
         assert_eq!(runtime.reasoning_effort, None);
+    }
 
-        // Unknown model and unknown provider return descriptive errors.
-        let err = resolve_provider(
-            Some(file.path().to_path_buf()),
-            Some("unknown"),
-            None,
-            None,
-            None,
-        )
+    #[tokio::test]
+    async fn resolve_provider_reports_config_and_lookup_errors() {
+        let file = NamedTempFile::new().expect("create temp config");
+        let toml = indoc! {r#"
+            [models.orphan]
+            provider = "missing-provider"
+            model = "x"
+        "#};
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            model_arg: Some("unknown"),
+            ..ProviderLookup::default()
+        })
         .await
         .expect_err("unknown model must fail");
         assert!(err.to_string().contains("model `unknown` not found"));
 
-        let err = resolve_provider(
-            Some(file.path().to_path_buf()),
-            Some("orphan"),
-            None,
-            None,
-            None,
-        )
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            model_arg: Some("orphan"),
+            ..ProviderLookup::default()
+        })
         .await
         .expect_err("unknown provider must fail");
         assert!(
@@ -2084,30 +2099,22 @@ mod tests {
                 .contains("provider `missing-provider` not found")
         );
 
-        // Missing config file fails with context.
-        let err = resolve_provider(
-            Some(PathBuf::from("/nonexistent/ox-config.toml")),
-            None,
-            None,
-            None,
-            None,
-        )
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(PathBuf::from("/nonexistent/ox-config.toml")),
+            ..ProviderLookup::default()
+        })
         .await
         .expect_err("missing config file must fail");
         assert!(err.to_string().contains("failed to read config"));
 
-        // Config without default_model fails when --model is omitted.
         let no_default = NamedTempFile::new().expect("create temp config");
         tokio::fs::write(no_default.path(), "")
             .await
             .expect("write empty config");
-        let err = resolve_provider(
-            Some(no_default.path().to_path_buf()),
-            None,
-            None,
-            None,
-            None,
-        )
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(no_default.path().to_path_buf()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect_err("missing default_model must fail");
         assert!(err.to_string().contains("no default_model set"));
@@ -2115,14 +2122,12 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_without_config_uses_google_and_requires_model() {
-        let runtime = resolve_provider_with_default(
-            None,
-            None,
-            Some("gemini-4-hydrogen"),
-            None,
-            Some("https://example.invalid".into()),
-            Some("key".into()),
-        )
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            model_arg: Some("gemini-4-hydrogen"),
+            base_url: Some("https://example.invalid".into()),
+            api_key: Some("key".into()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("resolve without config");
         assert_eq!(runtime.provider.wire, ProviderWire::Google);
@@ -2139,7 +2144,7 @@ mod tests {
         assert_eq!(runtime.plugins, []);
         assert_eq!(runtime.theme, None);
 
-        let err = resolve_provider_with_default(None, None, None, None, None, None)
+        let err = resolve_provider_with_default(ProviderLookup::default())
             .await
             .expect_err("missing model without config must fail");
         assert!(err.to_string().contains("pass --model"));
@@ -2180,14 +2185,10 @@ mod tests {
             .expect("write explicit config");
 
         // Auto-discovers default config when no explicit path is passed
-        let runtime = resolve_provider_with_default(
-            None,
-            Some(default_file.path().to_path_buf()),
-            None,
-            None,
-            None,
-            None,
-        )
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            default_config_path: Some(default_file.path().to_path_buf()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("auto-discover default config");
         assert_eq!(runtime.provider.wire, ProviderWire::Google);
@@ -2195,14 +2196,11 @@ mod tests {
         assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
 
         // Explicit config takes precedence over default config
-        let runtime = resolve_provider_with_default(
-            Some(explicit_file.path().to_path_buf()),
-            Some(default_file.path().to_path_buf()),
-            None,
-            None,
-            None,
-            None,
-        )
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            config_path: Some(explicit_file.path().to_path_buf()),
+            default_config_path: Some(default_file.path().to_path_buf()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("explicit config overrides default");
         assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
@@ -2210,27 +2208,22 @@ mod tests {
         assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
 
         // Missing explicit config returns an error even when default config exists
-        let err = resolve_provider_with_default(
-            Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
-            Some(default_file.path().to_path_buf()),
-            None,
-            None,
-            None,
-            None,
-        )
+        let err = resolve_provider_with_default(ProviderLookup {
+            config_path: Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
+            default_config_path: Some(default_file.path().to_path_buf()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect_err("missing explicit config must fail");
         assert!(err.to_string().contains("failed to read config"));
 
         // Missing default config falls back to built-in defaults
-        let runtime = resolve_provider_with_default(
-            None,
-            Some(PathBuf::from("/nonexistent/default-ox.toml")),
-            Some("gpt-6.2"),
-            None,
-            None,
-            Some("cli-key".into()),
-        )
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            default_config_path: Some(PathBuf::from("/nonexistent/default-ox.toml")),
+            model_arg: Some("gpt-6.2"),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("missing default config falls back to built-in defaults");
         assert_eq!(runtime.provider.wire, ProviderWire::Google);
@@ -2348,14 +2341,10 @@ mod tests {
         .await
         .unwrap();
 
-        let runtime = resolve_provider_with_default(
-            None,
-            Some(root.join("config.toml")),
-            None,
-            None,
-            None,
-            None,
-        )
+        let runtime = resolve_provider_with_default(ProviderLookup {
+            default_config_path: Some(root.join("config.toml")),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("load directory-only default config root");
         assert_eq!(runtime.provider.wire, ProviderWire::OpenAi);
@@ -2395,13 +2384,11 @@ mod tests {
             .await
             .expect("write config");
 
-        let by_profile = resolve_provider(
-            Some(file.path().to_path_buf()),
-            None,
-            Some("flagship"),
-            None,
-            None,
-        )
+        let by_profile = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            profile_arg: Some("flagship"),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("resolve via --profile");
         assert_eq!(by_profile.wire_model, "claude-sonnet-5-5");
@@ -2412,27 +2399,50 @@ mod tests {
             Some(vec!["echo".into(), "custom-status".into()])
         );
 
-        let by_model_alias = resolve_provider(
-            Some(file.path().to_path_buf()),
-            Some("flagship"),
-            None,
-            None,
-            None,
-        )
+        let by_model_alias = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            model_arg: Some("flagship"),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("resolve profile name via --model");
         assert_eq!(by_model_alias.wire_model, "claude-sonnet-5-5");
 
-        let fallback_profile = resolve_provider(
-            Some(file.path().to_path_buf()),
-            None,
-            Some("unknown-profile"),
-            None,
-            None,
-        )
+        let fallback_profile = resolve_provider(ProviderLookup {
+            config_path: Some(file.path().to_path_buf()),
+            profile_arg: Some("unknown-profile"),
+            ..ProviderLookup::default()
+        })
         .await
         .expect("unknown profile falls back to default_model");
         assert_eq!(fallback_profile.wire_model, "gemini-4-hydrogen");
+
+        let no_default = NamedTempFile::new().expect("create temp config without default_model");
+        let toml_no_default = indoc! {r#"
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+        "#};
+        tokio::fs::write(no_default.path(), toml_no_default)
+            .await
+            .expect("write config without default_model");
+
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(no_default.path().to_path_buf()),
+            profile_arg: Some("missing-profile"),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect_err("unknown profile without default_model should error");
+        assert!(
+            err.to_string()
+                .contains("profile `missing-profile` not found"),
+            "unexpected error: {err:#}"
+        );
     }
 
     #[test]
@@ -2496,6 +2506,7 @@ mod tests {
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
         assert!(!untrusted_prompt.contains("Overridden base"));
+        assert!(!untrusted_prompt.contains("Remember clippy rules"));
     }
 
     #[test]
