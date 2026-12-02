@@ -1,4 +1,4 @@
-//! Workspace trust gating, skill discovery, system prompt assembly, and plugin/tool wiring.
+//! Workspace trust gating, skill discovery, system prompt assembly, and plugin / tool wiring.
 
 use std::io::IsTerminal as _;
 use std::path::Path;
