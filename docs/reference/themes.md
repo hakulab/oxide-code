@@ -88,12 +88,19 @@ Each slot table accepts any subset of these fields:
 | `md_code_fence`    | Markdown fenced code block borders and language |
 | `md_blockquote`    | Markdown blockquote prefix and text             |
 | `md_rule`          | Markdown thematic break horizontal rule         |
+| `md_table_border`  | Markdown table box-drawing borders              |
+| `md_table_header`  | Markdown table header cells                     |
+| `md_code_keyword`  | Syntax-highlighted keywords in code blocks      |
+| `md_code_string`   | Syntax-highlighted strings in code blocks       |
+| `md_code_comment`  | Syntax-highlighted comments in code blocks      |
+| `md_code_number`   | Syntax-highlighted numbers in code blocks       |
+| `md_code_type`     | Syntax-highlighted types in code blocks         |
 | `overlay_title`    | Overlay title and prompt text                   |
 | `overlay_selected` | Highlighted overlay list or confirmation item   |
 | `overlay_item`     | Unselected overlay list or confirmation item    |
 | `status_bar`       | Status bar foreground and background            |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 25 slots.
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 32 slots.
 
 ## Bundled `[tui]` Defaults
 

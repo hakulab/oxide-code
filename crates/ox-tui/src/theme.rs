@@ -59,6 +59,20 @@ pub struct Theme {
     pub md_blockquote: Style,
     /// Markdown thematic break horizontal rule.
     pub md_rule: Style,
+    /// Markdown table box-drawing borders.
+    pub md_table_border: Style,
+    /// Markdown table header cells.
+    pub md_table_header: Style,
+    /// Syntax-highlighted keywords in fenced code blocks.
+    pub md_code_keyword: Style,
+    /// Syntax-highlighted strings in fenced code blocks.
+    pub md_code_string: Style,
+    /// Syntax-highlighted comments in fenced code blocks.
+    pub md_code_comment: Style,
+    /// Syntax-highlighted numbers in fenced code blocks.
+    pub md_code_number: Style,
+    /// Syntax-highlighted types in fenced code blocks.
+    pub md_code_type: Style,
     /// Overlay title and prompt text.
     pub overlay_title: Style,
     /// Highlighted item in an overlay list or confirmation bar.
@@ -102,6 +116,13 @@ impl Theme {
             md_code_fence: Style::default(),
             md_blockquote: Style::default(),
             md_rule: Style::default(),
+            md_table_border: Style::default(),
+            md_table_header: Style::default(),
+            md_code_keyword: Style::default(),
+            md_code_string: Style::default(),
+            md_code_comment: Style::default(),
+            md_code_number: Style::default(),
+            md_code_type: Style::default(),
             overlay_title: Style::default(),
             overlay_selected: Style::default(),
             overlay_item: Style::default(),
@@ -175,6 +196,13 @@ impl Theme {
         apply_optional_style(&mut theme.md_code_fence, spec.md_code_fence.as_ref())?;
         apply_optional_style(&mut theme.md_blockquote, spec.md_blockquote.as_ref())?;
         apply_optional_style(&mut theme.md_rule, spec.md_rule.as_ref())?;
+        apply_optional_style(&mut theme.md_table_border, spec.md_table_border.as_ref())?;
+        apply_optional_style(&mut theme.md_table_header, spec.md_table_header.as_ref())?;
+        apply_optional_style(&mut theme.md_code_keyword, spec.md_code_keyword.as_ref())?;
+        apply_optional_style(&mut theme.md_code_string, spec.md_code_string.as_ref())?;
+        apply_optional_style(&mut theme.md_code_comment, spec.md_code_comment.as_ref())?;
+        apply_optional_style(&mut theme.md_code_number, spec.md_code_number.as_ref())?;
+        apply_optional_style(&mut theme.md_code_type, spec.md_code_type.as_ref())?;
         apply_optional_style(&mut theme.overlay_title, spec.overlay_title.as_ref())?;
         apply_optional_style(&mut theme.overlay_selected, spec.overlay_selected.as_ref())?;
         apply_optional_style(&mut theme.overlay_item, spec.overlay_item.as_ref())?;
@@ -294,6 +322,20 @@ pub struct ThemeFile {
     pub md_blockquote: Option<StyleSpec>,
     /// Markdown thematic break style override.
     pub md_rule: Option<StyleSpec>,
+    /// Markdown table border style override.
+    pub md_table_border: Option<StyleSpec>,
+    /// Markdown table header style override.
+    pub md_table_header: Option<StyleSpec>,
+    /// Syntax-highlighted code keyword style override.
+    pub md_code_keyword: Option<StyleSpec>,
+    /// Syntax-highlighted code string style override.
+    pub md_code_string: Option<StyleSpec>,
+    /// Syntax-highlighted code comment style override.
+    pub md_code_comment: Option<StyleSpec>,
+    /// Syntax-highlighted code number style override.
+    pub md_code_number: Option<StyleSpec>,
+    /// Syntax-highlighted code type style override.
+    pub md_code_type: Option<StyleSpec>,
     /// Overlay title style override.
     pub overlay_title: Option<StyleSpec>,
     /// Highlighted overlay item style override.
@@ -692,5 +734,56 @@ mod tests {
         "#})
         .expect_err("simultaneous inherits and base must fail");
         assert!(both_err.to_string().contains("cannot set both"));
+    }
+
+    #[test]
+    fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
+        for name in Theme::builtin_names() {
+            let theme = Theme::by_name(name).expect("built-in palette should load");
+            let tokens = [
+                ("md_table_border", theme.md_table_border),
+                ("md_table_header", theme.md_table_header),
+                ("md_code_keyword", theme.md_code_keyword),
+                ("md_code_string", theme.md_code_string),
+                ("md_code_comment", theme.md_code_comment),
+                ("md_code_number", theme.md_code_number),
+                ("md_code_type", theme.md_code_type),
+            ];
+
+            for (token, style) in tokens {
+                assert_ne!(
+                    style,
+                    ratatui::style::Style::default(),
+                    "palette `{name}` should define style for `{token}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_toml_overrides_table_and_code_tokens_and_inherits_remaining() {
+        let toml = indoc! {r##"
+            base = "catppuccin-mocha"
+
+            [md_table_border]
+            fg = "#112233"
+
+            [md_code_keyword]
+            fg = "#abcdef"
+            bold = true
+        "##};
+
+        let theme = Theme::from_toml(toml).expect("partial override TOML should parse");
+        let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+
+        assert_eq!(theme.md_table_border.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
+        assert_eq!(theme.md_code_keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+        assert!(theme.md_code_keyword.add_modifier.contains(Modifier::BOLD));
+
+        assert_eq!(theme.md_table_header, base.md_table_header);
+        assert_eq!(theme.md_code_string, base.md_code_string);
+        assert_eq!(theme.md_code_comment, base.md_code_comment);
+        assert_eq!(theme.md_code_number, base.md_code_number);
+        assert_eq!(theme.md_code_type, base.md_code_type);
     }
 }
