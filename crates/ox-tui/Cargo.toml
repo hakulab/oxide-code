@@ -14,6 +14,7 @@ workspace = true
 anyhow.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
+indoc.workspace = true
 ox-core.workspace = true
 ratatui.workspace = true
 serde.workspace = true
@@ -23,5 +24,4 @@ toml.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-indoc.workspace = true
 tempfile.workspace = true

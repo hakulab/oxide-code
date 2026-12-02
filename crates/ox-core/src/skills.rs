@@ -89,6 +89,8 @@ pub struct Skill {
     pub model: Option<String>,
     /// Optional tool allowlist for agent roles.
     pub tools: Option<Vec<String>>,
+    /// Whether the skill can be invoked directly by the user as a `/<name>` slash command.
+    pub user_invocable: bool,
 }
 
 impl Skill {
@@ -207,6 +209,14 @@ impl SkillRegistry {
         self.skills
             .values()
             .filter(|skill| skill.matches_tool_call(tool_name, file_path))
+            .collect()
+    }
+
+    /// Returns all registered skills with `user_invocable` enabled in deterministic name order.
+    pub fn user_invocable(&self) -> Vec<&Skill> {
+        self.skills
+            .values()
+            .filter(|skill| skill.user_invocable)
             .collect()
     }
 
@@ -377,7 +387,6 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
     let activation = match parsed.get("activation") {
         None | Some("on_demand") => SkillActivation::OnDemand,
         Some("always") => SkillActivation::Always,
-
         Some(other) => {
             return Err(SkillError::MalformedFrontmatter {
                 path: path.to_path_buf(),
@@ -385,23 +394,39 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
             });
         }
     };
+
     let on_files = parsed
         .get("on_files")
         .map(parse_csv_list)
         .unwrap_or_default();
+
     let on_tools = parsed
         .get("on_tools")
         .map(parse_csv_list)
         .unwrap_or_default();
+
     let model = parsed
         .get("model")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+
     let tools = parsed
         .get("tools")
         .map(parse_csv_list)
         .filter(|list| !list.is_empty());
+
+    let user_invocable = match parsed.get("user_invocable") {
+        None => activation == SkillActivation::OnDemand,
+        Some("true") => true,
+        Some("false") => false,
+        Some(other) => {
+            return Err(SkillError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("invalid user_invocable `{other}`; expected `true` or `false`"),
+            });
+        }
+    };
 
     let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {
@@ -413,6 +438,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         on_tools,
         model,
         tools,
+        user_invocable,
     };
     Ok((skill, body))
 }
@@ -646,6 +672,13 @@ mod tests {
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(matched, vec!["edit-guard", "rust-files"]);
+
+        let invocable: Vec<&str> = registry
+            .user_invocable()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(invocable, vec!["edit-guard", "rust-files"]);
     }
 
     #[test]
@@ -664,6 +697,7 @@ mod tests {
             on_tools: Vec::new(),
             model: None,
             tools: None,
+            user_invocable: true,
         }));
         assert!(registry.register(Skill {
             name: "alpha".into(),
@@ -674,6 +708,7 @@ mod tests {
             on_tools: Vec::new(),
             model: None,
             tools: None,
+            user_invocable: true,
         }));
         assert!(!registry.register(Skill {
             name: "alpha".into(),
@@ -684,6 +719,7 @@ mod tests {
             on_tools: Vec::new(),
             model: None,
             tools: None,
+            user_invocable: true,
         }));
 
         let index = registry.prompt_index().expect("non-empty index");
@@ -835,6 +871,19 @@ mod tests {
             ),
             Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid activation")
         ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: bad-invocable
+                    description: Invalid user_invocable flag
+                    user_invocable: maybe
+                    ---
+                "}
+            ),
+            Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid user_invocable")
+        ));
     }
 
     #[test]
@@ -859,6 +908,7 @@ mod tests {
         .expect("parse extended frontmatter");
 
         assert_eq!(skill.activation, SkillActivation::Always);
+        assert!(!skill.user_invocable);
         assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
         assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
         assert_eq!(skill.model.as_deref(), Some("claude-sonnet-5-5"));
@@ -866,6 +916,37 @@ mod tests {
             skill.tools,
             Some(vec!["read".into(), "grep".into(), "glob".into()])
         );
+
+        let (explicit_true, _) = parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: always-invocable
+                description: Always active yet user-invocable
+                activation: always
+                user_invocable: true
+                ---
+
+                Body.
+            "},
+        )
+        .expect("parse explicit user_invocable true");
+        assert!(explicit_true.user_invocable);
+
+        let (explicit_false, _) = parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: hidden-skill
+                description: On-demand but not user-invocable
+                user_invocable: false
+                ---
+
+                Body.
+            "},
+        )
+        .expect("parse explicit user_invocable false");
+        assert!(!explicit_false.user_invocable);
 
         assert!(skill.matches_file("src/main.rs"));
         assert!(skill.matches_file("crates/ox-core/Cargo.toml"));

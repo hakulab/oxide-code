@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use ox_core::skills::SkillRegistry;
+
 use crate::overlay::Overlay;
 
 /// Metadata describing a registered slash command.
@@ -28,6 +30,8 @@ pub enum CommandEffect {
     SystemMessage(String),
     /// Open an inline [`Overlay`] primitive.
     OpenOverlay(Overlay),
+    /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
+    SubmitPrompt(String),
 }
 
 type CommandHandler = Arc<dyn Fn(&str) -> CommandEffect + Send + Sync>;
@@ -114,6 +118,37 @@ impl CommandRegistry {
         self.aliases.insert(alias.into(), target.into());
     }
 
+    /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
+    ///
+    /// Skills whose name collides with an already-registered command or alias are skipped so
+    /// built-in commands cannot be shadowed. Returns the number of newly registered skill commands.
+    pub fn register_skills(&mut self, skills: &Arc<SkillRegistry>) -> usize {
+        let mut registered = 0;
+        for skill in skills.user_invocable() {
+            if self.commands.contains_key(&skill.name) || self.aliases.contains_key(&skill.name) {
+                continue;
+            }
+
+            let skill_name = skill.name.clone();
+            let registry = Arc::clone(skills);
+            self.register(
+                skill.name.clone(),
+                skill.description.clone(),
+                move |args| match registry.load_body(&skill_name) {
+                    Ok(body) => {
+                        CommandEffect::SubmitPrompt(format_skill_prompt(&skill_name, &body, args))
+                    }
+
+                    Err(err) => CommandEffect::SystemMessage(format!(
+                        "failed to load skill `{skill_name}`: {err}"
+                    )),
+                },
+            );
+            registered += 1;
+        }
+        registered
+    }
+
     /// Returns all aliases targeting `target` in alphabetical order.
     pub fn aliases_for(&self, target: &str) -> Vec<&str> {
         self.aliases
@@ -195,6 +230,29 @@ impl CommandRegistry {
             lines.push(format!("  {label:<width$}  {description}"));
         }
         lines.join("\n")
+    }
+}
+
+fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
+    let body = body.trim();
+    if args.is_empty() {
+        indoc::formatdoc! {"
+            <skill name=\"{name}\">
+            {body}
+            </skill>
+        "}
+        .trim_end()
+        .to_owned()
+    } else {
+        indoc::formatdoc! {"
+            <skill name=\"{name}\">
+            {body}
+            </skill>
+
+            {args}
+        "}
+        .trim_end()
+        .to_owned()
     }
 }
 
@@ -311,5 +369,137 @@ mod tests {
                 "unknown command: /dangling (try /help)".into()
             ))
         );
+    }
+
+    fn write_test_skill(root: &std::path::Path, dir: &str, content: &str) {
+        let skill_dir = root.join(dir);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(skill_dir.join(ox_core::skills::SKILL_FILENAME), content)
+            .expect("write SKILL.md");
+    }
+
+    fn write_sample_skills(root: &std::path::Path) {
+        use indoc::indoc;
+
+        for (dir, content) in [
+            (
+                "review",
+                indoc! {"
+                    ---
+                    name: review
+                    description: Review changes for correctness
+                    ---
+
+                    Inspect all modified files carefully.
+                "},
+            ),
+            (
+                "always-on",
+                indoc! {"
+                    ---
+                    name: always-on
+                    description: Always active skill
+                    activation: always
+                    ---
+
+                    Always active body.
+                "},
+            ),
+            (
+                "hidden",
+                indoc! {"
+                    ---
+                    name: hidden
+                    description: Hidden on-demand skill
+                    user_invocable: false
+                    ---
+
+                    Hidden body.
+                "},
+            ),
+            (
+                "help",
+                indoc! {"
+                    ---
+                    name: help
+                    description: Collides with built-in command
+                    ---
+
+                    Shadowed body.
+                "},
+            ),
+            (
+                "exit",
+                indoc! {"
+                    ---
+                    name: exit
+                    description: Collides with built-in alias
+                    ---
+
+                    Shadowed alias body.
+                "},
+            ),
+        ] {
+            write_test_skill(root, dir, content);
+        }
+    }
+
+    #[test]
+    fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_prompts() {
+        use std::sync::Arc;
+
+        use indoc::indoc;
+        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+        use tempfile::TempDir;
+
+        let temp = TempDir::new().expect("tempdir");
+        write_sample_skills(temp.path());
+
+        let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+        let mut registry = CommandRegistry::with_builtins();
+        assert_eq!(registry.register_skills(&skills), 1);
+
+        assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
+        let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/help") else {
+            panic!("expected help system message");
+        };
+        assert!(help.contains("/review"));
+        assert!(help.contains("Review changes for correctness"));
+        assert!(!help.contains("/always-on"));
+        assert!(!help.contains("/hidden"));
+
+        assert_eq!(
+            registry.dispatch("/review"),
+            Some(CommandEffect::SubmitPrompt(
+                indoc! {"
+                    <skill name=\"review\">
+                    Inspect all modified files carefully.
+                    </skill>
+                "}
+                .trim_end()
+                .into()
+            ))
+        );
+        assert_eq!(
+            registry.dispatch("/review focus on error handling"),
+            Some(CommandEffect::SubmitPrompt(
+                indoc! {"
+                    <skill name=\"review\">
+                    Inspect all modified files carefully.
+                    </skill>
+
+                    focus on error handling
+                "}
+                .trim_end()
+                .into()
+            ))
+        );
+
+        std::fs::remove_file(temp.path().join("review").join(SKILL_FILENAME))
+            .expect("remove skill file");
+        let Some(CommandEffect::SystemMessage(err)) = registry.dispatch("/review") else {
+            panic!("expected error system message");
+        };
+        assert!(err.contains("failed to load skill `review`"));
     }
 }

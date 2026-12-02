@@ -1,9 +1,12 @@
 //! Pure Elm / TEA-style state machine for the terminal UI.
 
+use std::sync::Arc;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::Usage;
 use ox_core::message::Message;
+use ox_core::skills::SkillRegistry;
 
 use crate::command::{CommandEffect, CommandRegistry};
 use crate::keymap::{CommandId, Keymap};
@@ -165,6 +168,13 @@ impl App {
     #[must_use]
     pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
         self.clear_keep_turns = turns;
+        self
+    }
+
+    /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
+    #[must_use]
+    pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
+        self.commands.register_skills(skills);
         self
     }
 
@@ -650,6 +660,14 @@ impl App {
                 self.overlay = Some(overlay);
                 None
             }
+
+            CommandEffect::SubmitPrompt(prompt) => {
+                if self.is_busy() {
+                    None
+                } else {
+                    Some(AppAction::Submit(prompt))
+                }
+            }
         }
     }
 
@@ -1106,5 +1124,53 @@ mod tests {
         type_text(&mut app, "/quit");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
         assert!(app.should_quit());
+    }
+
+    #[test]
+    fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
+        use std::sync::Arc;
+
+        use indoc::indoc;
+        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+        use tempfile::TempDir;
+
+        let temp = TempDir::new().expect("tempdir");
+        let skill_dir = temp.path().join("review");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join(SKILL_FILENAME),
+            indoc! {"
+                ---
+                name: review
+                description: Review changes
+                ---
+
+                Check error handling.
+            "},
+        )
+        .expect("write SKILL.md");
+
+        let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+        let mut app = App::new("gemini-4-neon").with_skills(&skills);
+
+        type_text(&mut app, "/review crates/ox-tui");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Submit(
+                indoc! {"
+                    <skill name=\"review\">
+                    Check error handling.
+                    </skill>
+
+                    crates/ox-tui"
+                }
+                .into()
+            ))
+        );
+
+        // Busy app ignores skill prompt submissions until the active turn completes.
+        app.submit_user_message("in flight".into());
+        type_text(&mut app, "/review");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     }
 }
