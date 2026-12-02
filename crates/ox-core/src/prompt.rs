@@ -75,16 +75,24 @@ impl SystemPromptBuilder {
     /// Adds a named section, or replaces its content in place if the name already exists.
     #[must_use]
     pub fn with_section(mut self, name: impl Into<String>, content: impl Into<String>) -> Self {
-        let name = name.into();
-        let content = content.into();
-
-        if let Some(existing) = self.sections.iter_mut().find(|s| s.name == name) {
-            existing.content = content;
-        } else {
-            self.sections.push(PromptSection::new(name, content));
-        }
-
+        self.add_section(PromptSection::new(name, content));
         self
+    }
+
+    /// Adds a [`PromptSection`], or replaces its content in place if its name already exists.
+    pub fn add_section(&mut self, section: PromptSection) {
+        if let Some(existing) = self.sections.iter_mut().find(|s| s.name == section.name) {
+            existing.content = section.content;
+        } else {
+            self.sections.push(section);
+        }
+    }
+
+    /// Adds every section from `sections`, replacing existing sections with matching names in place.
+    pub fn extend_sections(&mut self, sections: impl IntoIterator<Item = PromptSection>) {
+        for section in sections {
+            self.add_section(section);
+        }
     }
 
     /// Returns all currently registered sections in render order.
@@ -357,6 +365,46 @@ mod tests {
             Be concise.
         "}
         .trim();
+
+        assert_eq!(builder.render(), expected);
+    }
+
+    #[test]
+    fn add_section_and_extend_sections_compose_with_dir_overrides() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("plugin_ctx.md"),
+            "Overridden plugin context.\n",
+        )
+        .unwrap();
+
+        let mut builder = SystemPromptBuilder::new().with_section("identity", "Base identity.");
+        builder.add_section(PromptSection::new("plugin_ctx", "Initial plugin context."));
+        builder.extend_sections([
+            PromptSection::new("identity", "Replaced identity."),
+            PromptSection::new("extra", "Extra section."),
+        ]);
+
+        assert_eq!(
+            builder.sections(),
+            &[
+                PromptSection::new("identity", "Replaced identity."),
+                PromptSection::new("plugin_ctx", "Initial plugin context."),
+                PromptSection::new("extra", "Extra section."),
+            ]
+        );
+
+        let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+        assert_eq!(applied, 1);
+
+        let expected = indoc! {"
+            Replaced identity.
+
+            Overridden plugin context.
+
+            Extra section.
+        "}
+        .trim_end();
 
         assert_eq!(builder.render(), expected);
     }

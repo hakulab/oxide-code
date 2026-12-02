@@ -983,4 +983,65 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn load_plugins_parses_opaque_config_and_defaults_omitted_to_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("plugins")).unwrap();
+
+        fs::write(
+            root.join("config.toml"),
+            indoc! {r#"
+                [[plugins]]
+                name = "inline-configured"
+                command = ["ox-plugin-inline"]
+
+                [plugins.config]
+                endpoint = "https://example.com/api"
+                retries = 3
+                tags = ["alpha", "beta"]
+
+                [[plugins]]
+                name = "inline-bare"
+                command = ["ox-plugin-bare"]
+            "#},
+        )
+        .unwrap();
+        fs::write(
+            root.join("plugins/fragment.toml"),
+            indoc! {r#"
+                name = "fragment-configured"
+                command = ["ox-plugin-fragment"]
+
+                [config]
+                enabled = true
+                nested = { mode = "strict" }
+            "#},
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(root).unwrap();
+
+        assert_eq!(loaded.config.plugins.len(), 3);
+        assert_eq!(loaded.config.plugins[0].name, "inline-configured");
+        assert_eq!(
+            loaded.config.plugins[0].config,
+            serde_json::json!({
+                "endpoint": "https://example.com/api",
+                "retries": 3,
+                "tags": ["alpha", "beta"],
+            })
+        );
+        assert_eq!(loaded.config.plugins[1].name, "inline-bare");
+        assert_eq!(loaded.config.plugins[1].config, serde_json::Value::Null);
+        assert_eq!(loaded.config.plugins[2].name, "fragment-configured");
+        assert_eq!(
+            loaded.config.plugins[2].config,
+            serde_json::json!({
+                "enabled": true,
+                "nested": { "mode": "strict" },
+            })
+        );
+    }
 }

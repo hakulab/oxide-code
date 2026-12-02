@@ -532,6 +532,7 @@ mod tests {
             command: vec!["sh".into(), "-c".into(), plugin_script],
             timeout_ms: Some(5_000),
             env: BTreeMap::new(),
+            config: serde_json::Value::Null,
         }];
 
         let wire = Arc::new(ScriptedWire::new(vec![

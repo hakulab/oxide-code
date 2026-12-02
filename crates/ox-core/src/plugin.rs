@@ -1,6 +1,8 @@
 //! Long-lived stdio JSON-RPC 2.0 plugin host and tool bridge.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +16,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
+use crate::hooks::{
+    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, PermissionDecision,
+    matches_tool_matcher,
+};
 use crate::message::ToolSpec;
+use crate::prompt::PromptSection;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Plugin protocol version negotiated during `initialize`.
@@ -25,6 +32,21 @@ pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
 
 /// JSON-RPC 2.0 standard error code for an unknown method.
 pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
+
+/// JSON-RPC 2.0 standard error code for invalid method parameters.
+pub const RPC_INVALID_PARAMS: i64 = -32602;
+
+/// Standardized host callback method for structured plugin log messages.
+pub const HOST_METHOD_LOG: &str = "host/log";
+
+/// Standardized host callback method for requesting a tool permission decision.
+pub const HOST_METHOD_ASK_PERMISSION: &str = "host/ask_permission";
+
+/// Standardized host callback method for invoking a registered host tool.
+pub const HOST_METHOD_INVOKE_TOOL: &str = "host/invoke_tool";
+
+/// Standardized host callback method for running a model completion through the host.
+pub const HOST_METHOD_COMPLETE: &str = "host/complete";
 
 /// Tool declaration advertised by a plugin manifest.
 pub type ToolDefinition = ToolSpec;
@@ -41,6 +63,9 @@ pub struct PluginConfig {
     /// Additional environment variables passed to the plugin process.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional plugin-specific configuration forwarded verbatim in `initialize`.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub config: Value,
 }
 
 impl PluginConfig {
@@ -88,6 +113,52 @@ pub struct PluginCommandOutput {
     pub description: Option<String>,
 }
 
+/// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginHookSubscription {
+    /// Lifecycle event that triggers this hook.
+    pub event: HookEvent,
+    /// Optional tool name filter (exact name or `*` glob, such as `mcp__*`) for tool events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    /// Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`]).
+    #[serde(default)]
+    pub on_error: HookErrorPolicy,
+}
+
+impl PluginHookSubscription {
+    /// Returns `true` when this subscription applies to `event` and optional `tool_name`.
+    pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
+        self.event == event && matches_tool_matcher(self.matcher.as_deref(), tool_name)
+    }
+}
+
+/// Result returned by a plugin in response to `hook/invoke`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHookResult {
+    /// When `true`, blocks the operation with [`Self::reason`].
+    #[serde(default)]
+    pub block: bool,
+    /// Optional human-readable reason when [`Self::block`] is `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Optional system message injected when the hook allows the operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_message: Option<String>,
+    /// Optional structured hook output for input mutation, context, or permission decisions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_specific_output: Option<HookSpecificOutput>,
+}
+
+/// Parameters sent to a plugin when querying dynamic system prompt sections via `prompt/sections`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSectionsParams {
+    /// Optional working directory for the current session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -101,6 +172,12 @@ pub struct PluginManifest {
     /// Commands provided by the plugin.
     #[serde(default)]
     pub commands: Vec<PluginCommand>,
+    /// Lifecycle hooks subscribed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<PluginHookSubscription>,
+    /// Static system prompt sections contributed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_sections: Vec<PromptSection>,
 }
 
 /// JSON-RPC 2.0 error object returned by host callbacks or plugins.
@@ -128,6 +205,149 @@ impl RpcError {
     /// Constructs a standard `-32601` method-not-found error.
     pub fn method_not_found(method: &str) -> Self {
         Self::new(RPC_METHOD_NOT_FOUND, format!("method not found: {method}"))
+    }
+
+    /// Constructs a standard `-32602` invalid-params error.
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(RPC_INVALID_PARAMS, message)
+    }
+}
+
+/// Log severity for standardized `host/log` callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogLevel {
+    /// Very fine-grained diagnostic trace output.
+    Trace,
+    /// Diagnostic debug output.
+    Debug,
+    /// Informational message.
+    Info,
+    /// Recoverable warning.
+    Warn,
+    /// Error condition.
+    Error,
+}
+
+/// Parameters for the standardized `host/log` callback request or notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostLogParams {
+    /// Severity level of the log entry.
+    pub level: HostLogLevel,
+    /// Human-readable log message.
+    pub message: String,
+    /// Optional subsystem or module target name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// Parameters for the standardized `host/ask_permission` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAskPermissionParams {
+    /// Name of the tool requesting permission.
+    pub tool_name: String,
+    /// Tool arguments being evaluated.
+    pub arguments: Value,
+    /// Optional human-readable reason for the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Result returned by the host for a `host/ask_permission` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAskPermissionResult {
+    /// Permission decision rendered by the host.
+    pub decision: PermissionDecision,
+    /// Optional human-readable explanation for the decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Parameters for the standardized `host/invoke_tool` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInvokeToolParams {
+    /// Name of the registered host tool to invoke.
+    pub name: String,
+    /// JSON arguments passed to the tool.
+    pub arguments: Value,
+}
+
+/// Result returned by the host for a `host/invoke_tool` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInvokeToolResult {
+    /// Text output returned by the tool.
+    pub content: String,
+    /// Whether the tool reported an error.
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+/// Parameters for the standardized `host/complete` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCompleteParams {
+    /// User prompt sent to the model.
+    pub prompt: String,
+    /// Optional system prompt override for the completion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Optional maximum output token limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+/// Result returned by the host for a `host/complete` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCompleteResult {
+    /// Text generated by the model.
+    pub content: String,
+}
+
+/// Parsed standardized plugin-to-host callback request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostRequest {
+    /// Structured log message (`host/log`).
+    Log(HostLogParams),
+    /// Tool permission check (`host/ask_permission`).
+    AskPermission(HostAskPermissionParams),
+    /// Host tool invocation (`host/invoke_tool`).
+    InvokeTool(HostInvokeToolParams),
+    /// Host model completion (`host/complete`).
+    Complete(HostCompleteParams),
+}
+
+impl HostRequest {
+    /// Parses a standardized `host/*` callback method and JSON params.
+    ///
+    /// Returns `Ok(None)` for methods outside the standardized `host/*` set, or `Err(RpcError)`
+    /// with [`RPC_INVALID_PARAMS`] when a known method receives invalid params.
+    pub fn parse(method: &str, params: Value) -> Result<Option<Self>, RpcError> {
+        match method {
+            HOST_METHOD_LOG => serde_json::from_value(params)
+                .map(|parsed| Some(Self::Log(parsed)))
+                .map_err(|err| {
+                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+                }),
+
+            HOST_METHOD_ASK_PERMISSION => serde_json::from_value(params)
+                .map(|parsed| Some(Self::AskPermission(parsed)))
+                .map_err(|err| {
+                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+                }),
+
+            HOST_METHOD_INVOKE_TOOL => serde_json::from_value(params)
+                .map(|parsed| Some(Self::InvokeTool(parsed)))
+                .map_err(|err| {
+                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+                }),
+
+            HOST_METHOD_COMPLETE => serde_json::from_value(params)
+                .map(|parsed| Some(Self::Complete(parsed)))
+                .map_err(|err| {
+                    RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+                }),
+
+            _ => Ok(None),
+        }
     }
 }
 
@@ -173,9 +393,13 @@ pub enum PluginError {
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]
 pub trait HostCallback: Send + Sync {
-    /// Handles a plugin-initiated JSON-RPC request such as `ui/select`, `ui/confirm`, `ui/input`,
-    /// `ui/notify`, or `session/list`.
+    /// Handles a plugin-initiated JSON-RPC request such as `host/log`, `host/ask_permission`,
+    /// `host/invoke_tool`, `host/complete`, `ui/select`, `ui/confirm`, `ui/input`, `ui/notify`, or
+    /// `session/list`.
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
+
+    /// Handles a plugin-initiated JSON-RPC notification (a message with `method` and no `id`).
+    async fn handle_notification(&self, _method: &str, _params: Value) {}
 }
 
 /// Default [`HostCallback`] that rejects every plugin-initiated request with `-32601`.
@@ -203,6 +427,15 @@ pub struct PluginClient {
     callback: Arc<dyn HostCallback>,
     next_id: AtomicU64,
     transport: Mutex<PluginTransport>,
+}
+
+impl fmt::Debug for PluginClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginClient")
+            .field("manifest", &self.manifest)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PluginClient {
@@ -246,12 +479,21 @@ impl PluginClient {
         };
         let timeout = config.timeout();
 
+        let plugin_config = if config.config.is_null() {
+            json!({})
+        } else {
+            config.config.clone()
+        };
+
         let init_result = send_request_locked(
             &mut transport,
             callback.as_ref(),
             1,
             "initialize",
-            json!({ "protocol_version": PROTOCOL_VERSION }),
+            json!({
+                "protocol_version": PROTOCOL_VERSION,
+                "config": plugin_config,
+            }),
             timeout,
         )
         .await?;
@@ -339,6 +581,37 @@ impl PluginClient {
         Ok(serde_json::from_value(result)?)
     }
 
+    /// Invokes a subscribed lifecycle hook via `hook/invoke`.
+    pub async fn invoke_hook(&self, input: &HookInput) -> Result<PluginHookResult, PluginError> {
+        let params = serde_json::to_value(input)?;
+        let result = self.request("hook/invoke", params).await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
+    /// Queries the plugin's dynamic system prompt sections via optional `prompt/sections`.
+    ///
+    /// If the plugin does not implement `prompt/sections` (returns `-32601`), falls back to the
+    /// static sections advertised in [`PluginManifest::prompt_sections`].
+    pub async fn prompt_sections(
+        &self,
+        params: &PromptSectionsParams,
+    ) -> Result<Vec<PromptSection>, PluginError> {
+        let raw_params = serde_json::to_value(params)?;
+        match self.request("prompt/sections", raw_params).await {
+            Ok(result) => {
+                let parsed: PromptSectionsResult = serde_json::from_value(result)?;
+                Ok(parsed.sections)
+            }
+
+            Err(PluginError::Rpc {
+                code: RPC_METHOD_NOT_FOUND,
+                ..
+            }) => Ok(self.manifest.prompt_sections.clone()),
+
+            Err(err) => Err(err),
+        }
+    }
+
     /// Sends a graceful `shutdown` request to the plugin.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         let _: Value = self.request("shutdown", json!({})).await?;
@@ -413,6 +686,12 @@ struct CommandListResult {
     commands: Vec<PluginCommand>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PromptSectionsResult {
+    #[serde(default)]
+    sections: Vec<PromptSection>,
+}
+
 async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Result<(), PluginError> {
     let mut bytes = serde_json::to_vec(payload)?;
     bytes.push(b'\n');
@@ -478,6 +757,8 @@ async fn send_request_locked(
                         }),
                     };
                     write_ndjson(&mut transport.stdin, &reply).await?;
+                } else {
+                    callback.handle_notification(req_method, req_params).await;
                 }
                 continue;
             }
@@ -520,7 +801,7 @@ async fn send_request_locked(
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::tempdir;
 
     use super::*;
@@ -531,6 +812,7 @@ mod tests {
             command: vec!["sh".into(), "-c".into(), script.into()],
             timeout_ms,
             env: BTreeMap::new(),
+            config: Value::Null,
         }
     }
 
@@ -794,6 +1076,7 @@ mod tests {
             command: Vec::new(),
             timeout_ms: None,
             env: BTreeMap::new(),
+            config: Value::Null,
         };
         assert!(matches!(
             PluginClient::spawn(&empty, Arc::new(NoopHostCallback)).await,
@@ -806,6 +1089,7 @@ mod tests {
             command: vec!["/nonexistent/ox-plugin-binary".into()],
             timeout_ms: None,
             env: BTreeMap::new(),
+            config: Value::Null,
         };
         assert!(matches!(
             PluginClient::spawn(&missing, Arc::new(NoopHostCallback)).await,
@@ -887,5 +1171,334 @@ mod tests {
             client.call_tool("after_timeout", json!({})).await,
             Err(PluginError::Closed)
         ));
+    }
+
+    #[tokio::test]
+    async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
+        let dir = tempdir().unwrap();
+
+        let bare = shell_plugin_config("bare", "exit 0", None);
+        assert_eq!(bare.config, Value::Null);
+        let serialized_bare = serde_json::to_value(&bare).unwrap();
+        assert!(serialized_bare.get("config").is_none());
+
+        let empty_path = dir.path().join("init-empty.json");
+        let empty_path_str = empty_path.display();
+        let empty_script = formatdoc! {r#"
+            IFS= read -r line
+            printf '%s\n' "$line" > '{empty_path_str}'
+            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"bare","version":"0.1.0"}}}}\n'
+        "#}
+        .trim_end()
+        .to_owned();
+        let empty_cfg = shell_plugin_config("bare", &empty_script, Some(5_000));
+        let empty_client = PluginClient::spawn(&empty_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        assert!(format!("{empty_client:?}").contains("PluginClient"));
+
+        let captured_empty: Value =
+            serde_json::from_str(&std::fs::read_to_string(&empty_path).unwrap()).unwrap();
+        assert_eq!(captured_empty["params"]["config"], json!({}));
+
+        let custom_path = dir.path().join("init-custom.json");
+        let custom_path_str = custom_path.display();
+        let custom_script = formatdoc! {r#"
+            IFS= read -r line
+            printf '%s\n' "$line" > '{custom_path_str}'
+            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"cfg","version":"0.1.0"}}}}\n'
+        "#}
+        .trim_end()
+        .to_owned();
+        let mut custom_cfg = shell_plugin_config("cfg", &custom_script, Some(5_000));
+        custom_cfg.config = json!({
+            "endpoint": "https://example.com",
+            "retries": 2,
+            "nested": { "flag": true },
+        });
+
+        let _client = PluginClient::spawn(&custom_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+
+        let captured_custom: Value =
+            serde_json::from_str(&std::fs::read_to_string(&custom_path).unwrap()).unwrap();
+        assert_eq!(captured_custom["params"]["config"], custom_cfg.config);
+    }
+
+    #[test]
+    fn manifest_hooks_default_and_subscription_matcher() {
+        let minimal: PluginManifest =
+            serde_json::from_value(json!({ "name": "minimal", "version": "0.1.0" })).unwrap();
+        assert_eq!(minimal.hooks, Vec::new());
+        assert_eq!(minimal.prompt_sections, Vec::new());
+        let minimal_json = serde_json::to_value(&minimal).unwrap();
+        assert!(minimal_json.get("hooks").is_none());
+        assert!(minimal_json.get("prompt_sections").is_none());
+
+        let with_hooks: PluginManifest = serde_json::from_value(json!({
+            "name": "guard",
+            "version": "0.1.0",
+            "hooks": [
+                { "event": "PreToolUse", "matcher": "mcp__*", "on_error": "block" },
+                { "event": "Stop" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(with_hooks.hooks.len(), 2);
+        assert_eq!(with_hooks.hooks[0].on_error, HookErrorPolicy::Block);
+        assert_eq!(with_hooks.hooks[1].on_error, HookErrorPolicy::Allow);
+
+        let sub = &with_hooks.hooks[0];
+        let cases = [
+            (HookEvent::PreToolUse, Some("mcp__github__list"), true),
+            (HookEvent::PreToolUse, Some("bash"), false),
+            (HookEvent::PreToolUse, None, false),
+            (HookEvent::PostToolUse, Some("mcp__github__list"), false),
+        ];
+        for (event, tool_name, expected) in cases {
+            assert_eq!(
+                sub.matches(event, tool_name),
+                expected,
+                "event={event:?} tool_name={tool_name:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prompt_sections_dynamic_fallback_and_error_propagation() {
+        let dynamic_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"dyn","version":"0.1.0","prompt_sections":[{"name":"static","content":"ignored"}]}}\n'
+                  ;;
+                *'"method":"prompt/sections"'*)
+                  case "$line" in
+                    *'"cwd":"/workspace/demo"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"sections":[{"name":"plugin_dynamic","content":"Dynamic body."}]}}\n'
+                      ;;
+                    *)
+                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"missing cwd"}}\n'
+                      ;;
+                  esac
+                  ;;
+              esac
+            done
+        "#};
+        let dynamic_cfg = shell_plugin_config("dyn", dynamic_script, Some(5_000));
+        let dynamic_client = PluginClient::spawn(&dynamic_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+
+        let params = PromptSectionsParams {
+            cwd: Some(PathBuf::from("/workspace/demo")),
+        };
+        let sections = dynamic_client.prompt_sections(&params).await.unwrap();
+        assert_eq!(
+            sections,
+            vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
+        );
+
+        let fallback_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"stat","version":"0.1.0","prompt_sections":[{"name":"plugin_static","content":"Static body."}]}}\n'
+                  ;;
+                *'"method":"prompt/sections"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let fallback_cfg = shell_plugin_config("stat", fallback_script, Some(5_000));
+        let fallback_client = PluginClient::spawn(&fallback_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        let fallback_sections = fallback_client
+            .prompt_sections(&PromptSectionsParams::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            fallback_sections,
+            vec![PromptSection::new("plugin_static", "Static body.")]
+        );
+
+        let err_script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err","version":"0.1.0"}}\n'
+                  ;;
+                *'"method":"prompt/sections"'*)
+                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal error"}}\n'
+                  ;;
+              esac
+            done
+        "#};
+        let err_cfg = shell_plugin_config("err", err_script, Some(5_000));
+        let err_client = PluginClient::spawn(&err_cfg, Arc::new(NoopHostCallback))
+            .await
+            .unwrap();
+        let err = err_client
+            .prompt_sections(&PromptSectionsParams::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
+    }
+
+    #[test]
+    fn host_request_parse_handles_all_methods_unknown_and_invalid_params() {
+        let valid_cases = [
+            (
+                HOST_METHOD_LOG,
+                json!({ "level": "warn", "message": "disk low", "target": "storage" }),
+                HostRequest::Log(HostLogParams {
+                    level: HostLogLevel::Warn,
+                    message: "disk low".into(),
+                    target: Some("storage".into()),
+                }),
+            ),
+            (
+                HOST_METHOD_ASK_PERMISSION,
+                json!({ "tool_name": "bash", "arguments": { "cmd": "ls" }, "reason": "inspect" }),
+                HostRequest::AskPermission(HostAskPermissionParams {
+                    tool_name: "bash".into(),
+                    arguments: json!({ "cmd": "ls" }),
+                    reason: Some("inspect".into()),
+                }),
+            ),
+            (
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "read", "arguments": { "path": "README.md" } }),
+                HostRequest::InvokeTool(HostInvokeToolParams {
+                    name: "read".into(),
+                    arguments: json!({ "path": "README.md" }),
+                }),
+            ),
+            (
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "summarize", "system": "be brief", "max_tokens": 64 }),
+                HostRequest::Complete(HostCompleteParams {
+                    prompt: "summarize".into(),
+                    system: Some("be brief".into()),
+                    max_tokens: Some(64),
+                }),
+            ),
+        ];
+        for (method, params, expected) in valid_cases {
+            assert_eq!(
+                HostRequest::parse(method, params).unwrap(),
+                Some(expected),
+                "method `{method}`"
+            );
+        }
+
+        assert_eq!(
+            HostRequest::parse("ui/confirm", json!({ "prompt": "ok?" })).unwrap(),
+            None
+        );
+
+        for method in [
+            HOST_METHOD_LOG,
+            HOST_METHOD_ASK_PERMISSION,
+            HOST_METHOD_INVOKE_TOOL,
+            HOST_METHOD_COMPLETE,
+        ] {
+            let err = HostRequest::parse(method, json!({})).unwrap_err();
+            assert_eq!(err.code, RPC_INVALID_PARAMS, "method `{method}`");
+            assert!(err.message.contains(method), "method `{method}`");
+        }
+    }
+
+    struct StandardizedCallback {
+        notifications: StdMutex<Vec<HostLogParams>>,
+        permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
+    }
+
+    impl StandardizedCallback {
+        fn new() -> Self {
+            Self {
+                notifications: StdMutex::new(Vec::new()),
+                permission_requests: StdMutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HostCallback for StandardizedCallback {
+        async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+            match HostRequest::parse(method, params)? {
+                Some(HostRequest::AskPermission(req)) => {
+                    self.permission_requests.lock().unwrap().push(req);
+                    let reply = HostAskPermissionResult {
+                        decision: PermissionDecision::Allow,
+                        reason: Some("approved by test host".into()),
+                    };
+                    Ok(serde_json::to_value(reply).unwrap())
+                }
+
+                _ => Err(RpcError::method_not_found(method)),
+            }
+        }
+
+        async fn handle_notification(&self, method: &str, params: Value) {
+            if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
+                self.notifications.lock().unwrap().push(log);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bidirectional_host_log_notification_and_ask_permission_request() {
+        let script = indoc! {r#"
+            while IFS= read -r line; do
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"std-cb","version":"0.1.0"}}\n'
+                  ;;
+                *'"method":"tool/call"'*)
+                  printf '{"jsonrpc":"2.0","method":"host/log","params":{"level":"info","message":"starting check"}}\n'
+                  printf '{"jsonrpc":"2.0","id":"perm-1","method":"host/ask_permission","params":{"tool_name":"bash","arguments":{"command":"ls"}}}\n'
+                  IFS= read -r perm_reply
+                  case "$perm_reply" in
+                    *'"decision":"allow"'*)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"allowed","is_error":false}}\n'
+                      ;;
+                    *)
+                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"denied","is_error":true}}\n'
+                      ;;
+                  esac
+                  ;;
+              esac
+            done
+        "#};
+        let cfg = shell_plugin_config("std-cb", script, Some(5_000));
+        let callback = Arc::new(StandardizedCallback::new());
+        let client = PluginClient::spawn(&cfg, callback.clone()).await.unwrap();
+
+        let out = client.call_tool("check", json!({})).await.unwrap();
+        assert_eq!(out, ToolOutput::ok("allowed"));
+
+        let logs = callback.notifications.lock().unwrap();
+        assert_eq!(
+            *logs,
+            vec![HostLogParams {
+                level: HostLogLevel::Info,
+                message: "starting check".into(),
+                target: None,
+            }]
+        );
+
+        let perms = callback.permission_requests.lock().unwrap();
+        assert_eq!(
+            *perms,
+            vec![HostAskPermissionParams {
+                tool_name: "bash".into(),
+                arguments: json!({ "command": "ls" }),
+                reason: None,
+            }]
+        );
     }
 }
