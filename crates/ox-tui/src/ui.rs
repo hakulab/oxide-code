@@ -5,11 +5,12 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::app::{App, ToolCallStatus, TranscriptEntry};
 use crate::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
-    TuiGlyphsConfig, TuiInputConfig,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiGlyphsConfig,
+    TuiInputConfig,
 };
 use crate::markdown::{MarkdownCache, render_markdown_incremental_with_width};
 use crate::overlay::Overlay;
@@ -18,8 +19,14 @@ use crate::theme::RenderCtx;
 
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
-/// Default keybinding hint text when the `hints` layout slot is enabled.
-const HINTS_TEXT: &str = "Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit";
+/// Default keybinding hint items when the `hints` layout slot is enabled.
+const HINT_ITEMS: &[&str] = &[
+    "Enter send",
+    "Shift+Enter newline",
+    "Ctrl+O expand",
+    "/help",
+    "Ctrl+C quit",
+];
 
 /// Resolved vertical slot entry, including an optional inline overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +155,8 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
 
 fn render_hints(ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let widget = Paragraph::new(Line::from(Span::styled(HINTS_TEXT, ctx.theme.muted)));
+    let hints = HINT_ITEMS.join(&config.glyphs.status_separator);
+    let widget = Paragraph::new(Line::from(Span::styled(hints, ctx.theme.muted)));
     frame.render_widget(widget, inner);
 }
 
@@ -179,8 +187,7 @@ fn render_transcript(
         app.visible_entries(),
         app.hidden_turns(),
         ctx,
-        &config.chrome,
-        &config.glyphs,
+        config,
         inner_width,
         &mut caches,
     );
@@ -228,7 +235,7 @@ fn wrapped_single_line_count(line: &Line<'_>, width: usize) -> usize {
                 break;
             }
             chars.next();
-            token_len += 1;
+            token_len += c.width().unwrap_or(0);
         }
         if is_ws {
             if col + token_len <= width {
@@ -263,8 +270,7 @@ fn build_transcript_lines(
     entries: &[TranscriptEntry],
     hidden_turns: usize,
     ctx: RenderCtx<'_>,
-    chrome: &TuiChromeConfig,
-    glyphs: &TuiGlyphsConfig,
+    config: &TuiConfig,
     inner_width: u16,
     markdown_caches: &mut Vec<MarkdownCache>,
 ) -> Vec<Line<'static>> {
@@ -291,7 +297,7 @@ fn build_transcript_lines(
         }
     }
 
-    let gap_lines = match chrome.density {
+    let gap_lines = match config.chrome.density {
         Density::Compact => 0,
         Density::Normal => 1,
         Density::Relaxed => 2,
@@ -299,7 +305,7 @@ fn build_transcript_lines(
 
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
-            if chrome.show_dividers {
+            if config.chrome.show_dividers {
                 let rule_len = usize::from(inner_width).clamp(1, 80);
                 lines.push(Line::from(Span::styled(
                     "─".repeat(rule_len),
@@ -312,16 +318,27 @@ fn build_transcript_lines(
         }
 
         match entry {
-            TranscriptEntry::User(text) => {
-                render_user_entry(&mut lines, text, ctx, chrome.message_style, glyphs);
-            }
+            TranscriptEntry::User(text) => render_user_entry(
+                &mut lines,
+                text,
+                ctx,
+                config.chrome.message_style,
+                &config.glyphs,
+                &config.input.prompt,
+                inner_width,
+            ),
 
-            TranscriptEntry::Thinking(text) => {
-                render_thinking_entry(&mut lines, text, ctx, chrome.message_style, glyphs);
-            }
+            TranscriptEntry::Thinking(text) => render_thinking_entry(
+                &mut lines,
+                text,
+                ctx,
+                config.chrome.message_style,
+                &config.glyphs,
+                inner_width,
+            ),
 
             TranscriptEntry::Assistant(text) => {
-                let first_prefix = match chrome.message_style {
+                let first_prefix = match config.chrome.message_style {
                     MessageStyle::Prefix => Some(("ox> ", ctx.theme.assistant_prefix)),
                     MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
                 };
@@ -339,20 +356,18 @@ fn build_transcript_lines(
                 arguments,
                 status,
                 ..
-            } => {
-                render_tool_call(
-                    &mut lines,
-                    name,
-                    arguments,
-                    status,
-                    ctx,
-                    chrome.tool_style,
-                    glyphs,
-                );
-            }
+            } => render_tool_call(
+                &mut lines,
+                name,
+                arguments,
+                status,
+                ctx,
+                config.chrome.tool_style,
+                &config.glyphs,
+            ),
 
             TranscriptEntry::System(text) => {
-                let prefix = match chrome.message_style {
+                let prefix = match config.chrome.message_style {
                     MessageStyle::Prefix => "[system] ",
                     MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => "· ",
                 };
@@ -369,6 +384,8 @@ fn render_user_entry(
     ctx: RenderCtx<'_>,
     style: MessageStyle,
     glyphs: &TuiGlyphsConfig,
+    input_prompt: &str,
+    inner_width: u16,
 ) {
     match style {
         MessageStyle::AccentBar => {
@@ -378,14 +395,16 @@ fn render_user_entry(
                 text,
                 ctx.theme.user_prefix,
                 ctx.theme.user_body,
+                inner_width,
             );
         }
 
         MessageStyle::Prompt => {
+            let continuation = " ".repeat(input_prompt.width());
             push_hanging_lines(
                 out,
-                "❯ ",
-                "  ",
+                input_prompt,
+                &continuation,
                 text,
                 ctx.theme.user_prefix,
                 ctx.theme.user_body,
@@ -404,7 +423,14 @@ fn render_user_entry(
 
         MessageStyle::Box => {
             out.push(Line::from(Span::styled("╭───", ctx.theme.user_prefix)));
-            push_gutter_lines(out, "│ ", text, ctx.theme.user_prefix, ctx.theme.user_body);
+            push_gutter_lines(
+                out,
+                "│ ",
+                text,
+                ctx.theme.user_prefix,
+                ctx.theme.user_body,
+                inner_width,
+            );
             out.push(Line::from(Span::styled("╰───", ctx.theme.user_prefix)));
         }
     }
@@ -416,13 +442,19 @@ fn render_thinking_entry(
     ctx: RenderCtx<'_>,
     style: MessageStyle,
     glyphs: &TuiGlyphsConfig,
+    inner_width: u16,
 ) {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        return;
+    }
+
     match style {
         MessageStyle::Prefix => {
             push_prefixed_lines(
                 out,
                 "thinking> ",
-                text,
+                trimmed,
                 ctx.theme.thinking_prefix,
                 ctx.theme.thinking_body,
             );
@@ -432,9 +464,10 @@ fn render_thinking_entry(
             push_gutter_lines(
                 out,
                 &glyphs.accent_bar,
-                text,
+                trimmed,
                 ctx.theme.thinking_prefix,
                 ctx.theme.thinking_body,
+                inner_width,
             );
         }
     }
@@ -645,13 +678,85 @@ fn push_gutter_lines(
     text: &str,
     gutter_style: Style,
     body_style: Style,
+    inner_width: u16,
 ) {
-    for line in text.split('\n') {
+    let content_width = usize::from(inner_width).saturating_sub(gutter.width());
+    for line in wrap_text(text, content_width) {
         out.push(Line::from(vec![
             Span::styled(gutter.to_owned(), gutter_style),
-            Span::styled(line.to_owned(), body_style),
+            Span::styled(line, body_style),
         ]));
     }
+}
+
+fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
+    if max_width == 0 {
+        return text.split('\n').map(str::to_owned).collect();
+    }
+
+    let mut out = Vec::new();
+    for raw_line in text.split('\n') {
+        if raw_line.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+
+        let mut current = String::new();
+        let mut current_w = 0usize;
+        let mut chars = raw_line.chars().peekable();
+
+        while let Some(&ch) = chars.peek() {
+            let is_ws = ch.is_whitespace();
+            let mut token = String::new();
+            let mut tok_w = 0usize;
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() != is_ws {
+                    break;
+                }
+                chars.next();
+                token.push(c);
+                tok_w += c.width().unwrap_or(0);
+            }
+
+            if is_ws {
+                if current_w + tok_w <= max_width {
+                    current.push_str(&token);
+                    current_w += tok_w;
+                } else {
+                    out.push(std::mem::take(&mut current));
+                    current_w = 0;
+                }
+                continue;
+            }
+
+            if current_w > 0 && current_w + tok_w > max_width {
+                out.push(current.trim_end().to_owned());
+                current.clear();
+                current_w = 0;
+            }
+
+            if current_w + tok_w <= max_width {
+                current.push_str(&token);
+                current_w += tok_w;
+            } else {
+                for c in token.chars() {
+                    let cw = c.width().unwrap_or(0);
+                    if current_w > 0 && current_w + cw > max_width {
+                        out.push(std::mem::take(&mut current));
+                        current_w = 0;
+                    }
+                    current.push(c);
+                    current_w += cw;
+                }
+            }
+        }
+
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+
+    out
 }
 
 fn push_hanging_lines(
@@ -865,7 +970,7 @@ fn render_input(
     } else {
         ctx.theme.muted
     };
-    let prompt_width = u16::try_from(cfg.prompt.chars().count()).unwrap_or(0);
+    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
     let lines = if app.input().is_empty() {
@@ -903,7 +1008,7 @@ fn render_input(
         let prefix = &app.input()[..app.cursor().min(app.input().len())];
         let row = u16::try_from(prefix.matches('\n').count()).unwrap_or(0);
         let col_str = prefix.split('\n').next_back().unwrap_or_default();
-        let col = u16::try_from(col_str.chars().count()).unwrap_or(0);
+        let col = u16::try_from(col_str.width()).unwrap_or(0);
         let max_x = content_area
             .x
             .saturating_add(content_area.width.saturating_sub(1));
@@ -1559,5 +1664,91 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn render_trims_trailing_blank_lines_in_thinking_blocks() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("hi".into());
+        app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
+        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+
+        let screen = render_to_string(&app, 60, 14);
+        let accent_rows: Vec<&str> = screen
+            .lines()
+            .filter(|row| row.trim_start().starts_with('▎'))
+            .collect();
+        // One row for user ("hi"), one row for thinking ("step one") — no trailing empty accent rows.
+        assert_eq!(accent_rows.len(), 2, "unexpected accent rows:\n{screen}");
+        assert!(accent_rows[0].contains("hi"));
+        assert!(accent_rows[1].contains("step one"));
+    }
+
+    #[test]
+    fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("alpha beta gamma delta epsilon zeta eta theta".into());
+        app.apply_agent_event(AgentEvent::ThinkingDelta(
+            "first second third fourth fifth sixth seventh".into(),
+        ));
+
+        // Narrow width (24 cols, padding_x=1 -> inner_width=22, content_width=20) forces wrapping.
+        let screen = render_to_string(&app, 24, 16);
+        let rows: Vec<&str> = screen.lines().collect();
+
+        let alpha_idx = rows
+            .iter()
+            .position(|r| r.contains("alpha"))
+            .expect("alpha row");
+        let theta_idx = rows
+            .iter()
+            .position(|r| r.contains("theta"))
+            .expect("theta row");
+        assert!(theta_idx > alpha_idx, "user message should wrap:\n{screen}");
+        for row in &rows[alpha_idx..=theta_idx] {
+            assert!(
+                row.trim_start().starts_with("▎ "),
+                "wrapped user row lost accent bar: {row:?}\n{screen}"
+            );
+        }
+
+        let first_idx = rows
+            .iter()
+            .position(|r| r.contains("first"))
+            .expect("first row");
+        let seventh_idx = rows
+            .iter()
+            .position(|r| r.contains("seventh"))
+            .expect("seventh row");
+        assert!(
+            seventh_idx > first_idx,
+            "thinking block should wrap:\n{screen}"
+        );
+        for row in &rows[first_idx..=seventh_idx] {
+            assert!(
+                row.trim_start().starts_with("▎ "),
+                "wrapped thinking row lost accent bar: {row:?}\n{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_uses_configured_prompt_and_status_separator_for_prompt_style_and_hints() {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.message_style = MessageStyle::Prompt;
+        cfg.input.prompt = ">> ".into();
+        cfg.glyphs.status_separator = " | ".into();
+        cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
+
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.submit_user_message("line one\nline two".into());
+
+        let screen = render_to_string(&app, 90, 12);
+        assert!(screen.contains(">> line one"), "screen:\n{screen}");
+        assert!(screen.contains("   line two"), "screen:\n{screen}");
+        assert!(
+            screen.contains("Enter send | Shift+Enter newline | Ctrl+O expand"),
+            "screen:\n{screen}"
+        );
     }
 }

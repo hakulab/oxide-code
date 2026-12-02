@@ -2,7 +2,7 @@
 
 `oxide-code` exports Nix packages, an overlay, and a Home Manager module from its flake.
 
-## Run directly
+## Run Directly
 
 Run `ox` without installing it:
 

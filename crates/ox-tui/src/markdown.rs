@@ -245,7 +245,7 @@ fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>) -> St
     match (opening, rule_width) {
         (true, Some(w)) if !lang.is_empty() => {
             let header = format!("╭─ {lang} ");
-            let pad = w.saturating_sub(header.chars().count());
+            let pad = w.saturating_sub(header.width());
             format!("{header}{}", "─".repeat(pad))
         }
 

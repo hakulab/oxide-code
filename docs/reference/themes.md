@@ -1,10 +1,10 @@
 # Themes
 
-`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../crates/ox-tui/themes/catppuccin-mocha.toml).
+`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../crates/ox-tui/themes/).
 
 ## Selecting a Theme
 
-Set the top-level `theme` key in `config.toml` to a built-in palette name or the path to a custom TOML theme file:
+Set the top-level `theme` key in `config.toml` to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a `package_roots` directory), or the path to a custom TOML theme file:
 
 ```toml
 # Built-in palette
