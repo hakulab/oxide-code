@@ -792,59 +792,23 @@ fn flush_reasoning(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use async_trait::async_trait;
-    use futures_util::{StreamExt as _, stream};
+    use futures_util::StreamExt as _;
     use serde_json::{Value, json};
     use tempfile::tempdir;
 
     use super::{Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler};
-    use crate::client::{
-        ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
-    };
+    use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use crate::message::{ContentBlock, Message, Role};
+    use crate::test_support::ScriptedWire;
     use crate::tools::{ToolContext, ToolRegistry};
-
-    type MockTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
-
-    struct MockWire {
-        turns: Mutex<VecDeque<MockTurn>>,
-        requests: Mutex<Vec<Request>>,
-    }
-
-    impl MockWire {
-        fn new(turns: Vec<MockTurn>) -> Self {
-            Self {
-                turns: Mutex::new(turns.into()),
-                requests: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn recorded_requests(&self) -> Vec<Request> {
-            self.requests.lock().expect("requests lock").clone()
-        }
-    }
-
-    #[async_trait]
-    impl Wire for MockWire {
-        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-            self.requests.lock().expect("requests lock").push(req);
-            let turn = self
-                .turns
-                .lock()
-                .expect("turns lock")
-                .pop_front()
-                .expect("mock wire ran out of scripted turns");
-            turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
-        }
-    }
 
     #[tokio::test]
     async fn single_turn_text_and_thinking() {
-        let wire = Arc::new(MockWire::new(vec![Ok(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
             Ok(ResponseEvent::ReasoningDelta {
                 text: "plan".into(),
                 signature: Some("sig-1".into()),
@@ -916,7 +880,7 @@ mod tests {
     #[tokio::test]
     async fn multi_turn_tool_call_roundtrip() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_1".into(),
@@ -988,7 +952,7 @@ mod tests {
     #[tokio::test]
     async fn preserves_redacted_reasoning_thought_signature_and_effort() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::RedactedReasoning("opaque-blob".into())),
                 Ok(ResponseEvent::ToolCall {
@@ -1048,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn tool_error_is_returned_to_model_without_crashing() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_missing".into(),
@@ -1095,7 +1059,7 @@ mod tests {
     #[tokio::test]
     async fn stops_when_max_turns_reached() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_1".into(),
@@ -1143,7 +1107,7 @@ mod tests {
     async fn emits_error_on_wire_or_stream_failure() {
         let dir = tempdir().expect("create tempdir");
 
-        let connect_wire = Arc::new(MockWire::new(vec![Err(ClientError::StreamParse(
+        let connect_wire = Arc::new(ScriptedWire::new(vec![Err(ClientError::StreamParse(
             "connect failed".into(),
         ))]));
         let agent = Agent::new(
@@ -1160,7 +1124,7 @@ mod tests {
             )]
         );
 
-        let midstream_wire = Arc::new(MockWire::new(vec![Ok(vec![
+        let midstream_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
             Ok(ResponseEvent::TextDelta("partial".into())),
             Err(ClientError::StreamParse("truncated".into())),
         ])]));
@@ -1183,7 +1147,7 @@ mod tests {
     #[tokio::test]
     async fn empty_stream_completes_without_appending_empty_assistant_message() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(vec![Ok(Vec::new())]));
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(Vec::new())]));
         let agent = Agent::new(
             wire,
             Arc::new(ToolRegistry::new()),
@@ -1210,7 +1174,7 @@ mod tests {
     #[tokio::test]
     async fn zero_max_turns_and_signature_only_reasoning() {
         let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(MockWire::new(Vec::new()));
+        let wire = Arc::new(ScriptedWire::new(Vec::new()));
         let mut cfg = AgentConfig::new("mock-model");
         cfg.max_turns = 0;
 
@@ -1231,7 +1195,7 @@ mod tests {
         ));
         assert_eq!(wire.recorded_requests(), []);
 
-        let sig_wire = Arc::new(MockWire::new(vec![Ok(vec![
+        let sig_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
             Ok(ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-only".into()),
@@ -1265,7 +1229,7 @@ mod tests {
     async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
         let dir = tempdir().expect("create tempdir");
         let stop_marker = dir.path().join("stop.txt");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_blocked".into(),
@@ -1334,7 +1298,7 @@ mod tests {
     async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
         let dir = tempdir().expect("create tempdir");
         let post_marker = dir.path().join("post.txt");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_rewrite".into(),
@@ -1416,7 +1380,7 @@ mod tests {
     async fn lifecycle_hooks_fire_and_inject_context() {
         let dir = tempdir().expect("create tempdir");
         let log_file = dir.path().join("events.log");
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_ctx".into(),
@@ -1516,7 +1480,7 @@ mod tests {
     async fn user_prompt_submit_blocks_run_and_fires_session_end() {
         let dir = tempdir().expect("create tempdir");
         let end_marker = dir.path().join("ended.txt");
-        let wire = Arc::new(MockWire::new(Vec::new()));
+        let wire = Arc::new(ScriptedWire::new(Vec::new()));
 
         let hooks = HookRunner::new(vec![
             HookConfig {
@@ -1636,7 +1600,7 @@ mod tests {
             &skills,
         ))));
 
-        let wire = Arc::new(MockWire::new(vec![
+        let wire = Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "call_0".into(),
@@ -1740,7 +1704,7 @@ mod tests {
     }
 
     fn single_read_tool_wire() -> Arc<dyn Wire> {
-        Arc::new(MockWire::new(vec![
+        Arc::new(ScriptedWire::new(vec![
             Ok(vec![
                 Ok(ResponseEvent::ToolCall {
                     id: "c1".into(),
@@ -1874,7 +1838,7 @@ mod tests {
             on_error: HookErrorPolicy::default(),
         }]);
         let agent = Agent::new(
-            Arc::new(MockWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
             Arc::new(ToolRegistry::new()),
             ToolContext::new(dir.path()),
             AgentConfig::new("claude-sonnet-5-5"),

@@ -499,8 +499,6 @@ struct ResponsesErrorDetail {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use futures_util::StreamExt as _;
     use indoc::indoc;
     use wiremock::matchers::{header, method, path};
@@ -508,20 +506,14 @@ mod tests {
 
     use super::*;
     use crate::config::ProviderWire;
+    use crate::test_support::test_provider_config;
 
     fn test_config(base_url: String) -> ProviderConfig {
         ProviderConfig {
-            wire: ProviderWire::OpenAi,
             base_url: Some(base_url),
             api_key: Some("test-openai-key".into()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::OpenAi)
         }
     }
 

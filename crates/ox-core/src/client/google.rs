@@ -537,6 +537,7 @@ mod tests {
 
     use super::*;
     use crate::config::ProviderWire;
+    use crate::test_support::test_provider_config;
 
     #[tokio::test]
     async fn streams_reasoning_text_tool_call_and_usage() {
@@ -566,17 +567,10 @@ mod tests {
             .await;
 
         let wire = GoogleWire::new(ProviderConfig {
-            wire: ProviderWire::Google,
             base_url: Some(format!("{}/v1beta", server.uri())),
             api_key: Some("test-key".into()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap();
 
@@ -648,17 +642,10 @@ mod tests {
             .await;
 
         let wire = GoogleWire::new(ProviderConfig {
-            wire: ProviderWire::Google,
             base_url: Some(format!("{}/v1beta", server.uri())),
             api_key: Some("dynamic-token".into()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap()
         .with_auth_style(GoogleAuthStyle::Bearer);
@@ -865,17 +852,11 @@ mod tests {
         extra_headers.insert("Authorization".into(), "Bearer custom-header-token".into());
 
         let wire = GoogleWire::new(ProviderConfig {
-            wire: ProviderWire::Google,
             base_url: Some(format!("{}/v1beta", server.uri())),
             api_key: Some("ignored-api-key".into()),
-            api_key_file: None,
-            auth_command: None,
             extra_headers,
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         })
         .unwrap();
 

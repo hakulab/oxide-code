@@ -179,6 +179,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+    use crate::test_support::test_provider_config;
 
     #[tokio::test]
     async fn resolve_api_key_trims_file_contents() {
@@ -188,17 +189,8 @@ mod tests {
             .unwrap();
 
         let cfg = ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
-            api_key: None,
             api_key_file: Some(file.path().to_path_buf()),
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         };
 
         let key = cfg.resolve_api_key().await.unwrap();
@@ -208,17 +200,8 @@ mod tests {
     #[tokio::test]
     async fn resolve_api_key_handles_inline_whitespace_and_missing_file() {
         let mut cfg = ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
             api_key: Some("  inline-key \n".into()),
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         };
         assert_eq!(
             cfg.resolve_api_key().await.unwrap().as_deref(),
@@ -243,19 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_api_key_runs_auth_command_and_reports_errors() {
-        let base = ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        };
+        let base = test_provider_config(ProviderWire::Google);
 
         let ok_cfg = ProviderConfig {
             auth_command: Some(vec![
@@ -332,21 +303,16 @@ mod tests {
         extra_headers.insert("Authorization".into(), "Bearer super-secret-token".into());
 
         let cfg = ProviderConfig {
-            wire: ProviderWire::Google,
             base_url: Some("https://example.invalid/v1beta".into()),
             api_key: Some("secret-api-key-value".into()),
-            api_key_file: None,
             auth_command: Some(vec![
                 "my-auth-helper".into(),
                 "--token".into(),
                 "super-secret-arg".into(),
             ]),
             extra_headers,
-            extra_ca_certs: Vec::new(),
             no_proxy: true,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+            ..test_provider_config(ProviderWire::Google)
         };
 
         let rendered = format!("{cfg:?}");
@@ -359,19 +325,7 @@ mod tests {
 
     #[test]
     fn debug_formats_auth_command_variants() {
-        let base = ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        };
+        let base = test_provider_config(ProviderWire::Google);
 
         let prog_only = ProviderConfig {
             auth_command: Some(vec!["auth-helper".into()]),

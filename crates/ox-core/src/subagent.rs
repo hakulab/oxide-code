@@ -414,50 +414,11 @@ fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-
-    use futures_util::stream;
     use tempfile::tempdir;
 
-    use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason};
-
     use super::*;
-
-    type ScriptedTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
-
-    struct ScriptedWire {
-        turns: Mutex<VecDeque<ScriptedTurn>>,
-        requests: Mutex<Vec<Request>>,
-    }
-
-    impl ScriptedWire {
-        fn new(turns: Vec<ScriptedTurn>) -> Self {
-            Self {
-                turns: Mutex::new(turns.into()),
-                requests: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn recorded_requests(&self) -> Vec<Request> {
-            self.requests.lock().unwrap().clone()
-        }
-    }
-
-    #[async_trait]
-    impl Wire for ScriptedWire {
-        async fn stream(&self, request: Request) -> Result<EventStream, ClientError> {
-            self.requests.lock().unwrap().push(request);
-            let turn = self
-                .turns
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("unexpected extra wire turn");
-            let events = turn?;
-            Ok(Box::pin(stream::iter(events)))
-        }
-    }
+    use crate::client::{ClientError, ResponseEvent, StopReason};
+    use crate::test_support::ScriptedWire;
 
     fn text_turn(
         text: &str,
