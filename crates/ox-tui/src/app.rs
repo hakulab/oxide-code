@@ -1,5 +1,6 @@
 //! Pure Elm / TEA-style state machine for the terminal UI.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -10,6 +11,7 @@ use ox_core::skills::SkillRegistry;
 
 use crate::command::{CommandEffect, CommandRegistry};
 use crate::keymap::{CommandId, Keymap};
+use crate::markdown::MarkdownCache;
 use crate::overlay::{Overlay, OverlayOutcome};
 use crate::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::theme::Theme;
@@ -102,6 +104,7 @@ pub struct App {
     commands: CommandRegistry,
     overlay: Option<Overlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
+    markdown_caches: RefCell<Vec<MarkdownCache>>,
     should_quit: bool,
 }
 
@@ -130,6 +133,7 @@ impl App {
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             last_overlay_outcome: None,
+            markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
     }
@@ -307,6 +311,10 @@ impl App {
     /// Returns the most recent [`OverlayOutcome`], if any.
     pub const fn last_overlay_outcome(&self) -> Option<&OverlayOutcome> {
         self.last_overlay_outcome.as_ref()
+    }
+
+    pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
+        &self.markdown_caches
     }
 
     /// Returns `true` once the user has requested to quit.

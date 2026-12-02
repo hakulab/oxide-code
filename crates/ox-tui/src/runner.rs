@@ -13,8 +13,10 @@ use ox_core::agent::{Agent, AgentEvent, AgentEventStream};
 use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use tokio::sync::mpsc;
 
 use crate::app::{App, AppAction};
+use crate::statusline::{StatusLineInput, run_statusline_command};
 use crate::theme::Theme;
 use crate::ui::render;
 
@@ -29,8 +31,13 @@ pub async fn run_tui_with_theme(
     model: impl Into<String>,
     theme: Theme,
 ) -> Result<()> {
+    let app = App::new(model).with_theme(theme);
+    run_tui_with_app(agent, app).await
+}
+
+/// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
+pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
-    let mut app = App::new(model).with_theme(theme);
     let mut events = EventStream::new();
     run_loop(guard.terminal_mut(), &mut app, &mut events, |messages| {
         agent.run(messages)
@@ -51,8 +58,26 @@ where
     F: FnMut(Vec<Message>) -> AgentEventStream,
 {
     let mut active_stream: Option<AgentEventStream> = None;
+    let (statusline_tx, mut statusline_rx) = mpsc::unbounded_channel::<Option<String>>();
+    let mut last_statusline_input: Option<StatusLineInput> = None;
+    let mut statusline_in_flight = false;
 
     loop {
+        if let Some(command) = app.statusline().command.clone()
+            && !statusline_in_flight
+        {
+            let input = app.statusline_input();
+            if last_statusline_input.as_ref() != Some(&input) {
+                last_statusline_input = Some(input.clone());
+                statusline_in_flight = true;
+                let tx = statusline_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let output = run_statusline_command(&command, &input).ok();
+                    _ = tx.send(output);
+                });
+            }
+        }
+
         terminal.draw(|frame| render(app, frame))?;
         if app.should_quit() {
             break;
@@ -97,6 +122,11 @@ where
                         ));
                     }
                 }
+            }
+
+            Some(output) = statusline_rx.recv(), if statusline_in_flight => {
+                statusline_in_flight = false;
+                app.set_external_statusline(output);
             }
         }
     }
@@ -347,5 +377,38 @@ mod tests {
 
         assert_eq!(app.hidden_turns(), 1);
         assert!(app.should_quit());
+    }
+
+    #[tokio::test]
+    async fn run_loop_updates_external_statusline_asynchronously() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(
+            crate::statusline::StatusLineConfig::with_command(vec![
+                "sh".into(),
+                "-c".into(),
+                "printf 'async-status-ok'".into(),
+            ]),
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        let quit_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _: Result<(), _> = quit_tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))));
+        });
+
+        run_loop(&mut terminal, &mut app, &mut events, |_| {
+            Box::pin(stream::empty())
+        })
+        .await
+        .expect("run_loop should succeed");
+
+        assert_eq!(app.external_statusline(), Some("async-status-ok"));
     }
 }
