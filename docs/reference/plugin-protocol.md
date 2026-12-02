@@ -144,13 +144,13 @@ Invokes a slash command declared in the plugin manifest.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":3,"method":"command/execute","params":{"name":"example","args":"--flag"}}
+{"jsonrpc":"2.0","id":5,"method":"command/execute","params":{"name":"example","args":"--flag"}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":3,"result":{"status":"ok"}}
+{"jsonrpc":"2.0","id":5,"result":{"status":"ok"}}
 ```
 
 ### `hook/invoke`
@@ -160,13 +160,13 @@ Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":5,"method":"hook/invoke","params":{"event":"PreToolUse","cwd":"/workspace","tool_name":"bash","tool_input":{"command":"ls"}}}
+{"jsonrpc":"2.0","id":6,"method":"hook/invoke","params":{"event":"PreToolUse","cwd":"/workspace","tool_name":"bash","tool_input":{"command":"ls"}}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":5,"result":{"block":false,"systemMessage":"checked","hookSpecificOutput":{"updatedInput":{"command":"ls -la"}}}}
+{"jsonrpc":"2.0","id":6,"result":{"block":false,"systemMessage":"checked","hookSpecificOutput":{"updatedInput":{"command":"ls -la"}}}}
 ```
 
 ### `prompt/sections`
@@ -176,13 +176,13 @@ Optional request that queries dynamic system prompt sections for the current wor
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":6,"method":"prompt/sections","params":{"cwd":"/workspace"}}
+{"jsonrpc":"2.0","id":7,"method":"prompt/sections","params":{"cwd":"/workspace"}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":6,"result":{"sections":[{"name":"example_guidelines","content":"Dynamic guidance."}]}}
+{"jsonrpc":"2.0","id":7,"result":{"sections":[{"name":"example_guidelines","content":"Dynamic guidance."}]}}
 ```
 
 ### `shutdown`
@@ -192,13 +192,13 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":7,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":8,"method":"shutdown","params":{}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":7,"result":{}}
+{"jsonrpc":"2.0","id":8,"result":{}}
 ```
 
 ## Plugin-to-Host Callbacks

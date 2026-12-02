@@ -801,7 +801,7 @@ async fn send_request_locked(
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::tempdir;
 
     use super::*;
@@ -1183,14 +1183,14 @@ mod tests {
         assert!(serialized_bare.get("config").is_none());
 
         let empty_path = dir.path().join("init-empty.json");
-        let empty_script = format!(
-            indoc! {r#"
-                IFS= read -r line
-                printf '%s\n' "$line" > '{}'
-                printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"bare","version":"0.1.0"}}}}\n'
-            "#},
-            empty_path.display()
-        );
+        let empty_path_str = empty_path.display();
+        let empty_script = formatdoc! {r#"
+            IFS= read -r line
+            printf '%s\n' "$line" > '{empty_path_str}'
+            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"bare","version":"0.1.0"}}}}\n'
+        "#}
+        .trim_end()
+        .to_owned();
         let empty_cfg = shell_plugin_config("bare", &empty_script, Some(5_000));
         let empty_client = PluginClient::spawn(&empty_cfg, Arc::new(NoopHostCallback))
             .await
@@ -1202,14 +1202,14 @@ mod tests {
         assert_eq!(captured_empty["params"]["config"], json!({}));
 
         let custom_path = dir.path().join("init-custom.json");
-        let custom_script = format!(
-            indoc! {r#"
-                IFS= read -r line
-                printf '%s\n' "$line" > '{}'
-                printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"cfg","version":"0.1.0"}}}}\n'
-            "#},
-            custom_path.display()
-        );
+        let custom_path_str = custom_path.display();
+        let custom_script = formatdoc! {r#"
+            IFS= read -r line
+            printf '%s\n' "$line" > '{custom_path_str}'
+            printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"cfg","version":"0.1.0"}}}}\n'
+        "#}
+        .trim_end()
+        .to_owned();
         let mut custom_cfg = shell_plugin_config("cfg", &custom_script, Some(5_000));
         custom_cfg.config = json!({
             "endpoint": "https://example.com",
