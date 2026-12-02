@@ -1,6 +1,6 @@
 # Model Catalog and Profiles
 
-`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::from_toml`, and `ModelCatalog::load_file`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../crates/ox-core/catalog/models.toml).
+`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load`, `ModelCatalog::load_from`, `ModelCatalog::from_toml`, and `ModelCatalog::load_file`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../crates/ox-core/catalog/models.toml).
 
 ## Catalog Schema
 
@@ -8,24 +8,42 @@ Each entry in a catalog file is a `[[models]]` table storing objective model cap
 
 ```toml
 [[models]]
-id = "gemini-4-carbon"
-provider_wire = "google"
-context_window = 1048576
-max_output_tokens = 65536
+id = "my-local-model"
+provider_wire = "openai"
+context_window = 131072
+max_output_tokens = 16384
 supports_reasoning = true
+supported_efforts = ["low", "medium", "high"]
 ```
 
-| Field                | Type      | Default  | Description                                        |
-| -------------------- | --------- | -------- | -------------------------------------------------- |
-| `id`                 | `string`  | Required | Unique wire model identifier                       |
-| `provider_wire`      | `string`  | Required | Wire protocol (`google`, `openai`, or `anthropic`) |
-| `context_window`     | `integer` | Required | Maximum input context window in tokens             |
-| `max_output_tokens`  | `integer` | Required | Maximum output tokens per response                 |
-| `supports_reasoning` | `boolean` | `false`  | Whether reasoning effort controls apply            |
+| Field                | Type       | Default  | Description                                         |
+| -------------------- | ---------- | -------- | --------------------------------------------------- |
+| `id`                 | `string`   | Required | Unique wire model identifier                        |
+| `provider_wire`      | `string`   | Required | Wire protocol (`google`, `openai`, or `anthropic`)  |
+| `context_window`     | `integer`  | Required | Maximum input context window in tokens              |
+| `max_output_tokens`  | `integer`  | Required | Maximum output tokens per response                  |
+| `supports_reasoning` | `boolean`  | `false`  | Whether reasoning effort controls apply             |
+| `supported_efforts`  | `string[]` | `[]`     | Optional list of accepted `reasoning_effort` levels |
 
-## Extending or Overriding the Built-in Catalog
+## Local Catalog Overrides
 
-Load a custom TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`. Matching `id` entries replace the built-in definitions, and new `id` entries are added.
+`ModelCatalog::load` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
+
+| Layer    | Path                          | Description                                                       |
+| -------- | ----------------------------- | ----------------------------------------------------------------- |
+| Built-in | Bundled `catalog/models.toml` | Loaded first for all workspaces                                   |
+| User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
+| Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
+
+Missing override files are skipped. You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
+
+## Reasoning Effort Clamping
+
+Before sending a request, `ox` clamps the effective `reasoning_effort` against the loaded catalog via `ModelCatalog::clamp_reasoning_effort` (and `CatalogModel::clamp_reasoning_effort`):
+
+- If `supports_reasoning` is `false`, `reasoning_effort` is omitted (`None`).
+- If `supported_efforts` is non-empty and the requested level is unsupported, it clamps downward to the highest supported level not exceeding the request (for example `xhigh` clamps to `high` when `supported_efforts = ["low", "medium", "high"]`). When every supported level exceeds the request, it clamps to the lowest supported level.
+- If `supported_efforts` is empty or the model `id` is not in the catalog, `reasoning_effort` passes through unchanged.
 
 ## User-Defined Profiles
 
