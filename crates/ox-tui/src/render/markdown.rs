@@ -52,6 +52,12 @@ pub fn extract_links(text: &str) -> Vec<Hyperlink> {
 
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
 
+            Event::Code(code) if !in_code_block => {
+                if let Some((label, _)) = active_link.as_mut() {
+                    label.push_str(&code);
+                }
+            }
+
             Event::Start(Tag::Link { dest_url, .. }) if !in_code_block => {
                 active_link = Some((String::new(), dest_url.into_string()));
             }
@@ -88,8 +94,9 @@ pub fn extract_links(text: &str) -> Vec<Hyperlink> {
 
 /// Incremental Markdown block cache for streaming assistant responses.
 ///
-/// Caches rendered lines for closed top-level blocks (prefixes ending at `\n\n` outside open
-/// fenced code blocks) so each streaming update only re-parses the trailing unclosed block.
+/// Caches rendered lines for closed top-level blocks (blank-line boundaries outside open fenced
+/// code blocks and plain paragraph lines without inline syntax delimiters) so each streaming
+/// update only re-parses the trailing unclosed block.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
     cached_prefix: String,
@@ -279,7 +286,6 @@ struct TableBuilder {
     rows: Vec<Vec<Vec<Span<'static>>>>,
     current_row: Vec<Vec<Span<'static>>>,
     current_cell: Vec<Span<'static>>,
-    in_head: bool,
 }
 
 struct MarkdownRenderer<'a> {
@@ -452,13 +458,11 @@ impl<'a> MarkdownRenderer<'a> {
                     rows: Vec::new(),
                     current_row: Vec::new(),
                     current_cell: Vec::new(),
-                    in_head: false,
                 });
             }
 
             Tag::TableHead => {
                 if let Some(table) = self.table.as_mut() {
-                    table.in_head = true;
                     table.current_row.clear();
                 }
                 self.style_stack.push(self.theme.markdown.table_header);
@@ -579,7 +583,6 @@ impl<'a> MarkdownRenderer<'a> {
             TagEnd::TableHead => {
                 if let Some(table) = self.table.as_mut() {
                     table.header = std::mem::take(&mut table.current_row);
-                    table.in_head = false;
                 }
                 _ = self.style_stack.pop();
             }
@@ -645,25 +648,19 @@ impl<'a> MarkdownRenderer<'a> {
         }
 
         let style = self.current_style();
-        if let Some(table) = self.table.as_mut() {
-            if self.in_link {
-                table
-                    .current_cell
-                    .push(Span::styled(text.to_owned(), style));
-            } else {
-                push_autolinked_spans(text, style, self.theme, &mut table.current_cell);
-            }
-            return;
+        if self.table.is_none() {
+            self.ensure_line_prefix();
+            self.line_has_content = true;
         }
-
-        self.ensure_line_prefix();
+        let target = self
+            .table
+            .as_mut()
+            .map_or(&mut self.current_spans, |table| &mut table.current_cell);
         if self.in_link {
-            self.current_spans
-                .push(Span::styled(text.to_owned(), style));
+            target.push(Span::styled(text.to_owned(), style));
         } else {
-            push_autolinked_spans(text, style, self.theme, &mut self.current_spans);
+            push_autolinked_spans(text, style, self.theme, target);
         }
-        self.line_has_content = true;
     }
 
     fn handle_inline_code(&mut self, code: &str) {
@@ -881,7 +878,7 @@ fn is_plain_paragraph_line(line: &str) -> bool {
     let trimmed = line.trim();
     !trimmed.is_empty()
         && !line.starts_with([' ', '\t', '>', '-', '*', '+', '#'])
-        && !line.contains('|')
+        && !line.contains(['|', '*', '_', '`', '[', '~'])
         && !line.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
@@ -1933,5 +1930,68 @@ mod tests {
                 url: "https://example.com".into(),
             }]
         );
+    }
+
+    #[test]
+    fn extract_links_preserves_inline_code_labels() {
+        let extracted =
+            super::extract_links("Run [`cargo test`](https://example.com/test) and `ignored`.");
+        assert_eq!(
+            extracted,
+            vec![super::Hyperlink {
+                label: "cargo test".into(),
+                url: "https://example.com/test".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            > outer
+            > > inner
+
+                let x = 1;
+        "}
+        .trim_end();
+
+        let lines = render_markdown(md, None, &theme);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        assert_eq!(
+            rendered,
+            vec!["│ outer", "│ │ inner", "", "┌───", "│ let x = 1;", "└───"]
+        );
+    }
+
+    #[test]
+    fn render_markdown_incremental_matches_full_for_multiline_inline_formatting() {
+        let theme = Theme::default();
+        let full = indoc! {"
+            Start with **bold across
+            two lines** and *italic
+            lines* and ~~struck
+            lines~~ and [link
+            label](https://example.com).
+
+            Next paragraph.
+
+        "};
+
+        let mut cache = MarkdownCache::new();
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &full[..end];
+            let incremental = render_markdown_incremental(&mut cache, slice, None, &theme);
+            let expected = render_markdown(slice, None, &theme);
+            assert_eq!(incremental, expected, "mismatch at byte offset {end}");
+        }
+        assert_eq!(cache.cached_len(), full.len());
     }
 }
