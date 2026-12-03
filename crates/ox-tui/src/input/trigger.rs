@@ -347,17 +347,18 @@ fn walk_workspace_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    paths.sort();
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(fs::DirEntry::path);
 
-    for path in paths {
+    for entry in entries {
         if out.len() >= MAX_FILE_WALK_ENTRIES {
             break;
         }
+        let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             if SKIPPED_DIRS.contains(&name) {
                 continue;
             }
@@ -560,6 +561,20 @@ mod tests {
         assert_eq!(active.candidates[0].label, "src/main.rs");
         assert_eq!(active.candidates[0].insert_text, "@src/main.rs");
         assert_eq!(active.candidates[0].source_tag, "[file]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_workspace_files_terminates_on_symlink_cycle() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::os::unix::fs::symlink(temp.path(), temp.path().join("src/loop")).unwrap();
+
+        let mut files = Vec::new();
+        super::walk_workspace_files(temp.path(), temp.path(), &mut files);
+
+        assert!(files.iter().any(|path| path == "src/main.rs"));
     }
 
     #[test]

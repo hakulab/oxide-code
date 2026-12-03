@@ -185,44 +185,59 @@ impl StatuslineRefresher {
 
     fn poll_refresh(&mut self, app: &App) {
         if let Some(command) = app.statusline().command.clone() {
-            if !self.external_in_flight {
-                let input = app.statusline_input();
-                if self.last_external_input.as_ref() != Some(&input) {
-                    self.last_external_input = Some(input.clone());
-                    self.external_in_flight = true;
-                    let tx = self.external_tx.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let output = run_statusline_command(&command, &input).ok();
-                        _ = tx.send(output);
-                    });
-                }
-            }
-        } else if self.segments_in_flight == 0 {
-            let segment_commands: Vec<Vec<String>> = app
-                .statusline()
-                .left
-                .iter()
-                .chain(app.statusline().right.iter())
-                .filter_map(|seg| match seg {
-                    StatusSegment::Command(cmd) => Some(cmd.clone()),
-                    _ => None,
-                })
-                .collect();
-            if !segment_commands.is_empty() {
-                let input = app.statusline_input();
-                if self.last_segment_input.as_ref() != Some(&input) {
-                    self.last_segment_input = Some(input.clone());
-                    for cmd in segment_commands {
-                        self.segments_in_flight += 1;
-                        let tx = self.segment_tx.clone();
-                        let input = input.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let output = run_statusline_command(&cmd, &input).ok();
-                            _ = tx.send((cmd, output));
-                        });
-                    }
-                }
-            }
+            self.poll_external(app, command);
+        } else {
+            self.poll_segments(app);
+        }
+    }
+
+    fn poll_external(&mut self, app: &App, command: Vec<String>) {
+        if self.external_in_flight {
+            return;
+        }
+        let input = app.statusline_input();
+        if self.last_external_input.as_ref() == Some(&input) {
+            return;
+        }
+        self.last_external_input = Some(input.clone());
+        self.external_in_flight = true;
+        let tx = self.external_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let output = run_statusline_command(&command, &input).ok();
+            _ = tx.send(output);
+        });
+    }
+
+    fn poll_segments(&mut self, app: &App) {
+        if self.segments_in_flight > 0 {
+            return;
+        }
+        let segment_commands: Vec<Vec<String>> = app
+            .statusline()
+            .left
+            .iter()
+            .chain(app.statusline().right.iter())
+            .filter_map(|seg| match seg {
+                StatusSegment::Command(cmd) => Some(cmd.clone()),
+                _ => None,
+            })
+            .collect();
+        if segment_commands.is_empty() {
+            return;
+        }
+        let input = app.statusline_input();
+        if self.last_segment_input.as_ref() == Some(&input) {
+            return;
+        }
+        self.last_segment_input = Some(input.clone());
+        for cmd in segment_commands {
+            self.segments_in_flight += 1;
+            let tx = self.segment_tx.clone();
+            let input = input.clone();
+            tokio::task::spawn_blocking(move || {
+                let output = run_statusline_command(&cmd, &input).ok();
+                _ = tx.send((cmd, output));
+            });
         }
     }
 }
@@ -278,6 +293,18 @@ struct LoopHandlers<F, R, E, K, C> {
     on_compact: C,
 }
 
+struct ShellCommandOutcome {
+    command: String,
+    output: String,
+    exit_code: Option<i32>,
+    inject: bool,
+}
+
+struct BackgroundSenders {
+    plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
+    shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal loop driver accepting injected handlers for testability"
@@ -315,6 +342,11 @@ where
     };
     let mut refresher = StatuslineRefresher::new();
     let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
+    let (shell_cmd_tx, mut shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommandOutcome>();
+    let background_tx = BackgroundSenders {
+        plugin_cmd: plugin_cmd_tx,
+        shell_cmd: shell_cmd_tx,
+    };
 
     loop {
         refresher.poll_refresh(app);
@@ -332,7 +364,7 @@ where
                     app,
                     &mut active_turn,
                     &mut handlers,
-                    &plugin_cmd_tx,
+                    &background_tx,
                 )
                 .await?;
                 if matches!(control, LoopControl::Break) {
@@ -346,6 +378,15 @@ where
 
             Some(outcome) = plugin_cmd_rx.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
+            }
+
+            Some(outcome) = shell_cmd_rx.recv() => {
+                app.record_shell_result(
+                    outcome.command,
+                    outcome.output,
+                    outcome.exit_code,
+                    outcome.inject,
+                );
             }
 
             Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
@@ -369,7 +410,7 @@ async fn handle_terminal_event<'a, B, F, R, E, K, C>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     handlers: &mut LoopHandlers<F, R, E, K, C>,
-    plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    background_tx: &BackgroundSenders,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -388,7 +429,7 @@ where
             let Some(action) = app.handle_key(key) else {
                 return Ok(LoopControl::Continue);
             };
-            handle_app_action(action, terminal, app, active_turn, handlers, plugin_cmd_tx).await
+            handle_app_action(action, terminal, app, active_turn, handlers, background_tx).await
         }
 
         Event::Mouse(mouse) => {
@@ -411,7 +452,7 @@ async fn handle_app_action<'a, B, F, R, E, K, C>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     handlers: &mut LoopHandlers<F, R, E, K, C>,
-    plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    background_tx: &BackgroundSenders,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -425,9 +466,7 @@ where
     match action {
         AppAction::Submit { text, attachments } => {
             let messages = app.submit_user_message(text, attachments);
-            let (tx, rx) = steering_channel();
-            active_turn.steering = Some(tx);
-            active_turn.stream = Some((handlers.start_turn)(messages, rx));
+            start_agent_turn(messages, active_turn, &mut handlers.start_turn);
         }
 
         AppAction::Steer { text, mode } => {
@@ -465,8 +504,17 @@ where
         }
 
         AppAction::RunShell { command, inject } => {
-            let (output, exit_code) = run_local_shell_command(&command, app.cwd()).await;
-            app.record_shell_result(command, output, exit_code, inject);
+            let cwd = app.cwd().map(ToOwned::to_owned);
+            let tx = background_tx.shell_cmd.clone();
+            tokio::spawn(async move {
+                let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
+                _ = tx.send(ShellCommandOutcome {
+                    command,
+                    output,
+                    exit_code,
+                    inject,
+                });
+            });
         }
 
         AppAction::ShowStats(range) => handle_show_stats(app, range),
@@ -485,7 +533,7 @@ where
                 return Ok(LoopControl::Continue);
             };
             let ctx = app.plugin_command_context();
-            let tx = plugin_cmd_tx.clone();
+            let tx = background_tx.plugin_cmd.clone();
             tokio::spawn(async move {
                 let result = client.invoke_command(&command, &args, &ctx).await;
                 _ = tx.send(PluginCommandOutcome {
@@ -548,9 +596,7 @@ fn apply_plugin_command_outcome<F, R, E, K, C>(
                     );
                 } else {
                     let messages = app.submit_user_message(output.content, Vec::new());
-                    let (tx, rx) = steering_channel();
-                    active_turn.steering = Some(tx);
-                    active_turn.stream = Some((handlers.start_turn)(messages, rx));
+                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
                 }
             }
         },
@@ -562,6 +608,15 @@ fn apply_plugin_command_outcome<F, R, E, K, C>(
             ));
         }
     }
+}
+
+fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
+where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    let (tx, rx) = steering_channel();
+    active_turn.steering = Some(tx);
+    active_turn.stream = Some(start_turn(messages, rx));
 }
 
 fn handle_agent_event(

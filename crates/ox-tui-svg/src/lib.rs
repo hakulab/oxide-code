@@ -366,7 +366,9 @@ fn collect_text_runs(buffer: &Buffer, row: u16, canvas: CanvasPalette) -> Vec<Te
 }
 
 fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
-    let has_visible_text = runs.iter().any(|run| !run.text.trim().is_empty());
+    let has_visible_text = runs.iter().any(|run| {
+        !run.text.trim().is_empty() || run.style.modifier.contains(Modifier::UNDERLINED)
+    });
     if !has_visible_text {
         return;
     }
@@ -687,5 +689,26 @@ mod tests {
         assert!(svg.contains(r##"<tspan x="101.8" fill="#ff8844">gap</tspan>"##));
         // Run after vector glyph emits x (16.0 + 15 * 7.8 = 133.0).
         assert!(svg.contains(r##"<tspan x="133.0" fill="#e6e0e9">end"##));
+    }
+
+    #[test]
+    fn renders_underlined_spaces_only_row() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        buf.set_string(
+            1,
+            0,
+            "   ",
+            Style::default().add_modifier(Modifier::UNDERLINED),
+        );
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "underlined-spaces".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert!(svg.contains(r#"text-decoration="underline">   </tspan>"#));
     }
 }

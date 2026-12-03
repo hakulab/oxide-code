@@ -2529,6 +2529,23 @@ mod tests {
     }
 
     #[test]
+    fn clear_command_rejects_when_busy() {
+        let mut app = App::new("test-model");
+        app.submit_user_message("working".into(), Vec::new());
+        let entry_count = app.entries().len();
+
+        app.set_input("/clear".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(app.entries().len(), entry_count + 1);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Cannot clear transcript while agent is running.".into()
+            ))
+        );
+    }
+
+    #[test]
     fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
         use ox_core::compaction::CompactionTrigger;
 
