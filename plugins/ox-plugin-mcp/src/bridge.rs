@@ -66,33 +66,13 @@ impl McpBridge {
                 )
             }
 
-            "tool/call" => {
-                if let Err(err) = self.ensure_initialized().await {
-                    return (Some(RpcResponse::err(id, err)), false);
-                }
-                let params: ToolCallParams =
-                    match serde_json::from_value(req.params.unwrap_or(Value::Null)) {
-                        Ok(parsed) => parsed,
-
-                        Err(err) => {
-                            return (
-                                Some(RpcResponse::err(
-                                    id,
-                                    RpcError::new(
-                                        RPC_INVALID_PARAMS,
-                                        format!("invalid tool/call params: {err}"),
-                                    ),
-                                )),
-                                false,
-                            );
-                        }
-                    };
-                match self.call_tool(params).await {
-                    Ok(result) => (Some(json_response(id, result)), false),
-
-                    Err(err) => (Some(RpcResponse::err(id, err)), false),
-                }
-            }
+            "tool/call" => (
+                Some(
+                    self.handle_tool_call(id, req.params.unwrap_or(Value::Null))
+                        .await,
+                ),
+                false,
+            ),
 
             "command/list" => (Some(self.handle_command_list(id).await), false),
 
@@ -113,6 +93,30 @@ impl McpBridge {
                 Some(RpcResponse::err(id, RpcError::method_not_found(other))),
                 false,
             ),
+        }
+    }
+
+    async fn handle_tool_call(&mut self, id: Value, raw_params: Value) -> RpcResponse {
+        if let Err(err) = self.ensure_initialized().await {
+            return RpcResponse::err(id, err);
+        }
+        let params: ToolCallParams = match serde_json::from_value(raw_params) {
+            Ok(parsed) => parsed,
+
+            Err(err) => {
+                return RpcResponse::err(
+                    id,
+                    RpcError::new(
+                        RPC_INVALID_PARAMS,
+                        format!("invalid tool/call params: {err}"),
+                    ),
+                );
+            }
+        };
+        match self.call_tool(params).await {
+            Ok(result) => json_response(id, result),
+
+            Err(err) => RpcResponse::err(id, err),
         }
     }
 
@@ -375,6 +379,7 @@ where
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
     let mut socket_guard = None;
     let mut accept_task = None;
+    let mut socket_tasks = None;
 
     if let Some(path) = listen_path {
         match std::fs::symlink_metadata(&path) {
@@ -400,13 +405,18 @@ where
             _ = tx.send(());
         }
         let socket_bridge = Arc::clone(&bridge);
+        let tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+        let accept_tasks = Arc::clone(&tasks);
+        socket_tasks = Some(tasks);
         accept_task = Some(tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
                 let conn_bridge = Arc::clone(&socket_bridge);
-                tokio::spawn(async move {
+                let mut tasks = accept_tasks.lock().await;
+                while tasks.try_join_next().is_some() {}
+                tasks.spawn(async move {
                     let (read_half, write_half) = stream.into_split();
                     _ = serve_connection(read_half, write_half, conn_bridge, false).await;
                 });
@@ -418,6 +428,10 @@ where
 
     if let Some(handle) = accept_task {
         handle.abort();
+        _ = handle.await;
+    }
+    if let Some(tasks) = socket_tasks {
+        tasks.lock().await.shutdown().await;
     }
     bridge.lock().await.shutdown().await;
     drop(socket_guard);
@@ -439,6 +453,17 @@ where
 
     while let Some(line) = ox_jsonrpc::read_line(&mut reader).await? {
         let (response, should_exit) = match serde_json::from_str::<RpcRequest>(&line) {
+            Ok(req) if !req.is_valid_version() => (
+                Some(RpcResponse::err(
+                    req.id.unwrap_or(Value::Null),
+                    RpcError::new(
+                        ox_jsonrpc::INVALID_REQUEST,
+                        format!("invalid JSON-RPC version: {}", req.jsonrpc),
+                    ),
+                )),
+                false,
+            ),
+
             Ok(req) if !allow_shutdown && req.method == "shutdown" => (
                 req.id.map(|id| {
                     RpcResponse::err(
@@ -851,5 +876,21 @@ mod tests {
         assert!(err.message.contains("b_bad"));
         assert!(!bridge.initialized);
         assert!(bridge.clients.is_empty());
+    }
+
+    #[tokio::test]
+    async fn serve_connection_rejects_invalid_jsonrpc_version() {
+        let bridge = Arc::new(Mutex::new(McpBridge::new(McpConfig::default())));
+        let input = b"{\"jsonrpc\":\"1.0\",\"id\":7,\"method\":\"tools/list\"}\n";
+        let mut output = Vec::new();
+        super::serve_connection(&input[..], &mut output, bridge, true)
+            .await
+            .expect("serve_connection should complete");
+
+        let resp: RpcResponse =
+            serde_json::from_slice(&output).expect("response should be valid JSON");
+        assert_eq!(resp.id, json!(7));
+        let err = resp.error.expect("expected JSON-RPC error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_REQUEST);
     }
 }

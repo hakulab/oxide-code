@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use ox_core::agent::SystemPromptRefresher;
+use ox_core::agent::{Agent, SystemPromptRefresher};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
@@ -27,7 +27,7 @@ use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 
 pub(crate) struct WorkspaceHostCallback {
-    workdir: RwLock<PathBuf>,
+    workdir: PathBuf,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
 }
@@ -35,22 +35,14 @@ pub(crate) struct WorkspaceHostCallback {
 impl WorkspaceHostCallback {
     pub(crate) fn new(workdir: PathBuf) -> Self {
         Self {
-            workdir: RwLock::new(workdir),
+            workdir,
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
         }
     }
 
-    pub(crate) fn set_workdir(&self, workdir: PathBuf) {
-        let mut guard = self.workdir.write().unwrap_or_else(PoisonError::into_inner);
-        *guard = workdir;
-    }
-
     fn workdir(&self) -> PathBuf {
-        self.workdir
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.workdir.clone()
     }
 
     pub(crate) fn set_hooks(&self, hooks: HookRunner) {
@@ -284,6 +276,14 @@ pub(crate) async fn build_tools_and_plugins(
     Ok((tools, hook_runner, clients))
 }
 
+pub(crate) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
+    if plugins.is_empty() {
+        agent
+    } else {
+        agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())))
+    }
+}
+
 pub(crate) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
@@ -344,26 +344,30 @@ fn resolve_workspace_trust_in_store(
         return TrustDecision::Allowed;
     }
 
-    if prompt_user {
-        _ = write!(
-            writer,
-            "Trust workspace {} to load project-local skills and prompt overrides? [y/N] ",
-            workdir.display()
-        );
-        _ = writer.flush();
-        let mut response = String::new();
-        if reader.read_line(&mut response).is_ok() {
-            let trimmed = response.trim();
-            if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
-                if store.trust(workdir).is_ok() {
-                    _ = store.save();
-                }
-                return TrustDecision::Allowed;
-            }
-        }
+    if !prompt_user {
+        return TrustDecision::Untrusted;
     }
 
-    TrustDecision::Untrusted
+    _ = write!(
+        writer,
+        "Trust workspace {} to load project-local skills and prompt overrides? [y/N] ",
+        workdir.display()
+    );
+    _ = writer.flush();
+    let mut response = String::new();
+    if reader.read_line(&mut response).is_err() {
+        return TrustDecision::Untrusted;
+    }
+
+    let trimmed = response.trim();
+    if !trimmed.eq_ignore_ascii_case("y") && !trimmed.eq_ignore_ascii_case("yes") {
+        return TrustDecision::Untrusted;
+    }
+
+    if store.trust(workdir).is_ok() {
+        _ = store.save();
+    }
+    TrustDecision::Allowed
 }
 
 pub(crate) fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<SkillRegistry> {
@@ -1018,57 +1022,5 @@ mod tests {
             .await
             .expect("second invoke_tool");
         assert_eq!(reply["is_error"], false);
-    }
-
-    #[tokio::test]
-    async fn host_callback_set_workdir_updates_tool_context_cwd() {
-        struct EchoCwdTool;
-
-        #[async_trait]
-        impl ox_core::tools::Tool for EchoCwdTool {
-            fn spec(&self) -> ox_core::message::ToolSpec {
-                ox_core::message::ToolSpec {
-                    name: "echo_cwd".into(),
-                    description: "Returns ctx.cwd".into(),
-                    input_schema: json!({ "type": "object" }),
-                }
-            }
-
-            async fn execute(
-                &self,
-                ctx: &ToolContext,
-                _args: Value,
-            ) -> Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
-                Ok(ox_core::tools::ToolOutput::ok(
-                    ctx.cwd.display().to_string(),
-                ))
-            }
-        }
-
-        let first_dir = std::path::PathBuf::from("/tmp/ox-first-dir");
-        let second_dir = std::path::PathBuf::from("/tmp/ox-second-dir");
-        let callback = WorkspaceHostCallback::new(first_dir.clone());
-        let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(EchoCwdTool));
-        callback.set_tools(Arc::new(tools));
-
-        let reply = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "echo_cwd", "arguments": {} }),
-            )
-            .await
-            .expect("first echo_cwd");
-        assert_eq!(reply["content"], first_dir.display().to_string());
-
-        callback.set_workdir(second_dir.clone());
-        let reply = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "echo_cwd", "arguments": {} }),
-            )
-            .await
-            .expect("second echo_cwd");
-        assert_eq!(reply["content"], second_dir.display().to_string());
     }
 }

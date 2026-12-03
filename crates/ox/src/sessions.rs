@@ -51,6 +51,13 @@ pub(crate) fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<
     )
 }
 
+/// Opens the SQLite session store at `override_path` or the default XDG data location.
+pub(crate) fn open_session_store(override_path: Option<PathBuf>) -> Result<SessionStore> {
+    let db_path = resolve_session_db_path(override_path)?;
+    SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))
+}
+
 fn default_session_db_path_from(
     xdg_data_home: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -167,19 +174,6 @@ pub(crate) fn prepare_session(
     }
 }
 
-fn load_hydrated_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
-    store
-        .load_messages(session_id)
-        .with_context(|| format!("failed to load messages for session {session_id}"))?
-        .into_iter()
-        .map(|stored| {
-            store
-                .hydrate_message(&stored.message)
-                .with_context(|| format!("failed to hydrate message in session {session_id}"))
-        })
-        .collect()
-}
-
 fn fork_session(
     store: &SessionStore,
     source_id: &str,
@@ -188,7 +182,7 @@ fn fork_session(
     let new_id = store
         .fork_session(source_id, None)
         .with_context(|| format!("failed to fork session {source_id}"))?;
-    let prior_messages = load_hydrated_messages(store, &new_id)?;
+    let prior_messages = load_active_hydrated_messages(store, &new_id)?;
     writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
     Ok(ActiveSession {
         id: new_id,
@@ -278,6 +272,8 @@ pub(crate) fn run_sessions_delete(
 mod tests {
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
+
+    use indoc::indoc;
 
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
@@ -678,14 +674,13 @@ mod tests {
         )
         .expect("persist messages");
 
+        let summary = indoc! {"
+            <compaction-summary>
+            Compacted turn 1
+            </compaction-summary>"};
         let stored = store.load_messages(&created.id).expect("load messages");
         store
-            .record_compaction(
-                &created.id,
-                stored[1].seq,
-                "<compaction-summary>\nCompacted turn 1\n</compaction-summary>",
-                "manual",
-            )
+            .record_compaction(&created.id, stored[1].seq, summary, "manual")
             .expect("record compaction");
 
         let mut stderr = Vec::new();
@@ -702,7 +697,66 @@ mod tests {
         assert_eq!(
             resumed.prior_messages,
             vec![
-                Message::user("<compaction-summary>\nCompacted turn 1\n</compaction-summary>"),
+                Message::user(summary),
+                Message::user("turn 2"),
+                Message::assistant("reply 2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn prepare_session_fork_respects_compaction_boundary() {
+        let store = SessionStore::open_in_memory().expect("in-memory session store");
+        let workdir = Path::new("/tmp/project");
+        let mut stderr = Vec::new();
+
+        let created = prepare_session(
+            &store,
+            &SessionMode::New,
+            "gemini-4-hydrogen",
+            workdir,
+            "initial task",
+            &mut stderr,
+        )
+        .expect("create session");
+
+        persist_new_messages(
+            &store,
+            &created.id,
+            &[
+                Message::user("turn 1"),
+                Message::assistant("reply 1"),
+                Message::user("turn 2"),
+                Message::assistant("reply 2"),
+            ],
+        )
+        .expect("persist messages");
+
+        let summary = indoc! {"
+            <compaction-summary>
+            Compacted turn 1
+            </compaction-summary>"};
+        let stored = store.load_messages(&created.id).expect("load messages");
+        store
+            .record_compaction(&created.id, stored[1].seq, summary, "manual")
+            .expect("record compaction");
+
+        let mut stderr = Vec::new();
+        let forked = prepare_session(
+            &store,
+            &SessionMode::Fork(created.id.clone()),
+            "gemini-4-hydrogen",
+            workdir,
+            "turn 3",
+            &mut stderr,
+        )
+        .expect("fork compacted session");
+
+        assert_ne!(forked.id, created.id);
+        assert_eq!(
+            forked.prior_messages,
+            vec![
+                Message::user(summary),
                 Message::user("turn 2"),
                 Message::assistant("reply 2"),
             ]

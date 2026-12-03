@@ -3,30 +3,28 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 use ox_core::agent::{Agent, AgentConfig};
-use ox_core::hooks::HookRunner;
-use ox_core::plugin::{HostCallback, PluginClient, PluginManager};
-use ox_core::session::SessionStore;
+use ox_core::plugin::PluginClient;
 use ox_core::state::StateStore;
 use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 use ox_tui::{App, Keymap, resolve_tui_config};
 
-use crate::ChatArgs;
 use crate::runtime::{
     build_wire, resolve_default_config_path, resolve_provider, resolve_provider_with_default,
     resolve_reasoning_effort, resolve_theme, resolve_tui_preset, resolve_workdir,
 };
-use crate::sessions::{SessionMode, prepare_session, resolve_session_db_path};
+use crate::sessions::{SessionMode, open_session_store, prepare_session};
 use crate::workspace::{
-    WorkspaceHostCallback, build_attachment_resolver, build_system_prompt, build_tool_registry,
+    attach_optional_plugins, build_attachment_resolver, build_system_prompt, build_tool_registry,
     build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    make_system_refresher, resolve_workspace_trust, shutdown_plugins, spawn_plugins,
+    make_system_refresher, resolve_workspace_trust, shutdown_plugins,
 };
+use crate::{ChatArgs, WorkspaceArgs};
 
-pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
+pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let default_workdir = resolve_workdir(acp.cwd)?;
     let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
     let default_project_root =
@@ -35,24 +33,25 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     lookup.reasoning_effort_arg = None;
     let runtime = resolve_provider(lookup).await?;
     let wire = build_wire(runtime.provider)?;
-    let callback = Arc::new(WorkspaceHostCallback::new(default_workdir.clone()));
-    let host_callback: Arc<dyn HostCallback> = callback.clone();
     let state_db_path = ox_core::state::default_state_db_path();
-    let plugins = spawn_plugins(&runtime.plugins, host_callback, state_db_path.as_deref()).await?;
-    let hook_runner = HookRunner::new(runtime.hooks).with_plugins(plugins.clone());
-    callback.set_hooks(hook_runner.clone());
+    let default_skills = discover_skills(&default_workdir, default_trust);
+    let (_default_tools, hook_runner, plugins) = build_tools_and_plugins(
+        &default_workdir,
+        &runtime.plugins,
+        &default_skills,
+        &wire,
+        &runtime.wire_model,
+        acp.max_turns,
+        runtime.hooks,
+        state_db_path.as_deref(),
+    )
+    .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &default_workdir).await;
     let attachment_resolver =
         build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins);
     let shared_plugins = plugins.clone();
     let explicit_system = acp.provider.system;
-    let memory_cfg = runtime.memory;
-    let wire_model = runtime.wire_model;
-    let max_output_tokens = runtime.max_output_tokens;
-    let context_window = runtime.context_window;
-    let compaction = runtime.compaction;
     let cli_reasoning_effort = acp.provider.reasoning_effort;
-    let runtime_reasoning_effort = runtime.reasoning_effort;
     let max_turns = acp.max_turns;
     let trust_flag = acp.trust;
 
@@ -68,39 +67,37 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             &shared_plugins,
             &skills,
             &wire,
-            &wire_model,
+            &runtime.wire_model,
             max_turns,
             &hook_runner,
         );
-        callback.set_workdir(workdir.clone());
-        callback.set_tools(Arc::clone(&tools));
         let system = build_system_prompt(
             explicit_system.as_deref(),
             &workdir,
-            &memory_cfg,
+            &runtime.memory,
             &skills,
             &plugin_sections,
             trust_decision,
         )?;
         let reasoning_effort = resolve_reasoning_effort(
             project_root,
-            &wire_model,
+            &runtime.wire_model,
             cli_reasoning_effort,
-            runtime_reasoning_effort,
+            runtime.reasoning_effort,
         )?;
         let agent_cfg = AgentConfig {
-            model: wire_model.clone(),
+            model: runtime.wire_model.clone(),
             system,
-            max_output_tokens,
+            max_output_tokens: runtime.max_output_tokens,
             reasoning_effort,
             max_turns,
-            context_window,
-            compaction: compaction.clone(),
+            context_window: runtime.context_window,
+            compaction: runtime.compaction.clone(),
         };
         let system_refresher = make_system_refresher(
             explicit_system.clone(),
             workdir.clone(),
-            memory_cfg.clone(),
+            runtime.memory.clone(),
             Arc::clone(&skills),
             plugin_sections.clone(),
             trust_decision,
@@ -144,10 +141,10 @@ async fn build_chat_agent_with_default_config(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
-    let workdir = resolve_workdir(chat.cwd)?;
-    let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
+    let workdir = resolve_workdir(chat.workspace.cwd)?;
+    let trust_decision = resolve_workspace_trust(&workdir, chat.workspace.trust, interactive);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-    let mut lookup = chat.provider.to_lookup(project_root);
+    let mut lookup = chat.workspace.provider.to_lookup(project_root);
     lookup.default_config_path = default_config_path;
     let runtime = resolve_provider_with_default(lookup).await?;
     let theme = resolve_theme(runtime.theme.as_deref())?;
@@ -167,14 +164,14 @@ async fn build_chat_agent_with_default_config(
         &skills,
         &wire,
         &runtime.wire_model,
-        chat.max_turns,
+        chat.workspace.max_turns,
         runtime.hooks,
         state_db_path.as_deref(),
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &workdir).await;
     let system = match build_system_prompt(
-        chat.provider.system.as_deref(),
+        chat.workspace.provider.system.as_deref(),
         &workdir,
         &runtime.memory,
         &skills,
@@ -193,12 +190,12 @@ async fn build_chat_agent_with_default_config(
         system,
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort: runtime.reasoning_effort,
-        max_turns: chat.max_turns,
+        max_turns: chat.workspace.max_turns,
         context_window: runtime.context_window,
         compaction: runtime.compaction,
     };
     let system_refresher = make_system_refresher(
-        chat.provider.system,
+        chat.workspace.provider.system,
         workdir.clone(),
         runtime.memory,
         Arc::clone(&skills),
@@ -233,7 +230,15 @@ async fn build_chat_agent_with_default_config(
         agent = agent.with_attachment_resolver(resolver);
     }
 
-    (app, agent) = attach_chat_session(app, agent, chat.session, &runtime.wire_model, &workdir)?;
+    (app, agent) =
+        match attach_chat_session(app, agent, chat.session, &runtime.wire_model, &workdir) {
+            Ok(attached) => attached,
+
+            Err(err) => {
+                shutdown_plugins(&plugins).await;
+                return Err(err);
+            }
+        };
 
     Ok((agent, app, plugins))
 }
@@ -256,14 +261,6 @@ fn apply_optional_app_metadata(
     app
 }
 
-fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
-    if plugins.is_empty() {
-        agent
-    } else {
-        agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())))
-    }
-}
-
 fn attach_chat_session(
     mut app: App,
     mut agent: Agent,
@@ -275,9 +272,7 @@ fn attach_chat_session(
     if session_mode == SessionMode::Ephemeral {
         return Ok((app, agent));
     }
-    let db_path = resolve_session_db_path(session.session_db)?;
-    let store = SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    let store = open_session_store(session.session_db)?;
     let active = prepare_session(
         &store,
         &session_mode,
@@ -318,7 +313,7 @@ mod tests {
     use ox_tui::Theme;
 
     use crate::workspace::shutdown_plugins;
-    use crate::{ChatArgs, ProviderArgs, SessionArgs};
+    use crate::{ChatArgs, ProviderArgs, SessionArgs, WorkspaceArgs};
 
     use super::build_chat_agent_with_default_config;
 
@@ -333,19 +328,21 @@ mod tests {
     async fn build_chat_agent_constructs_agent_and_validates_args() {
         let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
-                provider: ProviderArgs {
-                    config: None,
-                    model: Some("gemini-4-hydrogen".into()),
-                    profile: None,
-                    system: Some("be concise".into()),
-                    base_url: None,
-                    api_key: Some("test-key".into()),
-                    reasoning_effort: Some(ReasoningEffort::Low),
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: None,
+                        model: Some("gemini-4-hydrogen".into()),
+                        profile: None,
+                        system: Some("be concise".into()),
+                        base_url: None,
+                        api_key: Some("test-key".into()),
+                        reasoning_effort: Some(ReasoningEffort::Low),
+                    },
+                    cwd: None,
+                    max_turns: DEFAULT_MAX_TURNS,
+                    trust: false,
                 },
-                cwd: None,
-                max_turns: DEFAULT_MAX_TURNS,
                 session: ephemeral_session_args(),
-                trust: false,
             },
             None,
             false,
@@ -375,19 +372,21 @@ mod tests {
             .expect("write config");
         let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
-                provider: ProviderArgs {
-                    config: Some(cfg_file.path().to_path_buf()),
-                    model: None,
-                    profile: None,
-                    system: None,
-                    base_url: None,
-                    api_key: None,
-                    reasoning_effort: None,
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        model: None,
+                        profile: None,
+                        system: None,
+                        base_url: None,
+                        api_key: None,
+                        reasoning_effort: None,
+                    },
+                    cwd: None,
+                    max_turns: DEFAULT_MAX_TURNS,
+                    trust: false,
                 },
-                cwd: None,
-                max_turns: DEFAULT_MAX_TURNS,
                 session: ephemeral_session_args(),
-                trust: false,
             },
             None,
             false,
@@ -403,19 +402,21 @@ mod tests {
 
         let err = build_chat_agent_with_default_config(
             ChatArgs {
-                provider: ProviderArgs {
-                    config: None,
-                    model: None,
-                    profile: None,
-                    system: None,
-                    base_url: None,
-                    api_key: None,
-                    reasoning_effort: None,
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: None,
+                        model: None,
+                        profile: None,
+                        system: None,
+                        base_url: None,
+                        api_key: None,
+                        reasoning_effort: None,
+                    },
+                    cwd: None,
+                    max_turns: DEFAULT_MAX_TURNS,
+                    trust: false,
                 },
-                cwd: None,
-                max_turns: DEFAULT_MAX_TURNS,
                 session: ephemeral_session_args(),
-                trust: false,
             },
             None,
             false,
@@ -483,19 +484,21 @@ mod tests {
 
         let (_agent, _app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
-                provider: ProviderArgs {
-                    config: Some(cfg_file.path().to_path_buf()),
-                    model: None,
-                    profile: None,
-                    system: None,
-                    base_url: None,
-                    api_key: None,
-                    reasoning_effort: None,
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        model: None,
+                        profile: None,
+                        system: None,
+                        base_url: None,
+                        api_key: None,
+                        reasoning_effort: None,
+                    },
+                    cwd: Some(dir.path().to_path_buf()),
+                    max_turns: DEFAULT_MAX_TURNS,
+                    trust: false,
                 },
-                cwd: Some(dir.path().to_path_buf()),
-                max_turns: DEFAULT_MAX_TURNS,
                 session: ephemeral_session_args(),
-                trust: false,
             },
             None,
             false,
