@@ -276,6 +276,8 @@ mod tests {
             padding_x = 2
             min_height = 2
             max_height = 8
+            mouse_capture = true
+            mouse_scroll_lines = 5
 
             [chrome]
             transcript_border = true
@@ -296,6 +298,8 @@ mod tests {
             padding_x = 0
             min_height = 1
             max_height = 4
+            mouse_capture = false
+            mouse_scroll_lines = 2
 
             [chrome]
             transcript_border = false
@@ -329,6 +333,8 @@ mod tests {
         assert_eq!(input.padding_x, Some(0));
         assert_eq!(input.min_height, Some(1));
         assert_eq!(input.max_height, Some(4));
+        assert_eq!(input.mouse_capture, Some(false));
+        assert_eq!(input.mouse_scroll_lines, Some(2));
 
         let chrome = base.chrome.expect("chrome patch should be present");
         assert_eq!(chrome.transcript_border, Some(false));

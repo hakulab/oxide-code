@@ -376,6 +376,8 @@ mod tests {
         assert_eq!(cfg.input.padding_x, 1);
         assert_eq!(cfg.input.min_height, 1);
         assert_eq!(cfg.input.max_height, 6);
+        assert!(cfg.input.mouse_capture);
+        assert_eq!(cfg.input.mouse_scroll_lines, 3);
         assert!(!cfg.chrome.transcript_border);
         assert_eq!(cfg.chrome.message_style, MessageStyle::AccentBar);
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);
