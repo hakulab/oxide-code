@@ -890,4 +890,28 @@ mod tests {
         assert_eq!(received.len(), 1);
         assert!(received[0].headers.get("x-goog-api-key").is_none());
     }
+
+    #[test]
+    fn from_request_rejects_attachment_blocks() {
+        let req = Request {
+            model: "gemini-4-carbon".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: crate::message::AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let err = GeminiRequest::from_request(&req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+    }
 }

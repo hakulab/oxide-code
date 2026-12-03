@@ -1022,4 +1022,28 @@ mod tests {
         let err = state.pending.pop_front().unwrap().unwrap_err();
         assert!(matches!(err, ClientError::StreamParse(ref msg) if msg.contains("read_file")));
     }
+
+    #[test]
+    fn from_request_rejects_attachment_blocks() {
+        let req = Request {
+            model: "claude-sonnet-5-5".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: crate::message::AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let err = AnthropicRequest::from_request(&req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+    }
 }

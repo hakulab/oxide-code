@@ -104,16 +104,21 @@ impl CatalogModel {
     #[must_use]
     pub fn supports_media_type(&self, media_type: &str) -> bool {
         let mime = media_type.split(';').next().unwrap_or("").trim();
-        let lower = mime.to_ascii_lowercase();
-        let modality = if lower.starts_with("text/") {
+        let Some((ty, subtype)) = mime.split_once('/') else {
+            return false;
+        };
+        if subtype.is_empty() {
+            return false;
+        }
+        let modality = if ty.eq_ignore_ascii_case("text") {
             InputModality::Text
-        } else if lower.starts_with("image/") {
+        } else if ty.eq_ignore_ascii_case("image") {
             InputModality::Image
-        } else if lower == "application/pdf" {
+        } else if ty.eq_ignore_ascii_case("application") && subtype.eq_ignore_ascii_case("pdf") {
             InputModality::Pdf
-        } else if lower.starts_with("audio/") {
+        } else if ty.eq_ignore_ascii_case("audio") {
             InputModality::Audio
-        } else if lower.starts_with("video/") {
+        } else if ty.eq_ignore_ascii_case("video") {
             InputModality::Video
         } else {
             return false;
@@ -621,6 +626,7 @@ mod tests {
         assert_eq!(text_only.max_attachment_bytes, None);
         assert!(text_only.supports_media_type("text/plain"));
         assert!(text_only.supports_media_type("TEXT/MARKDOWN; charset=utf-8"));
+        assert!(!text_only.supports_media_type("text/"));
         assert!(!text_only.supports_media_type("image/png"));
         assert!(!text_only.supports_media_type("application/pdf"));
 
@@ -628,6 +634,8 @@ mod tests {
         assert_eq!(multimodal.max_attachment_bytes, Some(20_971_520));
         assert!(multimodal.supports_media_type("text/plain"));
         assert!(multimodal.supports_media_type("image/jpeg"));
+        assert!(!multimodal.supports_media_type("image/"));
+        assert!(!multimodal.supports_media_type("text"));
         assert!(multimodal.supports_media_type("application/pdf"));
         assert!(multimodal.supports_media_type("audio/mpeg"));
         assert!(multimodal.supports_media_type("video/mp4"));

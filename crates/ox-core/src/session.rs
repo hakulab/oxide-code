@@ -14,7 +14,7 @@ use crate::fs;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Errors produced while opening or querying a [`SessionStore`].
 #[derive(Debug, Error)]
@@ -495,7 +495,13 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                  UNIQUE (session_id, seq)
              );
 
-             CREATE TABLE IF NOT EXISTS blobs (
+             PRAGMA user_version = 1;",
+        )?;
+    }
+
+    if version < 2 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS blobs (
                  sha256 TEXT PRIMARY KEY,
                  media_type TEXT NOT NULL,
                  size_bytes INTEGER NOT NULL,
@@ -503,7 +509,7 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                  created_at INTEGER NOT NULL
              );
 
-             PRAGMA user_version = 1;",
+             PRAGMA user_version = 2;",
         )?;
     }
 
@@ -1200,5 +1206,61 @@ mod tests {
             store.load_messages("session-1").expect("load messages"),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn migrates_v1_database_without_blobs_table_to_v2() {
+        let dir = tempdir().expect("create tempdir");
+        let db_path = dir.path().join("v1.db");
+
+        {
+            let conn = Connection::open(&db_path).expect("open raw v1 db");
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     working_dir TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     UNIQUE (session_id, seq)
+                 );
+                 PRAGMA user_version = 1;",
+            )
+            .expect("seed v1 schema");
+        }
+
+        let store = SessionStore::open(&db_path).expect("migrate v1 db to v2");
+        let version: u32 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+        store
+            .create_session("s1", "Migrated", "model-a", "/work")
+            .expect("create session after migration");
+        let payload = BASE64_STANDARD.encode(b"upgraded");
+        store
+            .append_message(
+                "s1",
+                &Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Attachment {
+                        media_type: "image/png".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 { data: payload },
+                    }],
+                },
+            )
+            .expect("store blob after v1 -> v2 migration");
     }
 }
