@@ -146,21 +146,17 @@ impl Theme {
     pub fn by_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "default" => Some(Self::default()),
-            "catppuccin-mocha" => Some(Self::load_builtin(CATPPUCCIN_MOCHA_TOML)),
-            "catppuccin-latte" => Some(Self::load_builtin(CATPPUCCIN_LATTE_TOML)),
+            "catppuccin-mocha" => Some(Self::load_builtin_root(CATPPUCCIN_MOCHA_TOML)),
+            "catppuccin-latte" => Some(Self::load_builtin_root(CATPPUCCIN_LATTE_TOML)),
             _ => None,
         }
     }
 
     fn load_builtin_root(toml: &str) -> Self {
         let spec: ThemeFile =
-            toml::from_str(toml).expect("bundled default theme TOML must be valid");
+            toml::from_str(toml).expect("bundled built-in theme TOML must be valid");
         Self::apply_file_spec(Self::empty(), &spec)
-            .expect("bundled default theme TOML must resolve cleanly")
-    }
-
-    fn load_builtin(toml: &str) -> Self {
-        Self::from_toml(toml).expect("bundled built-in theme TOML must be valid")
+            .expect("bundled built-in theme TOML must resolve cleanly")
     }
 
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
@@ -785,5 +781,24 @@ mod tests {
         assert_eq!(theme.md_code_comment, base.md_code_comment);
         assert_eq!(theme.md_code_number, base.md_code_number);
         assert_eq!(theme.md_code_type, base.md_code_type);
+    }
+
+    #[test]
+    fn catppuccin_palettes_do_not_inherit_default_modifiers() {
+        for name in ["catppuccin-mocha", "catppuccin-latte"] {
+            let theme = Theme::by_name(name).expect("catppuccin palette should load");
+            assert!(
+                !theme.border.add_modifier.contains(Modifier::DIM),
+                "{name} border should not inherit DIM from default.toml"
+            );
+            assert!(
+                !theme.muted.add_modifier.contains(Modifier::DIM),
+                "{name} muted should not inherit DIM from default.toml"
+            );
+            assert!(
+                !theme.md_code_keyword.add_modifier.contains(Modifier::BOLD),
+                "{name} md_code_keyword should not inherit BOLD from default.toml"
+            );
+        }
     }
 }

@@ -37,7 +37,7 @@ supported_efforts = ["low", "medium", "high"]
 | User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
 | Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
 
-Missing override files are skipped. You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
+Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust](trust.md)). You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
 
 ## Reasoning Effort Clamping
 

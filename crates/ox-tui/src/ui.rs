@@ -3,6 +3,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
@@ -12,10 +13,22 @@ use crate::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiGlyphsConfig,
     TuiInputConfig,
 };
-use crate::markdown::{MarkdownCache, render_markdown_incremental_with_width};
+use crate::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::overlay::Overlay;
 use crate::statusline::render_statusline;
 use crate::theme::RenderCtx;
+
+/// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
+const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
+    top_left: "+",
+    top_right: "+",
+    bottom_left: "+",
+    bottom_right: "+",
+    vertical_left: "|",
+    vertical_right: "|",
+    horizontal_top: "-",
+    horizontal_bottom: "-",
+};
 
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
@@ -44,7 +57,8 @@ pub fn render(app: &App, frame: &mut Frame) {
         expanded: app.expanded(),
     };
     let config = app.tui_config();
-    let input_height = compute_input_height(app.input(), &config.input);
+    let ascii = config.glyphs.is_ascii();
+    let input_height = compute_input_height(app.input(), &config.input, frame.area().width);
 
     let (slots, constraints) = build_layout_plan(
         config,
@@ -65,11 +79,11 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                render_input(app, ctx, &config.input, frame, area);
+                render_input(app, ctx, &config.input, ascii, frame, area);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_status(app, ctx, frame, area);
+                render_statusline(app, ctx, frame, area);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) => {
@@ -78,7 +92,7 @@ pub fn render(app: &App, frame: &mut Frame) {
 
             ResolvedSlot::Overlay => {
                 if let Some(overlay) = app.overlay() {
-                    render_overlay(overlay, ctx, frame, area);
+                    render_overlay(overlay, ctx, ascii, frame, area);
                 }
             }
 
@@ -138,10 +152,34 @@ fn build_layout_plan(
     (slots, constraints)
 }
 
-fn compute_input_height(input: &str, cfg: &TuiInputConfig) -> u16 {
+fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
+    let inner_width = match cfg.border {
+        InputBorderStyle::Rounded | InputBorderStyle::Plain => area_width.saturating_sub(2),
+        InputBorderStyle::TopBottom | InputBorderStyle::None => area_width,
+    };
+    let pad = cfg.padding_x.min(inner_width / 2);
+    usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
+}
+
+fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u16 {
     let min_rows = cfg.min_height.max(1);
     let max_rows = cfg.max_height.max(min_rows);
-    let content_lines = u16::try_from(input.split('\n').count())
+    let content_width = input_content_width(cfg, area_width);
+    let prompt_pad = " ".repeat(cfg.prompt.width());
+    let visual_lines: usize = input
+        .split('\n')
+        .enumerate()
+        .map(|(idx, line)| {
+            let line_prefix = if idx == 0 {
+                cfg.prompt.as_str()
+            } else {
+                prompt_pad.as_str()
+            };
+            let prefixed = format!("{line_prefix}{line}");
+            wrap_single_line(&prefixed, content_width).len()
+        })
+        .sum();
+    let content_lines = u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(min_rows, max_rows);
     let border_rows = match cfg.border {
@@ -228,8 +266,13 @@ fn render_transcript(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let ascii = config.glyphs.is_ascii();
     let (render_area, block) = if config.chrome.transcript_border {
-        (area, Some(Block::bordered().border_style(ctx.theme.border)))
+        let mut block = Block::bordered().border_style(ctx.theme.border);
+        if ascii {
+            block = block.border_set(ASCII_BORDER_SET);
+        }
+        (area, Some(block))
     } else {
         (inset_horizontal(area, config.layout.padding_x), None)
     };
@@ -281,50 +324,7 @@ fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
 
 fn wrapped_single_line_count(line: &Line<'_>, width: usize) -> usize {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    if text.is_empty() {
-        return 1;
-    }
-
-    let mut rows = 1usize;
-    let mut col = 0usize;
-    let mut chars = text.chars().peekable();
-    while let Some(&ch) = chars.peek() {
-        let is_ws = ch.is_whitespace();
-        let mut token_len = 0usize;
-        while let Some(&c) = chars.peek() {
-            if c.is_whitespace() != is_ws {
-                break;
-            }
-            chars.next();
-            token_len += c.width().unwrap_or(0);
-        }
-        if is_ws {
-            if col + token_len <= width {
-                col += token_len;
-            } else {
-                rows += 1;
-                col = 0;
-            }
-        } else if col == 0 {
-            if token_len > width {
-                rows += (token_len - 1) / width;
-                col = ((token_len - 1) % width) + 1;
-            } else {
-                col = token_len;
-            }
-        } else if col + token_len <= width {
-            col += token_len;
-        } else {
-            rows += 1;
-            if token_len > width {
-                rows += (token_len - 1) / width;
-                col = ((token_len - 1) % width) + 1;
-            } else {
-                col = token_len;
-            }
-        }
-    }
-    rows
+    wrap_single_line(&text, width).len()
 }
 
 fn build_transcript_lines(
@@ -345,18 +345,9 @@ fn build_transcript_lines(
 
     markdown_caches.resize_with(entries.len(), MarkdownCache::new);
 
+    let ascii = config.glyphs.is_ascii();
     let mut lines = Vec::new();
-    if hidden_turns > 0 {
-        let label = if hidden_turns == 1 {
-            "── 1 earlier turn hidden ──".to_owned()
-        } else {
-            format!("── {hidden_turns} earlier turns hidden ──")
-        };
-        lines.push(Line::from(Span::styled(label, ctx.theme.muted)));
-        if !entries.is_empty() {
-            lines.push(Line::default());
-        }
-    }
+    push_hidden_turns_banner(&mut lines, hidden_turns, !entries.is_empty(), ctx, ascii);
 
     let gap_lines = match config.chrome.density {
         Density::Compact => 0,
@@ -368,8 +359,9 @@ fn build_transcript_lines(
         if idx > 0 {
             if config.chrome.show_dividers {
                 let rule_len = usize::from(inner_width).clamp(1, 80);
+                let rule = if ascii { "-" } else { "─" };
                 lines.push(Line::from(Span::styled(
-                    "─".repeat(rule_len),
+                    rule.repeat(rule_len),
                     ctx.theme.border,
                 )));
             }
@@ -403,12 +395,13 @@ fn build_transcript_lines(
                     MessageStyle::Prefix => Some(("ox> ", ctx.theme.assistant_prefix)),
                     MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
                 };
-                lines.extend(render_markdown_incremental_with_width(
+                lines.extend(render_markdown_incremental_with_options(
                     &mut markdown_caches[idx],
                     text,
                     first_prefix,
                     ctx.theme,
                     Some(inner_width),
+                    ascii,
                 ));
             }
 
@@ -430,13 +423,41 @@ fn build_transcript_lines(
             TranscriptEntry::System(text) => {
                 let prefix = match config.chrome.message_style {
                     MessageStyle::Prefix => "[system] ",
-                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => "· ",
+                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
+                        if ascii {
+                            "* "
+                        } else {
+                            "· "
+                        }
+                    }
                 };
                 push_prefixed_lines(&mut lines, prefix, text, ctx.theme.system, ctx.theme.system);
             }
         }
     }
     lines
+}
+
+fn push_hidden_turns_banner(
+    lines: &mut Vec<Line<'static>>,
+    hidden_turns: usize,
+    has_entries: bool,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) {
+    if hidden_turns == 0 {
+        return;
+    }
+    let bar = if ascii { "--" } else { "──" };
+    let label = if hidden_turns == 1 {
+        format!("{bar} 1 earlier turn hidden {bar}")
+    } else {
+        format!("{bar} {hidden_turns} earlier turns hidden {bar}")
+    };
+    lines.push(Line::from(Span::styled(label, ctx.theme.muted)));
+    if has_entries {
+        lines.push(Line::default());
+    }
 }
 
 fn render_user_entry(
@@ -483,16 +504,21 @@ fn render_user_entry(
         }
 
         MessageStyle::Box => {
-            out.push(Line::from(Span::styled("╭───", ctx.theme.user_prefix)));
+            let (top, side, bottom) = if glyphs.is_ascii() {
+                ("+---", "| ", "+---")
+            } else {
+                ("╭───", "│ ", "╰───")
+            };
+            out.push(Line::from(Span::styled(top, ctx.theme.user_prefix)));
             push_gutter_lines(
                 out,
-                "│ ",
+                side,
                 text,
                 ctx.theme.user_prefix,
                 ctx.theme.user_body,
                 inner_width,
             );
-            out.push(Line::from(Span::styled("╰───", ctx.theme.user_prefix)));
+            out.push(Line::from(Span::styled(bottom, ctx.theme.user_prefix)));
         }
     }
 }
@@ -548,188 +574,113 @@ fn render_tool_call(
     } else {
         glyphs.tool_collapsed.as_str()
     };
+    let (icon, header_style, body) = match status {
+        ToolCallStatus::Running => (glyphs.tool_running.as_str(), ctx.theme.tool_running, None),
+        ToolCallStatus::Ok(output) => (
+            glyphs.tool_ok.as_str(),
+            ctx.theme.tool_ok,
+            Some(("out", output.as_str(), ctx.theme.tool_body, ctx.theme.muted)),
+        ),
+        ToolCallStatus::Error(err) => (
+            glyphs.tool_error.as_str(),
+            ctx.theme.tool_error,
+            Some((
+                "err",
+                err.as_str(),
+                ctx.theme.tool_error,
+                ctx.theme.tool_error,
+            )),
+        ),
+    };
+    let ascii = glyphs.is_ascii();
+    let header = format!("{marker} {icon} {name}");
+
     match tool_style {
         ToolStyle::Compact => {
-            render_tool_call_compact(out, marker, name, arguments, status, ctx, glyphs);
-        }
-        ToolStyle::Card => render_tool_call_card(out, marker, name, arguments, status, ctx, glyphs),
-    }
-}
-
-fn render_tool_call_compact(
-    out: &mut Vec<Line<'static>>,
-    marker: &str,
-    name: &str,
-    arguments: &str,
-    status: &ToolCallStatus,
-    ctx: RenderCtx<'_>,
-    glyphs: &TuiGlyphsConfig,
-) {
-    match status {
-        ToolCallStatus::Running => {
-            out.push(Line::from(Span::styled(
-                format!("{marker} {} {name}", glyphs.tool_running),
-                ctx.theme.tool_running,
-            )));
-            if ctx.expanded && !arguments.is_empty() {
-                push_tool_body(out, "args", arguments, ctx.theme.tool_body);
-            }
-        }
-
-        ToolCallStatus::Ok(output) => {
-            if ctx.expanded {
-                out.push(Line::from(Span::styled(
-                    format!("{marker} {} {name}", glyphs.tool_ok),
-                    ctx.theme.tool_ok,
-                )));
-                if !arguments.is_empty() {
-                    push_tool_body(out, "args", arguments, ctx.theme.tool_body);
-                }
-                push_tool_body(out, "out", output, ctx.theme.tool_body);
-            } else {
-                let summary = first_line_preview(output);
+            if let Some((_, text, _, summary_style)) = body
+                && !ctx.expanded
+            {
+                let summary = first_line_preview(text);
                 out.push(Line::from(vec![
-                    Span::styled(
-                        format!("{marker} {} {name}", glyphs.tool_ok),
-                        ctx.theme.tool_ok,
-                    ),
-                    Span::styled(format!("  {summary}"), ctx.theme.muted),
+                    Span::styled(header, header_style),
+                    Span::styled(format!("  {summary}"), summary_style),
                 ]));
+                return;
             }
-        }
-
-        ToolCallStatus::Error(err) => {
+            out.push(Line::from(Span::styled(header, header_style)));
             if ctx.expanded {
-                out.push(Line::from(Span::styled(
-                    format!("{marker} {} {name}", glyphs.tool_error),
-                    ctx.theme.tool_error,
-                )));
+                let prefix = if ascii { "  | " } else { "  │ " };
                 if !arguments.is_empty() {
-                    push_tool_body(out, "args", arguments, ctx.theme.tool_body);
-                }
-                push_tool_body(out, "err", err, ctx.theme.tool_error);
-            } else {
-                let summary = first_line_preview(err);
-                out.push(Line::from(vec![
-                    Span::styled(
-                        format!("{marker} {} {name}", glyphs.tool_error),
-                        ctx.theme.tool_error,
-                    ),
-                    Span::styled(format!("  {summary}"), ctx.theme.tool_error),
-                ]));
-            }
-        }
-    }
-}
-
-fn render_tool_call_card(
-    out: &mut Vec<Line<'static>>,
-    marker: &str,
-    name: &str,
-    arguments: &str,
-    status: &ToolCallStatus,
-    ctx: RenderCtx<'_>,
-    glyphs: &TuiGlyphsConfig,
-) {
-    let (icon, header_style) = match status {
-        ToolCallStatus::Running => (glyphs.tool_running.as_str(), ctx.theme.tool_running),
-        ToolCallStatus::Ok(_) => (glyphs.tool_ok.as_str(), ctx.theme.tool_ok),
-        ToolCallStatus::Error(_) => (glyphs.tool_error.as_str(), ctx.theme.tool_error),
-    };
-    out.push(Line::from(vec![
-        Span::styled("╭─ ", ctx.theme.border),
-        Span::styled(format!("{marker} {icon} {name}"), header_style),
-    ]));
-
-    match status {
-        ToolCallStatus::Running => {
-            if ctx.expanded && !arguments.is_empty() {
-                push_card_body(
-                    out,
-                    "args",
-                    arguments,
-                    ctx.theme.border,
-                    ctx.theme.tool_body,
-                );
-            }
-        }
-
-        ToolCallStatus::Ok(output) => {
-            if ctx.expanded {
-                if !arguments.is_empty() {
-                    push_card_body(
+                    push_tool_body(
                         out,
+                        prefix,
+                        ctx.theme.tool_body,
                         "args",
                         arguments,
-                        ctx.theme.border,
                         ctx.theme.tool_body,
                     );
                 }
-                push_card_body(out, "out", output, ctx.theme.border, ctx.theme.tool_body);
-            } else {
-                let summary = first_line_preview(output);
-                out.push(Line::from(vec![
-                    Span::styled("│ ", ctx.theme.border),
-                    Span::styled(summary, ctx.theme.muted),
-                ]));
+                if let Some((label, text, body_style, _)) = body {
+                    push_tool_body(out, prefix, body_style, label, text, body_style);
+                }
             }
         }
 
-        ToolCallStatus::Error(err) => {
+        ToolStyle::Card => {
+            let (top, side, bottom) = if ascii {
+                ("+- ", "| ", "+---")
+            } else {
+                ("╭─ ", "│ ", "╰───")
+            };
+            out.push(Line::from(vec![
+                Span::styled(top, ctx.theme.border),
+                Span::styled(header, header_style),
+            ]));
             if ctx.expanded {
                 if !arguments.is_empty() {
-                    push_card_body(
+                    push_tool_body(
                         out,
+                        side,
+                        ctx.theme.border,
                         "args",
                         arguments,
-                        ctx.theme.border,
                         ctx.theme.tool_body,
                     );
                 }
-                push_card_body(out, "err", err, ctx.theme.border, ctx.theme.tool_error);
-            } else {
-                let summary = first_line_preview(err);
+                if let Some((label, text, body_style, _)) = body {
+                    push_tool_body(out, side, ctx.theme.border, label, text, body_style);
+                }
+            } else if let Some((_, text, _, summary_style)) = body {
+                let summary = first_line_preview(text);
                 out.push(Line::from(vec![
-                    Span::styled("│ ", ctx.theme.border),
-                    Span::styled(summary, ctx.theme.tool_error),
+                    Span::styled(side, ctx.theme.border),
+                    Span::styled(summary, summary_style),
                 ]));
             }
+            out.push(Line::from(Span::styled(bottom, ctx.theme.border)));
         }
     }
-
-    out.push(Line::from(Span::styled("╰───", ctx.theme.border)));
 }
 
-fn push_card_body(
+fn push_tool_body(
     out: &mut Vec<Line<'static>>,
+    prefix: &str,
+    prefix_style: Style,
     label: &str,
     text: &str,
-    border_style: Style,
     body_style: Style,
 ) {
     let mut lines = text.split('\n');
     let first = lines.next().unwrap_or_default();
     out.push(Line::from(vec![
-        Span::styled("│ ", border_style),
+        Span::styled(prefix.to_owned(), prefix_style),
         Span::styled(format!("{label}: {first}"), body_style),
     ]));
     for rest in lines {
         out.push(Line::from(vec![
-            Span::styled("│ ", border_style),
+            Span::styled(prefix.to_owned(), prefix_style),
             Span::styled(rest.to_owned(), body_style),
         ]));
-    }
-}
-
-fn push_tool_body(out: &mut Vec<Line<'static>>, label: &str, text: &str, style: Style) {
-    let mut lines = text.split('\n');
-    let first = lines.next().unwrap_or_default();
-    out.push(Line::from(Span::styled(
-        format!("  │ {label}: {first}"),
-        style,
-    )));
-    for rest in lines {
-        out.push(Line::from(Span::styled(format!("  │ {rest}"), style)));
     }
 }
 
@@ -750,6 +701,69 @@ fn push_gutter_lines(
     }
 }
 
+fn wrap_single_line(raw_line: &str, max_width: usize) -> Vec<String> {
+    if max_width == 0 || raw_line.is_empty() {
+        return vec![raw_line.to_owned()];
+    }
+
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut current_w = 0usize;
+    let mut chars = raw_line.chars().peekable();
+
+    while let Some(&ch) = chars.peek() {
+        let is_ws = ch.is_whitespace();
+        let mut token = String::new();
+        let mut tok_w = 0usize;
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() != is_ws {
+                break;
+            }
+            chars.next();
+            token.push(c);
+            tok_w += c.width().unwrap_or(0);
+        }
+
+        if is_ws {
+            if current_w + tok_w <= max_width {
+                current.push_str(&token);
+                current_w += tok_w;
+            } else {
+                out.push(std::mem::take(&mut current));
+                current_w = 0;
+            }
+            continue;
+        }
+
+        if current_w > 0 && current_w + tok_w > max_width {
+            out.push(current.trim_end().to_owned());
+            current.clear();
+            current_w = 0;
+        }
+
+        if current_w + tok_w <= max_width {
+            current.push_str(&token);
+            current_w += tok_w;
+        } else {
+            for c in token.chars() {
+                let cw = c.width().unwrap_or(0);
+                if current_w > 0 && current_w + cw > max_width {
+                    out.push(std::mem::take(&mut current));
+                    current_w = 0;
+                }
+                current.push(c);
+                current_w += cw;
+            }
+        }
+    }
+
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+
+    out
+}
+
 fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     if max_width == 0 {
         return text.split('\n').map(str::to_owned).collect();
@@ -757,66 +771,8 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
 
     let mut out = Vec::new();
     for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            out.push(String::new());
-            continue;
-        }
-
-        let mut current = String::new();
-        let mut current_w = 0usize;
-        let mut chars = raw_line.chars().peekable();
-
-        while let Some(&ch) = chars.peek() {
-            let is_ws = ch.is_whitespace();
-            let mut token = String::new();
-            let mut tok_w = 0usize;
-            while let Some(&c) = chars.peek() {
-                if c.is_whitespace() != is_ws {
-                    break;
-                }
-                chars.next();
-                token.push(c);
-                tok_w += c.width().unwrap_or(0);
-            }
-
-            if is_ws {
-                if current_w + tok_w <= max_width {
-                    current.push_str(&token);
-                    current_w += tok_w;
-                } else {
-                    out.push(std::mem::take(&mut current));
-                    current_w = 0;
-                }
-                continue;
-            }
-
-            if current_w > 0 && current_w + tok_w > max_width {
-                out.push(current.trim_end().to_owned());
-                current.clear();
-                current_w = 0;
-            }
-
-            if current_w + tok_w <= max_width {
-                current.push_str(&token);
-                current_w += tok_w;
-            } else {
-                for c in token.chars() {
-                    let cw = c.width().unwrap_or(0);
-                    if current_w > 0 && current_w + cw > max_width {
-                        out.push(std::mem::take(&mut current));
-                        current_w = 0;
-                    }
-                    current.push(c);
-                    current_w += cw;
-                }
-            }
-        }
-
-        if !current.is_empty() {
-            out.push(current);
-        }
+        out.extend(wrap_single_line(raw_line, max_width));
     }
-
     out
 }
 
@@ -890,7 +846,22 @@ fn overlay_height(overlay: &Overlay) -> u16 {
     }
 }
 
-fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
+fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {
+    let block = Block::bordered().title(title).border_style(border_style);
+    if ascii {
+        block.border_set(ASCII_BORDER_SET)
+    } else {
+        block.border_type(BorderType::Rounded)
+    }
+}
+
+fn render_overlay(
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
     match overlay {
         Overlay::Select {
             title,
@@ -929,12 +900,11 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
                     lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
                 }
             }
-            let widget = Paragraph::new(lines).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(format!(" {title} (Enter select, Esc cancel) "))
-                    .border_style(ctx.theme.border_focused),
-            );
+            let widget = Paragraph::new(lines).block(overlay_block(
+                format!(" {title} (Enter select, Esc cancel) "),
+                ctx.theme.border_focused,
+                ascii,
+            ));
             frame.render_widget(widget, area);
         }
 
@@ -961,31 +931,74 @@ fn render_overlay(overlay: &Overlay, ctx: RenderCtx<'_>, frame: &mut Frame, area
                     Span::styled(" [No] ", no_style),
                 ]),
             ];
-            let widget = Paragraph::new(lines).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(format!(" {title} (y/n, Esc cancel) "))
-                    .border_style(ctx.theme.border_focused),
-            );
+            let widget = Paragraph::new(lines).block(overlay_block(
+                format!(" {title} (y/n, Esc cancel) "),
+                ctx.theme.border_focused,
+                ascii,
+            ));
             frame.render_widget(widget, area);
         }
 
         Overlay::Input { title, value, .. } => {
-            let widget = Paragraph::new(value.as_str()).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(format!(" {title} (Enter confirm, Esc cancel) "))
-                    .border_style(ctx.theme.border_focused),
-            );
+            let widget = Paragraph::new(value.as_str()).block(overlay_block(
+                format!(" {title} (Enter confirm, Esc cancel) "),
+                ctx.theme.border_focused,
+                ascii,
+            ));
             frame.render_widget(widget, area);
         }
     }
+}
+
+fn render_input_border(
+    border: InputBorderStyle,
+    border_style: Style,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) -> Rect {
+    let block = match border {
+        InputBorderStyle::TopBottom => {
+            let block = Block::default()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_style(border_style);
+            if ascii {
+                block.border_set(ASCII_BORDER_SET)
+            } else {
+                block
+            }
+        }
+
+        InputBorderStyle::Rounded => {
+            let block = Block::bordered().border_style(border_style);
+            if ascii {
+                block.border_set(ASCII_BORDER_SET)
+            } else {
+                block.border_type(BorderType::Rounded)
+            }
+        }
+
+        InputBorderStyle::Plain => {
+            let block = Block::bordered().border_style(border_style);
+            if ascii {
+                block.border_set(ASCII_BORDER_SET)
+            } else {
+                block
+            }
+        }
+
+        InputBorderStyle::None => return area,
+    };
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
 }
 
 fn render_input(
     app: &App,
     ctx: RenderCtx<'_>,
     cfg: &TuiInputConfig,
+    ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -996,34 +1009,7 @@ fn render_input(
         ctx.theme.border
     };
 
-    let inner = match cfg.border {
-        InputBorderStyle::TopBottom => {
-            let block = Block::default()
-                .borders(Borders::TOP | Borders::BOTTOM)
-                .border_style(border_style);
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            inner
-        }
-
-        InputBorderStyle::Rounded => {
-            let block = Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(border_style);
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            inner
-        }
-
-        InputBorderStyle::Plain => {
-            let block = Block::bordered().border_style(border_style);
-            let inner = block.inner(area);
-            frame.render_widget(block, area);
-            inner
-        }
-
-        InputBorderStyle::None => area,
-    };
+    let inner = render_input_border(cfg.border, border_style, ascii, frame, area);
 
     let content_area = inset_horizontal(inner, cfg.padding_x);
     let prompt_style = if focused {
@@ -1067,9 +1053,25 @@ fn render_input(
 
     if focused && content_area.width > 0 && content_area.height > 0 {
         let prefix = &app.input()[..app.cursor().min(app.input().len())];
-        let row = u16::try_from(prefix.matches('\n').count()).unwrap_or(0);
-        let col_str = prefix.split('\n').next_back().unwrap_or_default();
-        let col = u16::try_from(col_str.width()).unwrap_or(0);
+        let content_width = usize::from(content_area.width);
+        let mut cursor_row = 0usize;
+        let mut cursor_col = usize::from(prompt_width);
+        let logical_lines: Vec<&str> = prefix.split('\n').collect();
+        for (idx, line) in logical_lines.iter().enumerate() {
+            let line_prefix = if idx == 0 {
+                cfg.prompt.as_str()
+            } else {
+                continuation_pad.as_str()
+            };
+            let prefixed = format!("{line_prefix}{line}");
+            let wrapped = wrap_single_line(&prefixed, content_width);
+            if idx + 1 < logical_lines.len() {
+                cursor_row += wrapped.len();
+            } else {
+                cursor_row += wrapped.len().saturating_sub(1);
+                cursor_col = wrapped.last().map_or(0, |s| s.width());
+            }
+        }
         let max_x = content_area
             .x
             .saturating_add(content_area.width.saturating_sub(1));
@@ -1078,16 +1080,14 @@ fn render_input(
             .saturating_add(content_area.height.saturating_sub(1));
         let cursor_x = content_area
             .x
-            .saturating_add(prompt_width)
-            .saturating_add(col)
+            .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
             .min(max_x);
-        let cursor_y = content_area.y.saturating_add(row).min(max_y);
+        let cursor_y = content_area
+            .y
+            .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX))
+            .min(max_y);
         frame.set_cursor_position(Position::new(cursor_x, cursor_y));
     }
-}
-
-fn render_status(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    render_statusline(app, ctx, frame, area);
 }
 
 #[cfg(test)]
@@ -1870,5 +1870,71 @@ mod tests {
         assert!(app.remove_subagent("sub-1"));
         assert!(app.remove_subagent("sub-2"));
         assert_eq!(render_to_string(&app, 80, 12), idle_screen);
+    }
+
+    #[test]
+    fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
+        let mut cfg = TuiConfig::default();
+        cfg.input.prompt = "> ".to_owned();
+        cfg.input.padding_x = 0;
+        cfg.input.border = InputBorderStyle::TopBottom;
+        cfg.input.min_height = 1;
+        cfg.input.max_height = 5;
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+        // Width 12 with "> " (2 cols): "hello world foo" wraps to 2 visual rows:
+        // row 0: "> hello" (7 cols), row 1: "world foo" (9 cols).
+        for ch in "hello world foo".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+
+        let input_h = super::compute_input_height(app.input(), &app.tui_config().input, 12);
+        assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
+
+        let (_, cursor) = render_with_cursor(&app, 12, 12);
+        // Layout height 12: transcript (7) + input (4, rows 7..11, content rows 8..10) + status (1).
+        assert_eq!(cursor, Position::new(9, 9));
+    }
+
+    #[test]
+    fn ascii_preset_renders_only_seven_bit_ascii_characters() {
+        let mut cfg = TuiConfig::default();
+        let patch = crate::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+        cfg.apply(&patch);
+        cfg.chrome.show_dividers = true;
+        cfg.chrome.tool_style = ToolStyle::Card;
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+        app.submit_user_message("hello".into());
+        app.apply_agent_event(AgentEvent::TextDelta(
+            "# Heading\n\n- item one\n> quote\n\n---\n\n```rust\nlet x = 1;\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
+                .into(),
+        ));
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: "call_1".into(),
+            name: "read".into(),
+            arguments: r#"{"path":"a.rs"}"#.into(),
+        });
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "call_1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+        });
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+        app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
+
+        let screen = render_to_string(&app, 80, 30);
+        for (idx, ch) in screen.char_indices() {
+            assert!(
+                ch.is_ascii(),
+                "non-ASCII char {ch:?} (U+{:04X}) at byte {idx} in screen:\n{screen}",
+                ch as u32
+            );
+        }
     }
 }

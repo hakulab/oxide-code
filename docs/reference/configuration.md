@@ -27,7 +27,7 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 2. `config.toml`
 3. `config.d/*.toml` (lexicographical filename order)
 4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`)
-5. CLI flags (`--model`, `--base-url`, `--api-key`, `--reasoning-effort`)
+5. CLI flags (`--model`, `--profile`, `--base-url`, `--api-key`, `--reasoning-effort`)
 
 Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`, `plugins`) append in order, and scalars (`default_model`, `theme`) take the highest-precedence non-empty value.
 
@@ -173,3 +173,7 @@ Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process 
 ## `[tui]`
 
 Optional declarative TUI preset, layout, input box, transcript chrome, and glyph settings. See [TUI](tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
+
+## `[statusline]`
+
+Optional TUI statusline segment layout, context usage thresholds, or external command replacement. See [Statusline](statusline.md) for the full field schema and JSON payload format.

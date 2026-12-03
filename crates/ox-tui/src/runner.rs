@@ -271,40 +271,38 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
     Ok(trimmed.to_owned())
 }
 
+fn enter_screen(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
+    if mouse_capture {
+        execute!(writer, EnterAlternateScreen, EnableMouseCapture)
+    } else {
+        execute!(writer, EnterAlternateScreen)
+    }
+}
+
+fn leave_screen(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {
+    if mouse_capture {
+        execute!(writer, DisableMouseCapture, LeaveAlternateScreen)
+    } else {
+        execute!(writer, LeaveAlternateScreen)
+    }
+}
+
 fn suspend_and_edit(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     initial: &str,
     mouse_capture: bool,
 ) -> Result<EditorOutcome> {
     disable_raw_mode()?;
-    let leave_res = if mouse_capture {
-        execute!(
-            terminal.backend_mut(),
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        )
-    } else {
-        execute!(terminal.backend_mut(), LeaveAlternateScreen)
-    };
-    if let Err(err) = leave_res {
-        let _: io::Result<()> = enable_raw_mode();
+    if let Err(err) = leave_screen(terminal.backend_mut(), mouse_capture) {
+        _ = enable_raw_mode();
         return Err(err.into());
     }
-    let _: io::Result<()> = terminal.show_cursor();
+    _ = terminal.show_cursor();
 
     let editor_cmd = resolve_editor_command();
     let edit_result = open_in_external_editor_with(&editor_cmd, initial);
 
-    let enter_err = if mouse_capture {
-        execute!(
-            terminal.backend_mut(),
-            EnterAlternateScreen,
-            EnableMouseCapture
-        )
-        .err()
-    } else {
-        execute!(terminal.backend_mut(), EnterAlternateScreen).err()
-    };
+    let enter_err = enter_screen(terminal.backend_mut(), mouse_capture).err();
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
 
@@ -326,13 +324,8 @@ impl TerminalGuard {
     fn enter(mouse_capture: bool) -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        let enter_res = if mouse_capture {
-            execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
-        } else {
-            execute!(stdout, EnterAlternateScreen)
-        };
-        if let Err(err) = enter_res {
-            let _: io::Result<()> = disable_raw_mode();
+        if let Err(err) = enter_screen(&mut stdout, mouse_capture) {
+            _ = disable_raw_mode();
             return Err(err.into());
         }
         let backend = CrosstermBackend::new(stdout);
@@ -343,13 +336,8 @@ impl TerminalGuard {
             }),
 
             Err(err) => {
-                if mouse_capture {
-                    let _: io::Result<()> =
-                        execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
-                } else {
-                    let _: io::Result<()> = execute!(io::stdout(), LeaveAlternateScreen);
-                }
-                let _: io::Result<()> = disable_raw_mode();
+                _ = leave_screen(&mut io::stdout(), mouse_capture);
+                _ = disable_raw_mode();
                 Err(err.into())
             }
         }
@@ -362,17 +350,9 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _: io::Result<()> = disable_raw_mode();
-        if self.mouse_capture {
-            let _: io::Result<()> = execute!(
-                self.terminal.backend_mut(),
-                DisableMouseCapture,
-                LeaveAlternateScreen
-            );
-        } else {
-            let _: io::Result<()> = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
-        }
-        let _: io::Result<()> = self.terminal.show_cursor();
+        _ = disable_raw_mode();
+        _ = leave_screen(self.terminal.backend_mut(), self.mouse_capture);
+        _ = self.terminal.show_cursor();
     }
 }
 
