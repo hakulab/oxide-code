@@ -15,6 +15,7 @@ hakulattic
 indoc
 isom
 libiconv
+magick
 Menlo
 nixfmt
 nixos

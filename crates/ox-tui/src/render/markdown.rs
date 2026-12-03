@@ -292,7 +292,7 @@ impl<'a> MarkdownRenderer<'a> {
         self.flush_line();
         if let Some(prev_end) = self.last_top_block_end
             && !self.out.is_empty()
-            && has_blank_line(&self.source[prev_end.saturating_sub(1)..])
+            && has_blank_line(&self.source[prev_end..])
         {
             self.push_line(Vec::new());
         }
@@ -306,7 +306,7 @@ impl<'a> MarkdownRenderer<'a> {
         if self.block_depth == 0
             && let Some(prev_end) = self.last_top_block_end
             && start >= prev_end
-            && has_blank_line(&self.source[prev_end.saturating_sub(1)..start])
+            && has_blank_line(&self.source[prev_end..start])
         {
             self.push_line(Vec::new());
         }
@@ -327,7 +327,7 @@ impl<'a> MarkdownRenderer<'a> {
                 spans.push(Span::styled(rule, self.theme.markdown.rule));
                 self.push_line(spans);
                 if self.block_depth == 0 {
-                    self.last_top_block_end = Some(range.end);
+                    self.record_top_block_end(range.end);
                 }
             }
             Event::TaskListMarker(checked) => {
@@ -548,7 +548,7 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn code_block_gutter_span(&self) -> Span<'static> {
-        let gutter = if self.ascii { "| " } else { "▎ " };
+        let gutter = if self.ascii { "| " } else { "│ " };
         let style = self
             .theme
             .markdown
@@ -578,10 +578,17 @@ impl<'a> MarkdownRenderer<'a> {
         });
     }
 
+    fn record_top_block_end(&mut self, end: usize) {
+        let trimmed_end = self.source[..end]
+            .trim_end_matches([' ', '\t', '\r', '\n'])
+            .len();
+        self.last_top_block_end = Some(trimmed_end);
+    }
+
     fn finish_block(&mut self, end: usize) {
         self.block_depth = self.block_depth.saturating_sub(1);
         if self.block_depth == 0 {
-            self.last_top_block_end = Some(end);
+            self.record_top_block_end(end);
         }
     }
 
@@ -847,11 +854,11 @@ mod tests {
         );
 
         let gutter_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
-        assert_eq!(lines[2].spans[0].content, "▎ ");
+        assert_eq!(lines[2].spans[0].content, "│ ");
         assert_eq!(lines[2].spans[0].style, gutter_style);
         assert_eq!(lines[2].spans[1].content, "rust");
         assert_eq!(lines[2].spans[1].style, theme.markdown.code_fence);
-        assert_eq!(lines[3].spans[0].content, "▎ ");
+        assert_eq!(lines[3].spans[0].content, "│ ");
         assert_eq!(lines[3].spans[0].style, gutter_style);
         assert_eq!(lines[3].spans[1].content, "fn");
         assert_eq!(lines[3].spans[1].style, theme.code.keyword);
@@ -1068,7 +1075,7 @@ mod tests {
                 "}
                 .trim_end(),
                 false,
-                vec!["▎ rust", "▎ fn main() {}"],
+                vec!["│ rust", "│ fn main() {}"],
             ),
             (
                 "unlabeled unicode code block omits header",
@@ -1079,7 +1086,7 @@ mod tests {
                 "}
                 .trim_end(),
                 false,
-                vec!["▎ plain"],
+                vec!["│ plain"],
             ),
             (
                 "labeled ascii code block",
@@ -1442,7 +1449,7 @@ mod tests {
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
 
-        assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "▎ let x = 1;"]);
+        assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "│ let x = 1;"]);
     }
 
     #[test]
@@ -1470,5 +1477,40 @@ mod tests {
             assert_eq!(incremental, expected, "mismatch at byte offset {end}");
         }
         assert_eq!(cache.cached_len(), full.len());
+    }
+
+    #[test]
+    fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
+        let theme = Theme::default();
+        let md = indoc! {"
+            Hello 世界
+
+            - 項目一
+
+            ```rust
+            let x = 1;
+            ```
+
+            ---
+
+            Done…
+        "};
+
+        let lines = render_markdown(md, None, &theme);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        assert_eq!(rendered[0], "Hello 世界");
+        assert_eq!(rendered[1], "");
+        assert_eq!(rendered[2], "• 項目一");
+        assert_eq!(rendered[3], "");
+        assert_eq!(rendered[4], "│ rust");
+        assert_eq!(rendered[5], "│ let x = 1;");
+        assert_eq!(rendered[6], "");
+        assert_eq!(rendered[7], THEMATIC_BREAK_RULE);
+        assert_eq!(rendered[8], "");
+        assert_eq!(rendered[9], "Done…");
     }
 }

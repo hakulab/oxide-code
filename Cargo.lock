@@ -1685,6 +1685,7 @@ dependencies = [
  "futures-util",
  "indoc",
  "ox-core",
+ "ox-tui-svg",
  "pulldown-cmark",
  "ratatui",
  "serde",
@@ -1695,6 +1696,15 @@ dependencies = [
  "tokio",
  "toml",
  "two-face",
+ "unicode-width",
+]
+
+[[package]]
+name = "ox-tui-svg"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "indoc",
+ "ratatui",
  "unicode-width",
 ]
 
