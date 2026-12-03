@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
-    sse_event_stream,
+    Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
+    send_with_retry, sse_event_stream,
 };
 use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
@@ -387,15 +387,20 @@ impl GeminiPart {
                             .into(),
                     ));
                 };
-                if media_type.starts_with("image/")
-                    || media_type == "application/pdf"
-                    || media_type.starts_with("audio/")
-                    || media_type.starts_with("video/")
+                let Some(normalized) = normalize_media_type(media_type) else {
+                    return Err(ClientError::UnsupportedContent(format!(
+                        "unsupported attachment media type `{media_type}` on the Google wire"
+                    )));
+                };
+                if normalized.starts_with("image/")
+                    || normalized == "application/pdf"
+                    || normalized.starts_with("audio/")
+                    || normalized.starts_with("video/")
                 {
                     Ok(Some(Self {
                         text: None,
                         inline_data: Some(GeminiInlineData {
-                            mime_type: media_type.clone(),
+                            mime_type: normalized,
                             data: data.clone(),
                         }),
                         thought: None,
@@ -941,14 +946,14 @@ mod tests {
                 role: Role::User,
                 content: vec![
                     ContentBlock::Attachment {
-                        media_type: "image/png".into(),
+                        media_type: "Image/PNG".into(),
                         filename: None,
                         source: AttachmentSource::Base64 {
                             data: "aGVsbG8=".into(),
                         },
                     },
                     ContentBlock::Attachment {
-                        media_type: "application/pdf".into(),
+                        media_type: "application/pdf; name=spec.pdf".into(),
                         filename: Some("spec.pdf".into()),
                         source: AttachmentSource::Base64 {
                             data: "BBBB".into(),
@@ -1014,9 +1019,25 @@ mod tests {
                     },
                 }],
             }],
-            ..req
+            ..req.clone()
         };
         let err = GeminiRequest::from_request(&unsupported_mime_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let empty_subtype_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "audio/".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "SUQz".into(),
+                    },
+                }],
+            }],
+            ..req
+        };
+        let err = GeminiRequest::from_request(&empty_subtype_req).unwrap_err();
         assert!(matches!(err, ClientError::UnsupportedContent(_)));
     }
 }
