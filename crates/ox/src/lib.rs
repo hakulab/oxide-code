@@ -155,6 +155,9 @@ pub(crate) struct RunArgs {
     /// Prompt and provider flags.
     #[command(flatten)]
     pub(crate) common: PromptArgs,
+    /// File path to attach to the user prompt (repeatable).
+    #[arg(short = 'a', long = "attach", value_name = "PATH")]
+    pub(crate) attach: Vec<PathBuf>,
     /// Working directory for built-in tools (defaults to current directory).
     #[arg(short = 'C', long)]
     pub(crate) cwd: Option<PathBuf>,
@@ -397,12 +400,14 @@ mod tests {
         match cli.command {
             Some(Command::Run(RunArgs {
                 common,
+                attach,
                 cwd,
                 max_turns,
                 session,
                 trust,
             })) => {
                 assert_eq!(common.prompt, "hello");
+                assert_eq!(attach, Vec::<PathBuf>::new());
                 assert_eq!(common.provider.model.as_deref(), Some("gemini"));
                 assert_eq!(
                     common.provider.reasoning_effort,
@@ -464,6 +469,28 @@ mod tests {
 
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[test]
+    fn cli_parses_repeatable_run_attach_flags() {
+        let cli = Cli::try_parse_from([
+            "ox",
+            "run",
+            "-p",
+            "describe these",
+            "-a",
+            "diagram.png",
+            "--attach",
+            "notes.pdf",
+        ])
+        .expect("parse ox run with attachments");
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("expected Run command");
+        };
+        assert_eq!(
+            run.attach,
+            vec![PathBuf::from("diagram.png"), PathBuf::from("notes.pdf")]
+        );
     }
 
     #[test]

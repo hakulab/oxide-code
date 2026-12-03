@@ -8,6 +8,8 @@ devkit
 direnv
 envrc
 esac
+flac
+ftyp
 hakula
 hakulattic
 indoc
