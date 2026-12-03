@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
@@ -579,7 +579,10 @@ fn render_thinking_entry(
                 out,
                 &glyphs.accent_bar,
                 trimmed,
-                ctx.theme.message.thinking_prefix,
+                ctx.theme
+                    .message
+                    .thinking_prefix
+                    .remove_modifier(Modifier::ITALIC),
                 ctx.theme.message.thinking_body,
                 inner_width,
             );
