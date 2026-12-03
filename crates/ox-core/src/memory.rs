@@ -28,7 +28,7 @@ const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
 #[derive(Debug, Error)]
 pub enum MemoryError {
     /// Neither `XDG_DATA_HOME` nor `HOME` was set when resolving the default memory root.
-    #[error("cannot determine memory directory: set XDG_DATA_HOME or HOME")]
+    #[error("cannot determine memory directory. Set XDG_DATA_HOME or HOME")]
     MissingDataDir,
 
     /// Topic name is empty, reserved, or contains disallowed path characters.

@@ -14,8 +14,8 @@ pub mod prompt;
 pub mod session;
 pub mod skills;
 pub mod subagent;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod tools;
 pub mod trust;
 pub mod xdg;

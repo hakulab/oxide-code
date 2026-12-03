@@ -387,9 +387,11 @@ mod tests {
     use ox_core::message::ToolSpec;
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG,
-        HostAskPermissionResult, HostCallback, HostInvokeToolResult, PluginConfig,
+        HostAskPermissionResult, HostCallback, HostInvokeToolResult, PluginConfig, PluginManifest,
         RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
     };
+    use ox_core::prompt::PromptSection;
+    use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_core::trust::{TrustDecision, TrustStore};
 
@@ -808,61 +810,48 @@ mod tests {
     #[tokio::test]
     async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
         let dir = TempDir::new().expect("create temp dir");
-        let dynamic_script = indoc! {r#"
-            while IFS= read -r line; do
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{"jsonrpc":"2.0","id":1,"result":{"name":"dyn","version":"0.1.0"}}\n'
-                        ;;
-                    *'"method":"prompt/sections"'*)
-                        printf '{"jsonrpc":"2.0","id":2,"result":{"sections":[{"name":"dyn_sec","content":"Dynamic plugin section"}]}}\n'
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{"jsonrpc":"2.0","id":3,"result":{}}\n'
-                        exit 0
-                        ;;
-                esac
-            done
-        "#};
-        let fallback_script = indoc! {r#"
-            while IFS= read -r line; do
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{"jsonrpc":"2.0","id":1,"result":{"name":"static","version":"0.1.0","prompt_sections":[{"name":"static_sec","content":"Manifest fallback section"}]}}\n'
-                        ;;
-                    *'"method":"prompt/sections"'*)
-                        printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{"jsonrpc":"2.0","id":3,"result":{}}\n'
-                        exit 0
-                        ;;
-                esac
-            done
-        "#};
-
-        let configs = vec![
-            PluginConfig {
-                name: "dyn".into(),
-                command: vec!["sh".into(), "-c".into(), dynamic_script.into()],
-                timeout_ms: Some(5_000),
-                env: BTreeMap::new(),
-                config: Value::Null,
-            },
-            PluginConfig {
-                name: "static".into(),
-                command: vec!["sh".into(), "-c".into(), fallback_script.into()],
-                timeout_ms: Some(5_000),
-                env: BTreeMap::new(),
-                config: Value::Null,
-            },
-        ];
-
         let callback: Arc<dyn HostCallback> =
             Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-        let clients = spawn_plugins(&configs, callback)
+
+        let dyn_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "dyn".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: Vec::new(),
+            })
+            .with_callback(Arc::clone(&callback))
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "dyn_sec", "content": "Dynamic plugin section" }],
+                }))
+            })
+            .connect()
             .await
-            .expect("spawn plugins");
+            .expect("connect dyn plugin"),
+        );
+
+        let static_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "static".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: vec![PromptSection::new(
+                    "static_sec",
+                    "Manifest fallback section",
+                )],
+            })
+            .with_callback(callback)
+            .connect()
+            .await
+            .expect("connect static plugin"),
+        );
+
+        let clients = vec![dyn_client, static_client];
         let sections = collect_plugin_prompt_sections(&clients, dir.path()).await;
         shutdown_plugins(&clients).await;
 
@@ -905,6 +894,27 @@ mod tests {
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));
         assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_reports_plugin_name_context_on_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback: Arc<dyn HostCallback> =
+            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let bad = vec![PluginConfig {
+            name: "broken-plugin".into(),
+            command: Vec::new(),
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        }];
+        let err = spawn_plugins(&bad, callback)
+            .await
+            .expect_err("empty command should fail");
+        assert!(
+            err.to_string()
+                .contains("failed to start plugin `broken-plugin`")
+        );
     }
 
     #[tokio::test]
