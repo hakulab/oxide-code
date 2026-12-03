@@ -1909,6 +1909,7 @@ mod tests {
             },
             on_compact: |_: Option<String>, _: Vec<Message>| {
                 Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
+                    as super::CompactFuture<'_>
             },
         };
 

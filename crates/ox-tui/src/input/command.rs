@@ -210,10 +210,7 @@ impl CommandRegistry {
         registry.register(
             "compact",
             "Compact conversation history ([focus])",
-            |args| {
-                let focus = (!args.is_empty()).then(|| args.to_owned());
-                CommandEffect::Compact(focus)
-            },
+            handle_compact_command,
         );
         registry.register_with_context(
             CommandSpec {
@@ -606,6 +603,11 @@ fn format_count(value: u64) -> String {
     out.chars().rev().collect()
 }
 
+fn handle_compact_command(args: &str) -> CommandEffect {
+    let focus = (!args.is_empty()).then(|| args.to_owned());
+    CommandEffect::Compact(focus)
+}
+
 fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next(), parts.next()) {
@@ -976,11 +978,11 @@ mod tests {
     fn compact_slash_command_parses_optional_focus() {
         let registry = CommandRegistry::with_builtins();
         assert_eq!(
-            registry.dispatch("/compact"),
+            registry.dispatch_stateless("/compact"),
             Some(CommandEffect::Compact(None))
         );
         assert_eq!(
-            registry.dispatch("/compact   preserve error handling details  "),
+            registry.dispatch_stateless("/compact   preserve error handling details  "),
             Some(CommandEffect::Compact(Some(
                 "preserve error handling details".into()
             )))

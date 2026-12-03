@@ -105,20 +105,18 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             plugin_sections.clone(),
             trust_decision,
         );
-        let mut agent = Agent::new(
-            Arc::clone(&wire),
-            tools,
-            ToolContext::new(workdir),
-            agent_cfg,
-        )
-        .with_hooks(hook_runner.clone())
-        .with_skills(skills)
-        .with_system_refresher(system_refresher);
-        if !shared_plugins.is_empty() {
-            agent = agent.with_plugins(Arc::new(PluginManager::from_clients(
-                shared_plugins.clone(),
-            )));
-        }
+        let mut agent = attach_optional_plugins(
+            Agent::new(
+                Arc::clone(&wire),
+                tools,
+                ToolContext::new(workdir),
+                agent_cfg,
+            )
+            .with_hooks(hook_runner.clone())
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+            &shared_plugins,
+        );
         if let Some(resolver) = &attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
         }
@@ -207,67 +205,82 @@ async fn build_chat_agent_with_default_config(
         plugin_sections,
         trust_decision,
     );
-    let mut app = App::new(&runtime.wire_model)
-        .with_provider(provider_name)
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_keymap(keymap)
-        .with_cwd(workdir.display().to_string())
-        .with_statusline(runtime.statusline)
-        .with_plugins(plugins.clone())
-        .with_skills(&skills)
-        .with_attachment_max_bytes(runtime.attachments.max_bytes);
-    if let Some(state_store) = state_store {
-        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
-    }
-    if let Some(name) = runtime.model_display_name {
-        app = app.with_model_display_name(name);
-    }
-    if let Some(window) = runtime.context_window {
-        app = app.with_context_window(window);
-    }
-    let mut agent = Agent::new(wire, tools, ToolContext::new(workdir.clone()), agent_cfg)
-        .with_hooks(hook_runner)
-        .with_skills(skills)
-        .with_system_refresher(system_refresher);
-    if !plugins.is_empty() {
-        agent = agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.clone())));
-    }
+    let mut app = apply_optional_app_metadata(
+        App::new(&runtime.wire_model)
+            .with_provider(provider_name)
+            .with_theme(theme)
+            .with_tui_config(tui_config)
+            .with_keymap(keymap)
+            .with_cwd(workdir.display().to_string())
+            .with_statusline(runtime.statusline)
+            .with_plugins(plugins.clone())
+            .with_skills(&skills)
+            .with_attachment_max_bytes(runtime.attachments.max_bytes),
+        state_store,
+        runtime.model_display_name,
+        runtime.context_window,
+    );
+    let mut agent = attach_optional_plugins(
+        Agent::new(wire, tools, ToolContext::new(workdir.clone()), agent_cfg)
+            .with_hooks(hook_runner)
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+        &plugins,
+    );
     if let Some(resolver) =
         build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins)
     {
         agent = agent.with_attachment_resolver(resolver);
     }
 
-    let session_mode = chat.session.to_mode();
-    if session_mode != SessionMode::Ephemeral {
-        (app, agent) = attach_chat_session(
-            app,
-            agent,
-            chat.session.session_db,
-            &session_mode,
-            &runtime.wire_model,
-            &workdir,
-        )?;
-    }
+    (app, agent) = attach_chat_session(app, agent, chat.session, &runtime.wire_model, &workdir)?;
 
     Ok((agent, app, plugins))
+}
+
+fn apply_optional_app_metadata(
+    mut app: App,
+    state_store: Option<StateStore>,
+    model_display_name: Option<String>,
+    context_window: Option<u64>,
+) -> App {
+    if let Some(state_store) = state_store {
+        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
+    }
+    if let Some(name) = model_display_name {
+        app = app.with_model_display_name(name);
+    }
+    if let Some(window) = context_window {
+        app = app.with_context_window(window);
+    }
+    app
+}
+
+fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
+    if plugins.is_empty() {
+        agent
+    } else {
+        agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())))
+    }
 }
 
 fn attach_chat_session(
     mut app: App,
     mut agent: Agent,
-    session_db: Option<PathBuf>,
-    session_mode: &SessionMode,
+    session: crate::SessionArgs,
     wire_model: &str,
     workdir: &std::path::Path,
 ) -> Result<(App, Agent)> {
-    let db_path = resolve_session_db_path(session_db)?;
+    let session_mode = session.to_mode();
+    if session_mode == SessionMode::Ephemeral {
+        return Ok((app, agent));
+    }
+    let db_path = resolve_session_db_path(session.session_db)?;
     let store = SessionStore::open(&db_path)
         .with_context(|| format!("failed to open session database {}", db_path.display()))?;
     let active = prepare_session(
         &store,
-        session_mode,
+        &session_mode,
         wire_model,
         workdir,
         "Interactive session",
