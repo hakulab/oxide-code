@@ -514,7 +514,7 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
                     style = style.add_modifier(Modifier::ITALIC);
                 }
                 if in_link {
-                    style = style.add_modifier(Modifier::UNDERLINED);
+                    style = style.patch(theme.markdown.link);
                 }
                 current_cell.push(Span::styled(text.into_string(), style));
             }
@@ -1089,7 +1089,7 @@ fn parse_inline(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
             InlineToken::Link { end, label, .. } => {
                 spans.push(Span::styled(
                     label.to_owned(),
-                    base.add_modifier(Modifier::UNDERLINED),
+                    base.patch(theme.markdown.link),
                 ));
                 rest = &rest[end..];
             }
@@ -1219,8 +1219,8 @@ mod tests {
     #[test]
     fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
         let default_theme = Theme::default();
-        let mocha_theme =
-            Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha palette should load");
+        let latte_theme =
+            Theme::by_name("catppuccin-latte").expect("catppuccin-latte palette should load");
         let mut cache = MarkdownCache::new();
 
         let first = "# One\nTwo";
@@ -1229,31 +1229,31 @@ mod tests {
         assert!(cache.cached_len() > 0);
 
         // Theme change invalidates cache
-        let mocha_lines = render_markdown_incremental(&mut cache, first, None, &mocha_theme);
-        assert_eq!(mocha_lines, render_markdown(first, None, &mocha_theme));
+        let latte_lines = render_markdown_incremental(&mut cache, first, None, &latte_theme);
+        assert_eq!(latte_lines, render_markdown(first, None, &latte_theme));
 
         // Prefix change invalidates cache
         let prefixed = render_markdown_incremental(
             &mut cache,
             first,
-            Some(("ox> ", mocha_theme.message.assistant_prefix)),
-            &mocha_theme,
+            Some(("ox> ", latte_theme.message.assistant_prefix)),
+            &latte_theme,
         );
         assert_eq!(
             prefixed,
             render_markdown(
                 first,
-                Some(("ox> ", mocha_theme.message.assistant_prefix)),
-                &mocha_theme
+                Some(("ox> ", latte_theme.message.assistant_prefix)),
+                &latte_theme
             )
         );
 
         // Divergent text invalidates cache
         let diverged = "# Different\nBody";
-        let diverged_lines = render_markdown_incremental(&mut cache, diverged, None, &mocha_theme);
+        let diverged_lines = render_markdown_incremental(&mut cache, diverged, None, &latte_theme);
         assert_eq!(
             diverged_lines,
-            render_markdown(diverged, None, &mocha_theme)
+            render_markdown(diverged, None, &latte_theme)
         );
     }
 
@@ -1563,14 +1563,17 @@ mod tests {
             );
         }
 
-        let underlined: Vec<&str> = first_line
+        let link_spans: Vec<&str> = first_line
             .spans
             .iter()
-            .filter(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
+            .filter(|s| {
+                s.style.fg == theme.markdown.link.fg
+                    && s.style.add_modifier.contains(Modifier::UNDERLINED)
+            })
             .map(|s| s.content.as_ref())
             .collect();
         assert_eq!(
-            underlined,
+            link_spans,
             vec![
                 "docs",
                 "https://example.com/bare",
@@ -1626,6 +1629,7 @@ mod tests {
             .flat_map(|line| &line.spans)
             .find(|span| span.content == "docs")
             .expect("table link span");
+        assert_eq!(docs_span.style.fg, theme.markdown.link.fg);
         assert!(docs_span.style.add_modifier.contains(Modifier::UNDERLINED));
 
         let row_widths: Vec<usize> = lines

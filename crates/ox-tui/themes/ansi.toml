@@ -1,0 +1,114 @@
+# Dark / light-safe ANSI palette for oxide-code.
+# Uses terminal default foreground / background with semantic ANSI accents and modifiers.
+
+[chrome.border]
+dim = true
+
+[chrome.border_focused]
+fg = "cyan"
+
+[chrome.muted]
+dim = true
+
+[chrome.status_bar]
+fg = "reset"
+
+[message.user_prefix]
+fg = "cyan"
+bold = true
+
+[message.user_body]
+fg = "reset"
+
+[message.thinking_prefix]
+dim = true
+italic = true
+
+[message.thinking_body]
+dim = true
+italic = true
+
+[message.assistant_prefix]
+fg = "green"
+bold = true
+
+[message.assistant_body]
+fg = "reset"
+
+[message.system]
+fg = "magenta"
+
+[tool.running]
+fg = "yellow"
+
+[tool.ok]
+fg = "green"
+
+[tool.error]
+fg = "red"
+
+[tool.body]
+dim = true
+
+[markdown.heading]
+fg = "cyan"
+bold = true
+
+[markdown.bullet]
+fg = "cyan"
+
+[markdown.inline_code]
+fg = "yellow"
+
+[markdown.link]
+fg = "cyan"
+underlined = true
+
+[markdown.code_block]
+dim = true
+
+[markdown.code_fence]
+dim = true
+
+[markdown.blockquote]
+dim = true
+italic = true
+
+[markdown.rule]
+dim = true
+
+[markdown.table_border]
+dim = true
+
+[markdown.table_header]
+fg = "cyan"
+bold = true
+
+[code.keyword]
+fg = "magenta"
+bold = true
+
+[code.string]
+fg = "green"
+
+[code.comment]
+dim = true
+italic = true
+
+[code.number]
+fg = "yellow"
+
+[code.type]
+fg = "cyan"
+
+[overlay.title]
+fg = "cyan"
+bold = true
+
+[overlay.selected]
+fg = "black"
+bg = "cyan"
+bold = true
+
+[overlay.item]
+fg = "reset"

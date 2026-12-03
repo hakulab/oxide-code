@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 use crate::style::config::TuiConfigPatch;
 use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
 
-const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
-const DEFAULT_TOML: &str = include_str!("../../themes/default.toml");
+const BUILTIN_THEME_NAMES: &[&str] = &[
+    "catppuccin-mocha",
+    "catppuccin-latte",
+    "material-dark",
+    "ansi",
+];
 const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../../themes/catppuccin-mocha.toml");
 const CATPPUCCIN_LATTE_TOML: &str = include_str!("../../themes/catppuccin-latte.toml");
+const MATERIAL_DARK_TOML: &str = include_str!("../../themes/material-dark.toml");
+const ANSI_TOML: &str = include_str!("../../themes/ansi.toml");
 
 /// Semantic styles used across the TUI transcript, overlays, input box, and status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +129,8 @@ pub struct MarkdownTheme {
     pub bullet: Style,
     /// Markdown inline code spans.
     pub inline_code: Style,
+    /// Markdown links, bare URLs, and issue references.
+    pub link: Style,
     /// Markdown fenced code block body.
     pub code_block: Style,
     /// Markdown fenced code block border and language tag.
@@ -143,6 +151,7 @@ impl MarkdownTheme {
         apply_optional_style(&mut self.heading, patch.heading.as_ref())?;
         apply_optional_style(&mut self.bullet, patch.bullet.as_ref())?;
         apply_optional_style(&mut self.inline_code, patch.inline_code.as_ref())?;
+        apply_optional_style(&mut self.link, patch.link.as_ref())?;
         apply_optional_style(&mut self.code_block, patch.code_block.as_ref())?;
         apply_optional_style(&mut self.code_fence, patch.code_fence.as_ref())?;
         apply_optional_style(&mut self.blockquote, patch.blockquote.as_ref())?;
@@ -203,12 +212,12 @@ impl OverlayTheme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::load_builtin_root(DEFAULT_TOML)
+        Self::load_builtin_root(CATPPUCCIN_MOCHA_TOML)
     }
 }
 
 impl Theme {
-    /// Returns an empty theme with unstyled slots, used as the root when loading `default.toml`.
+    /// Returns an empty theme with unstyled slots, used as the root when loading built-in themes.
     fn empty() -> Self {
         Self {
             chrome: ChromeTheme::default(),
@@ -235,9 +244,10 @@ impl Theme {
     /// Returns a built-in palette by name, or `None` if unknown.
     pub fn by_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "default" => Some(Self::default()),
             "catppuccin-mocha" => Some(Self::load_builtin_root(CATPPUCCIN_MOCHA_TOML)),
             "catppuccin-latte" => Some(Self::load_builtin_root(CATPPUCCIN_LATTE_TOML)),
+            "material-dark" => Some(Self::load_builtin_root(MATERIAL_DARK_TOML)),
+            "ansi" => Some(Self::load_builtin_root(ANSI_TOML)),
             _ => None,
         }
     }
@@ -405,6 +415,8 @@ pub struct MarkdownThemePatch {
     pub bullet: Option<StyleSpec>,
     /// Markdown inline code style override.
     pub inline_code: Option<StyleSpec>,
+    /// Markdown link style override.
+    pub link: Option<StyleSpec>,
     /// Markdown fenced code block body style override.
     pub code_block: Option<StyleSpec>,
     /// Markdown fenced code block border style override.
@@ -452,11 +464,12 @@ pub struct OverlayThemePatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePatch {
-    /// Optional parent theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or file path
-    /// inherited for both colors and `[tui]` defaults.
+    /// Optional parent theme name (`catppuccin-mocha`, `catppuccin-latte`, `material-dark`,
+    /// `ansi`) or file path inherited for both colors and `[tui]` defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inherits: Option<String>,
-    /// Optional base built-in palette name (`default`, `catppuccin-mocha`, `catppuccin-latte`).
+    /// Optional base built-in palette name (`catppuccin-mocha`, `catppuccin-latte`,
+    /// `material-dark`, `ansi`).
     pub base: Option<String>,
     /// Window chrome and status bar overrides.
     pub chrome: Option<ChromeThemePatch>,
@@ -561,29 +574,58 @@ mod tests {
     #[test]
     fn default_theme_sets_distinct_semantic_styles() {
         let theme = Theme::default();
-        assert_eq!(theme.message.user_prefix.fg, Some(Color::Cyan));
-        assert_eq!(theme.message.user_body.fg, Some(Color::Reset));
-        assert_eq!(theme.message.assistant_prefix.fg, Some(Color::Green));
-        assert_eq!(theme.tool.error.fg, Some(Color::Red));
-        assert_eq!(theme.chrome.status_bar.bg, None);
-        assert!(theme.chrome.muted.add_modifier.contains(Modifier::DIM));
+        assert_eq!(
+            theme.message.user_prefix.fg,
+            Some(Color::Rgb(0x74, 0xc7, 0xec))
+        );
+        assert_eq!(
+            theme.message.user_body.fg,
+            Some(Color::Rgb(0xcd, 0xd6, 0xf4))
+        );
+        assert_eq!(
+            theme.message.assistant_prefix.fg,
+            Some(Color::Rgb(0xa6, 0xe3, 0xa1))
+        );
+        assert_eq!(theme.tool.error.fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
+        assert_eq!(
+            theme.chrome.status_bar.bg,
+            Some(Color::Rgb(0x31, 0x32, 0x44))
+        );
+        assert_eq!(
+            theme.markdown.inline_code.bg,
+            Some(Color::Rgb(0x31, 0x32, 0x44))
+        );
+        assert_eq!(theme.markdown.link.fg, Some(Color::Rgb(0x89, 0xb4, 0xfa)));
+        assert!(
+            theme
+                .markdown
+                .link
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
     }
 
     #[test]
     fn builtin_names_lists_all_curated_palettes() {
         assert_eq!(
             Theme::builtin_names(),
-            &["default", "catppuccin-mocha", "catppuccin-latte"]
+            &[
+                "catppuccin-mocha",
+                "catppuccin-latte",
+                "material-dark",
+                "ansi",
+            ]
         );
     }
 
     #[test]
     fn by_name_resolves_builtin_palettes_and_rejects_unknown() {
-        assert_eq!(Theme::by_name("default"), Some(Theme::default()));
-
         let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
         let latte = Theme::by_name("Catppuccin-Latte").expect("catppuccin-latte should load");
+        let material = Theme::by_name("material-dark").expect("material-dark should load");
+        let ansi = Theme::by_name("ansi").expect("ansi should load");
 
+        assert_eq!(mocha, Theme::default());
         assert_eq!(
             mocha.chrome.border_focused.fg,
             Some(Color::Rgb(0xb4, 0xbe, 0xfe))
@@ -600,7 +642,26 @@ mod tests {
             latte.chrome.status_bar.bg,
             Some(Color::Rgb(0xcc, 0xd0, 0xda))
         );
+        assert_eq!(
+            material.chrome.border_focused.fg,
+            Some(Color::Rgb(0xd0, 0xbc, 0xff))
+        );
+        assert_eq!(
+            material.markdown.link.fg,
+            Some(Color::Rgb(0xa8, 0xc7, 0xfa))
+        );
+        assert_eq!(ansi.message.user_prefix.fg, Some(Color::Cyan));
+        assert_eq!(ansi.markdown.link.fg, Some(Color::Cyan));
+        assert!(
+            ansi.markdown
+                .link
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
         assert_ne!(mocha, latte);
+        assert_ne!(mocha, material);
+        assert_ne!(mocha, ansi);
+        assert_eq!(Theme::by_name("default"), None);
         assert_eq!(Theme::by_name("unknown-palette"), None);
     }
 
@@ -846,7 +907,7 @@ mod tests {
     #[test]
     fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
         let partial = indoc! {r##"
-            inherits = "default"
+            inherits = "ansi"
 
             [message.user_prefix]
             fg = "#00ffaa"
@@ -854,7 +915,7 @@ mod tests {
             [tui.input]
             border = "rounded"
         "##};
-        let theme = Theme::from_toml(partial).expect("inherits default should parse");
+        let theme = Theme::from_toml(partial).expect("inherits ansi should parse");
         assert_eq!(
             theme.message.user_prefix.fg,
             Some(Color::Rgb(0x00, 0xff, 0xaa))
@@ -923,7 +984,7 @@ mod tests {
         assert!(err.to_string().contains("cycle"));
 
         let both_err = Theme::from_toml(indoc! {r#"
-            inherits = "default"
+            inherits = "ansi"
             base = "catppuccin-mocha"
         "#})
         .expect_err("simultaneous inherits and base must fail");
@@ -935,6 +996,7 @@ mod tests {
         for name in Theme::builtin_names() {
             let theme = Theme::by_name(name).expect("built-in palette should load");
             let tokens = [
+                ("markdown.link", theme.markdown.link),
                 ("markdown.table_border", theme.markdown.table_border),
                 ("markdown.table_header", theme.markdown.table_header),
                 ("code.keyword", theme.code.keyword),
@@ -988,20 +1050,20 @@ mod tests {
     }
 
     #[test]
-    fn catppuccin_palettes_do_not_inherit_default_modifiers() {
-        for name in ["catppuccin-mocha", "catppuccin-latte"] {
-            let theme = Theme::by_name(name).expect("catppuccin palette should load");
+    fn rgb_palettes_do_not_inherit_ansi_modifiers() {
+        for name in ["catppuccin-mocha", "catppuccin-latte", "material-dark"] {
+            let theme = Theme::by_name(name).expect("rgb palette should load");
             assert!(
                 !theme.chrome.border.add_modifier.contains(Modifier::DIM),
-                "{name} chrome.border should not inherit DIM from default.toml"
+                "{name} chrome.border should not inherit DIM from ansi.toml"
             );
             assert!(
                 !theme.chrome.muted.add_modifier.contains(Modifier::DIM),
-                "{name} chrome.muted should not inherit DIM from default.toml"
+                "{name} chrome.muted should not inherit DIM from ansi.toml"
             );
             assert!(
                 !theme.code.keyword.add_modifier.contains(Modifier::BOLD),
-                "{name} code.keyword should not inherit BOLD from default.toml"
+                "{name} code.keyword should not inherit BOLD from ansi.toml"
             );
         }
     }
