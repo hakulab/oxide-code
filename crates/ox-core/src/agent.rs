@@ -1,23 +1,31 @@
 //! Multi-turn streaming agent loop coordinating a [`Wire`] and [`ToolRegistry`].
 
+mod steering;
+mod tools;
+mod turn;
+
 use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use futures_util::{Stream, StreamExt as _};
+use futures_util::Stream;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+
+use steering::inject_steering;
+pub use steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
+use tools::{execute_tools, inject_always_active_skills};
+use turn::run_turn;
 
 use crate::attachments::AttachmentResolver;
-use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
+use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
 use crate::session::{SessionError, SessionStore, is_user_turn};
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
+use crate::tools::{ToolContext, ToolRegistry};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
@@ -110,94 +118,6 @@ pub enum AgentEvent {
 
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
-
-/// Delivery mode for a mid-stream steering message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SteeringMode {
-    /// Queue the message for injection at the next agent loop boundary.
-    #[default]
-    Queue,
-    /// Interrupt the active stream or tool batch and inject the message immediately.
-    Interrupt,
-}
-
-/// Sender half of a mid-stream steering queue passed to frontends while an [`Agent`] is running.
-#[derive(Debug, Clone)]
-pub struct SteeringSender {
-    tx: mpsc::UnboundedSender<(String, SteeringMode)>,
-    cancel: Arc<Mutex<CancellationToken>>,
-}
-
-impl SteeringSender {
-    /// Queues a steering message to be injected with the given [`SteeringMode`].
-    pub fn send(&self, message: impl Into<String>, mode: SteeringMode) -> Result<(), String> {
-        let content = message.into();
-        let guard = self
-            .cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let is_non_empty = !content.trim().is_empty();
-        self.tx.send((content, mode)).map_err(|err| err.0.0)?;
-        if mode == SteeringMode::Interrupt && is_non_empty {
-            guard.cancel();
-        }
-        Ok(())
-    }
-
-    /// Returns `true` when the corresponding [`SteeringReceiver`] has been dropped.
-    pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
-    }
-}
-
-/// Receiver half of a mid-stream steering queue consumed by [`Agent::run_with_steering`].
-#[derive(Debug)]
-pub struct SteeringReceiver {
-    rx: mpsc::UnboundedReceiver<(String, SteeringMode)>,
-    cancel: Arc<Mutex<CancellationToken>>,
-}
-
-impl SteeringReceiver {
-    /// Receives the next queued steering message, waiting until one arrives or the sender drops.
-    pub async fn recv(&mut self) -> Option<(String, SteeringMode)> {
-        self.rx.recv().await
-    }
-
-    fn active_token(&self) -> CancellationToken {
-        self.cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    fn drain_and_reset(&mut self) -> Vec<(String, SteeringMode)> {
-        let mut guard = self
-            .cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut drained = Vec::new();
-        while let Ok((message, mode)) = self.rx.try_recv() {
-            if !message.trim().is_empty() {
-                drained.push((message, mode));
-            }
-        }
-        *guard = CancellationToken::new();
-        drained
-    }
-}
-
-/// Creates a connected [`SteeringSender`] and [`SteeringReceiver`] pair for mid-stream steering.
-pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    let cancel = Arc::new(Mutex::new(CancellationToken::new()));
-    (
-        SteeringSender {
-            tx,
-            cancel: Arc::clone(&cancel),
-        },
-        SteeringReceiver { rx, cancel },
-    )
-}
 
 /// Fallback permission handler consulted when [`HookEvent::PermissionRequest`] hooks ask for
 /// approval or render no decision.
@@ -522,12 +442,6 @@ impl Stream for ReceiverStream {
     }
 }
 
-struct TurnOutput {
-    assistant_blocks: Vec<ContentBlock>,
-    tool_calls: Vec<(String, String, Value)>,
-    stop_reason: StopReason,
-}
-
 async fn run_loop(
     ctx: RunContext,
     mut config: AgentConfig,
@@ -657,55 +571,6 @@ async fn finish_run_hooks(ctx: &RunContext) {
     }
 }
 
-fn inject_steering(
-    ctx: &RunContext,
-    steering: &mut Option<SteeringReceiver>,
-    messages: &mut Vec<Message>,
-) -> Result<usize, ()> {
-    let Some(receiver) = steering.as_mut() else {
-        return Ok(0);
-    };
-
-    let queued = receiver.drain_and_reset();
-    let count = queued.len();
-    for (content, mode) in queued {
-        let message = Message::user(&content);
-        if let Some((store, session_id)) = &ctx.session
-            && let Err(err) = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .append_message(session_id, &message)
-        {
-            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
-            return Err(());
-        }
-        messages.push(message);
-        if ctx
-            .tx
-            .send(AgentEvent::SteeringInjected { content, mode })
-            .is_err()
-        {
-            return Err(());
-        }
-    }
-
-    Ok(count)
-}
-
-fn inject_always_active_skills(
-    skills: &SkillRegistry,
-    system: &mut Option<String>,
-    loaded_skills: &mut HashSet<String>,
-) {
-    for skill in skills.always_active() {
-        if let Ok(body) = skills.load_body(&skill.name) {
-            let formatted = format_loaded_skill(&skill.name, &body);
-            append_system_context(system, &formatted);
-            loaded_skills.insert(skill.name.clone());
-        }
-    }
-}
-
 async fn run_session_start_hooks(
     ctx: &RunContext,
     config: &mut AgentConfig,
@@ -763,386 +628,6 @@ async fn run_session_start_hooks(
     true
 }
 
-async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
-    match cancel {
-        Some(token) => token.cancelled().await,
-        None => std::future::pending().await,
-    }
-}
-
-struct TurnAccumulator {
-    assistant_blocks: Vec<ContentBlock>,
-    text_buf: String,
-    reasoning_buf: String,
-    reasoning_sig: Option<String>,
-    tool_calls: Vec<(String, String, Value)>,
-    stop_reason: StopReason,
-}
-
-impl TurnAccumulator {
-    fn new() -> Self {
-        Self {
-            assistant_blocks: Vec::new(),
-            text_buf: String::new(),
-            reasoning_buf: String::new(),
-            reasoning_sig: None,
-            tool_calls: Vec::new(),
-            stop_reason: StopReason::EndTurn,
-        }
-    }
-
-    fn apply_event(
-        &mut self,
-        event: ResponseEvent,
-        tx: &mpsc::UnboundedSender<AgentEvent>,
-    ) -> bool {
-        match event {
-            ResponseEvent::TextDelta(text) => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
-                self.text_buf.push_str(&text);
-                tx.send(AgentEvent::TextDelta(text)).is_ok()
-            }
-
-            ResponseEvent::ReasoningDelta { text, signature } => {
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
-                self.reasoning_buf.push_str(&text);
-                if signature.is_some() {
-                    self.reasoning_sig = signature;
-                }
-                text.is_empty() || tx.send(AgentEvent::ThinkingDelta(text)).is_ok()
-            }
-
-            ResponseEvent::RedactedReasoning(data) => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
-                self.assistant_blocks
-                    .push(ContentBlock::RedactedReasoning { data });
-                true
-            }
-
-            ResponseEvent::ToolCall {
-                id,
-                name,
-                arguments,
-                thought_signature,
-            } => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
-                self.assistant_blocks.push(ContentBlock::ToolCall {
-                    id: id.clone(),
-                    name: name.clone(),
-                    arguments: arguments.clone(),
-                    thought_signature,
-                });
-                self.tool_calls.push((id, name, arguments));
-                true
-            }
-
-            ResponseEvent::Usage(usage) => tx.send(AgentEvent::TurnUsage(usage)).is_ok(),
-
-            ResponseEvent::Done(reason) => {
-                self.stop_reason = reason;
-                true
-            }
-        }
-    }
-
-    fn finish(mut self, interrupted: bool) -> TurnOutput {
-        flush_reasoning(
-            &mut self.reasoning_buf,
-            &mut self.reasoning_sig,
-            &mut self.assistant_blocks,
-        );
-        flush_text(&mut self.text_buf, &mut self.assistant_blocks);
-
-        if interrupted {
-            self.assistant_blocks
-                .retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
-            self.tool_calls.clear();
-        }
-
-        TurnOutput {
-            assistant_blocks: self.assistant_blocks,
-            tool_calls: self.tool_calls,
-            stop_reason: self.stop_reason,
-        }
-    }
-}
-
-async fn run_turn(
-    wire: &dyn Wire,
-    req: Request,
-    tx: &mpsc::UnboundedSender<AgentEvent>,
-    cancel: Option<&CancellationToken>,
-) -> Option<TurnOutput> {
-    let mut stream = tokio::select! {
-        biased;
-        () = cancelled_or_pending(cancel) => {
-            return Some(TurnAccumulator::new().finish(true));
-        }
-        res = wire.stream(req) => match res {
-            Ok(stream) => stream,
-
-            Err(err) => {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
-            }
-        },
-    };
-
-    let mut acc = TurnAccumulator::new();
-    let mut interrupted = false;
-
-    loop {
-        let item = tokio::select! {
-            biased;
-            () = cancelled_or_pending(cancel) => {
-                interrupted = true;
-                break;
-            }
-            next = stream.next() => match next {
-                Some(item) => item,
-                None => break,
-            },
-        };
-        let event = match item {
-            Ok(event) => event,
-
-            Err(err) => {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
-            }
-        };
-
-        if !acc.apply_event(event, tx) {
-            return None;
-        }
-    }
-
-    Some(acc.finish(interrupted))
-}
-
-async fn execute_tools(
-    ctx: &RunContext,
-    loaded_skills: &mut HashSet<String>,
-    tool_calls: Vec<(String, String, Value)>,
-    cancel: Option<&CancellationToken>,
-) -> Option<Vec<ContentBlock>> {
-    const CANCELLED_MESSAGE: &str = "Cancelled by user interrupt";
-
-    let mut tool_results = Vec::with_capacity(tool_calls.len());
-
-    for (id, name, mut arguments) in tool_calls {
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
-            if ctx
-                .tx
-                .send(AgentEvent::ToolResult {
-                    call_id: id.clone(),
-                    name,
-                    content: CANCELLED_MESSAGE.into(),
-                    is_error: true,
-                })
-                .is_err()
-            {
-                return None;
-            }
-            tool_results.push(ContentBlock::ToolResult {
-                call_id: id,
-                content: CANCELLED_MESSAGE.into(),
-                is_error: true,
-            });
-            continue;
-        }
-
-        if ctx
-            .tx
-            .send(AgentEvent::ToolCallStart {
-                id: id.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            })
-            .is_err()
-        {
-            return None;
-        }
-
-        let output = tokio::select! {
-            biased;
-            () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_MESSAGE),
-            output = run_single_tool(ctx, loaded_skills, &name, &mut arguments) => output,
-        };
-
-        if ctx
-            .tx
-            .send(AgentEvent::ToolResult {
-                call_id: id.clone(),
-                name,
-                content: output.content.clone(),
-                is_error: output.is_error,
-            })
-            .is_err()
-        {
-            return None;
-        }
-
-        tool_results.push(ContentBlock::ToolResult {
-            call_id: id,
-            content: output.content,
-            is_error: output.is_error,
-        });
-    }
-
-    Some(tool_results)
-}
-
-async fn run_single_tool(
-    ctx: &RunContext,
-    loaded_skills: &mut HashSet<String>,
-    name: &str,
-    arguments: &mut Value,
-) -> ToolOutput {
-    let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
-    let blocked = match blocked {
-        Some(out) => Some(out),
-        None => check_tool_permission(ctx, name, arguments).await,
-    };
-
-    if let Some(out) = blocked {
-        return out;
-    }
-
-    let injected_skills = collect_matching_skills(&ctx.skills, loaded_skills, name, arguments);
-
-    let mut out = match ctx
-        .tools
-        .execute(&ctx.tool_ctx, name, arguments.clone())
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => ToolOutput::error(err.to_string()),
-    };
-    record_explicit_skill_load(loaded_skills, name, arguments, out.is_error);
-
-    let post_context = if ctx.hooks.is_empty() {
-        None
-    } else {
-        let post_input = HookInput::post_tool_use(
-            &ctx.tool_ctx.cwd,
-            name,
-            arguments.clone(),
-            &out.content,
-            out.is_error,
-        );
-        match ctx.hooks.run(&post_input).await {
-            HookOutcome::Allow { system_message, .. } => system_message,
-            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-        }
-    };
-
-    if let Some(pre) = pre_context {
-        append_tool_context(&mut out.content, &pre);
-    }
-    if let Some(post) = post_context {
-        append_tool_context(&mut out.content, &post);
-    }
-    for skill_ctx in injected_skills {
-        append_tool_context(&mut out.content, &skill_ctx);
-    }
-    out
-}
-
-async fn run_pre_tool_hooks(
-    ctx: &RunContext,
-    name: &str,
-    arguments: &mut Value,
-) -> (Option<ToolOutput>, Option<String>) {
-    if ctx.hooks.is_empty() {
-        return (None, None);
-    }
-    let pre_input = HookInput::pre_tool_use(&ctx.tool_ctx.cwd, name, arguments.clone());
-    match ctx.hooks.run(&pre_input).await {
-        HookOutcome::Block { reason } => (
-            Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
-            None,
-        ),
-
-        HookOutcome::Allow {
-            system_message,
-            updated_input,
-        } => {
-            if let Some(updated) = updated_input {
-                *arguments = updated;
-            }
-            (None, system_message)
-        }
-
-        HookOutcome::Error { .. } => (None, None),
-    }
-}
-
-async fn check_tool_permission(
-    ctx: &RunContext,
-    tool_name: &str,
-    arguments: &Value,
-) -> Option<ToolOutput> {
-    let hook_decision = if ctx.hooks.is_empty() {
-        None
-    } else {
-        let perm_input =
-            HookInput::permission_request(&ctx.tool_ctx.cwd, tool_name, arguments.clone(), None);
-        ctx.hooks.evaluate_permission(&perm_input).await
-    };
-
-    let (decision, reason) = match hook_decision {
-        Some(outcome) => (Some(outcome.decision), outcome.reason),
-        None => (None, None),
-    };
-
-    match decision {
-        Some(PermissionDecision::Allow) => None,
-
-        Some(PermissionDecision::Deny) => {
-            let msg = match reason {
-                Some(r) => format!("Permission denied: {r}"),
-                None => "Permission denied".to_owned(),
-            };
-            Some(ToolOutput::error(msg))
-        }
-
-        Some(PermissionDecision::Ask) | None => {
-            let Some(handler) = &ctx.permission_handler else {
-                if decision == Some(PermissionDecision::Ask) {
-                    let msg = match reason {
-                        Some(r) => format!("Permission denied: approval required ({r})"),
-                        None => "Permission denied: approval required".to_owned(),
-                    };
-                    return Some(ToolOutput::error(msg));
-                }
-                return None;
-            };
-            match handler.check(tool_name, arguments, reason.as_deref()).await {
-                PermissionDecision::Allow => None,
-                PermissionDecision::Deny => Some(ToolOutput::error("Permission denied")),
-                PermissionDecision::Ask => {
-                    Some(ToolOutput::error("Permission denied: approval required"))
-                }
-            }
-        }
-    }
-}
-
 fn append_system_context(system: &mut Option<String>, ctx: &str) {
     match system {
         Some(existing) if !existing.is_empty() => {
@@ -1152,66 +637,6 @@ fn append_system_context(system: &mut Option<String>, ctx: &str) {
 
         _ => *system = Some(ctx.to_owned()),
     }
-}
-
-fn append_tool_context(content: &mut String, ctx: &str) {
-    if !content.is_empty() {
-        content.push_str("\n\n");
-    }
-    content.push_str(ctx);
-}
-
-fn record_explicit_skill_load(
-    loaded_skills: &mut HashSet<String>,
-    tool_name: &str,
-    arguments: &Value,
-    is_error: bool,
-) {
-    if tool_name == "load_skill"
-        && !is_error
-        && let Some(loaded_name) = arguments
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    {
-        loaded_skills.insert(loaded_name.to_owned());
-    }
-}
-
-fn collect_matching_skills(
-    skills: &SkillRegistry,
-    loaded_skills: &mut HashSet<String>,
-    tool_name: &str,
-    arguments: &Value,
-) -> Vec<String> {
-    if skills.is_empty() {
-        return Vec::new();
-    }
-
-    let file_path = extract_file_path(arguments);
-    let mut injected = Vec::new();
-    for skill in skills.matching_skills(tool_name, file_path) {
-        if loaded_skills.contains(&skill.name) {
-            continue;
-        }
-        if let Ok(body) = skills.load_body(&skill.name) {
-            loaded_skills.insert(skill.name.clone());
-            injected.push(format_loaded_skill(&skill.name, &body));
-        }
-    }
-    injected
-}
-
-fn extract_file_path(arguments: &Value) -> Option<&str> {
-    arguments
-        .get("path")
-        .and_then(Value::as_str)
-        .or_else(|| arguments.get("file_path").and_then(Value::as_str))
-}
-
-fn format_loaded_skill(name: &str, body: &str) -> String {
-    format!("<skill name=\"{name}\">\n{}\n</skill>", body.trim_end())
 }
 
 fn last_user_prompt(messages: &[Message]) -> Option<String> {
@@ -1228,27 +653,6 @@ fn last_user_prompt(messages: &[Message]) -> Option<String> {
         None
     } else {
         Some(parts.join("\n"))
-    }
-}
-
-fn flush_text(text_buf: &mut String, blocks: &mut Vec<ContentBlock>) {
-    if !text_buf.is_empty() {
-        blocks.push(ContentBlock::Text {
-            text: std::mem::take(text_buf),
-        });
-    }
-}
-
-fn flush_reasoning(
-    reasoning_buf: &mut String,
-    reasoning_sig: &mut Option<String>,
-    blocks: &mut Vec<ContentBlock>,
-) {
-    if !reasoning_buf.is_empty() || reasoning_sig.is_some() {
-        blocks.push(ContentBlock::Reasoning {
-            text: std::mem::take(reasoning_buf),
-            signature: reasoning_sig.take(),
-        });
     }
 }
 
