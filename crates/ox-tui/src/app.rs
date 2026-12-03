@@ -610,6 +610,7 @@ impl App {
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.reverse_search_active = false;
         self.rewind_picker_prefill = None;
+        self.copy_code_blocks = None;
         self.overlay = Some(overlay);
     }
 

@@ -307,13 +307,9 @@ where
                                 app.record_shell_result(command, output, exit_code, inject);
                             }
 
-                            Some(AppAction::ShowStats(range)) => {
-                                handle_show_stats(app, range);
-                            }
+                            Some(AppAction::ShowStats(range)) => handle_show_stats(app, range),
 
-                            Some(AppAction::CopyToClipboard(text)) => {
-                                copy_and_report(app, &text);
-                            }
+                            Some(AppAction::CopyToClipboard(text)) => copy_and_report(app, &text),
 
                             Some(AppAction::Quit) => break,
 
@@ -365,27 +361,12 @@ where
     Ok(())
 }
 
-fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
-    match result {
-        Ok(Some((new_id, synced_messages))) => {
-            if let Some(messages) = synced_messages {
-                app.replace_messages(messages);
-            }
-            app.push_system_message(format!("Forked session -> {new_id}"));
-        }
-
-        Ok(None) => {
-            app.push_system_message("Session persistence is disabled, cannot fork.");
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
+fn copy_and_report(app: &mut App, text: &str) {
+    copy_and_report_to(app, &mut io::stdout(), text);
 }
 
-fn copy_and_report(app: &mut App, text: &str) {
-    match crate::clipboard::copy_to_clipboard(&mut io::stdout(), text) {
+fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
+    match crate::clipboard::copy_to_clipboard(writer, text) {
         Ok(summary) => {
             let line_word = if summary.lines == 1 { "line" } else { "lines" };
             let mut msg = format!(
@@ -1580,5 +1561,58 @@ mod tests {
         assert!(rendered.contains("## Usage Statistics (Last 24 hours)"));
         assert!(rendered.contains("| Turns | 1 |"));
         assert!(rendered.contains("| `gemini-4-hydrogen` | 1 | 120 | 45 | 10 | 5 |"));
+    }
+
+    #[test]
+    fn copy_and_report_to_formats_singular_plural_large_and_error() {
+        struct FailingWriter;
+        impl io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken pipe"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut app = App::new("test-model");
+        let mut buf = Vec::new();
+        super::copy_and_report_to(&mut app, &mut buf, "one line");
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Copied 1 line (8 bytes) to clipboard".into()
+            ))
+        );
+
+        buf.clear();
+        super::copy_and_report_to(&mut app, &mut buf, "first\nsecond");
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Copied 2 lines (12 bytes) to clipboard".into()
+            ))
+        );
+
+        buf.clear();
+        let large = "x".repeat(crate::clipboard::OSC52_LARGE_PAYLOAD_BYTES + 1);
+        super::copy_and_report_to(&mut app, &mut buf, &large);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(format!(
+                "Copied 1 line ({} bytes) to clipboard (large payload may be truncated by terminal)",
+                large.len()
+            )))
+        );
+
+        let mut failing = FailingWriter;
+        super::copy_and_report_to(&mut app, &mut failing, "hello");
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "failed to copy to clipboard: broken pipe".into()
+            ))
+        );
     }
 }

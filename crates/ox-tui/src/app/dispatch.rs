@@ -84,13 +84,13 @@ impl App {
                 }
                 let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
                     OverlayOutcome::Selected(label) => {
-                        parse_rewind_turn_index(label).map(|turn_index| (turn_index, prefill))
+                        parse_numbered_item_index(label).map(|turn_index| (turn_index, prefill))
                     }
                     _ => None,
                 });
                 let copy_selection = copy_blocks.and_then(|blocks| match &outcome {
                     OverlayOutcome::Selected(label) => {
-                        let idx = parse_rewind_turn_index(label)?;
+                        let idx = parse_numbered_item_index(label)?;
                         blocks.get(idx).map(|block| block.code.clone())
                     }
                     _ => None,
@@ -674,7 +674,7 @@ fn truncate_rewind_preview(text: &str) -> String {
     truncate_preview(text, REWIND_PREVIEW_MAX_CHARS)
 }
 
-fn parse_rewind_turn_index(label: &str) -> Option<usize> {
+fn parse_numbered_item_index(label: &str) -> Option<usize> {
     let rest = label.strip_prefix('#')?;
     let (num, _) = rest.split_once(':')?;
     let one_based: usize = num.parse().ok()?;

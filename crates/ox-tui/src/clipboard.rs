@@ -76,11 +76,7 @@ pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<Cop
     writer.write_all(sequence.as_bytes())?;
     writer.flush()?;
 
-    let lines = if text.is_empty() {
-        0
-    } else {
-        text.lines().count()
-    };
+    let lines = text.lines().count();
     let bytes = text.len();
 
     Ok(CopySummary {
@@ -159,5 +155,25 @@ mod tests {
         assert_eq!(summary.lines, 1);
         assert_eq!(summary.bytes, OSC52_LARGE_PAYLOAD_BYTES + 1);
         assert!(summary.exceeds_limit);
+    }
+
+    #[test]
+    fn copy_to_clipboard_handles_empty_input() {
+        assert_eq!(
+            format_osc52_for("", TerminalMultiplexer::None),
+            "\x1b]52;c;\x07"
+        );
+        let mut buf = Vec::new();
+        let summary = copy_to_clipboard(&mut buf, "").expect("write to vec");
+        assert_eq!(
+            summary,
+            CopySummary {
+                lines: 0,
+                bytes: 0,
+                exceeds_limit: false,
+            }
+        );
+        let written = String::from_utf8(buf).expect("valid utf8");
+        assert!(written.contains("]52;c;\x07"));
     }
 }
