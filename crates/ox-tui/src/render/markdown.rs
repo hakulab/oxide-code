@@ -690,8 +690,13 @@ impl<'a> MarkdownRenderer<'a> {
             return Vec::new();
         }
         let gutter = if self.ascii { "| " } else { "│ " };
+        let gutter_style = self
+            .theme
+            .markdown
+            .blockquote
+            .remove_modifier(Modifier::ITALIC);
         (0..self.blockquote_depth)
-            .map(|_| Span::styled(gutter, self.theme.markdown.blockquote))
+            .map(|_| Span::styled(gutter, gutter_style))
             .collect()
     }
 
@@ -1328,8 +1333,12 @@ mod tests {
         assert_eq!(lines.len(), 6);
 
         assert_eq!(lines[0].spans[0].content, "│ ");
-        assert_eq!(lines[0].spans[0].style, theme.markdown.blockquote);
+        assert_eq!(
+            lines[0].spans[0].style,
+            theme.markdown.blockquote.remove_modifier(Modifier::ITALIC)
+        );
         assert_eq!(lines[0].spans[1].content, "Quoted with ");
+        assert_eq!(lines[0].spans[1].style, theme.markdown.blockquote);
         assert_eq!(lines[0].spans[2].content, "code");
         assert_eq!(lines[0].spans[2].style, theme.markdown.inline_code);
 

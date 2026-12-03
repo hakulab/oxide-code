@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use indoc::indoc;
+use indoc::{indoc, writedoc};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_tui::{App, Theme, render};
@@ -13,6 +13,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
+use unicode_width::UnicodeWidthStr as _;
 
 const COLS: u16 = 88;
 const ROWS: u16 = 28;
@@ -40,6 +41,14 @@ struct CanvasPalette {
 struct RunStyle {
     fg: String,
     modifier: Modifier,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextRun {
+    start_col: u16,
+    cols: u16,
+    style: RunStyle,
+    text: String,
 }
 
 fn canvas_for_theme(name: &str) -> CanvasPalette {
@@ -142,8 +151,8 @@ fn escape_xml(input: &str) -> String {
 }
 
 fn build_preview_app(theme: Theme) -> App {
-    let mut app = App::new("claude-sonnet-4-5")
-        .with_model_display_name("Claude Sonnet 4.5")
+    let mut app = App::new("claude-sonnet-4-6")
+        .with_model_display_name("Claude Sonnet 4.6")
         .with_theme(theme)
         .with_context_window(200_000)
         .with_cwd("oxide-code");
@@ -167,16 +176,15 @@ fn build_preview_app(theme: Theme) -> App {
         is_error: false,
     });
 
-    let assistant_markdown = indoc! {r#"
+    let assistant_markdown = indoc! {"
         ## Built-in Palettes
 
         - Embedded from `crates/ox-tui/themes/` and documented in [Themes](docs/reference/tui/themes.md).
 
         ```rust
         // Resolve a built-in palette by name
-        pub fn default_slots() -> usize {
-            let _theme = Theme::by_name("catppuccin-mocha");
-            33
+        pub fn load_palette(name: &str) -> Theme {
+            Theme::by_name(name).unwrap_or_default()
         }
         ```
 
@@ -184,7 +192,7 @@ fn build_preview_app(theme: Theme) -> App {
         | --- | --- |
         | catppuccin-mocha | Dark |
         | catppuccin-latte | Light |
-    "#};
+    "};
     app.apply_agent_event(AgentEvent::TextDelta(assistant_markdown.to_owned()));
 
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -216,57 +224,37 @@ fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette
     let title_fg = canvas.title_fg;
 
     let mut svg = String::new();
-    _ = writeln!(
+    _ = writedoc!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">"#
-    );
-    _ = writeln!(svg, "  <defs>");
-    _ = writeln!(
-        svg,
-        r#"    <clipPath id="window-clip"><rect x="0" y="0" width="{width}" height="{height}" rx="10" ry="10"/></clipPath>"#
-    );
-    _ = writeln!(svg, "  </defs>");
-    _ = writeln!(svg, r#"  <g clip-path="url(#window-clip)">"#);
-    _ = writeln!(
-        svg,
-        r#"    <rect x="0" y="0" width="{width}" height="{height}" fill="{bg_color}"/>"#
-    );
-    _ = writeln!(
-        svg,
-        r#"    <rect x="0" y="0" width="{width}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>"#
-    );
-    _ = writeln!(
-        svg,
-        r#"    <line x1="0" y1="{TITLE_BAR_H}" x2="{width}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>"#
-    );
-    _ = writeln!(
-        svg,
-        r##"    <circle cx="18" cy="17" r="5" fill="#ff5f56"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"    <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r##"    <circle cx="50" cy="17" r="5" fill="#27c93f"/>"##
-    );
-    _ = writeln!(
-        svg,
-        r#"    <text x="{title_x}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>"#
+        r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">
+          <defs>
+            <clipPath id="window-clip"><rect x="0" y="0" width="{width}" height="{height}" rx="10" ry="10"/></clipPath>
+          </defs>
+          <g clip-path="url(#window-clip)">
+            <rect x="0" y="0" width="{width}" height="{height}" fill="{bg_color}"/>
+            <rect x="0" y="0" width="{width}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>
+            <line x1="0" y1="{TITLE_BAR_H}" x2="{width}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>
+            <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
+            <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
+            <circle cx="50" cy="17" r="5" fill="#27c93f"/>
+            <text x="{title_x}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>
+        "##
     );
 
     write_background_fills(&mut svg, buffer, canvas);
     write_text_rows(&mut svg, buffer, canvas);
 
-    _ = writeln!(svg, "  </g>");
     let border_w = width - 1;
     let border_h = height - 1;
-    _ = writeln!(
+    _ = writedoc!(
         svg,
-        r#"  <rect x="0.5" y="0.5" width="{border_w}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>"#
+        r#"
+          </g>
+          <rect x="0.5" y="0.5" width="{border_w}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>
+        </svg>
+        "#
     );
-    _ = writeln!(svg, "</svg>");
     svg
 }
 
@@ -311,53 +299,69 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
         r#"    <g font-family="{FONT_FAMILY}" font-size="{FONT_SIZE}">"#
     );
     for row in 0..area.height {
-        let mut runs: Vec<(RunStyle, String)> = Vec::new();
-        for col in 0..area.width {
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut col = 0;
+        while col < area.width {
             let cell = &buffer[(area.x + col, area.y + row)];
             let symbol = cell.symbol();
             if symbol.is_empty() {
+                col += 1;
                 continue;
             }
+            let cell_cols = u16::try_from(symbol.width()).unwrap_or(1).max(1);
             let style = RunStyle {
                 fg: resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas),
                 modifier: cell.modifier
                     & (Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED | Modifier::DIM),
             };
-            if let Some((last_style, last_text)) = runs.last_mut()
-                && *last_style == style
+            if let Some(last) = runs.last_mut()
+                && last.style == style
+                && last.start_col + last.cols == col
             {
-                last_text.push_str(symbol);
+                last.text.push_str(symbol);
+                last.cols += cell_cols;
             } else {
-                runs.push((style, symbol.to_owned()));
+                runs.push(TextRun {
+                    start_col: col,
+                    cols: cell_cols,
+                    style,
+                    text: symbol.to_owned(),
+                });
             }
+            col += cell_cols;
         }
 
-        let has_visible_text = runs.iter().any(|(_, text)| !text.trim().is_empty());
+        let has_visible_text = runs.iter().any(|run| !run.text.trim().is_empty());
         if !has_visible_text {
             continue;
         }
 
         let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
-        _ = write!(
-            svg,
-            r#"      <text x="{PAD_X}" y="{y}" xml:space="preserve">"#
-        );
-        for (style, text) in runs {
-            let fg = style.fg;
-            _ = write!(svg, r#"<tspan fill="{fg}""#);
-            if style.modifier.contains(Modifier::BOLD) {
+        _ = write!(svg, r#"      <text y="{y}" xml:space="preserve">"#);
+        for run in runs {
+            if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
+                continue;
+            }
+            let run_x = PAD_X + u32::from(run.start_col) * CELL_W;
+            let run_w = u32::from(run.cols) * CELL_W;
+            let fg = run.style.fg;
+            _ = write!(
+                svg,
+                r#"<tspan x="{run_x}" textLength="{run_w}" lengthAdjust="spacing" fill="{fg}""#
+            );
+            if run.style.modifier.contains(Modifier::BOLD) {
                 _ = write!(svg, r#" font-weight="bold""#);
             }
-            if style.modifier.contains(Modifier::ITALIC) {
+            if run.style.modifier.contains(Modifier::ITALIC) {
                 _ = write!(svg, r#" font-style="italic""#);
             }
-            if style.modifier.contains(Modifier::UNDERLINED) {
+            if run.style.modifier.contains(Modifier::UNDERLINED) {
                 _ = write!(svg, r#" text-decoration="underline""#);
             }
-            if style.modifier.contains(Modifier::DIM) {
+            if run.style.modifier.contains(Modifier::DIM) {
                 _ = write!(svg, r#" fill-opacity="0.6""#);
             }
-            let escaped = escape_xml(&text);
+            let escaped = escape_xml(&run.text);
             _ = write!(svg, ">{escaped}</tspan>");
         }
         _ = writeln!(svg, "</text>");
@@ -416,13 +420,13 @@ fn builtin_theme_svg_previews_are_up_to_date() {
             let path_display = path.display();
             let expected = fs::read_to_string(&path).unwrap_or_else(|err| {
                 panic!(
-                    "missing SVG preview snapshot at {path_display} ({err}); run \
+                    "missing SVG preview snapshot at {path_display} ({err}). Run \
                      `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`"
                 )
             });
             assert_eq!(
                 svg, expected,
-                "SVG preview snapshot out of date at {path_display}; run \
+                "SVG preview snapshot out of date at {path_display}. Run \
                  `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`"
             );
         }
