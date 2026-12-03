@@ -513,4 +513,133 @@ mod tests {
         assert!(!svg.contains("┌"));
         assert!(!svg.contains("│"));
     }
+
+    #[test]
+    fn renders_all_vector_glyphs_and_dim_modifier() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
+        let dim_style = Style::default()
+            .fg(Color::Rgb(0xaa, 0xbb, 0xcc))
+            .add_modifier(Modifier::DIM);
+        buf.set_string(0, 0, "│─┌┐└┘├┤┬┴┼▎", dim_style);
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "glyphs".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert!(svg.contains(r##"fill="#aabbcc" fill-opacity="0.6""##));
+        for glyph in ["│", "─", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "▎"]
+        {
+            assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
+        }
+    }
+
+    #[test]
+    fn renders_merged_backgrounds_reversed_modifiers_and_underlined_spaces() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+        let bg_style = Style::default().bg(Color::Rgb(0x22, 0x33, 0x44));
+        buf.set_string(0, 0, "ab", bg_style);
+        buf.set_string(
+            2,
+            0,
+            "rev",
+            Style::default()
+                .fg(Color::Rgb(0x11, 0x22, 0x33))
+                .bg(Color::Rgb(0xee, 0xff, 0x00))
+                .add_modifier(Modifier::REVERSED),
+        );
+        buf.set_string(0, 1, "it", Style::default().add_modifier(Modifier::ITALIC));
+        buf.set_string(
+            2,
+            1,
+            "  ",
+            Style::default().add_modifier(Modifier::UNDERLINED),
+        );
+        buf.set_string(4, 1, "dm", Style::default().add_modifier(Modifier::DIM));
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "styles".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        // Two adjacent cells with the same bg merge into one 15.6px rect.
+        assert!(svg.contains(r##"width="15.6" height="18" fill="#223344""##));
+        // REVERSED swaps fg and bg.
+        assert!(svg.contains(r##"fill="#112233""##));
+        assert!(svg.contains(r##"fill="#eeff00">rev</tspan>"##));
+        assert!(svg.contains(r#"font-style="italic">it</tspan>"#));
+        assert!(svg.contains(r#"text-decoration="underline">  </tspan>"#));
+        assert!(svg.contains(r#"fill-opacity="0.6">dm</tspan>"#));
+    }
+
+    #[test]
+    fn resolves_named_ansi_and_indexed_colors() {
+        let colors = [
+            Color::Black,
+            Color::Red,
+            Color::Green,
+            Color::Yellow,
+            Color::Blue,
+            Color::Magenta,
+            Color::Cyan,
+            Color::Gray,
+            Color::DarkGray,
+            Color::LightRed,
+            Color::LightGreen,
+            Color::LightYellow,
+            Color::LightBlue,
+            Color::LightMagenta,
+            Color::LightCyan,
+            Color::White,
+            Color::Indexed(1),
+            Color::Indexed(16),
+            Color::Indexed(196),
+            Color::Indexed(232),
+            Color::Indexed(255),
+        ];
+        let width = u16::try_from(colors.len()).expect("color list fits in u16");
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        for (idx, color) in colors.into_iter().enumerate() {
+            let col = u16::try_from(idx).expect("index fits in u16");
+            buf.set_string(col, 0, "x", Style::default().fg(color));
+        }
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "colors".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert!(svg.contains(r##"fill="#e06c75""##));
+        assert!(svg.contains(r##"fill="#000000""##));
+        assert!(svg.contains(r##"fill="#ff0000""##));
+        assert!(svg.contains(r##"fill="#080808""##));
+        assert!(svg.contains(r##"fill="#eeeeee""##));
+    }
+
+    #[test]
+    fn escapes_xml_and_handles_wide_characters() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 9, 1));
+        buf.set_string(0, 0, "<&>\"'界a", Style::default());
+        buf[(8, 0)].set_symbol("");
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "A & B <C> \"D\" 'E'".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert!(svg.contains(r#"aria-label="A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;""#));
+        assert!(svg.contains("&lt;&amp;&gt;&quot;&#39;界a</tspan>"));
+    }
 }
