@@ -300,10 +300,12 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
     );
     for row in 0..area.height {
         let mut runs: Vec<TextRun> = Vec::new();
-        for col in 0..area.width {
+        let mut col = 0;
+        while col < area.width {
             let cell = &buffer[(area.x + col, area.y + row)];
             let symbol = cell.symbol();
             if symbol.is_empty() {
+                col += 1;
                 continue;
             }
             let cell_cols = u16::try_from(symbol.width()).unwrap_or(1).max(1);
@@ -326,6 +328,7 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
                     text: symbol.to_owned(),
                 });
             }
+            col += cell_cols;
         }
 
         let has_visible_text = runs.iter().any(|run| !run.text.trim().is_empty());
