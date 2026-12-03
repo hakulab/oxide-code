@@ -8,6 +8,7 @@
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `crates/ox-jsonrpc`     | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                  |
 | `crates/ox-core`        | Frontend-agnostic core library: message types, provider configuration, wire adapters, tools, and extension hosts. |
+| `crates/ox-tui-svg`     | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.          |
 | `crates/ox-tui`         | Terminal UI crate built on `ox-core`.                                                                             |
 | `crates/ox-acp`         | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                |
 | `crates/ox`             | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                           |
@@ -24,6 +25,7 @@ flowchart LR
   ox_acp --> ox_jsonrpc
   ox_core -. "stdio JSON-RPC" .-> mcp["plugins/ox-plugin-mcp"]
   mcp --> ox_jsonrpc
+  ox_tui -. "dev" .-> ox_tui_svg["crates/ox-tui-svg"]
 ```
 
 - `ox` is the only crate that parses CLI flags and bootstraps the runtime.

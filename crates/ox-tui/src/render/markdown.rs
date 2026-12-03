@@ -548,7 +548,7 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn code_block_gutter_span(&self) -> Span<'static> {
-        let gutter = if self.ascii { "| " } else { "▎ " };
+        let gutter = if self.ascii { "| " } else { "│ " };
         let style = self
             .theme
             .markdown
@@ -581,7 +581,10 @@ impl<'a> MarkdownRenderer<'a> {
     fn finish_block(&mut self, end: usize) {
         self.block_depth = self.block_depth.saturating_sub(1);
         if self.block_depth == 0 {
-            self.last_top_block_end = Some(end);
+            let trimmed_end = self.source[..end]
+                .trim_end_matches([' ', '\t', '\r', '\n'])
+                .len();
+            self.last_top_block_end = Some(trimmed_end);
         }
     }
 
@@ -847,11 +850,11 @@ mod tests {
         );
 
         let gutter_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
-        assert_eq!(lines[2].spans[0].content, "▎ ");
+        assert_eq!(lines[2].spans[0].content, "│ ");
         assert_eq!(lines[2].spans[0].style, gutter_style);
         assert_eq!(lines[2].spans[1].content, "rust");
         assert_eq!(lines[2].spans[1].style, theme.markdown.code_fence);
-        assert_eq!(lines[3].spans[0].content, "▎ ");
+        assert_eq!(lines[3].spans[0].content, "│ ");
         assert_eq!(lines[3].spans[0].style, gutter_style);
         assert_eq!(lines[3].spans[1].content, "fn");
         assert_eq!(lines[3].spans[1].style, theme.code.keyword);
@@ -1068,7 +1071,7 @@ mod tests {
                 "}
                 .trim_end(),
                 false,
-                vec!["▎ rust", "▎ fn main() {}"],
+                vec!["│ rust", "│ fn main() {}"],
             ),
             (
                 "unlabeled unicode code block omits header",
@@ -1079,7 +1082,7 @@ mod tests {
                 "}
                 .trim_end(),
                 false,
-                vec!["▎ plain"],
+                vec!["│ plain"],
             ),
             (
                 "labeled ascii code block",
@@ -1442,7 +1445,7 @@ mod tests {
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
 
-        assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "▎ let x = 1;"]);
+        assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "│ let x = 1;"]);
     }
 
     #[test]

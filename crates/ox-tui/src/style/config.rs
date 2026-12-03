@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(cfg.input.border, InputBorderStyle::TopBottom);
         assert_eq!(cfg.input.prompt, "❯ ");
         assert_eq!(cfg.input.placeholder, "Ask anything... (/help)");
-        assert_eq!(cfg.input.padding_x, 1);
+        assert_eq!(cfg.input.padding_x, 0);
         assert_eq!(cfg.input.min_height, 1);
         assert_eq!(cfg.input.max_height, 6);
         assert!(cfg.input.mouse_capture);

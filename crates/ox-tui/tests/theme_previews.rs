@@ -1,55 +1,19 @@
 //! Deterministic SVG preview snapshot generator for built-in `ox-tui` themes.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use indoc::{indoc, writedoc};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_tui::{App, Theme, render};
+use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
-use ratatui::style::{Color, Modifier};
 use serde_json::json;
-use unicode_width::UnicodeWidthStr as _;
 
 const COLS: u16 = 88;
 const ROWS: u16 = 28;
-const CELL_W: f64 = 7.8;
-const CELL_H: u32 = 18;
-const FONT_SIZE: u32 = 13;
-const BASELINE_OFFSET: u32 = 13;
-const PAD_X: u32 = 16;
-const PAD_Y: u32 = 12;
-const TITLE_BAR_H: u32 = 34;
-
-const FONT_FAMILY: &str =
-    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
-
-#[derive(Debug, Clone, Copy)]
-struct CanvasPalette {
-    bg: &'static str,
-    fg: &'static str,
-    chrome_bg: &'static str,
-    border: &'static str,
-    title_fg: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RunStyle {
-    fg: String,
-    modifier: Modifier,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TextRun {
-    start_col: u16,
-    cols: u16,
-    style: RunStyle,
-    text: String,
-}
 
 fn canvas_for_theme(name: &str) -> CanvasPalette {
     match name {
@@ -83,71 +47,6 @@ fn canvas_for_theme(name: &str) -> CanvasPalette {
         },
         other => panic!("missing canvas palette for built-in theme `{other}`"),
     }
-}
-
-const ANSI_16: [&str; 16] = [
-    "#1c1c1c", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
-    "#5c6370", "#f48771", "#b5e890", "#f0d399", "#82c4ff", "#d898eb", "#78d2dc", "#ffffff",
-];
-
-fn resolve_color(color: Color, default_hex: &str) -> String {
-    match color {
-        Color::Reset => default_hex.to_owned(),
-        Color::Black => ANSI_16[0].to_owned(),
-        Color::Red => ANSI_16[1].to_owned(),
-        Color::Green => ANSI_16[2].to_owned(),
-        Color::Yellow => ANSI_16[3].to_owned(),
-        Color::Blue => ANSI_16[4].to_owned(),
-        Color::Magenta => ANSI_16[5].to_owned(),
-        Color::Cyan => ANSI_16[6].to_owned(),
-        Color::Gray => ANSI_16[7].to_owned(),
-        Color::DarkGray => ANSI_16[8].to_owned(),
-        Color::LightRed => ANSI_16[9].to_owned(),
-        Color::LightGreen => ANSI_16[10].to_owned(),
-        Color::LightYellow => ANSI_16[11].to_owned(),
-        Color::LightBlue => ANSI_16[12].to_owned(),
-        Color::LightMagenta => ANSI_16[13].to_owned(),
-        Color::LightCyan => ANSI_16[14].to_owned(),
-        Color::White => ANSI_16[15].to_owned(),
-        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
-        Color::Indexed(idx) => resolve_indexed_color(idx),
-    }
-}
-
-fn resolve_indexed_color(idx: u8) -> String {
-    match idx {
-        0..=15 => ANSI_16[usize::from(idx)].to_owned(),
-        16..=231 => {
-            let offset = idx - 16;
-            let r = cube_component(offset / 36);
-            let g = cube_component((offset % 36) / 6);
-            let b = cube_component(offset % 6);
-            format!("#{r:02x}{g:02x}{b:02x}")
-        }
-        232..=255 => {
-            let level = 8 + (idx - 232) * 10;
-            format!("#{level:02x}{level:02x}{level:02x}")
-        }
-    }
-}
-
-const fn cube_component(step: u8) -> u8 {
-    if step == 0 { 0 } else { 55 + step * 40 }
-}
-
-fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 fn build_preview_app(theme: Theme) -> App {
@@ -212,175 +111,6 @@ fn build_preview_app(theme: Theme) -> App {
     app
 }
 
-fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette) -> String {
-    let area = buffer.area;
-    let width = f64::from(area.width).mul_add(CELL_W, f64::from(PAD_X * 2));
-    let height = TITLE_BAR_H + u32::from(area.height) * CELL_H + PAD_Y * 2;
-    let title = escape_xml(&format!("ox - {theme_name}"));
-    let title_x = width / 2.0;
-    let bg_color = canvas.bg;
-    let chrome_bg = canvas.chrome_bg;
-    let border = canvas.border;
-    let title_fg = canvas.title_fg;
-
-    let mut svg = String::new();
-    _ = writedoc!(
-        svg,
-        r##"
-        <svg xmlns="http://www.w3.org/2000/svg" width="{width:.1}" height="{height}" viewBox="0 0 {width:.1} {height}" role="img" aria-label="{title}">
-          <defs>
-            <clipPath id="window-clip"><rect x="0" y="0" width="{width:.1}" height="{height}" rx="10" ry="10"/></clipPath>
-          </defs>
-          <g clip-path="url(#window-clip)">
-            <rect x="0" y="0" width="{width:.1}" height="{height}" fill="{bg_color}"/>
-            <rect x="0" y="0" width="{width:.1}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>
-            <line x1="0" y1="{TITLE_BAR_H}" x2="{width:.1}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>
-            <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
-            <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
-            <circle cx="50" cy="17" r="5" fill="#27c93f"/>
-            <text x="{title_x:.1}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>
-        "##
-    );
-
-    write_background_fills(&mut svg, buffer, canvas);
-    write_text_rows(&mut svg, buffer, canvas);
-
-    let border_w = width - 1.0;
-    let border_h = height - 1;
-    _ = writedoc!(
-        svg,
-        r#"
-          </g>
-          <rect x="0.5" y="0.5" width="{border_w:.1}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>
-        </svg>
-        "#
-    );
-    svg
-}
-
-fn write_background_fills(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
-    let area = buffer.area;
-    _ = writeln!(svg, "    <g>");
-    for row in 0..area.height {
-        let mut col = 0;
-        while col < area.width {
-            let cell = &buffer[(area.x + col, area.y + row)];
-            let bg = resolved_cell_bg(cell.fg, cell.bg, cell.modifier, canvas);
-            if bg == canvas.bg {
-                col += 1;
-                continue;
-            }
-            let start = col;
-            col += 1;
-            while col < area.width {
-                let next = &buffer[(area.x + col, area.y + row)];
-                let next_bg = resolved_cell_bg(next.fg, next.bg, next.modifier, canvas);
-                if next_bg != bg {
-                    break;
-                }
-                col += 1;
-            }
-            let x = f64::from(start).mul_add(CELL_W, f64::from(PAD_X));
-            let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H;
-            let w = f64::from(col - start) * CELL_W;
-            _ = writeln!(
-                svg,
-                r#"      <rect x="{x:.1}" y="{y}" width="{w:.1}" height="{CELL_H}" fill="{bg}"/>"#
-            );
-        }
-    }
-    _ = writeln!(svg, "    </g>");
-}
-
-fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
-    let area = buffer.area;
-    _ = writeln!(
-        svg,
-        r#"    <g font-family="{FONT_FAMILY}" font-size="{FONT_SIZE}">"#
-    );
-    for row in 0..area.height {
-        let mut runs: Vec<TextRun> = Vec::new();
-        let mut col = 0;
-        while col < area.width {
-            let cell = &buffer[(area.x + col, area.y + row)];
-            let symbol = cell.symbol();
-            if symbol.is_empty() {
-                col += 1;
-                continue;
-            }
-            let cell_cols = u16::try_from(symbol.width()).unwrap_or(1).max(1);
-            let style = RunStyle {
-                fg: resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas),
-                modifier: cell.modifier
-                    & (Modifier::BOLD | Modifier::ITALIC | Modifier::UNDERLINED | Modifier::DIM),
-            };
-            if let Some(last) = runs.last_mut()
-                && last.style == style
-                && last.start_col + last.cols == col
-            {
-                last.text.push_str(symbol);
-                last.cols += cell_cols;
-            } else {
-                runs.push(TextRun {
-                    start_col: col,
-                    cols: cell_cols,
-                    style,
-                    text: symbol.to_owned(),
-                });
-            }
-            col += cell_cols;
-        }
-
-        let has_visible_text = runs.iter().any(|run| !run.text.trim().is_empty());
-        if !has_visible_text {
-            continue;
-        }
-
-        let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
-        _ = write!(svg, r#"      <text y="{y}" xml:space="preserve">"#);
-        for run in runs {
-            if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
-                continue;
-            }
-            let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
-            let fg = run.style.fg;
-            _ = write!(svg, r#"<tspan x="{run_x:.1}" fill="{fg}""#);
-            if run.style.modifier.contains(Modifier::BOLD) {
-                _ = write!(svg, r#" font-weight="bold""#);
-            }
-            if run.style.modifier.contains(Modifier::ITALIC) {
-                _ = write!(svg, r#" font-style="italic""#);
-            }
-            if run.style.modifier.contains(Modifier::UNDERLINED) {
-                _ = write!(svg, r#" text-decoration="underline""#);
-            }
-            if run.style.modifier.contains(Modifier::DIM) {
-                _ = write!(svg, r#" fill-opacity="0.6""#);
-            }
-            let escaped = escape_xml(&run.text);
-            _ = write!(svg, ">{escaped}</tspan>");
-        }
-        _ = writeln!(svg, "</text>");
-    }
-    _ = writeln!(svg, "    </g>");
-}
-
-fn resolved_cell_fg(fg: Color, bg: Color, modifier: Modifier, canvas: CanvasPalette) -> String {
-    if modifier.contains(Modifier::REVERSED) {
-        resolve_color(bg, canvas.bg)
-    } else {
-        resolve_color(fg, canvas.fg)
-    }
-}
-
-fn resolved_cell_bg(fg: Color, bg: Color, modifier: Modifier, canvas: CanvasPalette) -> String {
-    if modifier.contains(Modifier::REVERSED) {
-        resolve_color(fg, canvas.fg)
-    } else {
-        resolve_color(bg, canvas.bg)
-    }
-}
-
 fn previews_dir() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir
@@ -407,7 +137,11 @@ fn builtin_theme_svg_previews_are_up_to_date() {
             .draw(|frame| render(&app, frame))
             .expect("TUI preview frame must render");
 
-        let svg = render_buffer_to_svg(terminal.backend().buffer(), name, canvas_for_theme(name));
+        let options = SvgOptions {
+            title: format!("ox - {name}"),
+            canvas: canvas_for_theme(name),
+        };
+        let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
         let path = dir.join(format!("{name}.svg"));
 
         if update {

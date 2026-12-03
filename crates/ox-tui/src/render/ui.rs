@@ -273,8 +273,8 @@ mod tests {
         assert!(screen.contains("gemini-4-hydrogen"));
         assert!(screen.contains("Ctx: 0k"));
         assert!(!screen.contains("idle"));
-        // padding_x (1) + prompt width (2) = x=3
-        assert_eq!(cursor.x, 3);
+        // padding_x (0) + prompt width (2) = x=2
+        assert_eq!(cursor.x, 2);
     }
 
     #[test]
@@ -377,8 +377,8 @@ mod tests {
         assert!(screen.contains("╭─ ▸ ✓ read"));
         assert!(screen.contains("ox> world"));
         assert!(screen.contains("Enter send"));
-        // Rounded border (1) + padding_x (1) + prompt width (2) = x=4
-        assert_eq!(cursor.x, 4);
+        // Rounded border (1) + padding_x (0) + prompt width (2) = x=3
+        assert_eq!(cursor.x, 3);
     }
 
     #[test]

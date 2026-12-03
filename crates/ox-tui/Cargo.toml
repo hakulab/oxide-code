@@ -30,3 +30,4 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+ox-tui-svg.workspace = true

@@ -3,6 +3,7 @@ members = [
   "crates/ox-jsonrpc",
   "crates/ox-core",
   "crates/ox-acp",
+  "crates/ox-tui-svg",
   "crates/ox-tui",
   "crates/ox",
   "plugins/ox-plugin-mcp",
@@ -49,6 +50,7 @@ ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-tui = { path = "crates/ox-tui" }
+ox-tui-svg = { path = "crates/ox-tui-svg" }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
