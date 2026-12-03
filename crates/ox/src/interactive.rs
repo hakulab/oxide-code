@@ -197,6 +197,10 @@ async fn build_chat_agent_with_default_config(
             "Interactive session",
             std::io::sink(),
         )?;
+        if !active.prior_messages.is_empty() {
+            app = app.with_messages(active.prior_messages.clone());
+            agent = agent.with_history(active.prior_messages);
+        }
         agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
     }
 

@@ -552,7 +552,11 @@ fn fork_session_in_tx(
     };
 
     let effective_seq: Option<i64> = match up_to_seq {
-        Some(seq) => Some(seq),
+        Some(limit) => tx.query_row(
+            "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND seq <= ?2",
+            params![source_id, limit],
+            |row| row.get(0),
+        )?,
 
         None => tx.query_row(
             "SELECT MAX(seq) FROM messages WHERE session_id = ?1",
@@ -1515,5 +1519,41 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn fork_session_clamps_seq_and_survives_parent_deletion() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("parent-del", "Parent", "model-a", "/work")
+            .expect("create parent");
+        store
+            .append_message("parent-del", &Message::user("only turn"))
+            .expect("append m0");
+
+        let clamped_id = store
+            .fork_session("parent-del", Some(99))
+            .expect("fork with seq above max");
+        let clamped_meta = store
+            .get_session(&clamped_id)
+            .expect("get clamped fork")
+            .expect("fork exists");
+        assert_eq!(clamped_meta.forked_from_seq, Some(0));
+
+        assert!(
+            store
+                .delete_session("parent-del")
+                .expect("delete parent session")
+        );
+        let orphan = store
+            .get_session(&clamped_id)
+            .expect("get child after parent delete")
+            .expect("child fork survives");
+        assert_eq!(orphan.parent_session_id, None);
+        assert_eq!(orphan.forked_from_seq, Some(0));
+        assert_eq!(
+            store.load_messages(&clamped_id).expect("load child").len(),
+            1
+        );
     }
 }

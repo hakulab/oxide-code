@@ -8,6 +8,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | ------------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
 | `/clear`            | None          | Clear transcript and conversation history                                                               |
 | `/clear-screen [N]` | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history |
+| `/fork [turn]`      | None          | Fork the active session, optionally up to a zero-based user turn index                                  |
 | `/help`             | None          | Show available slash commands and keybindings                                                           |
 | `/quit`             | `/exit`, `/q` | Exit the TUI                                                                                            |
 

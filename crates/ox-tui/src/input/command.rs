@@ -526,4 +526,20 @@ mod tests {
         };
         assert!(err.contains("failed to load skill `review`"));
     }
+
+    #[test]
+    fn fork_slash_command_parses_optional_turn_index() {
+        let registry = CommandRegistry::with_builtins();
+        assert_eq!(registry.dispatch("/fork"), Some(CommandEffect::Fork(None)));
+        assert_eq!(
+            registry.dispatch("/fork 1"),
+            Some(CommandEffect::Fork(Some(1)))
+        );
+        assert_eq!(
+            registry.dispatch("/fork nope"),
+            Some(CommandEffect::SystemMessage(
+                "invalid turn index for /fork: nope".into()
+            ))
+        );
+    }
 }

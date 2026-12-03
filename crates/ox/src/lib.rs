@@ -92,7 +92,7 @@ pub(crate) struct PromptArgs {
 #[derive(Debug, Default, Clone, Args)]
 pub(crate) struct SessionArgs {
     /// Resume an existing session by identifier.
-    #[arg(long, alias = "resume", conflicts_with_all = ["continue_session", "no_session"])]
+    #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
     pub(crate) session: Option<String>,
     /// Resume the most recently updated session.
     #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
@@ -475,8 +475,8 @@ mod tests {
         };
         assert_eq!(run.session.to_mode(), SessionMode::ForkLatest);
 
-        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--resume", "s1", "--fork"])
-            .expect("parse ox run --resume s1 --fork");
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--fork"])
+            .expect("parse ox run --session s1 --fork");
         let Some(Command::Run(run)) = cli.command else {
             panic!("expected Run command");
         };
