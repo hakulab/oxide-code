@@ -776,9 +776,9 @@ fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
     use std::sync::Arc;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
