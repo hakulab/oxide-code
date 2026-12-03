@@ -1,10 +1,10 @@
 //! Long-lived stdio JSON-RPC 2.0 plugin host and tool bridge.
 
+mod transport;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -13,14 +13,14 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
 
 pub use ox_jsonrpc::{
     INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
 };
 
+use self::transport::PluginTransport;
 use crate::catalog::InputModality;
 use crate::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, PermissionDecision,
@@ -402,13 +402,6 @@ impl HostCallback for NoopHostCallback {
     }
 }
 
-struct PluginTransport {
-    _child: Option<Child>,
-    stdin: Pin<Box<dyn AsyncWrite + Send>>,
-    stdout: BufReader<Pin<Box<dyn AsyncRead + Send>>>,
-    poisoned: bool,
-}
-
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
     manifest: PluginManifest,
@@ -433,39 +426,7 @@ impl PluginClient {
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
-        let (program, args) = config
-            .command
-            .split_first()
-            .ok_or(PluginError::EmptyCommand)?;
-
-        let mut child = Command::new(program)
-            .args(args)
-            .envs(&config.env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| PluginError::Spawn {
-                program: program.clone(),
-                source,
-            })?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdout".into()))?;
-
-        let transport = PluginTransport {
-            _child: Some(child),
-            stdin: Box::pin(stdin),
-            stdout: BufReader::new(Box::pin(stdout)),
-            poisoned: false,
-        };
+        let transport = PluginTransport::spawn(config)?;
         Self::from_transport(transport, config.config.clone(), config.timeout(), callback).await
     }
 
@@ -481,12 +442,7 @@ impl PluginClient {
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
     {
-        let transport = PluginTransport {
-            _child: None,
-            stdin: Box::pin(writer),
-            stdout: BufReader::new(Box::pin(reader)),
-            poisoned: false,
-        };
+        let transport = PluginTransport::from_io(reader, writer);
         Self::from_transport(transport, plugin_config, timeout, callback).await
     }
 
@@ -502,18 +458,18 @@ impl PluginClient {
             plugin_config
         };
 
-        let init_result = send_request_locked(
-            &mut transport,
-            callback.as_ref(),
-            1,
-            "initialize",
-            json!({
-                "protocol_version": PROTOCOL_VERSION,
-                "config": plugin_config,
-            }),
-            timeout,
-        )
-        .await?;
+        let init_result = transport
+            .send_request_locked(
+                callback.as_ref(),
+                1,
+                "initialize",
+                json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "config": plugin_config,
+                }),
+                timeout,
+            )
+            .await?;
         let manifest: PluginManifest = serde_json::from_value(init_result)?;
 
         Ok(Self {
@@ -649,15 +605,9 @@ impl PluginClient {
     async fn request(&self, method: &str, params: Value) -> Result<Value, PluginError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut transport = self.transport.lock().await;
-        send_request_locked(
-            &mut transport,
-            self.callback.as_ref(),
-            id,
-            method,
-            params,
-            self.timeout,
-        )
-        .await
+        transport
+            .send_request_locked(self.callback.as_ref(), id, method, params, self.timeout)
+            .await
     }
 }
 
@@ -817,82 +767,6 @@ struct PromptSectionsResult {
 struct AttachmentConvertResult {
     #[serde(default)]
     blocks: Vec<ContentBlock>,
-}
-
-async fn send_request_locked(
-    transport: &mut PluginTransport,
-    callback: &dyn HostCallback,
-    id: u64,
-    method: &str,
-    params: Value,
-    timeout: Duration,
-) -> Result<Value, PluginError> {
-    if transport.poisoned {
-        return Err(PluginError::Closed);
-    }
-
-    let request = ox_jsonrpc::Request::new(id, method, params);
-    let expected_id = json!(id);
-    let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-
-    let timed = tokio::time::timeout(timeout, async {
-        ox_jsonrpc::write_message(&mut transport.stdin, &request).await?;
-
-        loop {
-            let Some(line) = ox_jsonrpc::read_line(&mut transport.stdout).await? else {
-                return Err(PluginError::Closed);
-            };
-
-            let msg: Value = serde_json::from_str(&line)?;
-
-            // Plugin-initiated request or notification
-            if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
-                let req_params = msg.get("params").cloned().unwrap_or(Value::Null);
-                if let Some(req_id) = msg.get("id").cloned() {
-                    let reply = match callback.handle_request(req_method, req_params).await {
-                        Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
-
-                        Err(error) => ox_jsonrpc::Response::err(req_id, error),
-                    };
-                    ox_jsonrpc::write_message(&mut transport.stdin, &reply).await?;
-                } else {
-                    callback.handle_notification(req_method, req_params).await;
-                }
-                continue;
-            }
-
-            // Response to our pending request
-            let resp_id = msg.get("id").ok_or_else(|| {
-                PluginError::Protocol("JSON-RPC message missing both `method` and `id`".into())
-            })?;
-            if resp_id != &expected_id {
-                return Err(PluginError::Protocol(format!(
-                    "mismatched response id: expected {expected_id}, got {resp_id}"
-                )));
-            }
-
-            if let Some(err_val) = msg.get("error") {
-                let rpc_err: RpcError = serde_json::from_value(err_val.clone())?;
-                return Err(PluginError::Rpc {
-                    code: rpc_err.code,
-                    message: rpc_err.message,
-                });
-            }
-
-            return msg
-                .get("result")
-                .cloned()
-                .ok_or_else(|| PluginError::Protocol("JSON-RPC response missing `result`".into()));
-        }
-    })
-    .await;
-
-    if let Ok(result) = timed {
-        result
-    } else {
-        transport.poisoned = true;
-        Err(PluginError::Timeout(timeout_ms))
-    }
 }
 
 #[cfg(test)]
