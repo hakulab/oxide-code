@@ -14,6 +14,7 @@ pub mod plugin;
 pub mod prompt;
 pub mod session;
 pub mod skills;
+pub mod state;
 pub mod subagent;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

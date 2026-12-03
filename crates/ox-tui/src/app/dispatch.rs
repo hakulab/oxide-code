@@ -522,6 +522,8 @@ impl App {
                 None
             }
 
+            CommandEffect::ShowStats(range) => Some(AppAction::ShowStats(range)),
+
             CommandEffect::OpenPalette => {
                 self.open_palette();
                 None

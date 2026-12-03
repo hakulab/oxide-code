@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use ox_core::skills::SkillRegistry;
+use ox_core::state::UsageSummary;
 
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
@@ -18,6 +19,42 @@ pub struct CommandSpec {
     pub description: String,
 }
 
+/// Time window for `/stats` usage queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsRange {
+    /// Past 24 hours.
+    Day,
+    /// Past 7 days.
+    Week,
+    /// Past 30 days.
+    Month,
+    /// All recorded history.
+    All,
+}
+
+impl StatsRange {
+    /// Returns a human-readable heading label for this range.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Day => "Last 24 hours",
+            Self::Week => "Last 7 days",
+            Self::Month => "Last 30 days",
+            Self::All => "All time",
+        }
+    }
+
+    /// Returns the inclusive lower bound timestamp in Unix epoch milliseconds relative to `now_ms`.
+    pub const fn since_ms(self, now_ms: i64) -> Option<i64> {
+        const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+        match self {
+            Self::Day => Some(now_ms.saturating_sub(MS_PER_DAY)),
+            Self::Week => Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
+            Self::Month => Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
+            Self::All => None,
+        }
+    }
+}
+
 /// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
@@ -29,6 +66,8 @@ pub enum CommandEffect {
     ClearScreen(Option<usize>),
     /// Render the dynamic Markdown `/help` reference from active commands and keybindings.
     ShowHelp,
+    /// Query and display usage statistics for the selected time window.
+    ShowStats(StatsRange),
     /// Open the searchable command palette overlay.
     OpenPalette,
     /// Open the interactive rewind picker overlay.
@@ -120,6 +159,19 @@ impl CommandRegistry {
                 "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
                 other => CommandEffect::SystemMessage(format!(
                     "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
+                )),
+            },
+        );
+        registry.register(
+            "stats",
+            "Show token usage statistics ([day|week|month|all])",
+            |args| match args {
+                "" | "all" => CommandEffect::ShowStats(StatsRange::All),
+                "day" => CommandEffect::ShowStats(StatsRange::Day),
+                "week" => CommandEffect::ShowStats(StatsRange::Week),
+                "month" => CommandEffect::ShowStats(StatsRange::Month),
+                other => CommandEffect::SystemMessage(format!(
+                    "unknown range for /stats: {other} (usage: /stats [day|week|month|all])"
                 )),
             },
         );
@@ -279,6 +331,67 @@ impl CommandRegistry {
 
         lines.join("\n")
     }
+}
+
+/// Formats a [`UsageSummary`] for `range` as a Markdown report with totals and per-model breakdown.
+#[must_use]
+pub fn format_usage_summary_markdown(range: StatsRange, summary: &UsageSummary) -> String {
+    let heading = format!("## Usage Statistics ({})", range.label());
+    if summary.turns == 0 {
+        return format!("{heading}\n\nNo usage recorded for this period.");
+    }
+
+    let mut lines = vec![
+        heading,
+        String::new(),
+        "| Metric | Value |".to_owned(),
+        "| --- | --- |".to_owned(),
+        format!("| Turns | {} |", format_count(summary.turns)),
+        format!("| Input tokens | {} |", format_count(summary.input_tokens)),
+        format!(
+            "| Output tokens | {} |",
+            format_count(summary.output_tokens)
+        ),
+        format!(
+            "| Cache read | {} |",
+            format_count(summary.cache_read_tokens)
+        ),
+        format!(
+            "| Cache write | {} |",
+            format_count(summary.cache_write_tokens)
+        ),
+        String::new(),
+        "### By Model".to_owned(),
+        String::new(),
+        "| Model | Turns | Input | Output | Cache Read | Cache Write |".to_owned(),
+        "| --- | --- | --- | --- | --- | --- |".to_owned(),
+    ];
+
+    for model in &summary.by_model {
+        lines.push(format!(
+            "| `{}` | {} | {} | {} | {} | {} |",
+            model.model,
+            format_count(model.turns),
+            format_count(model.input_tokens),
+            format_count(model.output_tokens),
+            format_count(model.cache_read_tokens),
+            format_count(model.cache_write_tokens),
+        ));
+    }
+
+    lines.join("\n")
+}
+
+fn format_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
 }
 
 fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
@@ -578,5 +691,74 @@ mod tests {
                 "invalid turn index for /fork: nope".into()
             ))
         );
+    }
+
+    #[test]
+    fn stats_slash_command_parses_ranges_and_rejects_unknown() {
+        use super::StatsRange;
+
+        let registry = CommandRegistry::with_builtins();
+        assert_eq!(
+            registry.dispatch("/stats"),
+            Some(CommandEffect::ShowStats(StatsRange::All))
+        );
+        assert_eq!(
+            registry.dispatch("/stats day"),
+            Some(CommandEffect::ShowStats(StatsRange::Day))
+        );
+        assert_eq!(
+            registry.dispatch("/stats week"),
+            Some(CommandEffect::ShowStats(StatsRange::Week))
+        );
+        assert_eq!(
+            registry.dispatch("/stats month"),
+            Some(CommandEffect::ShowStats(StatsRange::Month))
+        );
+        assert_eq!(
+            registry.dispatch("/stats all"),
+            Some(CommandEffect::ShowStats(StatsRange::All))
+        );
+        assert_eq!(
+            registry.dispatch("/stats year"),
+            Some(CommandEffect::SystemMessage(
+                "unknown range for /stats: year (usage: /stats [day|week|month|all])".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn format_usage_summary_markdown_renders_empty_and_populated_tables() {
+        use ox_core::state::{ModelUsageSummary, UsageSummary};
+
+        use super::{StatsRange, format_usage_summary_markdown};
+
+        let empty = format_usage_summary_markdown(StatsRange::Day, &UsageSummary::default());
+        assert!(empty.contains("## Usage Statistics (Last 24 hours)"));
+        assert!(empty.contains("No usage recorded for this period."));
+
+        let summary = UsageSummary {
+            turns: 3,
+            input_tokens: 1_250,
+            output_tokens: 450,
+            cache_read_tokens: 100,
+            cache_write_tokens: 50,
+            cost_micros: 0,
+            by_model: vec![ModelUsageSummary {
+                model: "gemini-4-hydrogen".into(),
+                turns: 3,
+                input_tokens: 1_250,
+                output_tokens: 450,
+                cache_read_tokens: 100,
+                cache_write_tokens: 50,
+                cost_micros: 0,
+            }],
+        };
+
+        let rendered = format_usage_summary_markdown(StatsRange::All, &summary);
+        assert!(rendered.contains("## Usage Statistics (All time)"));
+        assert!(rendered.contains("| Turns | 3 |"));
+        assert!(rendered.contains("| Input tokens | 1,250 |"));
+        assert!(rendered.contains("| Output tokens | 450 |"));
+        assert!(rendered.contains("| `gemini-4-hydrogen` | 3 | 1,250 | 450 | 100 | 50 |"));
     }
 }

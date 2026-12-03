@@ -4,15 +4,16 @@ mod dispatch;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
+use ox_core::state::StateStore;
 
-use crate::input::command::CommandRegistry;
+use crate::input::command::{CommandRegistry, StatsRange};
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::paste::PasteStore;
@@ -139,6 +140,8 @@ pub enum AppAction {
         /// Whether to inject the output into conversation history.
         inject: bool,
     },
+    /// Query and display usage statistics for the selected time window.
+    ShowStats(StatsRange),
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -148,6 +151,9 @@ pub enum AppAction {
 pub struct App {
     model: String,
     model_display_name: Option<String>,
+    provider: Option<String>,
+    session_id: Option<String>,
+    state_store: Option<Arc<Mutex<StateStore>>>,
     entries: Vec<TranscriptEntry>,
     visible_start: usize,
     hidden_turns: usize,
@@ -188,6 +194,9 @@ impl App {
         Self {
             model: model.into(),
             model_display_name: None,
+            provider: None,
+            session_id: None,
+            state_store: None,
             entries: Vec::new(),
             visible_start: 0,
             hidden_turns: 0,
@@ -228,6 +237,47 @@ impl App {
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
         self.model_display_name = Some(name.into());
         self
+    }
+
+    /// Sets the provider name recorded alongside usage events.
+    #[must_use]
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
+    }
+
+    /// Sets the active session identifier recorded alongside usage events.
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Attaches a shared [`StateStore`] for recording turn usage and serving `/stats`.
+    #[must_use]
+    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
+        self.state_store = Some(store);
+        self
+    }
+
+    /// Updates the active session identifier (for example after `/fork`).
+    pub fn set_session_id(&mut self, session_id: impl Into<String>) {
+        self.session_id = Some(session_id.into());
+    }
+
+    /// Returns the configured provider name, if any.
+    pub fn provider(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+
+    /// Returns the active session identifier, if any.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// Returns the shared [`StateStore`], if attached.
+    pub fn state_store(&self) -> Option<&Arc<Mutex<StateStore>>> {
+        self.state_store.as_ref()
     }
 
     /// Sets the active [`Theme`] for rendering.
