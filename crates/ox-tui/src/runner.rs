@@ -7,8 +7,9 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -241,9 +242,8 @@ where
                             }
 
                             Some(AppAction::OpenEditor) => {
-                                match open_editor(terminal, app.input())? {
+                                match open_editor(terminal, &app.expanded_input())? {
                                     EditorOutcome::Updated(edited) => app.set_input(edited),
-
                                     EditorOutcome::Failed(err) => {
                                         app.push_system_message(format!("editor failed: {err}"));
                                     }
@@ -280,6 +280,8 @@ where
                     }
 
                     Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
+
+                    Some(Ok(Event::Paste(text))) => app.handle_paste(text),
 
                     Some(Ok(_)) => {}
 
@@ -372,7 +374,7 @@ fn enter_screen(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> io::Result<()> {
-    execute!(writer, EnterAlternateScreen)?;
+    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
     if mouse_capture {
         execute!(writer, EnableMouseCapture)?;
     }
@@ -396,7 +398,7 @@ fn leave_screen(
     if mouse_capture {
         execute!(writer, DisableMouseCapture)?;
     }
-    execute!(writer, LeaveAlternateScreen)
+    execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
 }
 
 fn suspend_and_edit(

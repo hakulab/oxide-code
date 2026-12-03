@@ -54,6 +54,10 @@ pub struct TuiInputConfig {
     pub mouse_capture: bool,
     /// Number of transcript lines scrolled per mouse wheel tick (minimum `1`).
     pub mouse_scroll_lines: u16,
+    /// Line count threshold above which pasted text folds into a placeholder chip.
+    pub paste_fold_lines: usize,
+    /// Character count threshold above which pasted text folds into a placeholder chip.
+    pub paste_fold_chars: usize,
 }
 
 impl Default for TuiInputConfig {
@@ -181,6 +185,12 @@ impl TuiConfig {
             }
             if let Some(mouse_scroll_lines) = input.mouse_scroll_lines {
                 self.input.mouse_scroll_lines = mouse_scroll_lines.max(1);
+            }
+            if let Some(paste_fold_lines) = input.paste_fold_lines {
+                self.input.paste_fold_lines = paste_fold_lines;
+            }
+            if let Some(paste_fold_chars) = input.paste_fold_chars {
+                self.input.paste_fold_chars = paste_fold_chars;
             }
         }
 
@@ -375,6 +385,8 @@ mod tests {
         assert_eq!(cfg.input.max_height, 6);
         assert!(cfg.input.mouse_capture);
         assert_eq!(cfg.input.mouse_scroll_lines, 3);
+        assert_eq!(cfg.input.paste_fold_lines, 8);
+        assert_eq!(cfg.input.paste_fold_chars, 500);
         assert!(!cfg.chrome.transcript_border);
         assert_eq!(cfg.chrome.message_style, MessageStyle::AccentBar);
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);

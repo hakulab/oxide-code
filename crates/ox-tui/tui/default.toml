@@ -13,6 +13,8 @@ min_height = 1
 max_height = 6
 mouse_capture = true
 mouse_scroll_lines = 3
+paste_fold_lines = 8
+paste_fold_chars = 500
 
 [chrome]
 transcript_border = false
