@@ -22,7 +22,7 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 ### `ox` / `ox chat`
 
-Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](commands.md) for interactive slash commands and keybindings.
+Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](../tui/commands.md) for interactive slash commands and keybindings.
 
 | Flag                  | Description                                                             |
 | --------------------- | ----------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ Launches the interactive terminal UI with built-in tools. Running `ox` with no s
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd`, `--max-turns`, and `--trust` flags as `ox chat`. See the [ACP](acp.md) reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd`, `--max-turns`, and `--trust` flags as `ox chat`. See the [ACP](../extensions/acp.md) reference for supported methods and streaming notifications.
 
 ### `ox run`
 

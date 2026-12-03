@@ -17,35 +17,36 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ### Core and CLI
 
-| Document                                    | Topic                                                                  |
-| ------------------------------------------- | ---------------------------------------------------------------------- |
-| [CLI](reference/cli.md)                     | Shipped subcommands, flags, and SQLite session storage                 |
-| [Configuration](reference/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
-| [Memory](reference/memory.md)               | Per-project Markdown memory directory and prompt index injection       |
-| [Models](reference/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
-| [Sessions](reference/sessions.md)           | SQLite session schema, `seq` invariants, rewind, and steering          |
-| [System Prompt](reference/system-prompt.md) | Named system prompt sections and declarative Markdown overrides        |
-| [Trust](reference/trust.md)                 | Project root trust store (`trusted.toml`) and extension gating         |
+| Document                                         | Topic                                                                  |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
+| [CLI](reference/core/cli.md)                     | Shipped subcommands, flags, and SQLite session storage                 |
+| [Configuration](reference/core/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
+| [Models](reference/core/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
+| [Sessions](reference/core/sessions.md)           | SQLite session schema, `seq` invariants, and rewind semantics          |
+| [Steering](reference/core/steering.md)           | Mid-stream steering channel, injection points, and persistence         |
+| [System Prompt](reference/core/system-prompt.md) | Named system prompt sections and declarative Markdown overrides        |
+| [Trust](reference/core/trust.md)                 | Project root trust store (`trusted.toml`) and extension gating         |
 
 ### TUI
 
-| Document                              | Topic                                                               |
-| ------------------------------------- | ------------------------------------------------------------------- |
-| [Commands](reference/commands.md)     | Built-in TUI slash commands and default keybindings                 |
-| [Statusline](reference/statusline.md) | Built-in statusline segments and external ANSI command protocol     |
-| [Themes](reference/themes.md)         | Built-in palettes and custom TOML theme file schema                 |
-| [TUI](reference/tui.md)               | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
+| Document                                  | Topic                                                               |
+| ----------------------------------------- | ------------------------------------------------------------------- |
+| [Commands](reference/tui/commands.md)     | Built-in TUI slash commands and default keybindings                 |
+| [Statusline](reference/tui/statusline.md) | Built-in statusline segments and external ANSI command protocol     |
+| [Themes](reference/tui/themes.md)         | Built-in palettes and custom TOML theme file schema                 |
+| [TUI](reference/tui/tui.md)               | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
 
 ### Extensions and Protocols
 
-| Document                                        | Topic                                                              |
-| ----------------------------------------------- | ------------------------------------------------------------------ |
-| [ACP](reference/acp.md)                         | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates   |
-| [Hooks](reference/hooks.md)                     | Out-of-process command hooks, lifecycle events, and error policy   |
-| [MCP Plugin](reference/mcp-plugin.md)           | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
-| [Plugin Protocol](reference/plugin-protocol.md) | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks            |
-| [Skills](reference/skills.md)                   | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
-| [Subagents](reference/subagents.md)             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`     |
+| Document                                                   | Topic                                                              |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| [ACP](reference/extensions/acp.md)                         | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates   |
+| [Hooks](reference/extensions/hooks.md)                     | Out-of-process command hooks, lifecycle events, and error policy   |
+| [MCP Plugin](reference/extensions/mcp-plugin.md)           | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
+| [Memory](reference/extensions/memory.md)                   | Per-project Markdown memory directory and prompt index injection   |
+| [Plugin Protocol](reference/extensions/plugin-protocol.md) | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks            |
+| [Skills](reference/extensions/skills.md)                   | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
+| [Subagents](reference/extensions/subagents.md)             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`     |
 
 ## Architecture
 

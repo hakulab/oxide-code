@@ -11,7 +11,7 @@
 3. `$XDG_CONFIG_HOME/ox/skills`
 4. `~/.config/ox/skills`
 
-`SkillRegistry::discover_with_defaults` appends any caller-supplied extra roots after the default roots. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+`SkillRegistry::discover_with_defaults` appends any caller-supplied extra roots after the default roots, including `<package_root>/skills` directories from configured `package_roots` (see [Package Roots](../core/configuration.md#package-roots)). Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 

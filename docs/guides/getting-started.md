@@ -32,7 +32,7 @@ provider = "google"
 model = "gemini-4-hydrogen"
 ```
 
-See the [Configuration Reference](../reference/configuration.md) for all supported wires (`google`, `openai`, `anthropic`), credential sources, and provider options.
+See the [Configuration Reference](../reference/core/configuration.md) for all supported wires (`google`, `openai`, `anthropic`), credential sources, and provider options.
 
 ## First Run
 
@@ -53,6 +53,7 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
-- [CLI Reference](../reference/cli.md): subcommands, flags, and session management.
-- [Configuration Reference](../reference/configuration.md): full `config.toml` schema and credential precedence.
+- [CLI Reference](../reference/core/cli.md): subcommands, flags, and session management.
+- [Configuration Reference](../reference/core/configuration.md): full `config.toml` schema and credential precedence.
+- [Commands](../reference/tui/commands.md), [TUI](../reference/tui/tui.md), and [Themes](../reference/tui/themes.md): interactive slash commands, keybindings, layout presets, and palettes.
 - [Architecture Overview](../architecture/overview.md): workspace crates and dependency boundaries.

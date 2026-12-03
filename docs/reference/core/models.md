@@ -1,6 +1,6 @@
 # Model Catalog and Profiles
 
-`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load`, `ModelCatalog::load_from`, `ModelCatalog::from_toml`, and `ModelCatalog::load_file`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../crates/ox-core/catalog/models.toml).
+`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load`, `ModelCatalog::load_from`, `ModelCatalog::from_toml`, and `ModelCatalog::load_file`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../../crates/ox-core/catalog/models.toml).
 
 ## Catalog Schema
 
