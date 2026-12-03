@@ -145,12 +145,6 @@ impl McpConfig {
     pub fn add_stdio_cli(&mut self, spec: &str) -> Result<(), ConfigError> {
         let (name, cmd) = split_cli_spec(spec)?;
         let parts: Vec<String> = cmd.split_whitespace().map(str::to_owned).collect();
-        if parts.is_empty() {
-            return Err(ConfigError::InvalidServer {
-                name: name.to_owned(),
-                reason: "stdio command must not be empty".to_owned(),
-            });
-        }
         self.servers.insert(
             name.to_owned(),
             McpServerConfig::Stdio(StdioServerConfig {
@@ -297,6 +291,13 @@ mod tests {
     }
 
     #[test]
+    fn from_file_returns_read_file_error_for_missing_path() {
+        let missing = Path::new("/nonexistent/ox-plugin-mcp-missing-config.toml");
+        let err = McpConfig::from_file(missing).expect_err("missing file should fail");
+        assert!(matches!(err, ConfigError::ReadFile { .. }));
+    }
+
+    #[test]
     fn cli_helpers_add_and_validate_servers() {
         let mut config = McpConfig::default();
         config.add_stdio_cli("local=echo hello").expect("add stdio");
@@ -309,5 +310,56 @@ mod tests {
         assert!(config.add_http_cli("bad=ftp://example.com").is_err());
         assert!(config.add_stdio_cli("bad__name=echo hi").is_err());
         assert!(config.add_stdio_cli("bad:name=echo hi").is_err());
+    }
+
+    #[test]
+    fn split_cli_spec_rejects_empty_name_or_value() {
+        let cases = ["=cmd", "name=", " = ", "missing_equals"];
+        for spec in cases {
+            let err = split_cli_spec(spec).expect_err("invalid cli spec should fail");
+            assert!(
+                matches!(err, ConfigError::InvalidCliSpec(ref raw) if raw == spec),
+                "unexpected error for `{spec}`: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_server_configs() {
+        let stdio = |command: CommandSpec| {
+            McpServerConfig::Stdio(StdioServerConfig {
+                command,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: None,
+            })
+        };
+        let http = |url: &str| {
+            McpServerConfig::Http(HttpServerConfig {
+                url: url.to_owned(),
+                headers: BTreeMap::new(),
+                timeout_ms: None,
+            })
+        };
+
+        let cases = [
+            ("", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("bad__name", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("bad:name", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("empty_list", stdio(CommandSpec::List(Vec::new()))),
+            ("empty_exec", stdio(CommandSpec::Single(String::new()))),
+            ("bad_scheme", http("ftp://example.com")),
+        ];
+
+        for (name, server) in cases {
+            let mut servers = BTreeMap::new();
+            servers.insert(name.to_owned(), server);
+            let config = McpConfig { servers };
+            let err = config.validate().expect_err("invalid config should fail");
+            assert!(
+                matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
+                "unexpected error for `{name}`: {err:?}"
+            );
+        }
     }
 }

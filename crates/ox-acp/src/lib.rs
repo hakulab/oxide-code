@@ -1272,4 +1272,115 @@ mod tests {
         server_task.await??;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn prompt_agent_error_emits_internal_error() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+        let wire = ScriptedWire::new(vec![Err(ClientError::StreamParse(
+            "upstream boom".to_owned(),
+        ))]);
+
+        let (mut client_tx, server_rx) = duplex(8192);
+        let (server_tx, client_rx) = duplex(8192);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                Ok(make_agent(
+                    Arc::clone(&wire) as Arc<dyn Wire>,
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        _ = read_json_line(&mut lines).await?;
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": "session-1", "prompt": "fail" },
+            }),
+        )
+        .await?;
+        let err_resp = read_json_line(&mut lines).await?;
+        assert_eq!(err_resp["id"], 2);
+        assert_eq!(err_resp["error"]["code"], ERR_INTERNAL);
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/cancel",
+                "params": { "wrong": true },
+            }),
+        )
+        .await?;
+        let cancel_err = read_json_line(&mut lines).await?;
+        assert_eq!(cancel_err["id"], 3);
+        assert_eq!(cancel_err["error"]["code"], ERR_INVALID_PARAMS);
+
+        drop(client_tx);
+        server_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stdin_eof_mid_prompt_cancels_and_ignores_in_flight_blank_lines() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+
+        let (mut client_tx, server_rx) = duplex(8192);
+        let (server_tx, client_rx) = duplex(8192);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                Ok(make_agent(
+                    Arc::new(BlockingWire),
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        _ = read_json_line(&mut lines).await?;
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": "session-1", "prompt": "hang" },
+            }),
+        )
+        .await?;
+
+        client_tx.write_all(b"\n").await?;
+        client_tx.flush().await?;
+        drop(client_tx);
+
+        let prompt_resp = read_json_line(&mut lines).await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        server_task.await??;
+        Ok(())
+    }
 }
