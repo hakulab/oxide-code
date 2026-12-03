@@ -23,5 +23,6 @@ toml.workspace = true
 
 [dev-dependencies]
 indoc.workspace = true
+ox-core.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

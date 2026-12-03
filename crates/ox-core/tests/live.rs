@@ -10,7 +10,11 @@ use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderWire};
-use ox_core::message::{ContentBlock, Message, Role, ToolSpec};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+
+/// Base64-encoded 1x1 transparent PNG image.
+const TINY_PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
 
 struct LiveTarget {
     wire: Box<dyn Wire>,
@@ -234,4 +238,91 @@ async fn live_tool_call_roundtrip() {
         lower.contains("22") || lower.contains("sunny"),
         "expected final reply referencing tool output, got: {final_text:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_multimodal_image_attachment() {
+    let target = load_live_target();
+    let req = Request {
+        model: target.model,
+        system: None,
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "Confirm you received this image in one short sentence.".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: Some("pixel.png".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: TINY_PNG_BASE64.to_owned(),
+                    },
+                },
+            ],
+        }],
+        tools: Vec::new(),
+        max_output_tokens: Some(256),
+        reasoning_effort: None,
+    };
+
+    let mut stream = target.wire.stream(req).await.expect("stream should open");
+    let mut text = String::new();
+    let mut done = false;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event should succeed") {
+            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
+            ResponseEvent::Done(_) => done = true,
+            ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::RedactedReasoning(_)
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(done, "stream should emit Done");
+    assert!(
+        !text.trim().is_empty(),
+        "expected non-empty reply for image attachment"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_streaming_cancellation() {
+    let target = load_live_target();
+    let req = Request {
+        model: target.model,
+        system: None,
+        messages: vec![Message::user(
+            "Count slowly from 1 to 100, writing each number on its own line.",
+        )],
+        tools: Vec::new(),
+        max_output_tokens: Some(1024),
+        reasoning_effort: None,
+    };
+
+    let mut stream = target.wire.stream(req).await.expect("stream should open");
+    let mut saw_delta = false;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event should succeed") {
+            ResponseEvent::TextDelta(_) | ResponseEvent::ReasoningDelta { .. } => {
+                saw_delta = true;
+                break;
+            }
+            ResponseEvent::Done(_) => break,
+            ResponseEvent::RedactedReasoning(_)
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(
+        saw_delta,
+        "expected at least one streaming delta before cancel"
+    );
+    drop(stream);
 }
