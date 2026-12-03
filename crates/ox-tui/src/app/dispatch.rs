@@ -144,11 +144,14 @@ impl App {
                 true
             }
             (KeyCode::Tab | KeyCode::Enter, KeyModifiers::NONE) => {
-                let current_token = &self.input.as_str()[trigger.start_byte..trigger.end_byte];
+                let current_token = self
+                    .input
+                    .as_str()
+                    .get(trigger.start_byte..trigger.end_byte);
                 if key.code == KeyCode::Enter
                     && trigger
                         .selected_candidate()
-                        .is_some_and(|c| c.insert_text == current_token)
+                        .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
                 {
                     self.active_trigger = None;
                     return false;

@@ -425,12 +425,13 @@ impl App {
     }
 
     /// Replaces the input buffer contents, places the cursor at the end, and clears active history
-    /// browsing and folded paste state.
+    /// browsing, completion popup, and folded paste state.
     pub fn set_input(&mut self, text: String) {
         self.input.set_text(text);
         self.paste_store.clear();
         self.history_index = None;
         self.history_draft = None;
+        self.active_trigger = None;
     }
 
     /// Appends a system notice to the transcript and scrolls to the bottom.
@@ -1938,5 +1939,77 @@ mod tests {
         assert!(submitted.contains("<skill name=\"review\">"));
         assert!(submitted.contains("Check edge cases carefully."));
         assert!(submitted.ends_with("please $review $HOME"));
+    }
+
+    #[test]
+    fn shell_prefix_empty_and_inverted_default_and_popup_navigation_and_set_input() {
+        use crate::style::config::{
+            TuiConfigPatch, TuiInputPatch, TuiTriggerPatch, resolve_tui_config,
+        };
+
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty shell commands return None.
+        for empty in ["!", "!!", "!   "] {
+            app.set_input(empty.into());
+            assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{empty:?}");
+        }
+
+        // shell_inject_default = false inverts `!` vs `!!`.
+        let patch = TuiConfigPatch {
+            input: Some(TuiInputPatch {
+                triggers: Some(TuiTriggerPatch {
+                    shell_inject_default: Some(false),
+                    ..TuiTriggerPatch::default()
+                }),
+                ..TuiInputPatch::default()
+            }),
+            ..TuiConfigPatch::default()
+        };
+        let mut inverted =
+            App::new("gemini-4-hydrogen").with_tui_config(resolve_tui_config(None, None, &patch));
+        type_text(&mut inverted, "!echo local");
+        assert_eq!(
+            inverted.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::RunShell {
+                command: "echo local".into(),
+                inject: false,
+            })
+        );
+        type_text(&mut inverted, "!!echo inject");
+        assert_eq!(
+            inverted.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::RunShell {
+                command: "echo inject".into(),
+                inject: true,
+            })
+        );
+
+        // Completion popup Up/Down/Esc, non-blocking typing, and set_input clearing active_trigger.
+        let mut popup_app = App::new("gemini-4-hydrogen");
+        type_text(&mut popup_app, "/");
+        assert!(popup_app.active_trigger().is_some());
+        let first = popup_app.active_trigger().unwrap().selected;
+        popup_app.handle_key(key(KeyCode::Down));
+        assert_eq!(popup_app.active_trigger().unwrap().selected, first + 1);
+        popup_app.handle_key(key(KeyCode::Up));
+        assert_eq!(popup_app.active_trigger().unwrap().selected, first);
+        // Non-blocking typing narrows the popup.
+        popup_app.handle_key(key(KeyCode::Char('h')));
+        assert_eq!(popup_app.input(), "/h");
+        assert!(popup_app.active_trigger().is_some());
+        // Esc dismisses the popup.
+        popup_app.handle_key(key(KeyCode::Esc));
+        assert!(popup_app.active_trigger().is_none());
+
+        // Re-open popup then call set_input -> clears active_trigger cleanly without panic.
+        popup_app.handle_key(key(KeyCode::Char('e')));
+        assert!(popup_app.active_trigger().is_some());
+        popup_app.set_input("x".into());
+        assert!(popup_app.active_trigger().is_none());
+        assert_eq!(
+            popup_app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Submit("x".into()))
+        );
     }
 }

@@ -1151,4 +1151,20 @@ mod tests {
         let empty_rendered = render_to_string(&app, 90, 24);
         assert!(empty_rendered.contains("(no matching commands)"));
     }
+
+    #[test]
+    fn render_completion_popup_and_shell_transcript_entry() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
+        app.record_shell_result("false".into(), "boom".into(), Some(1), false);
+
+        for ch in "/he".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+
+        let rendered = render_to_string(&app, 90, 24);
+        assert!(rendered.contains("[shell] !echo hi (exit 0)"));
+        assert!(rendered.contains("[shell:local] !false (exit 1)"));
+        assert!(rendered.contains("[cmd] /help"));
+    }
 }
