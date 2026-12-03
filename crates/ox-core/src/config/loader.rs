@@ -10,7 +10,10 @@ use crate::hooks::HookConfig;
 use crate::memory::MemoryMode;
 use crate::plugin::PluginConfig;
 
-use super::{Config, ConfigError, ModelConfig, ProviderConfig, StatusLineConfig, TuiConfigPatch};
+use super::{
+    Config, ConfigError, KeybindingsConfig, ModelConfig, ProviderConfig, StatusLineConfig,
+    TuiConfigPatch,
+};
 
 /// Optional `package.toml` manifest inside a package root directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +118,8 @@ pub(super) struct RawConfig {
     pub(super) tui: Option<TuiConfigPatch>,
     pub(super) statusline: Option<StatusLineConfig>,
     #[serde(default)]
+    pub(super) keybindings: KeybindingsConfig,
+    #[serde(default)]
     pub(super) hooks: Vec<HookConfig>,
     #[serde(default)]
     pub(super) plugins: Vec<PluginConfig>,
@@ -143,6 +148,7 @@ impl From<Config> for RawConfig {
             theme: cfg.theme,
             tui,
             statusline,
+            keybindings: cfg.keybindings,
             hooks: cfg.hooks,
             plugins: cfg.plugins,
             memory,

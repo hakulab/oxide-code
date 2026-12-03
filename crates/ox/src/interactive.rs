@@ -10,7 +10,7 @@ use ox_core::hooks::HookRunner;
 use ox_core::plugin::{HostCallback, PluginClient};
 use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
-use ox_tui::{App, resolve_tui_config};
+use ox_tui::{App, Keymap, resolve_tui_config};
 
 use crate::ChatArgs;
 use crate::runtime::{
@@ -128,6 +128,7 @@ async fn build_chat_agent_with_default_config(
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
+    let keymap = Keymap::from_config(&runtime.keybindings)?;
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
     let (tools, hook_runner, plugins) = build_tools_and_plugins(
@@ -166,6 +167,7 @@ async fn build_chat_agent_with_default_config(
     let mut app = App::new(&runtime.wire_model)
         .with_theme(theme)
         .with_tui_config(tui_config)
+        .with_keymap(keymap)
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
         .with_skills(&skills);

@@ -1,8 +1,38 @@
 //! Data-driven keymap resolving terminal key chords to semantic command IDs.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::config::KeybindingsConfig;
+
+/// Errors produced while parsing or applying keybinding configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeymapError {
+    /// An action name in `[keybindings]` does not match any known [`CommandId`].
+    UnknownAction(String),
+    /// A key chord string could not be parsed.
+    InvalidChord {
+        /// Original chord string from configuration.
+        chord: String,
+        /// Human-readable reason the chord was rejected.
+        reason: &'static str,
+    },
+}
+
+impl fmt::Display for KeymapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownAction(action) => write!(f, "unknown keybinding action `{action}`"),
+            Self::InvalidChord { chord, reason } => {
+                write!(f, "invalid key chord `{chord}`: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for KeymapError {}
 
 /// Normalized key chord used as a keymap lookup key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,7 +45,15 @@ pub struct KeyChord {
 
 impl KeyChord {
     /// Creates a key chord with explicit code and modifiers.
+    ///
+    /// ASCII alphabetic character keys are normalized to lowercase when modifiers are non-empty.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+        let code = match code {
+            KeyCode::Char(ch) if !modifiers.is_empty() && ch.is_ascii_alphabetic() => {
+                KeyCode::Char(ch.to_ascii_lowercase())
+            }
+            other => other,
+        };
         Self { code, modifiers }
     }
 
@@ -37,9 +75,154 @@ impl KeyChord {
 
 impl From<&KeyEvent> for KeyChord {
     fn from(event: &KeyEvent) -> Self {
-        Self {
-            code: event.code,
-            modifiers: event.modifiers,
+        Self::new(event.code, event.modifiers)
+    }
+}
+
+impl FromStr for KeyChord {
+    type Err = KeymapError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(KeymapError::InvalidChord {
+                chord: input.to_owned(),
+                reason: "empty key chord",
+            });
+        }
+
+        let (modifier_tokens, key_token): (Vec<&str>, &str) = if trimmed == "+" {
+            (Vec::new(), "+")
+        } else if let Some(prefix) = trimmed.strip_suffix("++") {
+            (prefix.split('+').collect(), "+")
+        } else {
+            let mut parts: Vec<&str> = trimmed.split('+').collect();
+            let key = parts.pop().unwrap_or_default();
+            (parts, key)
+        };
+
+        let mut modifiers = KeyModifiers::NONE;
+        for token in modifier_tokens {
+            let normalized = token.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
+                "alt" | "opt" | "option" | "meta" => modifiers |= KeyModifiers::ALT,
+                "shift" => modifiers |= KeyModifiers::SHIFT,
+                "super" | "cmd" | "command" | "win" => modifiers |= KeyModifiers::SUPER,
+                "" => {
+                    return Err(KeymapError::InvalidChord {
+                        chord: input.to_owned(),
+                        reason: "empty modifier token",
+                    });
+                }
+                _ => {
+                    return Err(KeymapError::InvalidChord {
+                        chord: input.to_owned(),
+                        reason: "unknown modifier",
+                    });
+                }
+            }
+        }
+
+        let key_trimmed = key_token.trim();
+        if key_trimmed.is_empty() {
+            return Err(KeymapError::InvalidChord {
+                chord: input.to_owned(),
+                reason: "missing key name",
+            });
+        }
+
+        let code =
+            parse_key_code(key_trimmed, modifiers).ok_or_else(|| KeymapError::InvalidChord {
+                chord: input.to_owned(),
+                reason: "unknown key name",
+            })?;
+
+        Ok(Self { code, modifiers })
+    }
+}
+
+fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
+    let lower = token.to_ascii_lowercase();
+    match lower.as_str() {
+        "enter" | "return" => return Some(KeyCode::Enter),
+        "esc" | "escape" => return Some(KeyCode::Esc),
+        "tab" => return Some(KeyCode::Tab),
+        "backtab" => return Some(KeyCode::BackTab),
+        "backspace" | "bs" => return Some(KeyCode::Backspace),
+        "delete" | "del" => return Some(KeyCode::Delete),
+        "insert" | "ins" => return Some(KeyCode::Insert),
+        "home" => return Some(KeyCode::Home),
+        "end" => return Some(KeyCode::End),
+        "pageup" => return Some(KeyCode::PageUp),
+        "pagedown" => return Some(KeyCode::PageDown),
+        "up" => return Some(KeyCode::Up),
+        "down" => return Some(KeyCode::Down),
+        "left" => return Some(KeyCode::Left),
+        "right" => return Some(KeyCode::Right),
+        "space" => return Some(KeyCode::Char(' ')),
+        _ => {}
+    }
+
+    if let Some(rest) = lower.strip_prefix('f')
+        && let Ok(num) = rest.parse::<u8>()
+        && (1..=12).contains(&num)
+    {
+        return Some(KeyCode::F(num));
+    }
+
+    let mut chars = token.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+
+    let normalized = if !modifiers.is_empty() && ch.is_ascii_alphabetic() {
+        ch.to_ascii_lowercase()
+    } else {
+        ch
+    };
+    Some(KeyCode::Char(normalized))
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.modifiers.contains(KeyModifiers::CONTROL) {
+            f.write_str("Ctrl+")?;
+        }
+        if self.modifiers.contains(KeyModifiers::ALT) {
+            f.write_str("Alt+")?;
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT) {
+            f.write_str("Shift+")?;
+        }
+        if self.modifiers.contains(KeyModifiers::SUPER) {
+            f.write_str("Cmd+")?;
+        }
+
+        match self.code {
+            KeyCode::Enter => f.write_str("Enter"),
+            KeyCode::Esc => f.write_str("Esc"),
+            KeyCode::Tab => f.write_str("Tab"),
+            KeyCode::BackTab => f.write_str("BackTab"),
+            KeyCode::Backspace => f.write_str("Backspace"),
+            KeyCode::Delete => f.write_str("Delete"),
+            KeyCode::Insert => f.write_str("Insert"),
+            KeyCode::Home => f.write_str("Home"),
+            KeyCode::End => f.write_str("End"),
+            KeyCode::PageUp => f.write_str("PageUp"),
+            KeyCode::PageDown => f.write_str("PageDown"),
+            KeyCode::Up => f.write_str("Up"),
+            KeyCode::Down => f.write_str("Down"),
+            KeyCode::Left => f.write_str("Left"),
+            KeyCode::Right => f.write_str("Right"),
+            KeyCode::F(n) => write!(f, "F{n}"),
+            KeyCode::Char(' ') => f.write_str("Space"),
+            KeyCode::Char(ch) if !self.modifiers.is_empty() && ch.is_ascii_alphabetic() => {
+                write!(f, "{}", ch.to_ascii_uppercase())
+            }
+            KeyCode::Char(ch) => write!(f, "{ch}"),
+            other => write!(f, "{other:?}"),
         }
     }
 }
@@ -47,16 +230,22 @@ impl From<&KeyEvent> for KeyChord {
 /// Semantic TUI command triggered by a [`KeyChord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
-    /// Exit the TUI unconditionally.
-    Quit,
-    /// Exit the TUI when the input buffer is empty.
-    QuitIfEmpty,
-    /// Dismiss an active overlay (or reserve for future generation interrupt).
-    DismissOverlay,
-    /// Toggle expanded / collapsed tool call details.
-    ToggleExpand,
-    /// Redraw the terminal and hide earlier turns while preserving history.
-    ClearScreen,
+    /// Move the input cursor one character left.
+    MoveCursorLeft,
+    /// Move the input cursor one character right.
+    MoveCursorRight,
+    /// Move the input cursor one word left.
+    MoveWordLeft,
+    /// Move the input cursor one word right.
+    MoveWordRight,
+    /// Move the input cursor to the start of the current line.
+    MoveLineStart,
+    /// Move the input cursor to the end of the current line.
+    MoveLineEnd,
+    /// Move the input cursor to the start of the buffer.
+    MoveCursorHome,
+    /// Move the input cursor to the end of the buffer.
+    MoveCursorEnd,
     /// Submit the current input buffer or slash command.
     Submit,
     /// Insert a literal newline in the input buffer.
@@ -65,30 +254,14 @@ pub enum CommandId {
     Backspace,
     /// Delete the character at the cursor.
     Delete,
-    /// Move the input cursor one character left.
-    MoveCursorLeft,
-    /// Move the input cursor one character right.
-    MoveCursorRight,
-    /// Move the input cursor to the start of the buffer.
-    MoveCursorHome,
-    /// Move the input cursor to the end of the buffer.
-    MoveCursorEnd,
-    /// Move the input cursor to the start of the current line.
-    MoveLineStart,
-    /// Move the input cursor to the end of the current line.
-    MoveLineEnd,
-    /// Move the input cursor one word left.
-    MoveWordLeft,
-    /// Move the input cursor one word right.
-    MoveWordRight,
-    /// Kill text from the start of the current line to the cursor.
-    KillToLineStart,
-    /// Kill text from the cursor to the end of the current line.
-    KillToLineEnd,
     /// Kill the word before the cursor.
     KillWordLeft,
     /// Kill the word after the cursor.
     KillWordRight,
+    /// Kill text from the start of the current line to the cursor.
+    KillToLineStart,
+    /// Kill text from the cursor to the end of the current line.
+    KillToLineEnd,
     /// Yank the most recently killed text at the cursor.
     Yank,
     /// Recall the previous prompt from session history.
@@ -97,8 +270,6 @@ pub enum CommandId {
     HistoryNext,
     /// Open interactive reverse search over session prompt history.
     ReverseSearch,
-    /// Open the current input buffer in an external editor.
-    OpenEditor,
     /// Scroll transcript up by one line.
     ScrollUp,
     /// Scroll transcript down by one line.
@@ -107,6 +278,139 @@ pub enum CommandId {
     PageUp,
     /// Scroll transcript down by one page.
     PageDown,
+    /// Open the searchable command palette overlay.
+    OpenPalette,
+    /// Open the current input buffer in an external editor.
+    OpenEditor,
+    /// Redraw the terminal and hide earlier turns while preserving history.
+    ClearScreen,
+    /// Toggle expanded / collapsed tool call details.
+    ToggleExpand,
+    /// Dismiss an active overlay (or reserve for future generation interrupt).
+    DismissOverlay,
+    /// Exit the TUI unconditionally.
+    Quit,
+    /// Exit the TUI when the input buffer is empty.
+    QuitIfEmpty,
+}
+
+impl CommandId {
+    /// All supported [`CommandId`] variants in semantic display order.
+    pub const ALL: &[Self] = &[
+        Self::MoveCursorLeft,
+        Self::MoveCursorRight,
+        Self::MoveWordLeft,
+        Self::MoveWordRight,
+        Self::MoveLineStart,
+        Self::MoveLineEnd,
+        Self::MoveCursorHome,
+        Self::MoveCursorEnd,
+        Self::Submit,
+        Self::InsertNewline,
+        Self::Backspace,
+        Self::Delete,
+        Self::KillWordLeft,
+        Self::KillWordRight,
+        Self::KillToLineStart,
+        Self::KillToLineEnd,
+        Self::Yank,
+        Self::HistoryPrev,
+        Self::HistoryNext,
+        Self::ReverseSearch,
+        Self::ScrollUp,
+        Self::ScrollDown,
+        Self::PageUp,
+        Self::PageDown,
+        Self::OpenPalette,
+        Self::OpenEditor,
+        Self::ClearScreen,
+        Self::ToggleExpand,
+        Self::DismissOverlay,
+        Self::Quit,
+        Self::QuitIfEmpty,
+    ];
+
+    /// Returns the kebab-case configuration name for this action.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MoveCursorLeft => "move-cursor-left",
+            Self::MoveCursorRight => "move-cursor-right",
+            Self::MoveWordLeft => "move-word-left",
+            Self::MoveWordRight => "move-word-right",
+            Self::MoveLineStart => "move-line-start",
+            Self::MoveLineEnd => "move-line-end",
+            Self::MoveCursorHome => "move-cursor-home",
+            Self::MoveCursorEnd => "move-cursor-end",
+            Self::Submit => "submit",
+            Self::InsertNewline => "insert-newline",
+            Self::Backspace => "backspace",
+            Self::Delete => "delete",
+            Self::KillWordLeft => "kill-word-left",
+            Self::KillWordRight => "kill-word-right",
+            Self::KillToLineStart => "kill-to-line-start",
+            Self::KillToLineEnd => "kill-to-line-end",
+            Self::Yank => "yank",
+            Self::HistoryPrev => "history-prev",
+            Self::HistoryNext => "history-next",
+            Self::ReverseSearch => "reverse-search",
+            Self::ScrollUp => "scroll-up",
+            Self::ScrollDown => "scroll-down",
+            Self::PageUp => "page-up",
+            Self::PageDown => "page-down",
+            Self::OpenPalette => "open-palette",
+            Self::OpenEditor => "open-editor",
+            Self::ClearScreen => "clear-screen",
+            Self::ToggleExpand => "toggle-expand",
+            Self::DismissOverlay => "dismiss-overlay",
+            Self::Quit => "quit",
+            Self::QuitIfEmpty => "quit-if-empty",
+        }
+    }
+
+    /// Resolves a kebab-case configuration name to its [`CommandId`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|cmd| cmd.name() == name)
+    }
+
+    /// Returns a concise human-readable description shown in `/help` and the command palette.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::MoveCursorLeft => "Move cursor left",
+            Self::MoveCursorRight => "Move cursor right",
+            Self::MoveWordLeft => "Move cursor one word left",
+            Self::MoveWordRight => "Move cursor one word right",
+            Self::MoveLineStart => "Move cursor to start of line",
+            Self::MoveLineEnd => "Move cursor to end of line",
+            Self::MoveCursorHome => "Move cursor to start of buffer",
+            Self::MoveCursorEnd => "Move cursor to end of buffer",
+            Self::Submit => "Submit prompt or slash command",
+            Self::InsertNewline => "Insert newline",
+            Self::Backspace => "Delete character before cursor",
+            Self::Delete => "Delete character at cursor",
+            Self::KillWordLeft => "Kill word left",
+            Self::KillWordRight => "Kill word right",
+            Self::KillToLineStart => "Kill to start of line",
+            Self::KillToLineEnd => "Kill to end of line",
+            Self::Yank => "Yank killed text",
+            Self::HistoryPrev => "Previous prompt in history",
+            Self::HistoryNext => "Next prompt in history",
+            Self::ReverseSearch => "Reverse search prompt history",
+            Self::ScrollUp => "Scroll transcript up",
+            Self::ScrollDown => "Scroll transcript down",
+            Self::PageUp => "Scroll transcript up by page",
+            Self::PageDown => "Scroll transcript down by page",
+            Self::OpenPalette => "Open command palette",
+            Self::OpenEditor => "Edit prompt in $VISUAL / $EDITOR",
+            Self::ClearScreen => "Clear screen (keep recent turns)",
+            Self::ToggleExpand => "Toggle tool output",
+            Self::DismissOverlay => "Dismiss overlay",
+            Self::Quit => "Quit",
+            Self::QuitIfEmpty => "Delete char or quit when empty",
+        }
+    }
 }
 
 /// Configurable mapping from [`KeyChord`] to [`CommandId`].
@@ -118,123 +422,163 @@ pub struct Keymap {
 impl Default for Keymap {
     fn default() -> Self {
         let mut bindings = HashMap::new();
-
-        // Cursor: character
-        bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
-        bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
-
-        // Cursor: word
-        bindings.insert(
-            KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
-            CommandId::MoveWordLeft,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
-            CommandId::MoveWordLeft,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
-            CommandId::MoveWordRight,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
-            CommandId::MoveWordRight,
-        );
-
-        // Cursor: line and buffer
-        bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart);
-        bindings.insert(
-            KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
-            CommandId::MoveLineStart,
-        );
-        bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
-        bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd);
-        bindings.insert(
-            KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
-            CommandId::MoveLineEnd,
-        );
-        bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
-        bindings.insert(
-            KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
-            CommandId::MoveCursorHome,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
-            CommandId::MoveCursorHome,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
-            CommandId::MoveCursorEnd,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
-            CommandId::MoveCursorEnd,
-        );
-
-        // Deletion and yank
-        bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
-        bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
-        bindings.insert(
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
-            CommandId::KillWordLeft,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
-            CommandId::KillWordLeft,
-        );
-        bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
-        bindings.insert(
-            KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
-            CommandId::KillWordRight,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
-            CommandId::KillWordRight,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
-            CommandId::KillToLineStart,
-        );
-        bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
-        bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
-        bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
-
-        // History and search
-        bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
-        bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
-        bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
-
-        // Submit and newline
-        bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
-        bindings.insert(
-            KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
-            CommandId::InsertNewline,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
-            CommandId::InsertNewline,
-        );
-        bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
-
-        // Transcript scroll
-        bindings.insert(KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
-        bindings.insert(KeyChord::plain(KeyCode::Down), CommandId::ScrollDown);
-        bindings.insert(KeyChord::plain(KeyCode::PageUp), CommandId::PageUp);
-        bindings.insert(KeyChord::plain(KeyCode::PageDown), CommandId::PageDown);
-
-        // Session and app
-        bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
-        bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
-        bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
-        bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
-        bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
-        bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
-
+        bind_default_cursor(&mut bindings);
+        bind_default_editing(&mut bindings);
+        bind_default_session(&mut bindings);
         Self { bindings }
     }
 }
 
+fn bind_default_cursor(bindings: &mut HashMap<KeyChord, CommandId>) {
+    // Cursor: character
+    bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
+    bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
+
+    // Cursor: word
+    bindings.insert(
+        KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
+        CommandId::MoveWordLeft,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+        CommandId::MoveWordLeft,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
+        CommandId::MoveWordRight,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+        CommandId::MoveWordRight,
+    );
+
+    // Cursor: line and buffer
+    bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart);
+    bindings.insert(
+        KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
+        CommandId::MoveLineStart,
+    );
+    bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
+    bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd);
+    bindings.insert(
+        KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
+        CommandId::MoveLineEnd,
+    );
+    bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
+    bindings.insert(
+        KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
+        CommandId::MoveCursorHome,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
+        CommandId::MoveCursorHome,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
+        CommandId::MoveCursorEnd,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
+        CommandId::MoveCursorEnd,
+    );
+}
+
+fn bind_default_editing(bindings: &mut HashMap<KeyChord, CommandId>) {
+    // Deletion and yank
+    bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
+    bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
+    bindings.insert(
+        KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+        CommandId::KillWordLeft,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+        CommandId::KillWordLeft,
+    );
+    bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
+    bindings.insert(
+        KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
+        CommandId::KillWordRight,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+        CommandId::KillWordRight,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
+        CommandId::KillToLineStart,
+    );
+    bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
+    bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
+    bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
+
+    // History and search
+    bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
+    bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
+    bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
+
+    // Submit and newline
+    bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
+    bindings.insert(
+        KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        CommandId::InsertNewline,
+    );
+    bindings.insert(
+        KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
+        CommandId::InsertNewline,
+    );
+    bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
+}
+
+fn bind_default_session(bindings: &mut HashMap<KeyChord, CommandId>) {
+    // Transcript scroll
+    bindings.insert(KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
+    bindings.insert(KeyChord::plain(KeyCode::Down), CommandId::ScrollDown);
+    bindings.insert(KeyChord::plain(KeyCode::PageUp), CommandId::PageUp);
+    bindings.insert(KeyChord::plain(KeyCode::PageDown), CommandId::PageDown);
+
+    // Session and app
+    bindings.insert(
+        KeyChord::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        CommandId::OpenPalette,
+    );
+    bindings.insert(
+        KeyChord::new(
+            KeyCode::Char('p'),
+            KeyModifiers::SUPER | KeyModifiers::SHIFT,
+        ),
+        CommandId::OpenPalette,
+    );
+    bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
+    bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
+    bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
+    bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
+    bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
+    bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
+}
+
 impl Keymap {
+    /// Builds a [`Keymap`] by applying `[keybindings]` overrides on top of [`Keymap::default`].
+    ///
+    /// Each configured action replaces all default chords for that action. An empty list unbinds
+    /// the action completely.
+    pub fn from_config(config: &KeybindingsConfig) -> Result<Self, KeymapError> {
+        let mut keymap = Self::default();
+        for (action_name, binding_value) in config {
+            let command = CommandId::from_name(action_name)
+                .ok_or_else(|| KeymapError::UnknownAction(action_name.clone()))?;
+            keymap.unbind_command(command);
+            for raw_chord in binding_value.chords() {
+                let chord = raw_chord.parse::<KeyChord>()?;
+                keymap.bind(chord, command);
+            }
+        }
+        Ok(keymap)
+    }
+
     /// Binds or overrides `chord` to trigger `command`.
     pub fn bind(&mut self, chord: KeyChord, command: CommandId) {
         self.bindings.insert(chord, command);
@@ -243,6 +587,23 @@ impl Keymap {
     /// Removes any binding for `chord`.
     pub fn unbind(&mut self, chord: &KeyChord) {
         self.bindings.remove(chord);
+    }
+
+    /// Removes every chord currently bound to `command`.
+    pub fn unbind_command(&mut self, command: CommandId) {
+        self.bindings.retain(|_, bound| *bound != command);
+    }
+
+    /// Returns all chords currently bound to `command` in deterministic display order.
+    #[must_use]
+    pub fn chords_for(&self, command: CommandId) -> Vec<KeyChord> {
+        let mut chords: Vec<KeyChord> = self
+            .bindings
+            .iter()
+            .filter_map(|(&chord, &bound)| (bound == command).then_some(chord))
+            .collect();
+        chords.sort_by_key(ToString::to_string);
+        chords
     }
 
     /// Resolves a terminal [`KeyEvent`] to its bound [`CommandId`], if any.
@@ -254,8 +615,9 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ox_core::config::{KeyBindingValue, KeybindingsConfig};
 
-    use super::{CommandId, KeyChord, Keymap};
+    use super::{CommandId, KeyChord, Keymap, KeymapError};
 
     #[test]
     fn default_keymap_maps_core_bindings_and_reserves_esc() {
@@ -280,6 +642,20 @@ mod tests {
         assert_eq!(
             keymap.resolve(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             Some(CommandId::DismissOverlay)
+        );
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(
+                KeyCode::Char('P'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some(CommandId::OpenPalette)
+        );
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(
+                KeyCode::Char('p'),
+                KeyModifiers::SUPER | KeyModifiers::SHIFT
+            )),
+            Some(CommandId::OpenPalette)
         );
     }
 
@@ -403,5 +779,130 @@ mod tests {
                 "expected {removed:?} to be unbound"
             );
         }
+    }
+
+    #[test]
+    fn key_chord_parses_and_formats_canonically() {
+        assert_eq!(KeyChord::ctrl('Q'), KeyChord::ctrl('q'));
+        assert_eq!(KeyChord::alt('X'), KeyChord::alt('x'));
+
+        let cases = [
+            ("ctrl+q", KeyChord::ctrl('q'), "Ctrl+Q"),
+            (
+                "Control+Shift+P",
+                KeyChord::new(
+                    KeyCode::Char('p'),
+                    KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                ),
+                "Ctrl+Shift+P",
+            ),
+            (
+                "cmd+shift+p",
+                KeyChord::new(
+                    KeyCode::Char('p'),
+                    KeyModifiers::SUPER | KeyModifiers::SHIFT,
+                ),
+                "Shift+Cmd+P",
+            ),
+            (
+                "opt+backspace",
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+                "Alt+Backspace",
+            ),
+            (
+                "meta+pageup",
+                KeyChord::new(KeyCode::PageUp, KeyModifiers::ALT),
+                "Alt+PageUp",
+            ),
+            (
+                "Ctrl++",
+                KeyChord::new(KeyCode::Char('+'), KeyModifiers::CONTROL),
+                "Ctrl++",
+            ),
+            ("+", KeyChord::plain(KeyCode::Char('+')), "+"),
+            ("space", KeyChord::plain(KeyCode::Char(' ')), "Space"),
+            ("f12", KeyChord::plain(KeyCode::F(12)), "F12"),
+            ("return", KeyChord::plain(KeyCode::Enter), "Enter"),
+            ("escape", KeyChord::plain(KeyCode::Esc), "Esc"),
+        ];
+
+        for (raw, expected, formatted) in cases {
+            let parsed: KeyChord = raw.parse().unwrap_or_else(|e| panic!("parse {raw}: {e}"));
+            assert_eq!(parsed, expected, "input: {raw}");
+            assert_eq!(parsed.to_string(), formatted, "display: {raw}");
+            assert_eq!(
+                formatted.parse::<KeyChord>().expect("roundtrip display"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn key_chord_rejects_invalid_inputs() {
+        for bad in [
+            "",
+            "   ",
+            "Ctrl+",
+            "+a",
+            "Hyper+a",
+            "Ctrl+UnknownKey",
+            "F13",
+        ] {
+            assert!(
+                matches!(
+                    bad.parse::<KeyChord>(),
+                    Err(KeymapError::InvalidChord { .. })
+                ),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn command_id_all_roundtrips_names_and_descriptions() {
+        for &cmd in CommandId::ALL {
+            assert_eq!(CommandId::from_name(cmd.name()), Some(cmd));
+            assert_ne!(cmd.description(), "");
+        }
+        assert_eq!(CommandId::from_name("does-not-exist"), None);
+    }
+
+    #[test]
+    fn from_config_overrides_unbinds_and_validates() {
+        let mut config = KeybindingsConfig::new();
+        config.insert("quit".into(), KeyBindingValue::Single("Ctrl+Q".into()));
+        config.insert(
+            "toggle-expand".into(),
+            KeyBindingValue::Multiple(Vec::new()),
+        );
+        config.insert(
+            "open-palette".into(),
+            KeyBindingValue::Multiple(vec!["Ctrl+K".into(), "F1".into()]),
+        );
+
+        let keymap = Keymap::from_config(&config).expect("valid config");
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
+            Some(CommandId::Quit)
+        );
+        assert_eq!(keymap.chords_for(CommandId::ToggleExpand), []);
+        assert_eq!(
+            keymap.chords_for(CommandId::OpenPalette),
+            vec![KeyChord::ctrl('k'), KeyChord::plain(KeyCode::F(1))]
+        );
+
+        let mut bad_action = KeybindingsConfig::new();
+        bad_action.insert(
+            "no-such-action".into(),
+            KeyBindingValue::Single("Ctrl+X".into()),
+        );
+        assert_eq!(
+            Keymap::from_config(&bad_action),
+            Err(KeymapError::UnknownAction("no-such-action".into()))
+        );
     }
 }

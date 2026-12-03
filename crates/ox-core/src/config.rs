@@ -1,5 +1,6 @@
 //! Provider, model, and workspace configuration with redacted secret handling.
 
+mod keybindings;
 mod loader;
 mod provider;
 mod statusline;
@@ -15,6 +16,7 @@ use crate::hooks::HookConfig;
 use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
 
+pub use keybindings::{KeyBindingValue, KeybindingsConfig};
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
@@ -131,6 +133,9 @@ pub struct Config {
     /// TUI statusline configuration (`[statusline]` in `config.toml`).
     #[serde(default)]
     pub statusline: StatusLineConfig,
+    /// Declarative TUI keybinding overrides (`[keybindings]` in `config.toml`).
+    #[serde(default)]
+    pub keybindings: KeybindingsConfig,
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
@@ -154,7 +159,8 @@ impl Config {
 
     /// Merges `overlay` on top of `self` with deterministic precedence:
     ///
-    /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
+    /// - Map entries (`providers`, `models`, `profiles`, `keybindings`) are inserted / overridden
+    ///   by key.
     /// - Lists (`hooks`, `plugins`, `package_roots`) append overlay items in order.
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
     /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
@@ -188,6 +194,7 @@ impl Config {
         if let Some(statusline) = overlay.statusline {
             self.statusline = statusline;
         }
+        self.keybindings.extend(overlay.keybindings);
         if let Some(tui) = overlay.tui {
             self.tui.merge(tui);
         }

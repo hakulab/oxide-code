@@ -13,7 +13,8 @@ use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    Config, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig, TuiConfigPatch,
+    Config, KeybindingsConfig, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig,
+    TuiConfigPatch,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
@@ -38,6 +39,7 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) tui_preset: Option<String>,
     pub(crate) memory: MemoryConfig,
     pub(crate) statusline: StatusLineConfig,
+    pub(crate) keybindings: KeybindingsConfig,
     pub(crate) tui: TuiConfigPatch,
 }
 
@@ -253,6 +255,7 @@ pub(crate) async fn resolve_provider_with_default(
         tui_preset: None,
         memory: MemoryConfig::default(),
         statusline: StatusLineConfig::default(),
+        keybindings: KeybindingsConfig::new(),
         tui: TuiConfigPatch::default(),
     })
 }
@@ -348,6 +351,7 @@ fn resolve_runtime_from_config(
         tui_preset: resolved_tui_preset,
         memory: cfg.memory,
         statusline: cfg.statusline,
+        keybindings: cfg.keybindings,
         tui: cfg.tui,
     })
 }
