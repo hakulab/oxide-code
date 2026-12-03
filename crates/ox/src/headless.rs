@@ -30,8 +30,8 @@ use crate::workspace::{
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let workdir = resolve_workdir(args.cwd)?;
-    let session_mode = resolve_session_mode(args.session, args.continue_session, args.no_session);
-    let store = open_session_store(&session_mode, args.session_db)?;
+    let session_mode = args.session.to_mode();
+    let store = open_session_store(&session_mode, args.session.session_db)?;
     let trust_decision = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
     let runtime = resolve_provider(args.common.provider.to_lookup(project_root)).await?;
@@ -276,22 +276,6 @@ fn open_session_store(
     Ok(Some(store))
 }
 
-fn resolve_session_mode(
-    session: Option<String>,
-    continue_session: bool,
-    no_session: bool,
-) -> SessionMode {
-    if no_session {
-        SessionMode::Ephemeral
-    } else if continue_session {
-        SessionMode::Continue
-    } else if let Some(id) = session {
-        SessionMode::Resume(id)
-    } else {
-        SessionMode::New
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
@@ -313,12 +297,10 @@ mod tests {
     use ox_core::skills::SkillRegistry;
     use ox_core::trust::TrustDecision;
 
+    use crate::SessionArgs;
     use crate::sessions::SessionMode;
 
-    use super::{
-        AgentRunParams, open_session_store, render_agent_stream, resolve_session_mode,
-        run_agent_with_io,
-    };
+    use super::{AgentRunParams, open_session_store, render_agent_stream, run_agent_with_io};
 
     struct ScriptedWire {
         requests: Mutex<Vec<Request>>,
@@ -373,18 +355,47 @@ mod tests {
     #[test]
     fn resolve_session_mode_selects_expected_variant() {
         assert_eq!(
-            resolve_session_mode(None, false, true),
+            SessionArgs {
+                no_session: true,
+                ..Default::default()
+            }
+            .to_mode(),
             SessionMode::Ephemeral
         );
         assert_eq!(
-            resolve_session_mode(None, true, false),
+            SessionArgs {
+                continue_session: true,
+                ..Default::default()
+            }
+            .to_mode(),
             SessionMode::Continue
         );
         assert_eq!(
-            resolve_session_mode(Some("s1".into()), false, false),
+            SessionArgs {
+                session: Some("s1".into()),
+                ..Default::default()
+            }
+            .to_mode(),
             SessionMode::Resume("s1".into())
         );
-        assert_eq!(resolve_session_mode(None, false, false), SessionMode::New);
+        assert_eq!(
+            SessionArgs {
+                fork: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            SessionMode::ForkLatest
+        );
+        assert_eq!(
+            SessionArgs {
+                session: Some("s1".into()),
+                fork: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            SessionMode::Fork("s1".into())
+        );
+        assert_eq!(SessionArgs::default().to_mode(), SessionMode::New);
     }
 
     fn test_run_params<'a>(

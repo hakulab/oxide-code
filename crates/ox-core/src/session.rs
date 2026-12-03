@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -14,7 +15,9 @@ use crate::fs;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const CURRENT_SCHEMA_VERSION: u32 = 2;
+const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Errors produced while opening or querying a [`SessionStore`].
 #[derive(Debug, Error)]
@@ -96,6 +99,10 @@ pub struct SessionRecord {
     pub model: String,
     /// Working directory where the session was created.
     pub working_dir: String,
+    /// Identifier of the parent session when this session was created by forking.
+    pub parent_session_id: Option<String>,
+    /// Inclusive sequence number in the parent session from which this session was forked.
+    pub forked_from_seq: Option<i64>,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
     /// Last modification timestamp in Unix epoch milliseconds.
@@ -166,6 +173,8 @@ impl SessionStore {
             title: title.to_owned(),
             model: model.to_owned(),
             working_dir: working_dir.to_owned(),
+            parent_session_id: None,
+            forked_from_seq: None,
             created_at: now,
             updated_at: now,
         })
@@ -175,7 +184,8 @@ impl SessionStore {
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
         self.conn
             .query_row(
-                "SELECT id, title, model, working_dir, created_at, updated_at
+                "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                        created_at, updated_at
                  FROM sessions
                  WHERE id = ?1",
                 params![id],
@@ -188,7 +198,8 @@ impl SessionStore {
     /// Lists all sessions ordered by `updated_at` descending, breaking ties by `id` ascending.
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, SessionError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, title, model, working_dir, created_at, updated_at
+            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                    created_at, updated_at
              FROM sessions
              ORDER BY updated_at DESC, id ASC",
         )?;
@@ -401,40 +412,7 @@ impl SessionStore {
 
         touch_session(&tx, session_id, now)?;
 
-        let user_turn_sequences = {
-            let mut stmt = tx.prepare(
-                "SELECT seq, role, content
-                 FROM messages
-                 WHERE session_id = ?1
-                 ORDER BY seq ASC",
-            )?;
-            let rows = stmt.query_map(params![session_id], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
-
-            let mut sequences = Vec::new();
-            for row in rows {
-                let (seq, role_raw, content_raw) = row?;
-                let role = role_from_str(&role_raw)?;
-                let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-                if is_user_turn(&Message { role, content }) {
-                    sequences.push(seq);
-                }
-            }
-            sequences
-        };
-
-        let Some(&target_seq) = user_turn_sequences.get(user_turn_index) else {
-            return Err(SessionError::InvalidRewindTarget {
-                session_id: session_id.to_owned(),
-                user_turn_index,
-                available_turns: user_turn_sequences.len(),
-            });
-        };
+        let target_seq = resolve_user_turn_seq(&tx, session_id, user_turn_index)?;
 
         let deleted = tx.execute(
             "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
@@ -445,11 +423,65 @@ impl SessionStore {
         Ok(deleted)
     }
 
+    /// Creates a new session forked from `source_id`, copying metadata and all messages up to and
+    /// including `up_to_seq` (or all messages when `up_to_seq` is `None`).
+    ///
+    /// Content-addressed blob references are preserved without duplicating rows in `blobs`.
+    /// Returns the newly created session identifier.
+    pub fn fork_session(
+        &self,
+        source_id: &str,
+        up_to_seq: Option<i64>,
+    ) -> Result<String, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let new_id = fork_session_in_tx(&tx, source_id, up_to_seq, now)?;
+        tx.commit()?;
+        Ok(new_id)
+    }
+
+    /// Creates a new session forked from `source_id` at the zero-based human `user_turn_index`.
+    ///
+    /// Tool-result-only user messages are excluded from the turn count. Returns the newly created
+    /// session identifier.
+    pub fn fork_session_at_user_turn(
+        &self,
+        source_id: &str,
+        user_turn_index: usize,
+    ) -> Result<String, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            params![source_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(SessionError::NotFound {
+                id: source_id.to_owned(),
+            });
+        }
+        let target_seq = resolve_user_turn_seq(&tx, source_id, user_turn_index)?;
+        let new_id = fork_session_in_tx(&tx, source_id, Some(target_seq), now)?;
+        tx.commit()?;
+        Ok(new_id)
+    }
+
     fn initialize(mut conn: Connection) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
         Ok(Self { conn })
     }
+}
+
+/// Generates a unique, human-readable session identifier.
+pub fn generate_session_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
+    let pid = std::process::id();
+    let seq = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{millis:013x}-{pid:04x}-{seq:04x}")
 }
 
 /// Returns `true` when `message` is a human user turn rather than tool-result feedback.
@@ -459,6 +491,120 @@ pub fn is_user_turn(message: &Message) -> bool {
             .content
             .iter()
             .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
+}
+
+fn resolve_user_turn_seq(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    user_turn_index: usize,
+) -> Result<i64, SessionError> {
+    let mut stmt = tx.prepare(
+        "SELECT seq, role, content
+         FROM messages
+         WHERE session_id = ?1
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+
+    let mut sequences = Vec::new();
+    for row in rows {
+        let (seq, role_raw, content_raw) = row?;
+        let role = role_from_str(&role_raw)?;
+        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+        if is_user_turn(&Message { role, content }) {
+            sequences.push(seq);
+        }
+    }
+
+    sequences
+        .get(user_turn_index)
+        .copied()
+        .ok_or_else(|| SessionError::InvalidRewindTarget {
+            session_id: session_id.to_owned(),
+            user_turn_index,
+            available_turns: sequences.len(),
+        })
+}
+
+fn fork_session_in_tx(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    up_to_seq: Option<i64>,
+    now: i64,
+) -> Result<String, SessionError> {
+    let source: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT title, model, working_dir FROM sessions WHERE id = ?1",
+            params![source_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((title, model, working_dir)) = source else {
+        return Err(SessionError::NotFound {
+            id: source_id.to_owned(),
+        });
+    };
+
+    let effective_seq: Option<i64> = match up_to_seq {
+        Some(seq) => Some(seq),
+
+        None => tx.query_row(
+            "SELECT MAX(seq) FROM messages WHERE session_id = ?1",
+            params![source_id],
+            |row| row.get(0),
+        )?,
+    };
+
+    let new_id = generate_session_id();
+    tx.execute(
+        "INSERT INTO sessions (
+             id, title, model, working_dir, parent_session_id, forked_from_seq,
+             created_at, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            new_id,
+            title,
+            model,
+            working_dir,
+            source_id,
+            effective_seq,
+            now,
+            now
+        ],
+    )?;
+
+    match up_to_seq {
+        Some(limit) => {
+            tx.execute(
+                "INSERT INTO messages (session_id, seq, role, content, created_at)
+                 SELECT ?1, seq, role, content, created_at
+                 FROM messages
+                 WHERE session_id = ?2 AND seq <= ?3
+                 ORDER BY seq ASC",
+                params![new_id, source_id, limit],
+            )?;
+        }
+
+        None => {
+            tx.execute(
+                "INSERT INTO messages (session_id, seq, role, content, created_at)
+                 SELECT ?1, seq, role, content, created_at
+                 FROM messages
+                 WHERE session_id = ?2
+                 ORDER BY seq ASC",
+                params![new_id, source_id],
+            )?;
+        }
+    }
+
+    Ok(new_id)
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
@@ -478,6 +624,8 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                  title TEXT NOT NULL,
                  model TEXT NOT NULL,
                  working_dir TEXT NOT NULL,
+                 parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                 forked_from_seq INTEGER,
                  created_at INTEGER NOT NULL,
                  updated_at INTEGER NOT NULL
              );
@@ -495,13 +643,7 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                  UNIQUE (session_id, seq)
              );
 
-             PRAGMA user_version = 1;",
-        )?;
-    }
-
-    if version < 2 {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS blobs (
+             CREATE TABLE IF NOT EXISTS blobs (
                  sha256 TEXT PRIMARY KEY,
                  media_type TEXT NOT NULL,
                  size_bytes INTEGER NOT NULL,
@@ -509,7 +651,7 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                  created_at INTEGER NOT NULL
              );
 
-             PRAGMA user_version = 2;",
+             PRAGMA user_version = 1;",
         )?;
     }
 
@@ -580,8 +722,10 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         title: row.get(1)?,
         model: row.get(2)?,
         working_dir: row.get(3)?,
-        created_at: row.get(4)?,
-        updated_at: row.get(5)?,
+        parent_session_id: row.get(4)?,
+        forked_from_seq: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -1209,58 +1353,167 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_database_without_blobs_table_to_v2() {
-        let dir = tempdir().expect("create tempdir");
-        let db_path = dir.path().join("v1.db");
-
-        {
-            let conn = Connection::open(&db_path).expect("open raw v1 db");
-            conn.execute_batch(
-                "CREATE TABLE sessions (
-                     id TEXT PRIMARY KEY,
-                     title TEXT NOT NULL,
-                     model TEXT NOT NULL,
-                     working_dir TEXT NOT NULL,
-                     created_at INTEGER NOT NULL,
-                     updated_at INTEGER NOT NULL
-                 );
-                 CREATE TABLE messages (
-                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                     seq INTEGER NOT NULL,
-                     role TEXT NOT NULL,
-                     content TEXT NOT NULL,
-                     created_at INTEGER NOT NULL,
-                     UNIQUE (session_id, seq)
-                 );
-                 PRAGMA user_version = 1;",
-            )
-            .expect("seed v1 schema");
-        }
-
-        let store = SessionStore::open(&db_path).expect("migrate v1 db to v2");
-        let version: u32 = store
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("read user_version");
-        assert_eq!(version, CURRENT_SCHEMA_VERSION);
-
+    fn fork_session_copies_metadata_messages_and_shares_blobs() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
         store
-            .create_session("s1", "Migrated", "model-a", "/work")
-            .expect("create session after migration");
-        let payload = BASE64_STANDARD.encode(b"upgraded");
-        store
-            .append_message(
-                "s1",
-                &Message {
-                    role: Role::User,
-                    content: vec![ContentBlock::Attachment {
-                        media_type: "image/png".into(),
-                        filename: None,
-                        source: AttachmentSource::Base64 { data: payload },
-                    }],
+            .create_session("parent-1", "Original", "claude-sonnet", "/work")
+            .expect("create parent");
+
+        let raw_bytes = b"\x89PNG\r\n\x1a\nfork-blob";
+        let payload = BASE64_STANDARD.encode(raw_bytes);
+        let msg_0 = Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "turn 0".into(),
                 },
-            )
-            .expect("store blob after v1 -> v2 migration");
+                ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: Some("img.png".into()),
+                    source: AttachmentSource::Base64 { data: payload },
+                },
+            ],
+        };
+        let msg_1 = Message::assistant("reply 0");
+        let msg_2 = Message::user("turn 1");
+
+        store.append_message("parent-1", &msg_0).expect("append m0");
+        store.append_message("parent-1", &msg_1).expect("append m1");
+        store.append_message("parent-1", &msg_2).expect("append m2");
+
+        let full_fork_id = store.fork_session("parent-1", None).expect("full fork");
+        assert_ne!(full_fork_id, "parent-1");
+        let full_meta = store
+            .get_session(&full_fork_id)
+            .expect("get full fork")
+            .expect("full fork exists");
+        assert_eq!(full_meta.title, "Original");
+        assert_eq!(full_meta.model, "claude-sonnet");
+        assert_eq!(full_meta.working_dir, "/work");
+        assert_eq!(full_meta.parent_session_id.as_deref(), Some("parent-1"));
+        assert_eq!(full_meta.forked_from_seq, Some(2));
+
+        let full_msgs = store
+            .load_messages(&full_fork_id)
+            .expect("load full fork messages");
+        assert_eq!(full_msgs.len(), 3);
+        assert_eq!(full_msgs[0].seq, 0);
+        assert_eq!(full_msgs[1].seq, 1);
+        assert_eq!(full_msgs[2].seq, 2);
+        let hydrated = store
+            .hydrate_message(&full_msgs[0].message)
+            .expect("hydrate forked attachment");
+        assert_eq!(hydrated, msg_0);
+
+        let blob_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
+            .expect("count blobs");
+        assert_eq!(blob_count, 1);
+
+        let partial_fork_id = store
+            .fork_session("parent-1", Some(1))
+            .expect("partial fork at seq 1");
+        let partial_meta = store
+            .get_session(&partial_fork_id)
+            .expect("get partial fork")
+            .expect("partial fork exists");
+        assert_eq!(partial_meta.parent_session_id.as_deref(), Some("parent-1"));
+        assert_eq!(partial_meta.forked_from_seq, Some(1));
+        let partial_msgs = store
+            .load_messages(&partial_fork_id)
+            .expect("load partial fork messages");
+        assert_eq!(partial_msgs.len(), 2);
+        assert_eq!(partial_msgs[1].message, msg_1);
+
+        // Appending to the fork does not affect the parent.
+        store
+            .append_message(&partial_fork_id, &Message::user("diverged"))
+            .expect("append to fork");
+        assert_eq!(
+            store.load_messages("parent-1").expect("load parent").len(),
+            3
+        );
+        assert_eq!(
+            store
+                .load_messages(&partial_fork_id)
+                .expect("load fork")
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn fork_session_handles_empty_source_and_missing_source() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("empty-parent", "Empty", "model-a", "/work")
+            .expect("create empty parent");
+
+        let forked_id = store
+            .fork_session("empty-parent", None)
+            .expect("fork empty session");
+        let meta = store
+            .get_session(&forked_id)
+            .expect("get fork")
+            .expect("fork exists");
+        assert_eq!(meta.parent_session_id.as_deref(), Some("empty-parent"));
+        assert_eq!(meta.forked_from_seq, None);
+        assert_eq!(
+            store.load_messages(&forked_id).expect("load messages"),
+            Vec::new()
+        );
+
+        let err = store
+            .fork_session("nonexistent", None)
+            .expect_err("missing source must fail");
+        assert!(matches!(err, SessionError::NotFound { id } if id == "nonexistent"));
+    }
+
+    #[test]
+    fn fork_session_at_user_turn_respects_turn_index_and_errors() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("parent-2", "Turns", "model-a", "/work")
+            .expect("create parent");
+        store
+            .append_message("parent-2", &Message::user("turn 0"))
+            .expect("append turn 0");
+        store
+            .append_message("parent-2", &Message::assistant("reply 0"))
+            .expect("append reply 0");
+        store
+            .append_message("parent-2", &Message::user("turn 1"))
+            .expect("append turn 1");
+
+        let forked_id = store
+            .fork_session_at_user_turn("parent-2", 0)
+            .expect("fork at turn 0");
+        let meta = store
+            .get_session(&forked_id)
+            .expect("get fork")
+            .expect("fork exists");
+        assert_eq!(meta.parent_session_id.as_deref(), Some("parent-2"));
+        assert_eq!(meta.forked_from_seq, Some(0));
+        let msgs = store.load_messages(&forked_id).expect("load messages");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].message, Message::user("turn 0"));
+
+        let missing = store
+            .fork_session_at_user_turn("missing", 0)
+            .expect_err("missing session");
+        assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
+
+        let oob = store
+            .fork_session_at_user_turn("parent-2", 5)
+            .expect_err("out of bounds turn");
+        assert!(matches!(
+            oob,
+            SessionError::InvalidRewindTarget {
+                user_turn_index: 5,
+                available_turns: 2,
+                ..
+            }
+        ));
     }
 }

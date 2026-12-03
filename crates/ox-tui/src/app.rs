@@ -103,6 +103,8 @@ pub enum AppAction {
     OpenEditor,
     /// Clear and force a full terminal redraw.
     ClearScreen,
+    /// Fork the active session, optionally up to a zero-based user turn index.
+    Fork(Option<usize>),
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -983,6 +985,15 @@ impl App {
                     None
                 } else {
                     Some(AppAction::Submit(prompt))
+                }
+            }
+
+            CommandEffect::Fork(turn) => {
+                if self.is_busy() {
+                    self.push_system_message("cannot fork while a turn is in progress");
+                    None
+                } else {
+                    Some(AppAction::Fork(turn))
                 }
             }
         }

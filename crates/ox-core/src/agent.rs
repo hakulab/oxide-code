@@ -348,6 +348,33 @@ impl Agent {
         Ok(removed)
     }
 
+    /// Forks the attached session into a new session and switches the active session ID to the
+    /// fork.
+    ///
+    /// When `user_turn_index` is `Some(idx)`, the fork includes messages up to and including that
+    /// zero-based human user turn. Returns `Ok(None)` when no [`SessionStore`] is attached.
+    pub fn fork_session(
+        &mut self,
+        user_turn_index: Option<usize>,
+    ) -> Result<Option<String>, SessionError> {
+        let Some((store, session_id)) = &self.session else {
+            return Ok(None);
+        };
+
+        let new_id = {
+            let guard = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match user_turn_index {
+                Some(idx) => guard.fork_session_at_user_turn(session_id, idx)?,
+                None => guard.fork_session(session_id, None)?,
+            }
+        };
+
+        self.session = Some((Arc::clone(store), new_id.clone()));
+        Ok(Some(new_id))
+    }
+
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
     /// injected compaction guidance.
     pub async fn run_pre_compact_hooks(&self) -> Option<String> {

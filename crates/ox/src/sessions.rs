@@ -3,21 +3,17 @@
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 
 use ox_core::message::Message;
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionStore, generate_session_id};
 
 const MAX_TITLE_CHARS: usize = 60;
 const SESSION_DB_FILENAME: &str = "sessions.db";
 const SESSION_DIR_NAME: &str = "ox";
 
-static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// How `ox run` interacts with the SQLite session store.
+/// How `ox` interacts with the SQLite session store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionMode {
     /// Do not read or write any session state (`--no-session`).
@@ -28,6 +24,10 @@ pub(crate) enum SessionMode {
     Resume(String),
     /// Resume the most recently updated session (`--continue`).
     Continue,
+    /// Fork a specific session by identifier (`--session <id> --fork`).
+    Fork(String),
+    /// Fork the most recently updated session (`--fork` or `--continue --fork`).
+    ForkLatest,
 }
 
 /// Active session state prepared before running the agent loop.
@@ -60,16 +60,6 @@ fn default_session_db_path_from(
     };
 
     Ok(dir.join(SESSION_DIR_NAME).join(SESSION_DB_FILENAME))
-}
-
-/// Generates a unique, human-readable session identifier.
-fn generate_session_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    let pid = std::process::id();
-    let seq = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{millis:013x}-{pid:04x}-{seq:04x}")
 }
 
 /// Derives a compact single-line session title from the initial user prompt.
@@ -162,7 +152,40 @@ pub(crate) fn prepare_session(
                 .context("no sessions found to continue")?;
             resume_session(store, latest.id, &mut stderr)
         }
+
+        SessionMode::Fork(source_id) => fork_session(store, source_id, &mut stderr),
+
+        SessionMode::ForkLatest => {
+            let latest = store
+                .list_sessions()
+                .context("failed to list sessions")?
+                .into_iter()
+                .next()
+                .context("no sessions found to fork")?;
+            fork_session(store, &latest.id, &mut stderr)
+        }
     }
+}
+
+fn fork_session(
+    store: &SessionStore,
+    source_id: &str,
+    stderr: &mut dyn Write,
+) -> Result<ActiveSession> {
+    let new_id = store
+        .fork_session(source_id, None)
+        .with_context(|| format!("failed to fork session {source_id}"))?;
+    let prior_messages = store
+        .load_messages(&new_id)
+        .with_context(|| format!("failed to load messages for forked session {new_id}"))?
+        .into_iter()
+        .map(|stored| stored.message)
+        .collect();
+    writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
+    Ok(ActiveSession {
+        id: new_id,
+        prior_messages,
+    })
 }
 
 fn resume_session(
@@ -418,6 +441,75 @@ mod tests {
             &mut stderr,
         )
         .expect_err("continue on empty store must fail");
+        assert!(err.to_string().contains("no sessions found"));
+    }
+
+    #[test]
+    fn prepare_session_forks_by_id_and_latest() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let workdir = Path::new("/tmp/workspace");
+
+        let mut stderr = Vec::new();
+        let created = prepare_session(
+            &store,
+            &SessionMode::New,
+            "gemini-4-hydrogen",
+            workdir,
+            "explain rust ownership",
+            &mut stderr,
+        )
+        .expect("create session");
+        persist_new_messages(
+            &store,
+            &created.id,
+            &[
+                Message::user("explain rust ownership"),
+                Message::assistant("Ownership tracks values."),
+            ],
+        )
+        .expect("persist messages");
+
+        let mut stderr = Vec::new();
+        let forked = prepare_session(
+            &store,
+            &SessionMode::Fork(created.id.clone()),
+            "gemini-4-hydrogen",
+            workdir,
+            "forked follow up",
+            &mut stderr,
+        )
+        .expect("fork session by id");
+        assert_ne!(forked.id, created.id);
+        assert_eq!(forked.prior_messages.len(), 2);
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            format!("[session] forked {} -> {}\n", created.id, forked.id)
+        );
+
+        let mut stderr = Vec::new();
+        let forked_latest = prepare_session(
+            &store,
+            &SessionMode::ForkLatest,
+            "gemini-4-hydrogen",
+            workdir,
+            "fork latest",
+            &mut stderr,
+        )
+        .expect("fork latest session");
+        assert_ne!(forked_latest.id, created.id);
+        assert_eq!(forked_latest.prior_messages.len(), 2);
+
+        let empty_store = SessionStore::open_in_memory().expect("open empty store");
+        let mut stderr = Vec::new();
+        let err = prepare_session(
+            &empty_store,
+            &SessionMode::ForkLatest,
+            "gemini-4-hydrogen",
+            workdir,
+            "hi",
+            &mut stderr,
+        )
+        .expect_err("fork latest on empty store must fail");
         assert!(err.to_string().contains("no sessions found"));
     }
 

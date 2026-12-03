@@ -48,14 +48,16 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
-    run_loop(
+    let agent = std::cell::RefCell::new(agent);
+    run_loop_with_fork(
         guard.terminal_mut(),
         &mut app,
         &mut events,
-        |messages| agent.run(messages),
+        |messages| agent.borrow().run(messages),
         |terminal, initial| {
             suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
         },
+        |turn| agent.borrow_mut().fork_session(turn).map_err(Into::into),
     )
     .await
 }
@@ -136,12 +138,13 @@ impl StatuslineRefresher {
     }
 }
 
+#[cfg(test)]
 async fn run_loop<B, S, F, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    mut start_turn: F,
-    mut open_editor: E,
+    start_turn: F,
+    open_editor: E,
 ) -> Result<()>
 where
     B: Backend,
@@ -149,6 +152,25 @@ where
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>) -> AgentEventStream,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+{
+    run_loop_with_fork(terminal, app, events, start_turn, open_editor, |_| Ok(None)).await
+}
+
+async fn run_loop_with_fork<B, S, F, E, K>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    mut start_turn: F,
+    mut open_editor: E,
+    mut fork_session: K,
+) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    F: FnMut(Vec<Message>) -> AgentEventStream,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+    K: FnMut(Option<usize>) -> Result<Option<String>>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
     let mut refresher = StatuslineRefresher::new();
@@ -184,6 +206,22 @@ where
                             Some(AppAction::ClearScreen) => {
                                 terminal.clear()?;
                             }
+
+                            Some(AppAction::Fork(turn)) => match fork_session(turn) {
+                                Ok(Some(new_id)) => {
+                                    app.push_system_message(format!("Forked session -> {new_id}"));
+                                }
+
+                                Ok(None) => {
+                                    app.push_system_message(
+                                        "Session persistence is disabled, cannot fork.",
+                                    );
+                                }
+
+                                Err(err) => {
+                                    app.push_system_message(format!("fork failed: {err}"));
+                                }
+                            },
 
                             Some(AppAction::Quit) => break,
 

@@ -37,6 +37,8 @@ pub enum CommandEffect {
     OpenOverlay(Overlay),
     /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
     SubmitPrompt(String),
+    /// Fork the active session, optionally up to a zero-based user turn index.
+    Fork(Option<usize>),
 }
 
 type CommandHandler = Arc<dyn Fn(&str) -> CommandEffect + Send + Sync>;
@@ -81,6 +83,19 @@ impl CommandRegistry {
                     CommandEffect::SystemMessage(format!(
                         "invalid turn count for /clear-screen: {args}"
                     ))
+                }
+            },
+        );
+        registry.register(
+            "fork",
+            "Fork the active session (optionally up to a user turn index)",
+            |args| {
+                if args.is_empty() {
+                    CommandEffect::Fork(None)
+                } else if let Ok(turn) = args.parse::<usize>() {
+                    CommandEffect::Fork(Some(turn))
+                } else {
+                    CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
                 }
             },
         );
