@@ -41,6 +41,7 @@ Runs the multi-turn agent loop non-interactively with built-in tools and streams
 | Flag                    | Description                                                             |
 | ----------------------- | ----------------------------------------------------------------------- |
 | `-p`, `--prompt <text>` | Prompt text to send to the model (required)                             |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                     |
 | `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current)              |
 | `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)                        |
 | `--trust`               | Trust the current workspace for project-local `.ox/` config and plugins |

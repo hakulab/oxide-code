@@ -8,9 +8,12 @@ devkit
 direnv
 envrc
 esac
+flac
+ftyp
 hakula
 hakulattic
 indoc
+isom
 libiconv
 Menlo
 nixfmt

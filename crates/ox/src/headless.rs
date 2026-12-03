@@ -8,11 +8,14 @@ use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
 
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason};
+use ox_core::attachments::{AttachmentResolver, load_attachment_from_path};
+use ox_core::catalog::CatalogModel;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
+use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
-use ox_core::message::Message;
-use ox_core::plugin::PluginConfig;
+use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::plugin::{PluginConfig, PluginManager};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::ToolContext;
@@ -35,6 +38,11 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let trust_decision = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
     let runtime = resolve_provider(args.common.provider.to_lookup(project_root)).await?;
+    let attachments = args
+        .attach
+        .iter()
+        .map(|path| load_attachment_from_path(path, runtime.attachments.max_bytes))
+        .collect::<Result<Vec<_>, _>>()?;
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
     let agent_cfg = AgentConfig {
@@ -49,6 +57,9 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         workdir,
         agent_cfg,
         prompt: args.common.prompt,
+        attachments,
+        attachments_cfg: runtime.attachments,
+        catalog_model: runtime.catalog_model,
         store: store.as_ref(),
         session_mode: &session_mode,
         hooks: runtime.hooks,
@@ -94,6 +105,9 @@ struct AgentRunParams<'a> {
     workdir: PathBuf,
     agent_cfg: AgentConfig,
     prompt: String,
+    attachments: Vec<ContentBlock>,
+    attachments_cfg: AttachmentsConfig,
+    catalog_model: Option<CatalogModel>,
     store: Option<&'a SessionStore>,
     session_mode: &'a SessionMode,
     hooks: Vec<HookConfig>,
@@ -117,6 +131,9 @@ async fn run_agent_with_io(
         workdir,
         mut agent_cfg,
         prompt,
+        attachments,
+        attachments_cfg,
+        catalog_model,
         store,
         session_mode,
         hooks,
@@ -147,7 +164,13 @@ async fn run_agent_with_io(
 
         None => (Vec::new(), 0, None),
     };
-    messages.push(Message::user(prompt));
+    let mut user_content = Vec::with_capacity(1 + attachments.len());
+    user_content.push(ContentBlock::Text { text: prompt });
+    user_content.extend(attachments);
+    messages.push(Message {
+        role: Role::User,
+        content: user_content,
+    });
 
     let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
         &workdir,
@@ -176,9 +199,18 @@ async fn run_agent_with_io(
         }
     };
     let tool_ctx = ToolContext::new(workdir);
-    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
+    let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
         .with_skills(skills);
+    if let Some(model) = catalog_model {
+        let mut resolver = AttachmentResolver::new(attachments_cfg, model);
+        if !plugin_clients.is_empty() {
+            resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(
+                plugin_clients.clone(),
+            )));
+        }
+        agent = agent.with_attachment_resolver(Arc::new(resolver));
+    }
     let stream = agent.run(messages);
     let run_result = render_agent_stream(stream, stdout, stderr).await;
     shutdown_plugins(&plugin_clients).await;
@@ -290,6 +322,7 @@ mod tests {
     use ox_core::client::{
         ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
     };
+    use ox_core::config::AttachmentsConfig;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::memory::MemoryConfig;
     use ox_core::plugin::PluginConfig;
@@ -411,6 +444,9 @@ mod tests {
             workdir: workdir.to_path_buf(),
             agent_cfg,
             prompt: prompt.into(),
+            attachments: Vec::new(),
+            attachments_cfg: AttachmentsConfig::default(),
+            catalog_model: None,
             store,
             session_mode,
             hooks: Vec::new(),
@@ -598,6 +634,9 @@ mod tests {
                 workdir: dir.path().to_path_buf(),
                 agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
                 prompt: "run plugin".into(),
+                attachments: Vec::new(),
+                attachments_cfg: AttachmentsConfig::default(),
+                catalog_model: None,
                 store: None,
                 session_mode: &SessionMode::Ephemeral,
                 hooks,
@@ -697,6 +736,9 @@ mod tests {
                 workdir: dir.path().to_path_buf(),
                 agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
                 prompt: "use plugin".into(),
+                attachments: Vec::new(),
+                attachments_cfg: AttachmentsConfig::default(),
+                catalog_model: None,
                 store: None,
                 session_mode: &SessionMode::Ephemeral,
                 hooks: Vec::new(),
@@ -837,5 +879,52 @@ mod tests {
         .expect("completed stream should succeed");
         assert_eq!(String::from_utf8(stdout).expect("utf8"), "ok\n");
         assert_eq!(stderr, b"");
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_sends_loaded_attachments_in_user_message() {
+        let dir = TempDir::new().expect("create temp dir");
+        let img_path = dir.path().join("diagram.png");
+        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        std::fs::write(&img_path, png_bytes).expect("write png");
+
+        let attachment =
+            ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
+        let wire = Arc::new(ScriptedWire::new(vec![vec![
+            ResponseEvent::TextDelta("Looks like a PNG".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]]));
+
+        let mut params = test_run_params(
+            &wire,
+            dir.path(),
+            AgentConfig::new("gemini-4-hydrogen"),
+            "describe this image",
+            None,
+            &SessionMode::Ephemeral,
+        );
+        params.attachments = vec![attachment.clone()];
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(params, &mut stdout, &mut stderr)
+            .await
+            .expect("headless run with attachment should succeed");
+
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Looks like a PNG\n"
+        );
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages[0].content,
+            vec![
+                ox_core::message::ContentBlock::Text {
+                    text: "describe this image".into(),
+                },
+                attachment,
+            ]
+        );
     }
 }

@@ -7,14 +7,14 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 
-use ox_core::catalog::ModelCatalog;
+use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    Config, KeybindingsConfig, LoadedConfig, ProviderConfig, ProviderWire, StatusLineConfig,
-    TuiConfigPatch,
+    AttachmentsConfig, Config, KeybindingsConfig, LoadedConfig, ProviderConfig, ProviderWire,
+    StatusLineConfig, TuiConfigPatch,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
@@ -41,6 +41,8 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) statusline: StatusLineConfig,
     pub(crate) keybindings: KeybindingsConfig,
     pub(crate) tui: TuiConfigPatch,
+    pub(crate) attachments: AttachmentsConfig,
+    pub(crate) catalog_model: Option<CatalogModel>,
 }
 
 #[derive(Default)]
@@ -257,6 +259,8 @@ pub(crate) async fn resolve_provider_with_default(
         statusline: StatusLineConfig::default(),
         keybindings: KeybindingsConfig::new(),
         tui: TuiConfigPatch::default(),
+        attachments: AttachmentsConfig::default(),
+        catalog_model: catalog_entry.cloned(),
     })
 }
 
@@ -353,6 +357,8 @@ fn resolve_runtime_from_config(
         statusline: cfg.statusline,
         keybindings: cfg.keybindings,
         tui: cfg.tui,
+        attachments: cfg.attachments,
+        catalog_model: catalog_entry.cloned(),
     })
 }
 
