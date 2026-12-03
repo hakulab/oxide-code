@@ -88,25 +88,9 @@ fn build_transcript_lines(
     let mut lines = Vec::new();
     push_hidden_turns_banner(&mut lines, hidden_turns, !entries.is_empty(), ctx, ascii);
 
-    let gap_lines = match config.chrome.density {
-        Density::Compact => 0,
-        Density::Normal => 1,
-        Density::Relaxed => 2,
-    };
-
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
-            if config.chrome.show_dividers {
-                let rule_len = usize::from(inner_width).clamp(1, 80);
-                let rule = if ascii { "-" } else { "─" };
-                lines.push(Line::from(Span::styled(
-                    rule.repeat(rule_len),
-                    ctx.theme.chrome.border,
-                )));
-            }
-            for _ in 0..gap_lines {
-                lines.push(Line::default());
-            }
+            push_entry_separator(&mut lines, config, ctx, inner_width, ascii);
         }
 
         match entry {
@@ -178,9 +162,89 @@ fn build_transcript_lines(
                     ascii,
                 ));
             }
+
+            TranscriptEntry::Shell {
+                command,
+                output,
+                exit_code,
+                injected,
+            } => render_shell_entry(
+                &mut lines,
+                command,
+                output,
+                *exit_code,
+                *injected,
+                ctx,
+                &config.glyphs,
+            ),
         }
     }
     lines
+}
+
+fn push_entry_separator(
+    lines: &mut Vec<Line<'static>>,
+    config: &TuiConfig,
+    ctx: RenderCtx<'_>,
+    inner_width: u16,
+    ascii: bool,
+) {
+    if config.chrome.show_dividers {
+        let rule_len = usize::from(inner_width).clamp(1, 80);
+        let rule = if ascii { "-" } else { "─" };
+        lines.push(Line::from(Span::styled(
+            rule.repeat(rule_len),
+            ctx.theme.chrome.border,
+        )));
+    }
+    let gap_lines = match config.chrome.density {
+        Density::Compact => 0,
+        Density::Normal => 1,
+        Density::Relaxed => 2,
+    };
+    for _ in 0..gap_lines {
+        lines.push(Line::default());
+    }
+}
+
+fn render_shell_entry(
+    out: &mut Vec<Line<'static>>,
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    injected: bool,
+    ctx: RenderCtx<'_>,
+    glyphs: &TuiGlyphsConfig,
+) {
+    let ok = exit_code == Some(0);
+    let icon = if ok {
+        &glyphs.tool_ok
+    } else {
+        &glyphs.tool_error
+    };
+    let status_style = if ok {
+        ctx.theme.tool.ok
+    } else {
+        ctx.theme.tool.error
+    };
+    let mode_tag = if injected { "[shell]" } else { "[shell:local]" };
+    let exit_label = exit_code.map_or_else(|| "err".to_owned(), |c| format!("exit {c}"));
+
+    out.push(Line::from(vec![
+        Span::styled(format!("{icon} "), status_style),
+        Span::styled(format!("{mode_tag} "), ctx.theme.chrome.muted),
+        Span::styled(format!("!{command}"), ctx.theme.tool.body),
+        Span::styled(format!(" ({exit_label})"), ctx.theme.chrome.muted),
+    ]));
+
+    if !output.is_empty() {
+        for line in output.lines() {
+            out.push(Line::from(vec![
+                Span::styled("  ", ctx.theme.chrome.muted),
+                Span::styled(line.to_owned(), ctx.theme.tool.body),
+            ]));
+        }
+    }
 }
 
 fn render_system_entry(

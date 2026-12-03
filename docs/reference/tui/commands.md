@@ -14,6 +14,22 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/quit`                  | `/exit`, `/q` | Exit the TUI                                                                                               |
 | `/rewind [--no-prefill]` | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
 
+## Input Triggers and Local Shell
+
+Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` (see [TUI](tui.md#tuiinputtriggers)):
+
+| Prefix  | Scope      | Behavior                                                                                                                     |
+| ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `/cmd`  | Line-start | Execute a slash command (completion popup shows `[cmd]` candidates)                                                          |
+| `!cmd`  | Line-start | Execute `sh -c <cmd>` locally in `cwd` (bounded to 64 KiB) and inject output into context when `shell_inject_default = true` |
+| `!!cmd` | Line-start | Execute `sh -c <cmd>` locally and invert `shell_inject_default` (local-only by default)                                      |
+| `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
+| `$name` | Inline     | Skill completion and submit-time expansion for known `user_invocable` skills (unknown tokens like `$HOME` stay untouched)    |
+
+When `skill` and `command` share the same prefix (for example `skill = "/"` alongside `command = "/"`), line-start completion merges `[cmd]` and `[skill]` candidates into one popup (commands win exact name collisions), while mid-prompt completion shows only `[skill]` candidates.
+
+While the non-blocking completion popup is open, `Up` and `Down` navigate candidates, `Tab` or `Enter` inserts the highlighted candidate, and `Esc` dismisses the popup.
+
 ## Keybindings
 
 | Key                                         | Action                                                                                                      |

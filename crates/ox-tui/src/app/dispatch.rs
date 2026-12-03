@@ -1,5 +1,7 @@
 //! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
 
+use std::path::Path;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 
 use ox_core::agent::SteeringMode;
@@ -9,6 +11,7 @@ use crate::input::command::CommandEffect;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::PasteResult;
+use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
 
 use super::{App, AppAction, message_text};
 
@@ -25,13 +28,14 @@ impl App {
         if self.overlay.is_some() {
             return;
         }
-        let max_lines = self.tui_config.input.paste_fold_lines;
-        let max_chars = self.tui_config.input.paste_fold_chars;
+        let max_lines = self.tui_config.input.paste.fold_lines;
+        let max_chars = self.tui_config.input.paste.fold_chars;
         let inserted = match self.paste_store.insert(text, max_lines, max_chars) {
             PasteResult::Inline(s) | PasteResult::Folded(s) => s,
         };
         self.input.insert_str(&inserted);
         self.reset_history_browsing();
+        self.refresh_trigger();
     }
 
     /// Handles a terminal mouse event for transcript wheel scrolling.
@@ -41,7 +45,7 @@ impl App {
         if self.overlay.is_some() {
             return;
         }
-        let step = self.tui_config.input.mouse_scroll_lines;
+        let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(step);
@@ -99,8 +103,14 @@ impl App {
             return None;
         }
 
+        if self.handle_trigger_key(key) {
+            return None;
+        }
+
         if let Some(command) = self.keymap.resolve(&key) {
-            return self.execute_command_id(command);
+            let action = self.execute_command_id(command);
+            self.refresh_trigger();
+            return action;
         }
 
         if let KeyCode::Char(ch) = key.code
@@ -110,9 +120,70 @@ impl App {
         {
             self.input.insert_char(ch);
             self.reset_history_browsing();
+            self.refresh_trigger();
         }
 
         None
+    }
+
+    fn handle_trigger_key(&mut self, key: KeyEvent) -> bool {
+        let Some(trigger) = self.active_trigger.as_mut() else {
+            return false;
+        };
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) => {
+                trigger.select_prev();
+                true
+            }
+            (KeyCode::Down, KeyModifiers::NONE) => {
+                trigger.select_next();
+                true
+            }
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                self.active_trigger = None;
+                true
+            }
+            (KeyCode::Tab | KeyCode::Enter, KeyModifiers::NONE) => {
+                let current_token = self
+                    .input
+                    .as_str()
+                    .get(trigger.start_byte..trigger.end_byte);
+                if key.code == KeyCode::Enter
+                    && trigger
+                        .selected_candidate()
+                        .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
+                {
+                    self.active_trigger = None;
+                    return false;
+                }
+                let Some(trigger) = self.active_trigger.take() else {
+                    return false;
+                };
+                if let Some(candidate) = trigger.selected_candidate() {
+                    let replacement = format!("{} ", candidate.insert_text);
+                    self.input
+                        .replace_range(trigger.start_byte, trigger.end_byte, &replacement);
+                    self.reset_history_browsing();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn refresh_trigger(&mut self) {
+        if self.overlay.is_some() {
+            self.active_trigger = None;
+            return;
+        }
+        let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
+        let ctx = TriggerContext {
+            commands: &self.commands,
+            skills: self.skills.as_deref(),
+            cwd: self.cwd.as_deref().map(Path::new),
+        };
+        let next = router.detect(self.input.as_str(), self.input.cursor(), &ctx);
+        self.active_trigger = next;
     }
 
     fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
@@ -260,15 +331,46 @@ impl App {
         self.history_draft = None;
     }
 
+    fn expand_skills_if_present(&self, text: String) -> String {
+        let Some(skills) = self.skills.as_deref() else {
+            return text;
+        };
+        let trigger = self.tui_config.input.triggers.skill;
+        expand_inline_skills(&text, trigger, skills)
+    }
+
     fn handle_submit(&mut self) -> Option<AppAction> {
+        self.active_trigger = None;
         if self.input.as_str().trim().is_empty() {
             return None;
         }
 
-        if self.input.as_str().trim_start().starts_with('/') {
+        let triggers = self.tui_config.input.triggers;
+        let trimmed_start = self.input.as_str().trim_start();
+        if let Some(after_first) = trimmed_start.strip_prefix(triggers.shell) {
+            let (raw_cmd, inject) = match after_first.strip_prefix(triggers.shell) {
+                Some(rest) => (rest.trim(), !triggers.shell_inject_default),
+                None => (after_first.trim(), triggers.shell_inject_default),
+            };
+            if raw_cmd.is_empty() {
+                return None;
+            }
             let text = self.take_expanded_input();
             self.record_history(&text);
-            if let Some(effect) = self.commands.dispatch(&text) {
+            let trimmed_expanded = text.trim_start();
+            let command = trimmed_expanded
+                .strip_prefix(triggers.shell)
+                .and_then(|rest| rest.strip_prefix(triggers.shell).or(Some(rest)))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            return Some(AppAction::RunShell { command, inject });
+        }
+
+        if trimmed_start.starts_with(triggers.command) {
+            let text = self.take_expanded_input();
+            self.record_history(&text);
+            if let Some(effect) = self.commands.dispatch_with_prefix(&text, triggers.command) {
                 return self.apply_command_effect(effect);
             }
             return None;
@@ -277,15 +379,17 @@ impl App {
         if self.is_busy() {
             let text = self.take_expanded_input();
             self.record_history(&text);
+            let expanded = self.expand_skills_if_present(text);
             return Some(AppAction::Steer {
-                text,
+                text: expanded,
                 mode: SteeringMode::Queue,
             });
         }
 
         let text = self.take_expanded_input();
         self.record_history(&text);
-        Some(AppAction::Submit(text))
+        let expanded = self.expand_skills_if_present(text);
+        Some(AppAction::Submit(expanded))
     }
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
@@ -294,8 +398,9 @@ impl App {
         }
         let text = self.take_expanded_input();
         self.record_history(&text);
+        let expanded = self.expand_skills_if_present(text);
         Some(AppAction::Steer {
-            text,
+            text: expanded,
             mode: SteeringMode::Interrupt,
         })
     }

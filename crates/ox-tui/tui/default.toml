@@ -11,10 +11,21 @@ placeholder = "Ask anything... (/help)"
 padding_x = 1
 min_height = 1
 max_height = 6
-mouse_capture = true
-mouse_scroll_lines = 3
-paste_fold_lines = 8
-paste_fold_chars = 500
+
+[input.mouse]
+capture = true
+scroll_lines = 3
+
+[input.paste]
+fold_lines = 8
+fold_chars = 500
+
+[input.triggers]
+command = "/"
+shell = "!"
+file = "@"
+skill = "$"
+shell_inject_default = true
 
 [chrome]
 transcript_border = false

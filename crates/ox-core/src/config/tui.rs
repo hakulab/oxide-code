@@ -84,6 +84,51 @@ pub struct TuiLayoutPatch {
     pub padding_x: Option<u16>,
 }
 
+/// Partial override for TUI mouse input settings (`[tui.input.mouse]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiMousePatch {
+    /// Override for terminal mouse capture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<bool>,
+    /// Override for transcript lines scrolled per mouse wheel tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_lines: Option<u16>,
+}
+
+/// Partial override for TUI bracketed-paste folding settings (`[tui.input.paste]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiPastePatch {
+    /// Override for pasted line count threshold above which pastes fold into a chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fold_lines: Option<usize>,
+    /// Override for pasted character count threshold above which pastes fold into a chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fold_chars: Option<usize>,
+}
+
+/// Partial override for TUI input trigger prefixes (`[tui.input.triggers]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiTriggerPatch {
+    /// Override for the line-start slash command trigger character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<char>,
+    /// Override for the line-start local shell trigger character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<char>,
+    /// Override for the inline file completion trigger character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<char>,
+    /// Override for the inline skill trigger character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill: Option<char>,
+    /// Override for whether single-prefix shell commands inject output into context by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_inject_default: Option<bool>,
+}
+
 /// Partial override for TUI prompt input settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,18 +151,15 @@ pub struct TuiInputPatch {
     /// Override for maximum input height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u16>,
-    /// Override for terminal mouse capture.
+    /// Partial mouse input overrides (`[tui.input.mouse]`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mouse_capture: Option<bool>,
-    /// Override for transcript lines scrolled per mouse wheel tick.
+    pub mouse: Option<TuiMousePatch>,
+    /// Partial bracketed-paste overrides (`[tui.input.paste]`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mouse_scroll_lines: Option<u16>,
-    /// Override for pasted line count threshold above which pastes fold into a chip.
+    pub paste: Option<TuiPastePatch>,
+    /// Partial trigger prefix overrides (`[tui.input.triggers]`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub paste_fold_lines: Option<usize>,
-    /// Override for pasted character count threshold above which pastes fold into a chip.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paste_fold_chars: Option<usize>,
+    pub triggers: Option<TuiTriggerPatch>,
 }
 
 /// Partial override for TUI transcript chrome settings.
@@ -203,12 +245,6 @@ impl TuiConfigPatch {
 
     /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
     pub fn merge(&mut self, overlay: Self) {
-        fn merge_opt<T>(target: &mut Option<T>, overlay: Option<T>) {
-            if overlay.is_some() {
-                *target = overlay;
-            }
-        }
-
         if let Some(preset) = overlay.preset.filter(|s| !s.trim().is_empty()) {
             self.preset = Some(preset);
         }
@@ -221,19 +257,7 @@ impl TuiConfigPatch {
 
         if let Some(overlay_input) = overlay.input {
             let target = self.input.get_or_insert_with(TuiInputPatch::default);
-            merge_opt(&mut target.border, overlay_input.border);
-            merge_opt(&mut target.prompt, overlay_input.prompt);
-            merge_opt(&mut target.placeholder, overlay_input.placeholder);
-            merge_opt(&mut target.padding_x, overlay_input.padding_x);
-            merge_opt(&mut target.min_height, overlay_input.min_height);
-            merge_opt(&mut target.max_height, overlay_input.max_height);
-            merge_opt(&mut target.mouse_capture, overlay_input.mouse_capture);
-            merge_opt(
-                &mut target.mouse_scroll_lines,
-                overlay_input.mouse_scroll_lines,
-            );
-            merge_opt(&mut target.paste_fold_lines, overlay_input.paste_fold_lines);
-            merge_opt(&mut target.paste_fold_chars, overlay_input.paste_fold_chars);
+            merge_input_patch(target, overlay_input);
         }
 
         if let Some(overlay_chrome) = overlay.chrome {
@@ -264,6 +288,45 @@ impl TuiConfigPatch {
     }
 }
 
+fn merge_opt<T>(target: &mut Option<T>, overlay: Option<T>) {
+    if overlay.is_some() {
+        *target = overlay;
+    }
+}
+
+fn merge_input_patch(target: &mut TuiInputPatch, overlay: TuiInputPatch) {
+    merge_opt(&mut target.border, overlay.border);
+    merge_opt(&mut target.prompt, overlay.prompt);
+    merge_opt(&mut target.placeholder, overlay.placeholder);
+    merge_opt(&mut target.padding_x, overlay.padding_x);
+    merge_opt(&mut target.min_height, overlay.min_height);
+    merge_opt(&mut target.max_height, overlay.max_height);
+
+    if let Some(overlay_mouse) = overlay.mouse {
+        let mouse = target.mouse.get_or_insert_with(TuiMousePatch::default);
+        merge_opt(&mut mouse.capture, overlay_mouse.capture);
+        merge_opt(&mut mouse.scroll_lines, overlay_mouse.scroll_lines);
+    }
+
+    if let Some(overlay_paste) = overlay.paste {
+        let paste = target.paste.get_or_insert_with(TuiPastePatch::default);
+        merge_opt(&mut paste.fold_lines, overlay_paste.fold_lines);
+        merge_opt(&mut paste.fold_chars, overlay_paste.fold_chars);
+    }
+
+    if let Some(overlay_triggers) = overlay.triggers {
+        let triggers = target.triggers.get_or_insert_with(TuiTriggerPatch::default);
+        merge_opt(&mut triggers.command, overlay_triggers.command);
+        merge_opt(&mut triggers.shell, overlay_triggers.shell);
+        merge_opt(&mut triggers.file, overlay_triggers.file);
+        merge_opt(&mut triggers.skill, overlay_triggers.skill);
+        merge_opt(
+            &mut triggers.shell_inject_default,
+            overlay_triggers.shell_inject_default,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
@@ -284,10 +347,21 @@ mod tests {
             padding_x = 2
             min_height = 2
             max_height = 8
-            mouse_capture = true
-            mouse_scroll_lines = 5
-            paste_fold_lines = 12
-            paste_fold_chars = 800
+
+            [input.mouse]
+            capture = true
+            scroll_lines = 5
+
+            [input.paste]
+            fold_lines = 12
+            fold_chars = 800
+
+            [input.triggers]
+            command = "/"
+            shell = "!"
+            file = "@"
+            skill = "$"
+            shell_inject_default = true
 
             [chrome]
             transcript_border = true
@@ -296,7 +370,7 @@ mod tests {
             density = "relaxed"
             show_dividers = true
         "#};
-        let overlay_toml = indoc! {r#"
+        let overlay_toml = indoc! {r##"
             [layout]
             slots = ["statusline", "transcript", "input", "hints"]
             padding_x = 3
@@ -308,10 +382,21 @@ mod tests {
             padding_x = 0
             min_height = 1
             max_height = 4
-            mouse_capture = false
-            mouse_scroll_lines = 2
-            paste_fold_lines = 4
-            paste_fold_chars = 200
+
+            [input.mouse]
+            capture = false
+            scroll_lines = 2
+
+            [input.paste]
+            fold_lines = 4
+            fold_chars = 200
+
+            [input.triggers]
+            command = ":"
+            shell = "%"
+            file = "#"
+            skill = "/"
+            shell_inject_default = false
 
             [chrome]
             transcript_border = false
@@ -319,7 +404,7 @@ mod tests {
             tool_style = "compact"
             density = "compact"
             show_dividers = false
-        "#};
+        "##};
 
         let mut base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
         let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
@@ -345,10 +430,21 @@ mod tests {
         assert_eq!(input.padding_x, Some(0));
         assert_eq!(input.min_height, Some(1));
         assert_eq!(input.max_height, Some(4));
-        assert_eq!(input.mouse_capture, Some(false));
-        assert_eq!(input.mouse_scroll_lines, Some(2));
-        assert_eq!(input.paste_fold_lines, Some(4));
-        assert_eq!(input.paste_fold_chars, Some(200));
+
+        let mouse = input.mouse.expect("mouse patch should be present");
+        assert_eq!(mouse.capture, Some(false));
+        assert_eq!(mouse.scroll_lines, Some(2));
+
+        let paste = input.paste.expect("paste patch should be present");
+        assert_eq!(paste.fold_lines, Some(4));
+        assert_eq!(paste.fold_chars, Some(200));
+
+        let triggers = input.triggers.expect("triggers patch should be present");
+        assert_eq!(triggers.command, Some(':'));
+        assert_eq!(triggers.shell, Some('%'));
+        assert_eq!(triggers.file, Some('#'));
+        assert_eq!(triggers.skill, Some('/'));
+        assert_eq!(triggers.shell_inject_default, Some(false));
 
         let chrome = base.chrome.expect("chrome patch should be present");
         assert_eq!(chrome.transcript_border, Some(false));

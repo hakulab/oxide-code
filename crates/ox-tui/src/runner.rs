@@ -254,24 +254,15 @@ where
                                 terminal.clear()?;
                             }
 
-                            Some(AppAction::Fork(turn)) => match fork_session(turn) {
-                                Ok(Some((new_id, synced_messages))) => {
-                                    if let Some(messages) = synced_messages {
-                                        app.replace_messages(messages);
-                                    }
-                                    app.push_system_message(format!("Forked session -> {new_id}"));
-                                }
+                            Some(AppAction::Fork(turn)) => {
+                                apply_fork_result(app, fork_session(turn));
+                            }
 
-                                Ok(None) => {
-                                    app.push_system_message(
-                                        "Session persistence is disabled, cannot fork.",
-                                    );
-                                }
-
-                                Err(err) => {
-                                    app.push_system_message(format!("fork failed: {err}"));
-                                }
-                            },
+                            Some(AppAction::RunShell { command, inject }) => {
+                                let (output, exit_code) =
+                                    run_local_shell_command(&command, app.cwd()).await;
+                                app.record_shell_result(command, output, exit_code, inject);
+                            }
 
                             Some(AppAction::Quit) => break,
 
@@ -325,6 +316,70 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
         Some(inner) => inner.next().await,
         None => None,
     }
+}
+
+fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
+    match result {
+        Ok(Some((new_id, synced_messages))) => {
+            if let Some(messages) = synced_messages {
+                app.replace_messages(messages);
+            }
+            app.push_system_message(format!("Forked session -> {new_id}"));
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot fork.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("fork failed: {err}"));
+        }
+    }
+}
+
+/// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
+const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+
+async fn run_local_shell_command(command: &str, cwd: Option<&str>) -> (String, Option<i32>) {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(command);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    match cmd.output().await {
+        Ok(output) => (
+            format_shell_output(&output.stdout, &output.stderr),
+            output.status.code(),
+        ),
+        Err(err) => (format!("failed to execute shell command: {err}"), None),
+    }
+}
+
+fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
+    combined.extend_from_slice(stdout);
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with(b"\n") {
+            combined.push(b'\n');
+        }
+        combined.extend_from_slice(stderr);
+    }
+    let decoded = String::from_utf8_lossy(&combined);
+    let truncated = decoded.len() > MAX_SHELL_OUTPUT_BYTES;
+    let slice = if truncated {
+        let mut end = MAX_SHELL_OUTPUT_BYTES;
+        while end > 0 && !decoded.is_char_boundary(end) {
+            end -= 1;
+        }
+        &decoded[..end]
+    } else {
+        decoded.as_ref()
+    };
+    let mut text = slice.trim_end().to_owned();
+    if truncated {
+        text.push_str("\n... [output truncated at 64 KiB]");
+    }
+    text
 }
 
 fn resolve_editor_command() -> String {
@@ -1360,5 +1415,23 @@ mod tests {
 
         assert_eq!(editor_seen.as_deref(), Some(expected_expanded.as_str()));
         assert_eq!(app.input(), "edited");
+    }
+
+    #[tokio::test]
+    async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates_utf8() {
+        use super::{MAX_SHELL_OUTPUT_BYTES, format_shell_output, run_local_shell_command};
+
+        let (output, code) =
+            run_local_shell_command("printf 'out'; printf 'err' >&2; exit 7", None).await;
+        assert_eq!(code, Some(7));
+        assert_eq!(output, "out\nerr");
+
+        // Multi-byte UTF-8 char ('é' = 2 bytes) straddling the 64 KiB boundary must not emit
+        // Unicode replacement characters.
+        let mut payload = vec![b'a'; MAX_SHELL_OUTPUT_BYTES - 1];
+        payload.extend_from_slice("é tail".as_bytes());
+        let formatted = format_shell_output(&payload, b"");
+        assert!(!formatted.contains(char::REPLACEMENT_CHARACTER));
+        assert!(formatted.ends_with("\n... [output truncated at 64 KiB]"));
     }
 }

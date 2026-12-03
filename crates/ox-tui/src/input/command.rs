@@ -205,8 +205,15 @@ impl CommandRegistry {
     ///
     /// Returns `None` for regular prompts that do not start with `/`.
     pub fn dispatch(&self, input: &str) -> Option<CommandEffect> {
+        self.dispatch_with_prefix(input, '/')
+    }
+
+    /// Dispatches a command input if `input` starts with `prefix`.
+    ///
+    /// Returns `None` for regular prompts that do not start with `prefix`.
+    pub fn dispatch_with_prefix(&self, input: &str, prefix: char) -> Option<CommandEffect> {
         let trimmed = input.trim();
-        let rest = trimmed.strip_prefix('/')?;
+        let rest = trimmed.strip_prefix(prefix)?;
         let (name, args) = rest
             .split_once(char::is_whitespace)
             .map_or((rest, ""), |(cmd, tail)| (cmd, tail.trim()));
@@ -216,7 +223,7 @@ impl CommandRegistry {
             Some((cmd.handler)(args))
         } else {
             Some(CommandEffect::SystemMessage(format!(
-                "unknown command: /{name} (try /help)"
+                "unknown command: {prefix}{name} (try {prefix}help)"
             )))
         }
     }

@@ -22,7 +22,7 @@ pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
 pub use tui::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
-    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
+    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch, TuiTriggerPatch,
 };
 
 /// Errors produced while loading or resolving configuration.
