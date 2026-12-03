@@ -36,7 +36,7 @@ density = "compact"
 | `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../../crates/ox-tui/tui/nerd.toml)       |
 | `compact` | Zero horizontal padding and dense transcript spacing               | [`compact.toml`](../../../crates/ox-tui/tui/compact.toml) |
 
-Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, and `[glyphs]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, and `[hints]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
@@ -103,6 +103,17 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
 | `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
 | `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+
+### `[tui.hints]`
+
+Controls contextual, rate-limited tips shown in the `hints` slot (or a transient bottom row when `hints` is omitted from `layout.slots`). Press `Esc` while idle with no overlay or completion popup active to dismiss the current tip permanently. Display counts and dismissals are persisted in the local state store under `tui.hints`.
+
+| Field                | Type      | Default | Description                                                |
+| -------------------- | --------- | ------- | ---------------------------------------------------------- |
+| `enabled`            | `boolean` | `true`  | Enable or disable contextual hints                         |
+| `max_shows_per_hint` | `integer` | `3`     | Maximum number of times each hint is shown before retiring |
+| `cooldown_secs`      | `integer` | `86400` | Per-hint cooldown in seconds before showing the same hint  |
+| `min_interval_secs`  | `integer` | `300`   | Minimum interval in seconds between showing any two hints  |
 
 ## Mouse Interaction
 

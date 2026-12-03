@@ -41,14 +41,15 @@ const HINT_ITEMS: &[&str] = &[
 /// Maximum visible candidate rows in the non-blocking completion popup.
 const MAX_COMPLETION_ROWS: usize = 8;
 
-/// Resolved vertical slot entry, including optional inline overlay, completion popup, and subagent
-/// strip.
+/// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
+/// strip, and transient contextual hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
     Overlay,
     CompletionPopup,
     SubagentStrip,
+    ContextualHint,
 }
 
 /// Renders the configured TUI layout slots and optional inline overlay into `frame`.
@@ -72,6 +73,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         app.overlay(),
         completion,
         !app.subagents().is_empty(),
+        app.active_hint().is_some(),
         input_height,
     );
     let areas = Layout::vertical(constraints).split(frame.area());
@@ -94,8 +96,8 @@ pub fn render(app: &App, frame: &mut Frame) {
                 render_statusline(app, ctx, frame, area);
             }
 
-            ResolvedSlot::Configured(LayoutSlot::Hints) => {
-                render_hints(ctx, config, frame, area);
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
+                render_hints(app, ctx, config, frame, area);
             }
 
             ResolvedSlot::Overlay => {
@@ -122,11 +124,14 @@ fn build_layout_plan(
     overlay: Option<&Overlay>,
     completion: Option<&ActiveTrigger>,
     has_subagents: bool,
+    has_active_hint: bool,
     input_height: u16,
 ) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
+    let needs_transient_hint = has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
     let extra = usize::from(overlay.is_some())
         + usize::from(completion.is_some())
-        + usize::from(has_subagents);
+        + usize::from(has_subagents)
+        + usize::from(needs_transient_hint);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut overlay_inserted = overlay.is_none();
     let mut completion_inserted = completion.is_none();
@@ -159,6 +164,9 @@ fn build_layout_plan(
     if !subagent_inserted {
         slots.push(ResolvedSlot::SubagentStrip);
     }
+    if needs_transient_hint {
+        slots.push(ResolvedSlot::ContextualHint);
+    }
 
     let overlay_h = overlay.map_or(0, overlay::overlay_height);
     let completion_h = completion.map_or(0, |t| {
@@ -172,7 +180,8 @@ fn build_layout_plan(
             ResolvedSlot::Configured(
                 LayoutSlot::Header | LayoutSlot::Statusline | LayoutSlot::Hints,
             )
-            | ResolvedSlot::SubagentStrip => Constraint::Length(1),
+            | ResolvedSlot::SubagentStrip
+            | ResolvedSlot::ContextualHint => Constraint::Length(1),
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
             ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
         })
@@ -252,10 +261,13 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn render_hints(ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
+fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let hints = HINT_ITEMS.join(&config.glyphs.status_separator);
-    let widget = Paragraph::new(Line::from(Span::styled(hints, ctx.theme.chrome.muted)));
+    let text = app.active_hint().map_or_else(
+        || HINT_ITEMS.join(&config.glyphs.status_separator),
+        |hint| format!("Tip: {}  (Esc to dismiss)", hint.text),
+    );
+    let widget = Paragraph::new(Line::from(Span::styled(text, ctx.theme.chrome.muted)));
     frame.render_widget(widget, inner);
 }
 
@@ -434,6 +446,7 @@ mod tests {
         cfg.chrome.tool_style = ToolStyle::Card;
         cfg.chrome.density = Density::Compact;
         cfg.chrome.show_dividers = true;
+        cfg.hints.enabled = false;
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
         app.submit_user_message("hello".into());
@@ -1166,5 +1179,52 @@ mod tests {
         assert!(rendered.contains("[shell] !echo hi (exit 0)"));
         assert!(rendered.contains("[shell:local] !false (exit 1)"));
         assert!(rendered.contains("[cmd] /help"));
+    }
+
+    #[test]
+    fn render_contextual_hint_in_transient_slot_and_dismiss_with_esc() {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.hint_engine_mut()
+            .push_dynamic("test.tip", "Try /stats for token usage", 100);
+        app.evaluate_hints();
+        assert!(app.active_hint().is_some());
+
+        // Default layout omits LayoutSlot::Hints, so a transient ContextualHint row is inserted.
+        let with_tip = render_to_string(&app, 90, 20);
+        assert!(with_tip.contains("Tip: Try /stats for token usage  (Esc to dismiss)"));
+
+        // Pressing Esc when idle with no overlay or trigger dismisses the active hint.
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            None
+        );
+        assert!(app.active_hint().is_none());
+
+        let after_dismiss = render_to_string(&app, 90, 20);
+        assert!(!after_dismiss.contains("Tip: Try /stats for token usage"));
+    }
+
+    #[test]
+    fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
+        let mut config = TuiConfig::default();
+        config.layout.slots = vec![
+            LayoutSlot::Transcript,
+            LayoutSlot::Input,
+            LayoutSlot::Statusline,
+            LayoutSlot::Hints,
+        ];
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(config);
+
+        let fallback = render_to_string(&app, 100, 20);
+        assert!(fallback.contains("Enter send"));
+        assert!(fallback.contains("Ctrl+C quit"));
+
+        app.hint_engine_mut()
+            .push_dynamic("test.slot", "Press Ctrl+O to expand", 100);
+        app.evaluate_hints();
+
+        let with_tip = render_to_string(&app, 100, 20);
+        assert!(with_tip.contains("Tip: Press Ctrl+O to expand  (Esc to dismiss)"));
+        assert!(!with_tip.contains("Enter send"));
     }
 }

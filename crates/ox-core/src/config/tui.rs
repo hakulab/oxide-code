@@ -210,6 +210,24 @@ pub struct TuiGlyphsPatch {
     pub status_separator: Option<String>,
 }
 
+/// Partial override for TUI contextual hint settings (`[tui.hints]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiHintsPatch {
+    /// Override for whether contextual hints are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Override for maximum times each hint is shown before retirement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_shows_per_hint: Option<u32>,
+    /// Override for per-hint cooldown duration in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooldown_secs: Option<u64>,
+    /// Override for minimum interval in seconds between showing any two hints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_interval_secs: Option<u64>,
+}
+
 /// Partial override for TUI configuration, used in theme files and layered user configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +248,9 @@ pub struct TuiConfigPatch {
     /// Partial glyph overrides (`[tui.glyphs]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glyphs: Option<TuiGlyphsPatch>,
+    /// Partial contextual hint overrides (`[tui.hints]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hints: Option<TuiHintsPatch>,
 }
 
 impl TuiConfigPatch {
@@ -241,6 +262,7 @@ impl TuiConfigPatch {
             && self.input.is_none()
             && self.chrome.is_none()
             && self.glyphs.is_none()
+            && self.hints.is_none()
     }
 
     /// Merges `overlay` onto `self`, letting any `Some` field in `overlay` win.
@@ -283,6 +305,20 @@ impl TuiConfigPatch {
             merge_opt(
                 &mut target.status_separator,
                 overlay_glyphs.status_separator,
+            );
+        }
+
+        if let Some(overlay_hints) = overlay.hints {
+            let target = self.hints.get_or_insert_with(TuiHintsPatch::default);
+            merge_opt(&mut target.enabled, overlay_hints.enabled);
+            merge_opt(
+                &mut target.max_shows_per_hint,
+                overlay_hints.max_shows_per_hint,
+            );
+            merge_opt(&mut target.cooldown_secs, overlay_hints.cooldown_secs);
+            merge_opt(
+                &mut target.min_interval_secs,
+                overlay_hints.min_interval_secs,
             );
         }
     }
@@ -495,5 +531,40 @@ mod tests {
         assert_eq!(glyphs.tool_error.as_deref(), Some("N"));
         assert_eq!(glyphs.tool_running.as_deref(), Some("*"));
         assert_eq!(glyphs.status_separator.as_deref(), Some(" :: "));
+    }
+
+    #[test]
+    fn tui_hints_patch_merge_and_is_empty() {
+        let mut patch = TuiConfigPatch::default();
+        assert!(patch.is_empty());
+
+        let base_toml = indoc! {r"
+            [hints]
+            enabled = true
+            max_shows_per_hint = 5
+            cooldown_secs = 3600
+            min_interval_secs = 60
+        "};
+        let overlay_toml = indoc! {r"
+            [hints]
+            enabled = false
+            max_shows_per_hint = 2
+            cooldown_secs = 7200
+            min_interval_secs = 120
+        "};
+
+        let base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
+        let overlay: TuiConfigPatch = toml::from_str(overlay_toml).unwrap();
+        assert!(!base.is_empty());
+
+        patch.merge(base);
+        patch.merge(overlay);
+        assert!(!patch.is_empty());
+
+        let hints = patch.hints.expect("hints patch should be present");
+        assert_eq!(hints.enabled, Some(false));
+        assert_eq!(hints.max_shows_per_hint, Some(2));
+        assert_eq!(hints.cooldown_secs, Some(7200));
+        assert_eq!(hints.min_interval_secs, Some(120));
     }
 }

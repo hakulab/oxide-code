@@ -222,6 +222,8 @@ impl App {
                     self.rewind_picker_prefill = None;
                     self.copy_code_blocks = None;
                     self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
+                } else if !self.is_busy() && self.active_hint().is_some() {
+                    self.dismiss_active_hint();
                 }
                 None
             }

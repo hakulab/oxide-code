@@ -42,3 +42,9 @@ tool_ok = "✓"
 tool_error = "✗"
 tool_running = "⋯"
 status_separator = " · "
+
+[hints]
+enabled = true
+max_shows_per_hint = 3
+cooldown_secs = 86400
+min_interval_secs = 300
