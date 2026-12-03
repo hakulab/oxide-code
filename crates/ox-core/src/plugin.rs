@@ -13,9 +13,13 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
+
+pub use ox_jsonrpc::{
+    INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
+};
 
 use crate::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, PermissionDecision,
@@ -30,12 +34,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Default RPC request timeout for a plugin process (30 seconds).
 pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
-
-/// JSON-RPC 2.0 standard error code for an unknown method.
-pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
-
-/// JSON-RPC 2.0 standard error code for invalid method parameters.
-pub const RPC_INVALID_PARAMS: i64 = -32602;
 
 /// Standardized host callback method for structured plugin log messages.
 pub const HOST_METHOD_LOG: &str = "host/log";
@@ -179,39 +177,6 @@ pub struct PluginManifest {
     /// Static system prompt sections contributed by the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_sections: Vec<PromptSection>,
-}
-
-/// JSON-RPC 2.0 error object returned by host callbacks or plugins.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RpcError {
-    /// Numeric JSON-RPC error code.
-    pub code: i64,
-    /// Human-readable error message.
-    pub message: String,
-    /// Optional structured error details.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-}
-
-impl RpcError {
-    /// Constructs a JSON-RPC error with the given code and message.
-    pub fn new(code: i64, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            data: None,
-        }
-    }
-
-    /// Constructs a standard `-32601` method-not-found error.
-    pub fn method_not_found(method: &str) -> Self {
-        Self::new(RPC_METHOD_NOT_FOUND, format!("method not found: {method}"))
-    }
-
-    /// Constructs a standard `-32602` invalid-params error.
-    pub fn invalid_params(message: impl Into<String>) -> Self {
-        Self::new(RPC_INVALID_PARAMS, message)
-    }
 }
 
 /// Log severity for standardized `host/log` callbacks.
@@ -720,17 +685,6 @@ struct PromptSectionsResult {
     sections: Vec<PromptSection>,
 }
 
-async fn write_ndjson(
-    stdin: &mut (impl AsyncWrite + Unpin),
-    payload: &Value,
-) -> Result<(), PluginError> {
-    let mut bytes = serde_json::to_vec(payload)?;
-    bytes.push(b'\n');
-    stdin.write_all(&bytes).await?;
-    stdin.flush().await?;
-    Ok(())
-}
-
 async fn send_request_locked(
     transport: &mut PluginTransport,
     callback: &dyn HostCallback,
@@ -743,51 +697,30 @@ async fn send_request_locked(
         return Err(PluginError::Closed);
     }
 
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    });
+    let request = ox_jsonrpc::Request::new(id, method, params);
     let expected_id = json!(id);
     let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
 
     let timed = tokio::time::timeout(timeout, async {
-        write_ndjson(&mut transport.stdin, &request).await?;
+        ox_jsonrpc::write_message(&mut transport.stdin, &request).await?;
 
-        let mut line = String::new();
         loop {
-            line.clear();
-            let n = transport.stdout.read_line(&mut line).await?;
-            if n == 0 {
+            let Some(line) = ox_jsonrpc::read_line(&mut transport.stdout).await? else {
                 return Err(PluginError::Closed);
-            }
+            };
 
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let msg: Value = serde_json::from_str(trimmed)?;
+            let msg: Value = serde_json::from_str(&line)?;
 
             // Plugin-initiated request or notification
             if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
                 let req_params = msg.get("params").cloned().unwrap_or(Value::Null);
                 if let Some(req_id) = msg.get("id").cloned() {
                     let reply = match callback.handle_request(req_method, req_params).await {
-                        Ok(result) => json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": result,
-                        }),
+                        Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
 
-                        Err(error) => json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "error": error,
-                        }),
+                        Err(error) => ox_jsonrpc::Response::err(req_id, error),
                     };
-                    write_ndjson(&mut transport.stdin, &reply).await?;
+                    ox_jsonrpc::write_message(&mut transport.stdin, &reply).await?;
                 } else {
                     callback.handle_notification(req_method, req_params).await;
                 }

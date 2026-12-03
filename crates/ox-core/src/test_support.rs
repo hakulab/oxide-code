@@ -1,24 +1,15 @@
 //! Shared test helpers for `ox-core` and workspace tests.
 
-use std::collections::BTreeMap;
-#[cfg(test)]
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(test)]
 use async_trait::async_trait;
-#[cfg(test)]
 use futures_util::stream;
 use serde_json::{Value, json};
-use tokio::io::{
-    AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf,
-};
+use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
-#[cfg(test)]
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, Wire};
 #[cfg(test)]
 use crate::config::{ProviderConfig, ProviderWire};
@@ -30,8 +21,7 @@ const DUPLEX_BUF_SIZE: usize = 64 * 1024;
 const DEFAULT_SCRIPTED_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Scripted outcome for a single [`Wire::stream`] turn in [`ScriptedWire`].
-#[cfg(test)]
-pub(crate) type ScriptedTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
+pub type ScriptedTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
 
 /// Returns a [`ProviderConfig`] for `wire` with all optional fields cleared and `no_proxy` off.
 #[cfg(test)]
@@ -52,16 +42,14 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
 }
 
 /// Deterministic in-memory [`Wire`] that replays scripted turns and records requests.
-#[cfg(test)]
-pub(crate) struct ScriptedWire {
+pub struct ScriptedWire {
     turns: Mutex<VecDeque<ScriptedTurn>>,
     requests: Mutex<Vec<Request>>,
 }
 
-#[cfg(test)]
 impl ScriptedWire {
     /// Creates a wire that yields each turn in `turns` on successive [`Wire::stream`] calls.
-    pub(crate) fn new(turns: Vec<ScriptedTurn>) -> Self {
+    pub fn new(turns: Vec<ScriptedTurn>) -> Self {
         Self {
             turns: Mutex::new(turns.into()),
             requests: Mutex::new(Vec::new()),
@@ -69,12 +57,11 @@ impl ScriptedWire {
     }
 
     /// Returns a snapshot of every [`Request`] received so far.
-    pub(crate) fn recorded_requests(&self) -> Vec<Request> {
+    pub fn recorded_requests(&self) -> Vec<Request> {
         self.requests.lock().expect("requests lock").clone()
     }
 }
 
-#[cfg(test)]
 #[async_trait]
 impl Wire for ScriptedWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
@@ -105,30 +92,15 @@ impl PluginPeer {
 
     /// Reads the next non-empty NDJSON message from the host, returning `None` on EOF.
     pub async fn read_message(&mut self) -> Option<Value> {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = self
-                .reader
-                .read_line(&mut line)
-                .await
-                .expect("read from duplex peer");
-            if n == 0 {
-                return None;
-            }
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                return Some(serde_json::from_str(trimmed).expect("parse JSON-RPC message"));
-            }
-        }
+        let line = ox_jsonrpc::read_line(&mut self.reader)
+            .await
+            .expect("read from duplex peer")?;
+        Some(serde_json::from_str(&line).expect("parse JSON-RPC message"))
     }
 
     /// Writes `payload` as a single NDJSON line and flushes the stream.
     pub async fn write_json(&mut self, payload: &Value) {
-        let mut bytes = serde_json::to_vec(payload).expect("serialize JSON-RPC message");
-        bytes.push(b'\n');
-        _ = self.writer.write_all(&bytes).await;
-        _ = self.writer.flush().await;
+        _ = ox_jsonrpc::write_message(&mut self.writer, payload).await;
     }
 
     /// Writes a raw line terminated by `\n` and flushes the stream.

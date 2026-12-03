@@ -5,102 +5,17 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use ox_jsonrpc::{
+    INTERNAL_ERROR as RPC_INTERNAL_ERROR, INVALID_PARAMS as RPC_INVALID_PARAMS,
+    METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, PARSE_ERROR as RPC_PARSE_ERROR,
+    Request as RpcRequest, Response as RpcResponse, RpcError,
+};
+
 /// Separator placed between the MCP server name and the MCP tool name.
 pub const TOOL_NAME_SEPARATOR: &str = "__";
 
 /// Separator placed between the MCP server name and the MCP prompt name.
 pub const COMMAND_NAME_SEPARATOR: &str = ":";
-
-/// JSON-RPC 2.0 standard error code for invalid JSON.
-pub const RPC_PARSE_ERROR: i64 = -32700;
-
-/// JSON-RPC 2.0 standard error code for invalid request parameters.
-pub const RPC_INVALID_PARAMS: i64 = -32602;
-
-/// JSON-RPC 2.0 standard error code for an unknown method.
-pub const RPC_METHOD_NOT_FOUND: i64 = -32601;
-
-/// JSON-RPC 2.0 standard error code for an internal server error.
-pub const RPC_INTERNAL_ERROR: i64 = -32603;
-
-/// Incoming JSON-RPC 2.0 request or notification from the host.
-#[derive(Debug, Clone, Deserialize)]
-pub struct RpcRequest {
-    /// JSON-RPC version string (`"2.0"`).
-    pub jsonrpc: String,
-    /// Request identifier (`None` for notifications).
-    pub id: Option<Value>,
-    /// Target RPC method name.
-    pub method: String,
-    /// Optional method parameters.
-    #[serde(default)]
-    pub params: Value,
-}
-
-/// Outgoing JSON-RPC 2.0 response sent to the host.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RpcResponse {
-    /// JSON-RPC version string (`"2.0"`).
-    pub jsonrpc: &'static str,
-    /// Matching request identifier.
-    pub id: Value,
-    /// Successful result payload.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    /// Error payload when the request failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<RpcError>,
-}
-
-impl RpcResponse {
-    /// Builds a successful JSON-RPC 2.0 response.
-    pub fn ok(id: Value, result: Value) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: Some(result),
-            error: None,
-        }
-    }
-
-    /// Builds an error JSON-RPC 2.0 response.
-    pub fn err(id: Value, error: RpcError) -> Self {
-        Self {
-            jsonrpc: "2.0",
-            id,
-            result: None,
-            error: Some(error),
-        }
-    }
-}
-
-/// JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RpcError {
-    /// Numeric JSON-RPC error code.
-    pub code: i64,
-    /// Human-readable error message.
-    pub message: String,
-    /// Optional structured error details.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-}
-
-impl RpcError {
-    /// Constructs a JSON-RPC error with the given code and message.
-    pub fn new(code: i64, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            data: None,
-        }
-    }
-
-    /// Constructs a standard `-32601` method-not-found error.
-    pub fn method_not_found(method: &str) -> Self {
-        Self::new(RPC_METHOD_NOT_FOUND, format!("method not found: {method}"))
-    }
-}
 
 /// Tool declaration advertised by the plugin manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

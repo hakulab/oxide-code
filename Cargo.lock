@@ -1619,6 +1619,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "ox-core",
+ "ox-jsonrpc",
  "serde",
  "serde_json",
  "tempfile",
@@ -1633,6 +1634,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "indoc",
+ "ox-jsonrpc",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1647,12 +1649,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-jsonrpc"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ox-plugin-mcp"
 version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "clap",
  "indoc",
+ "ox-jsonrpc",
  "reqwest",
  "serde",
  "serde_json",

@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/ox-core", "crates/ox-acp", "crates/ox-tui", "crates/ox", "plugins/ox-plugin-mcp"]
+members = [
+  "crates/ox-jsonrpc",
+  "crates/ox-core",
+  "crates/ox-acp",
+  "crates/ox-tui",
+  "crates/ox",
+  "plugins/ox-plugin-mcp",
+]
 resolver = "3"
 
 [workspace.package]
@@ -40,6 +47,7 @@ futures-util = "0.3"
 indoc = "2"
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
+ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-tui = { path = "crates/ox-tui" }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
