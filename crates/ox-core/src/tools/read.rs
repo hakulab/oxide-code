@@ -17,6 +17,7 @@ pub const DEFAULT_MAX_LINES: usize = 2000;
 pub struct ReadTool;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadArgs {
     path: String,
     offset: Option<usize>,
@@ -240,5 +241,18 @@ mod tests {
             .unwrap();
         assert!(out.content.ends_with(TRUNCATION_NOTICE));
         assert!(out.content.len() <= MAX_OUTPUT_BYTES + TRUNCATION_NOTICE.len());
+    }
+
+    #[tokio::test]
+    async fn read_rejects_unknown_fields() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = ReadTool;
+
+        let err = tool
+            .execute(&ctx, json!({ "path": "a.txt", "extra": 1 }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

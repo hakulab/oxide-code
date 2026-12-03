@@ -23,6 +23,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 pub struct BashTool;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BashArgs {
     command: String,
     timeout_secs: Option<u64>,
@@ -118,6 +119,23 @@ async fn read_bounded<R: AsyncRead + Unpin>(
     Ok(buf)
 }
 
+fn format_status_line(exit_code: Option<i32>) -> Option<String> {
+    match exit_code {
+        Some(0) => None,
+        Some(code) => Some(format!("[exit status: {code}]")),
+        None => Some("[terminated by signal]".to_owned()),
+    }
+}
+
+fn append_status_line(body: &mut String, status_line: Option<&str>) {
+    if let Some(status) = status_line {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(status);
+    }
+}
+
 fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
         (false, false) => format!("stdout:\n{stdout}\nstderr:\n{stderr}"),
@@ -126,18 +144,8 @@ fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
         (true, true) => String::new(),
     };
 
-    let status_line = match exit_code {
-        Some(0) => None,
-        Some(code) => Some(format!("[exit status: {code}]")),
-        None => Some("[terminated by signal]".to_owned()),
-    };
-
-    if let Some(status) = status_line {
-        if !body.is_empty() && !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(&status);
-    }
+    let status_line = format_status_line(exit_code);
+    append_status_line(&mut body, status_line.as_deref());
 
     body
 }
@@ -153,11 +161,7 @@ fn format_bounded_output(
         return full;
     }
 
-    let status_line = match exit_code {
-        Some(0) => None,
-        Some(code) => Some(format!("[exit status: {code}]")),
-        None => Some("[terminated by signal]".to_owned()),
-    };
+    let status_line = format_status_line(exit_code);
     let footer_len = status_line.as_ref().map_or(0, |s| s.len() + 1);
     let body_budget = max_bytes.saturating_sub(footer_len);
 
@@ -182,12 +186,7 @@ fn format_bounded_output(
         (true, true) => String::new(),
     };
 
-    if let Some(status) = status_line {
-        if !body.is_empty() && !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(&status);
-    }
+    append_status_line(&mut body, status_line.as_deref());
 
     body
 }
@@ -327,5 +326,18 @@ mod tests {
         let err_only = format_bounded_output("", &large_stderr, Some(1), 128);
         assert!(err_only.contains("tail-error"));
         assert!(err_only.ends_with("[exit status: 1]"));
+    }
+
+    #[tokio::test]
+    async fn bash_rejects_unknown_fields() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let err = tool
+            .execute(&ctx, json!({ "command": "echo hi", "extra": true }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

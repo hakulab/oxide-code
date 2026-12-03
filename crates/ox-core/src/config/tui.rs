@@ -77,8 +77,10 @@ pub enum Density {
 #[serde(deny_unknown_fields)]
 pub struct TuiLayoutPatch {
     /// Override for vertical slot ordering.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub slots: Option<Vec<LayoutSlot>>,
     /// Override for horizontal padding.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub padding_x: Option<u16>,
 }
 
@@ -87,16 +89,22 @@ pub struct TuiLayoutPatch {
 #[serde(deny_unknown_fields)]
 pub struct TuiInputPatch {
     /// Override for input box border style.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub border: Option<InputBorderStyle>,
     /// Override for input prompt prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// Override for input placeholder text.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
     /// Override for input horizontal padding.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub padding_x: Option<u16>,
     /// Override for minimum input height.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_height: Option<u16>,
     /// Override for maximum input height.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u16>,
 }
 
@@ -105,14 +113,19 @@ pub struct TuiInputPatch {
 #[serde(deny_unknown_fields)]
 pub struct TuiChromePatch {
     /// Override for transcript border visibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_border: Option<bool>,
     /// Override for conversation message style.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message_style: Option<MessageStyle>,
     /// Override for tool call presentation style.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_style: Option<ToolStyle>,
     /// Override for transcript vertical density.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<Density>,
     /// Override for divider rules between entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub show_dividers: Option<bool>,
 }
 
@@ -121,18 +134,25 @@ pub struct TuiChromePatch {
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsPatch {
     /// Override for left accent bar prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub accent_bar: Option<String>,
     /// Override for collapsed tool fold marker.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_collapsed: Option<String>,
     /// Override for expanded tool fold marker.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_expanded: Option<String>,
     /// Override for successful tool status icon.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<String>,
     /// Override for failed tool status icon.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_error: Option<String>,
     /// Override for running tool status icon.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<String>,
     /// Override for statusline and header segment separator.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status_separator: Option<String>,
 }
 
@@ -145,12 +165,16 @@ pub struct TuiConfigPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Partial layout overrides (`[tui.layout]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<TuiLayoutPatch>,
     /// Partial input overrides (`[tui.input]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<TuiInputPatch>,
     /// Partial chrome overrides (`[tui.chrome]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<TuiChromePatch>,
     /// Partial glyph overrides (`[tui.glyphs]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub glyphs: Option<TuiGlyphsPatch>,
 }
 

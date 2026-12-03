@@ -7,7 +7,7 @@ mod runtime;
 mod sessions;
 mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use clap::{Args, Parser, Subcommand};
@@ -60,6 +60,21 @@ pub(crate) struct ProviderArgs {
     /// Optional reasoning effort level (off, minimal, low, medium, high, xhigh, max).
     #[arg(long)]
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl ProviderArgs {
+    pub(crate) fn to_lookup<'a>(&'a self, project_root: Option<&'a Path>) -> ProviderLookup<'a> {
+        ProviderLookup {
+            config_path: self.config.clone(),
+            default_config_path: None,
+            project_root,
+            model_arg: self.model.as_deref(),
+            profile_arg: self.profile.as_deref(),
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            reasoning_effort_arg: self.reasoning_effort,
+        }
+    }
 }
 
 /// Shared prompt and provider selection flags.
@@ -198,17 +213,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
             let project_root = cwd
                 .as_deref()
                 .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
-            let runtime = resolve_provider(ProviderLookup {
-                config_path: common.provider.config,
-                default_config_path: None,
-                project_root,
-                model_arg: common.provider.model.as_deref(),
-                profile_arg: common.provider.profile.as_deref(),
-                base_url: common.provider.base_url,
-                api_key: common.provider.api_key,
-                reasoning_effort_arg: common.provider.reasoning_effort,
-            })
-            .await?;
+            let runtime = resolve_provider(common.provider.to_lookup(project_root)).await?;
             let wire = build_wire(runtime.provider)?;
             run_complete(
                 &*wire,

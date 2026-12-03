@@ -23,7 +23,7 @@ use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 
 pub(crate) struct WorkspaceHostCallback {
-    workdir: PathBuf,
+    workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
 }
@@ -31,10 +31,22 @@ pub(crate) struct WorkspaceHostCallback {
 impl WorkspaceHostCallback {
     pub(crate) fn new(workdir: PathBuf) -> Self {
         Self {
-            workdir,
+            workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
         }
+    }
+
+    pub(crate) fn set_workdir(&self, workdir: PathBuf) {
+        let mut guard = self.workdir.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = workdir;
+    }
+
+    fn workdir(&self) -> PathBuf {
+        self.workdir
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn set_hooks(&self, hooks: HookRunner) {
@@ -69,8 +81,9 @@ impl HostCallback for WorkspaceHostCallback {
 
             Some(HostRequest::AskPermission(perm)) => {
                 let outcome = if let Some(hooks) = self.hooks.get() {
+                    let workdir = self.workdir();
                     let input = HookInput::permission_request(
-                        &self.workdir,
+                        &workdir,
                         perm.tool_name,
                         perm.arguments,
                         perm.reason,
@@ -113,7 +126,7 @@ impl HostCallback for WorkspaceHostCallback {
                         invoke.name
                     )));
                 };
-                let ctx = ToolContext::new(&self.workdir);
+                let ctx = ToolContext::new(self.workdir());
                 let result = match tool.execute(&ctx, invoke.arguments).await {
                     Ok(output) => HostInvokeToolResult {
                         content: output.content,
@@ -939,5 +952,57 @@ mod tests {
             .await
             .expect("second invoke_tool");
         assert_eq!(reply["is_error"], false);
+    }
+
+    #[tokio::test]
+    async fn host_callback_set_workdir_updates_tool_context_cwd() {
+        struct EchoCwdTool;
+
+        #[async_trait]
+        impl ox_core::tools::Tool for EchoCwdTool {
+            fn spec(&self) -> ox_core::message::ToolSpec {
+                ox_core::message::ToolSpec {
+                    name: "echo_cwd".into(),
+                    description: "Returns ctx.cwd".into(),
+                    input_schema: json!({ "type": "object" }),
+                }
+            }
+
+            async fn execute(
+                &self,
+                ctx: &ToolContext,
+                _args: Value,
+            ) -> Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+                Ok(ox_core::tools::ToolOutput::ok(
+                    ctx.cwd.display().to_string(),
+                ))
+            }
+        }
+
+        let first_dir = std::path::PathBuf::from("/tmp/ox-first-dir");
+        let second_dir = std::path::PathBuf::from("/tmp/ox-second-dir");
+        let callback = WorkspaceHostCallback::new(first_dir.clone());
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(EchoCwdTool));
+        callback.set_tools(Arc::new(tools));
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "echo_cwd", "arguments": {} }),
+            )
+            .await
+            .expect("first echo_cwd");
+        assert_eq!(reply["content"], first_dir.display().to_string());
+
+        callback.set_workdir(second_dir.clone());
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "echo_cwd", "arguments": {} }),
+            )
+            .await
+            .expect("second echo_cwd");
+        assert_eq!(reply["content"], second_dir.display().to_string());
     }
 }

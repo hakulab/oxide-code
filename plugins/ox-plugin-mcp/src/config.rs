@@ -180,10 +180,16 @@ impl McpConfig {
     /// Validates all configured server entries.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (name, server) in &self.servers {
-            if name.is_empty() || name.contains("__") {
+            if name.is_empty()
+                || name.contains("__")
+                || name.contains(crate::protocol::COMMAND_NAME_SEPARATOR)
+            {
                 return Err(ConfigError::InvalidServer {
                     name: name.clone(),
-                    reason: "server name must be non-empty and must not contain `__`".to_owned(),
+                    reason: format!(
+                        "server name must be non-empty and must not contain `__` or `{}`",
+                        crate::protocol::COMMAND_NAME_SEPARATOR
+                    ),
                 });
             }
             match server {
@@ -302,5 +308,6 @@ mod tests {
         assert!(config.add_stdio_cli("missing_equals").is_err());
         assert!(config.add_http_cli("bad=ftp://example.com").is_err());
         assert!(config.add_stdio_cli("bad__name=echo hi").is_err());
+        assert!(config.add_stdio_cli("bad:name=echo hi").is_err());
     }
 }

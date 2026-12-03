@@ -12,6 +12,7 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 pub struct EditTool;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EditArgs {
     path: String,
     old_text: String,
@@ -214,6 +215,27 @@ mod tests {
             .execute(
                 &ctx,
                 json!({ "path": "items.txt", "old_text": "", "new_text": "b" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_unknown_fields() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let edit = EditTool;
+
+        let err = edit
+            .execute(
+                &ctx,
+                json!({
+                    "path": "items.txt",
+                    "old_text": "a",
+                    "new_text": "b",
+                    "extra": 1,
+                }),
             )
             .await
             .unwrap_err();
