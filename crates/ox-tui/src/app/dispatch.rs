@@ -5,16 +5,20 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 
 use ox_core::agent::SteeringMode;
+use ox_core::attachments::load_attachment_from_path;
+use ox_core::message::ContentBlock;
 use ox_core::session::is_user_turn;
 
 use crate::input::command::CommandEffect;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
-use crate::input::paste::PasteResult;
+use crate::input::paste::{PasteResult, parse_pasted_file_paths};
 use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
 
-use super::{App, AppAction, TranscriptEntry, message_text};
+use super::{
+    App, AppAction, PendingAttachment, TranscriptEntry, format_attachment_label, message_text,
+};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
@@ -29,6 +33,32 @@ impl App {
     /// Paste events are ignored while an inline overlay is open.
     pub fn handle_paste(&mut self, text: String) {
         if self.overlay.is_some() {
+            return;
+        }
+        let media_paths = parse_pasted_file_paths(&text);
+        if !media_paths.is_empty() {
+            for path in media_paths {
+                match load_attachment_from_path(&path, self.attachment_max_bytes) {
+                    Ok(block) => {
+                        let label = match &block {
+                            ContentBlock::Attachment {
+                                media_type,
+                                filename,
+                                ..
+                            } => format_attachment_label(media_type, filename.as_deref()),
+                            _ => format!("[{}]", path.display()),
+                        };
+                        self.pending_attachments
+                            .push(PendingAttachment { label, block });
+                    }
+                    Err(err) => {
+                        self.push_system_message(format!(
+                            "failed to attach {}: {err}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
             return;
         }
         let max_lines = self.tui_config.input.paste.fold_lines;
@@ -208,7 +238,7 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::QuitIfEmpty => {
-                if self.input.is_empty() {
+                if self.input.is_empty() && self.pending_attachments.is_empty() {
                     self.should_quit = true;
                     Some(AppAction::Quit)
                 } else {
@@ -316,6 +346,10 @@ impl App {
     }
 
     fn backspace_at_cursor(&mut self) {
+        if self.input.cursor() == 0 && !self.pending_attachments.is_empty() {
+            self.pending_attachments.pop();
+            return;
+        }
         if let Some((start, end)) = self
             .paste_store
             .span_ending_at(self.input.as_str(), self.input.cursor())
@@ -359,7 +393,7 @@ impl App {
 
     fn handle_submit(&mut self) -> Option<AppAction> {
         self.active_trigger = None;
-        if self.input.as_str().trim().is_empty() {
+        if self.input.as_str().trim().is_empty() && self.pending_attachments.is_empty() {
             return None;
         }
 
@@ -395,6 +429,10 @@ impl App {
         }
 
         if self.is_busy() {
+            if !self.pending_attachments.is_empty() {
+                self.push_system_message("cannot attach files while the agent is busy");
+                return None;
+            }
             let text = self.take_expanded_input();
             self.record_history(&text);
             let expanded = self.expand_skills_if_present(text);
@@ -405,9 +443,19 @@ impl App {
         }
 
         let text = self.take_expanded_input();
-        self.record_history(&text);
+        if !text.trim().is_empty() {
+            self.record_history(&text);
+        }
         let expanded = self.expand_skills_if_present(text);
-        Some(AppAction::Submit(expanded))
+        let attachments = self
+            .pending_attachments
+            .drain(..)
+            .map(|att| att.block)
+            .collect();
+        Some(AppAction::Submit {
+            text: expanded,
+            attachments,
+        })
     }
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
@@ -566,7 +614,10 @@ impl App {
                 if self.is_busy() {
                     None
                 } else {
-                    Some(AppAction::Submit(prompt))
+                    Some(AppAction::Submit {
+                        text: prompt,
+                        attachments: Vec::new(),
+                    })
                 }
             }
 

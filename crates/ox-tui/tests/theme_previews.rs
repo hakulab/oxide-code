@@ -59,7 +59,10 @@ fn build_preview_app(theme: Theme) -> App {
         .with_context_window(200_000)
         .with_cwd("oxide-code");
 
-    _ = app.submit_user_message("Summarize how Theme::by_name loads built-in palettes.".to_owned());
+    _ = app.submit_user_message(
+        "Summarize how Theme::by_name loads built-in palettes.".to_owned(),
+        Vec::new(),
+    );
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "Inspecting crates/ox-tui/src/style/theme.rs to verify built-in palette loading."

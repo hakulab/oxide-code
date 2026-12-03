@@ -697,7 +697,7 @@ mod tests {
         assert!(!idle_text.contains("idle"));
         assert!(!idle_text.contains("expanded"));
 
-        app.submit_user_message("hi".into());
+        app.submit_user_message("hi".into(), Vec::new());
         let thinking_line = build_statusline(&app, render_ctx(&theme, true), 80);
         let thinking_text: String = thinking_line
             .spans
@@ -932,7 +932,7 @@ mod tests {
             output_tokens: 0,
             ..Usage::default()
         }));
-        compact_app.submit_user_message("hi".into());
+        compact_app.submit_user_message("hi".into(), Vec::new());
 
         let compact_line = build_statusline(&compact_app, render_ctx(&theme, false), 40);
         let compact_text: String = compact_line
@@ -948,7 +948,7 @@ mod tests {
         let mut pl_app = App::new("gemini-4")
             .with_context_window(100_000)
             .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
-        pl_app.submit_user_message("hi".into());
+        pl_app.submit_user_message("hi".into(), Vec::new());
         let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
         let pl_text: String = pl_line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(pl_text.contains('\u{e0b0}'));
@@ -962,7 +962,7 @@ mod tests {
         let mut ascii_app = App::new("gemini-4")
             .with_tui_config(ascii_tui)
             .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
-        ascii_app.submit_user_message("hi".into());
+        ascii_app.submit_user_message("hi".into(), Vec::new());
         let ascii_line = build_statusline(&ascii_app, render_ctx(&theme, false), 60);
         let ascii_text: String = ascii_line
             .spans

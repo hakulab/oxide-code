@@ -61,7 +61,12 @@ pub fn render(app: &App, frame: &mut Frame) {
     };
     let config = app.tui_config();
     let ascii = config.glyphs.is_ascii();
-    let input_height = input::compute_input_height(app.input(), &config.input, frame.area().width);
+    let input_height = input::compute_input_height(
+        app.input(),
+        app.pending_attachments(),
+        &config.input,
+        frame.area().width,
+    );
     let completion = if app.overlay().is_none() {
         app.active_trigger()
     } else {
@@ -371,7 +376,7 @@ mod tests {
     #[test]
     fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("check files\nline two".into());
+        app.submit_user_message("check files\nline two".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("reading repo".into()));
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c1".into(),
@@ -449,7 +454,7 @@ mod tests {
         cfg.hints.enabled = false;
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        app.submit_user_message("hello".into());
+        app.submit_user_message("hello".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c1".into(),
             name: "read".into(),
@@ -514,7 +519,7 @@ mod tests {
     fn render_reflects_input_and_scroll_offset() {
         let mut app = App::new("gemini-4-hydrogen");
         for i in 0..10 {
-            app.submit_user_message(format!("msg-{i}"));
+            app.submit_user_message(format!("msg-{i}"), Vec::new());
             app.apply_agent_event(AgentEvent::Done {
                 reason: AgentStopReason::Completed(StopReason::EndTurn),
                 turns: 1,
@@ -540,7 +545,7 @@ mod tests {
     fn render_displays_hidden_turns_divider_after_clear_screen() {
         let mut app = App::new("gemini-4-hydrogen");
         for i in 1..=3 {
-            app.submit_user_message(format!("turn-{i}"));
+            app.submit_user_message(format!("turn-{i}"), Vec::new());
             app.apply_agent_event(AgentEvent::TextDelta(format!("reply-{i}")));
             app.apply_agent_event(AgentEvent::Done {
                 reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -574,7 +579,7 @@ mod tests {
     #[test]
     fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("hi".into());
+        app.submit_user_message("hi".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta(
             "First closed line\nSecond line with enough words to wrap onto multiple visual rows in a narrow viewport TAIL_MARKER".into(),
         ));
@@ -753,7 +758,7 @@ mod tests {
             cfg.chrome.message_style = style;
 
             let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-            app.submit_user_message("hello\nline two".into());
+            app.submit_user_message("hello\nline two".into(), Vec::new());
             app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
             app.apply_agent_event(AgentEvent::TextDelta("reply".into()));
             app.apply_agent_event(AgentEvent::Done {
@@ -885,7 +890,7 @@ mod tests {
             cfg.chrome.show_dividers = show_dividers;
 
             let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-            app.submit_user_message("first".into());
+            app.submit_user_message("first".into(), Vec::new());
             app.apply_agent_event(AgentEvent::TextDelta("second".into()));
             app.apply_agent_event(AgentEvent::Done {
                 reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -916,7 +921,7 @@ mod tests {
     #[test]
     fn render_trims_trailing_blank_lines_in_thinking_blocks() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("hi".into());
+        app.submit_user_message("hi".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
         app.apply_agent_event(AgentEvent::TextDelta("done".into()));
 
@@ -934,7 +939,10 @@ mod tests {
     #[test]
     fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("alpha beta gamma delta epsilon zeta eta theta".into());
+        app.submit_user_message(
+            "alpha beta gamma delta epsilon zeta eta theta".into(),
+            Vec::new(),
+        );
         app.apply_agent_event(AgentEvent::ThinkingDelta(
             "first second third fourth fifth sixth seventh".into(),
         ));
@@ -988,7 +996,7 @@ mod tests {
         cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        app.submit_user_message("line one\nline two".into());
+        app.submit_user_message("line one\nline two".into(), Vec::new());
 
         let screen = render_to_string(&app, 90, 12);
         assert!(screen.contains(">> line one"), "screen:\n{screen}");
@@ -1067,7 +1075,12 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         }
 
-        let input_h = super::input::compute_input_height(app.input(), &app.tui_config().input, 12);
+        let input_h = super::input::compute_input_height(
+            app.input(),
+            app.pending_attachments(),
+            &app.tui_config().input,
+            12,
+        );
         assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
         let (_, cursor) = render_with_cursor(&app, 12, 12);
@@ -1092,7 +1105,7 @@ mod tests {
         cfg.chrome.tool_style = ToolStyle::Card;
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
 
-        app.submit_user_message("hello".into());
+        app.submit_user_message("hello".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta(
             indoc::indoc! {"
                 # Heading
@@ -1264,5 +1277,31 @@ mod tests {
             None
         );
         assert!(app.active_hint().is_none());
+    }
+
+    #[test]
+    fn render_input_displays_pending_attachment_chips_and_expands_height() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let png = dir.path().join("shot.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+
+        let mut app = App::new("gemini-4-hydrogen");
+        let base_height = super::input::compute_input_height(
+            app.input(),
+            app.pending_attachments(),
+            &app.tui_config().input,
+            80,
+        );
+        app.handle_paste(png.display().to_string());
+        let with_chip_height = super::input::compute_input_height(
+            app.input(),
+            app.pending_attachments(),
+            &app.tui_config().input,
+            80,
+        );
+        assert_eq!(with_chip_height, base_height + 1);
+
+        let rendered = render_to_string(&app, 80, 16);
+        assert!(rendered.contains("[image/png: shot.png]"));
     }
 }

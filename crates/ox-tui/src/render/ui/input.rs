@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::App;
+use crate::app::{App, PendingAttachment};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiInputConfig};
 use crate::style::theme::RenderCtx;
@@ -23,7 +23,28 @@ fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
 }
 
-pub(super) fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u16 {
+fn attachment_chip_text(attachments: &[PendingAttachment]) -> String {
+    attachments
+        .iter()
+        .map(|att| att.label.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn attachment_chip_rows(attachments: &[PendingAttachment], content_width: usize) -> usize {
+    if attachments.is_empty() {
+        return 0;
+    }
+    let text = attachment_chip_text(attachments);
+    wrap_raw_line_ranges(&text, content_width).len()
+}
+
+pub(super) fn compute_input_height(
+    input: &str,
+    pending_attachments: &[PendingAttachment],
+    cfg: &TuiInputConfig,
+    area_width: u16,
+) -> u16 {
     let min_rows = cfg.min_height.max(1);
     let max_rows = cfg.max_height.max(min_rows);
     let content_width = input_content_width(cfg, area_width);
@@ -44,11 +65,15 @@ pub(super) fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width
     let content_lines = u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(min_rows, max_rows);
+    let chip_rows =
+        u16::try_from(attachment_chip_rows(pending_attachments, content_width)).unwrap_or(0);
     let border_rows = match cfg.border {
         InputBorderStyle::TopBottom | InputBorderStyle::Rounded | InputBorderStyle::Plain => 2,
         InputBorderStyle::None => 0,
     };
-    content_lines.saturating_add(border_rows)
+    content_lines
+        .saturating_add(chip_rows)
+        .saturating_add(border_rows)
 }
 
 fn render_input_border(
@@ -104,86 +129,117 @@ pub(super) fn render_input(
     let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let raw_lines = if app.input().is_empty() {
+    let mut raw_lines = Vec::new();
+    let content_width = usize::from(content_area.width);
+    let chip_rows = if app.pending_attachments().is_empty() {
+        0
+    } else {
+        let chip_line = Line::from(Span::styled(
+            attachment_chip_text(app.pending_attachments()),
+            ctx.theme.message.user_prefix,
+        ));
+        let rows = wrap_lines(std::slice::from_ref(&chip_line), content_width).len();
+        raw_lines.push(chip_line);
+        rows
+    };
+
+    if app.input().is_empty() {
         let placeholder = if app.is_busy() {
             "Working..."
         } else {
             cfg.placeholder.as_str()
         };
-        vec![Line::from(vec![
+        raw_lines.push(Line::from(vec![
             Span::styled(cfg.prompt.clone(), prompt_style),
             Span::styled(placeholder.to_owned(), ctx.theme.chrome.muted),
-        ])]
+        ]));
     } else {
-        app.input()
-            .split('\n')
-            .enumerate()
-            .map(|(idx, line)| {
-                let prefix = if idx == 0 {
-                    Span::styled(cfg.prompt.clone(), prompt_style)
-                } else {
-                    Span::raw(continuation_pad.clone())
-                };
-                Line::from(vec![
-                    prefix,
-                    Span::styled(line.to_owned(), ctx.theme.message.user_body),
-                ])
-            })
-            .collect()
-    };
+        raw_lines.extend(app.input().split('\n').enumerate().map(|(idx, line)| {
+            let prefix = if idx == 0 {
+                Span::styled(cfg.prompt.clone(), prompt_style)
+            } else {
+                Span::raw(continuation_pad.clone())
+            };
+            Line::from(vec![
+                prefix,
+                Span::styled(line.to_owned(), ctx.theme.message.user_body),
+            ])
+        }));
+    }
 
-    let content_width = usize::from(content_area.width);
     let lines = wrap_lines(&raw_lines, content_width);
     frame.render_widget(Paragraph::new(lines), content_area);
 
     if focused && content_area.width > 0 && content_area.height > 0 {
-        let input = app.input();
-        let cursor = app.cursor().min(input.len());
-        let mut cursor_row = 0usize;
-        let mut cursor_col = usize::from(prompt_width);
-        let mut line_byte_start = 0usize;
-
-        for (idx, full_line) in input.split('\n').enumerate() {
-            let line_prefix = if idx == 0 {
-                cfg.prompt.as_str()
-            } else {
-                continuation_pad.as_str()
-            };
-            let prefixed = format!("{line_prefix}{full_line}");
-            let ranges = wrap_raw_line_ranges(&prefixed, content_width);
-            let line_byte_end = line_byte_start + full_line.len();
-            if cursor <= line_byte_end {
-                let target = line_prefix.len() + (cursor - line_byte_start);
-                if let Some((row_offset, &(start, _))) = ranges
-                    .iter()
-                    .enumerate()
-                    .find(|&(_, &(_, end))| target <= end)
-                {
-                    cursor_row += row_offset;
-                    cursor_col = prefixed[start..target.max(start)].width();
-                } else if let Some(&(start, _)) = ranges.last() {
-                    cursor_row += ranges.len().saturating_sub(1);
-                    cursor_col = prefixed[start..target.max(start)].width();
-                }
-                break;
-            }
-            cursor_row += ranges.len();
-            line_byte_start = line_byte_end + 1;
-        }
-        let max_x = content_area
-            .x
-            .saturating_add(content_area.width.saturating_sub(1));
-        let max_y = content_area
-            .y
-            .saturating_add(content_area.height.saturating_sub(1));
-        let cursor_x = content_area
-            .x
-            .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
-            .min(max_x);
-        let cursor_y = content_area
-            .y
-            .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX))
-            .min(max_y);
-        frame.set_cursor_position(Position::new(cursor_x, cursor_y));
+        place_input_cursor(
+            app.input(),
+            app.cursor(),
+            &cfg.prompt,
+            &continuation_pad,
+            prompt_width,
+            chip_rows,
+            content_area,
+            frame,
+        );
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cursor placement needs input state, prompt geometry, chip offset, and target frame"
+)]
+fn place_input_cursor(
+    input: &str,
+    raw_cursor: usize,
+    prompt: &str,
+    continuation_pad: &str,
+    prompt_width: u16,
+    chip_rows: usize,
+    content_area: Rect,
+    frame: &mut Frame,
+) {
+    let content_width = usize::from(content_area.width);
+    let cursor = raw_cursor.min(input.len());
+    let mut cursor_row = chip_rows;
+    let mut cursor_col = usize::from(prompt_width);
+    let mut line_byte_start = 0usize;
+
+    for (idx, full_line) in input.split('\n').enumerate() {
+        let line_prefix = if idx == 0 { prompt } else { continuation_pad };
+        let prefixed = format!("{line_prefix}{full_line}");
+        let ranges = wrap_raw_line_ranges(&prefixed, content_width);
+        let line_byte_end = line_byte_start + full_line.len();
+        if cursor <= line_byte_end {
+            let target = line_prefix.len() + (cursor - line_byte_start);
+            if let Some((row_offset, &(start, _))) = ranges
+                .iter()
+                .enumerate()
+                .find(|&(_, &(_, end))| target <= end)
+            {
+                cursor_row += row_offset;
+                cursor_col = prefixed[start..target.max(start)].width();
+            } else if let Some(&(start, _)) = ranges.last() {
+                cursor_row += ranges.len().saturating_sub(1);
+                cursor_col = prefixed[start..target.max(start)].width();
+            }
+            break;
+        }
+        cursor_row += ranges.len();
+        line_byte_start = line_byte_end + 1;
+    }
+    let max_x = content_area
+        .x
+        .saturating_add(content_area.width.saturating_sub(1));
+    let max_y = content_area
+        .y
+        .saturating_add(content_area.height.saturating_sub(1));
+    let cursor_x = content_area
+        .x
+        .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
+        .min(max_x);
+    let cursor_y = content_area
+        .y
+        .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX))
+        .min(max_y);
+    frame.set_cursor_position(Position::new(cursor_x, cursor_y));
 }

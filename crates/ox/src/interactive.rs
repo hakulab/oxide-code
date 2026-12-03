@@ -21,9 +21,9 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionMode, prepare_session, resolve_session_db_path};
 use crate::workspace::{
-    WorkspaceHostCallback, build_system_prompt, build_tool_registry, build_tools_and_plugins,
-    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
-    spawn_plugins,
+    WorkspaceHostCallback, build_attachment_resolver, build_system_prompt, build_tool_registry,
+    build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
+    resolve_workspace_trust, shutdown_plugins, spawn_plugins,
 };
 
 pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
@@ -41,6 +41,8 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     let hook_runner = HookRunner::new(runtime.hooks).with_plugins(plugins.clone());
     callback.set_hooks(hook_runner.clone());
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &default_workdir).await;
+    let attachment_resolver =
+        build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins);
     let shared_plugins = plugins.clone();
     let explicit_system = acp.provider.system;
     let memory_cfg = runtime.memory;
@@ -90,14 +92,18 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             reasoning_effort,
             max_turns,
         };
-        Ok(Agent::new(
+        let mut agent = Agent::new(
             Arc::clone(&wire),
             tools,
             ToolContext::new(workdir),
             agent_cfg,
         )
         .with_hooks(hook_runner.clone())
-        .with_skills(skills))
+        .with_skills(skills);
+        if let Some(resolver) = &attachment_resolver {
+            agent = agent.with_attachment_resolver(Arc::clone(resolver));
+        }
+        Ok(agent)
     })
     .await;
 
@@ -175,7 +181,8 @@ async fn build_chat_agent_with_default_config(
         .with_keymap(keymap)
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
-        .with_skills(&skills);
+        .with_skills(&skills)
+        .with_attachment_max_bytes(runtime.attachments.max_bytes);
     if let Some(state_store) = open_state_store_gracefully() {
         app = app.with_state_store(Arc::new(Mutex::new(state_store)));
     }
@@ -189,6 +196,11 @@ async fn build_chat_agent_with_default_config(
     let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
         .with_skills(skills);
+    if let Some(resolver) =
+        build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins)
+    {
+        agent = agent.with_attachment_resolver(resolver);
+    }
 
     let session_mode = chat.session.to_mode();
     if session_mode != SessionMode::Ephemeral {
