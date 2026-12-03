@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use ox_core::agent::SystemPromptRefresher;
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
@@ -189,6 +190,28 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     for client in clients {
         _ = client.shutdown().await;
     }
+}
+
+pub(crate) fn make_system_refresher(
+    explicit_system: Option<String>,
+    workdir: PathBuf,
+    memory_cfg: MemoryConfig,
+    skills: Arc<SkillRegistry>,
+    plugin_sections: Vec<PromptSection>,
+    trust: TrustDecision,
+) -> SystemPromptRefresher {
+    Arc::new(move || {
+        build_system_prompt(
+            explicit_system.as_deref(),
+            &workdir,
+            &memory_cfg,
+            &skills,
+            &plugin_sections,
+            trust,
+        )
+        .ok()
+        .flatten()
+    })
 }
 
 pub(crate) fn build_attachment_resolver(

@@ -2,7 +2,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
@@ -15,7 +15,7 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::PluginConfig;
+use ox_core::plugin::{PluginConfig, PluginManager};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::ToolContext;
@@ -28,13 +28,15 @@ use crate::sessions::{
 };
 use crate::workspace::{
     build_attachment_resolver, build_system_prompt, build_tools_and_plugins,
-    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    collect_plugin_prompt_sections, discover_skills, make_system_refresher,
+    resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let workdir = resolve_workdir(args.cwd)?;
     let session_mode = args.session.to_mode();
-    let store = open_session_store(&session_mode, args.session.session_db)?;
+    let store = open_session_store(&session_mode, args.session.session_db)?
+        .map(|s| Arc::new(Mutex::new(s)));
     let trust_decision = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
     let runtime = resolve_provider(args.common.provider.to_lookup(project_root)).await?;
@@ -51,7 +53,8 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort: runtime.reasoning_effort,
         max_turns: args.max_turns,
-        ..AgentConfig::new("")
+        context_window: runtime.context_window,
+        compaction: runtime.compaction,
     };
     run_agent(AgentRunParams {
         wire,
@@ -61,7 +64,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         attachments,
         attachments_cfg: runtime.attachments,
         catalog_model: runtime.catalog_model,
-        store: store.as_ref(),
+        store,
         session_mode: &session_mode,
         hooks: runtime.hooks,
         plugins: runtime.plugins,
@@ -109,7 +112,7 @@ struct AgentRunParams<'a> {
     attachments: Vec<ContentBlock>,
     attachments_cfg: AttachmentsConfig,
     catalog_model: Option<CatalogModel>,
-    store: Option<&'a SessionStore>,
+    store: Option<Arc<Mutex<SessionStore>>>,
     session_mode: &'a SessionMode,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
@@ -144,27 +147,14 @@ async fn run_agent_with_io(
         trust,
     } = params;
 
-    let active_session = match (store, session_mode) {
-        (Some(store), mode) if *mode != SessionMode::Ephemeral => Some(prepare_session(
-            store,
-            mode,
-            &agent_cfg.model,
-            &workdir,
-            &prompt,
-            &mut stderr,
-        )?),
-
-        _ => None,
-    };
-
-    let (mut messages, prior_count, session_id) = match active_session {
-        Some(session) => {
-            let count = session.prior_messages.len();
-            (session.prior_messages, count, Some(session.id))
-        }
-
-        None => (Vec::new(), 0, None),
-    };
+    let (mut messages, prior_count, session_id) = prepare_headless_session(
+        store.as_ref(),
+        session_mode,
+        &agent_cfg.model,
+        &workdir,
+        &prompt,
+        &mut stderr,
+    )?;
     let mut user_content = Vec::with_capacity(1 + attachments.len());
     user_content.push(ContentBlock::Text { text: prompt });
     user_content.extend(attachments);
@@ -186,8 +176,9 @@ async fn run_agent_with_io(
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
+    let explicit_system = agent_cfg.system.clone();
     agent_cfg.system = match build_system_prompt(
-        agent_cfg.system.as_deref(),
+        explicit_system.as_deref(),
         &workdir,
         &memory_cfg,
         &skills,
@@ -201,10 +192,27 @@ async fn run_agent_with_io(
             return Err(err);
         }
     };
+    let system_refresher = make_system_refresher(
+        explicit_system,
+        workdir.clone(),
+        memory_cfg,
+        Arc::clone(&skills),
+        plugin_sections,
+        trust,
+    );
     let tool_ctx = ToolContext::new(workdir);
     let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
-        .with_skills(skills);
+        .with_skills(skills)
+        .with_system_refresher(system_refresher);
+    if !plugin_clients.is_empty() {
+        agent = agent.with_plugins(Arc::new(PluginManager::from_clients(
+            plugin_clients.clone(),
+        )));
+    }
+    if let (Some(store), Some(id)) = (&store, &session_id) {
+        agent = agent.with_session(Arc::clone(store), id.clone());
+    }
     if let Some(resolver) =
         build_attachment_resolver(attachments_cfg, catalog_model, &plugin_clients)
     {
@@ -213,14 +221,55 @@ async fn run_agent_with_io(
     let stream = agent.run(messages);
     let run_result = render_agent_stream(stream, stdout, stderr).await;
     shutdown_plugins(&plugin_clients).await;
-    let final_messages = run_result?;
+    let (final_messages, compacted) = run_result?;
 
-    if let (Some(store), Some(id)) = (store, session_id)
-        && let Some(new_messages) = final_messages.get(prior_count..)
-    {
-        persist_new_messages(store, &id, new_messages)?;
+    if let (Some(store), Some(id)) = (&store, session_id) {
+        persist_run_messages(store, &id, &final_messages, prior_count, compacted)?;
     }
 
+    Ok(())
+}
+
+fn prepare_headless_session(
+    store: Option<&Arc<Mutex<SessionStore>>>,
+    session_mode: &SessionMode,
+    model: &str,
+    workdir: &std::path::Path,
+    prompt: &str,
+    stderr: &mut impl std::io::Write,
+) -> Result<(Vec<Message>, usize, Option<String>)> {
+    let Some(store) = store.filter(|_| *session_mode != SessionMode::Ephemeral) else {
+        return Ok((Vec::new(), 0, None));
+    };
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let session = prepare_session(&guard, session_mode, model, workdir, prompt, stderr)?;
+    let count = session.prior_messages.len();
+    Ok((session.prior_messages, count, Some(session.id)))
+}
+
+fn persist_run_messages(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    final_messages: &[Message],
+    prior_count: usize,
+    compacted: bool,
+) -> Result<()> {
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let skip = if compacted {
+        guard
+            .load_active_messages(session_id)
+            .with_context(|| format!("failed to load active messages for session {session_id}"))?
+            .len()
+    } else {
+        prior_count
+    };
+    if let Some(new_messages) = final_messages.get(skip..) {
+        persist_new_messages(&guard, session_id, new_messages)?;
+    }
     Ok(())
 }
 
@@ -228,10 +277,11 @@ async fn render_agent_stream(
     mut stream: ox_core::agent::AgentEventStream,
     mut stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
-) -> Result<Vec<Message>> {
+) -> Result<(Vec<Message>, bool)> {
     let mut wrote_text = false;
     let mut ends_with_newline = false;
     let mut final_messages = None;
+    let mut compacted = false;
 
     while let Some(event) = stream.next().await {
         match event {
@@ -263,6 +313,24 @@ async fn render_agent_stream(
                 }
             }
 
+            AgentEvent::Compacted {
+                before_messages,
+                after_messages,
+                summary_chars,
+                trigger,
+            } => {
+                compacted = true;
+                if wrote_text && !ends_with_newline {
+                    writeln!(stdout)?;
+                    ends_with_newline = true;
+                }
+                let trigger_label = trigger.as_str();
+                writeln!(
+                    stderr,
+                    "[compacted] ({trigger_label}) {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+                )?;
+            }
+
             AgentEvent::Done {
                 reason,
                 turns,
@@ -286,12 +354,12 @@ async fn render_agent_stream(
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::TurnUsage(_)
-            | AgentEvent::SteeringInjected { .. }
-            | AgentEvent::Compacted { .. } => {}
+            | AgentEvent::SteeringInjected { .. } => {}
         }
     }
 
-    final_messages.context("agent stream ended unexpectedly without completing")
+    let messages = final_messages.context("agent stream ended unexpectedly without completing")?;
+    Ok((messages, compacted))
 }
 
 fn open_session_store(
@@ -436,7 +504,7 @@ mod tests {
         workdir: &std::path::Path,
         agent_cfg: AgentConfig,
         prompt: &str,
-        store: Option<&'a SessionStore>,
+        store: Option<Arc<Mutex<SessionStore>>>,
         session_mode: &'a SessionMode,
     ) -> AgentRunParams<'a> {
         AgentRunParams {
@@ -457,10 +525,16 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end test covering new, resumed, and ephemeral session flows sequentially"
+    )]
     #[tokio::test]
     async fn run_agent_with_io_persists_resumes_and_respects_ephemeral_mode() {
         let dir = TempDir::new().expect("create temp dir");
-        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
         let wire = Arc::new(ScriptedWire::new(vec![
             vec![
                 ResponseEvent::TextDelta("First answer".into()),
@@ -486,7 +560,7 @@ mod tests {
                 dir.path(),
                 cfg.clone(),
                 "hello",
-                Some(&store),
+                Some(Arc::clone(&store)),
                 &SessionMode::New,
             ),
             &mut stdout,
@@ -496,14 +570,22 @@ mod tests {
         .expect("first run should succeed");
         assert_eq!(String::from_utf8(stdout).expect("utf8"), "First answer\n");
 
-        let sessions = store.list_sessions().expect("list sessions");
+        let sessions = store
+            .lock()
+            .expect("lock store")
+            .list_sessions()
+            .expect("list sessions");
         assert_eq!(sessions.len(), 1);
         let session_id = sessions[0].id.clone();
         assert_eq!(
             String::from_utf8(stderr).expect("utf8"),
             format!("[session] created {session_id}\n")
         );
-        let stored = store.load_messages(&session_id).expect("load messages");
+        let stored = store
+            .lock()
+            .expect("lock store")
+            .load_messages(&session_id)
+            .expect("load messages");
         assert_eq!(stored.len(), 2);
 
         // Turn 2: resume the session and verify prior history is sent and only new messages append
@@ -516,7 +598,7 @@ mod tests {
                 dir.path(),
                 cfg.clone(),
                 "follow up",
-                Some(&store),
+                Some(Arc::clone(&store)),
                 &resume_mode,
             ),
             &mut stdout,
@@ -533,7 +615,11 @@ mod tests {
         let recorded = wire.recorded_requests();
         assert_eq!(recorded[0].messages.len(), 1);
         assert_eq!(recorded[1].messages.len(), 3);
-        let stored = store.load_messages(&session_id).expect("load messages");
+        let stored = store
+            .lock()
+            .expect("lock store")
+            .load_messages(&session_id)
+            .expect("load messages");
         assert_eq!(stored.len(), 4);
 
         // Turn 3: ephemeral mode writes nothing to the store
@@ -558,7 +644,15 @@ mod tests {
             "Ephemeral answer\n"
         );
         assert_eq!(stderr, b"");
-        assert_eq!(store.list_sessions().expect("list sessions").len(), 1);
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .list_sessions()
+                .expect("list sessions")
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -925,6 +1019,47 @@ mod tests {
                 },
                 attachment,
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_reports_compaction_to_stderr() {
+        use ox_core::compaction::CompactionTrigger;
+
+        let events = vec![
+            AgentEvent::TextDelta("before".into()),
+            AgentEvent::Compacted {
+                before_messages: 8,
+                after_messages: 3,
+                summary_chars: 180,
+                trigger: CompactionTrigger::Auto,
+            },
+            AgentEvent::TextDelta("after".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                messages: Vec::new(),
+            },
+        ];
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (_messages, compacted) =
+            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr)
+                .await
+                .expect("render should succeed");
+
+        assert!(compacted);
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            indoc! {"
+                before
+                after
+            "}
+        );
+        assert_eq!(
+            String::from_utf8(stderr).expect("utf8"),
+            "[compacted] (auto) 8 -> 3 messages (180 chars summary)\n"
         );
     }
 }

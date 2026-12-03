@@ -8,6 +8,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | -------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
 | `/clear`                         | None          | Clear transcript and conversation history                                                                  |
 | `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
+| `/compact [focus]`               | None          | Compact older conversation history into a summary, optionally focusing on specific details                 |
 | `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52                  |
 | `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)  |
 | `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                     |

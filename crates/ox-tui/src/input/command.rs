@@ -22,6 +22,7 @@ use crate::transcript::{
 const PROTECTED_BUILTINS: &[&str] = &[
     "clear",
     "clear-screen",
+    "compact",
     "copy",
     "export",
     "fork",
@@ -137,6 +138,8 @@ pub enum CommandEffect {
     SubmitPrompt(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Compact conversation history, with an optional focus instruction.
+    Compact(Option<String>),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Open the interactive code-block picker overlay for the given extracted snippets.
@@ -202,6 +205,14 @@ impl CommandRegistry {
                         "invalid turn count for /clear-screen: {args}"
                     ))
                 }
+            },
+        );
+        registry.register(
+            "compact",
+            "Compact conversation history ([focus])",
+            |args| {
+                let focus = (!args.is_empty()).then(|| args.to_owned());
+                CommandEffect::Compact(focus)
             },
         );
         registry.register_with_context(
@@ -959,6 +970,21 @@ mod tests {
             panic!("expected error system message");
         };
         assert!(err.contains("failed to load skill `review`"));
+    }
+
+    #[test]
+    fn compact_slash_command_parses_optional_focus() {
+        let registry = CommandRegistry::with_builtins();
+        assert_eq!(
+            registry.dispatch("/compact"),
+            Some(CommandEffect::Compact(None))
+        );
+        assert_eq!(
+            registry.dispatch("/compact   preserve error handling details  "),
+            Some(CommandEffect::Compact(Some(
+                "preserve error handling details".into()
+            )))
+        );
     }
 
     #[test]

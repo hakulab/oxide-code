@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::hooks::HookRunner;
-use ox_core::plugin::{HostCallback, PluginClient};
+use ox_core::plugin::{HostCallback, PluginClient, PluginManager};
 use ox_core::session::SessionStore;
 use ox_core::state::StateStore;
 use ox_core::tools::ToolContext;
@@ -23,7 +23,7 @@ use crate::sessions::{SessionMode, prepare_session, resolve_session_db_path};
 use crate::workspace::{
     WorkspaceHostCallback, build_attachment_resolver, build_system_prompt, build_tool_registry,
     build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    resolve_workspace_trust, shutdown_plugins, spawn_plugins,
+    make_system_refresher, resolve_workspace_trust, shutdown_plugins, spawn_plugins,
 };
 
 pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
@@ -49,6 +49,8 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     let memory_cfg = runtime.memory;
     let wire_model = runtime.wire_model;
     let max_output_tokens = runtime.max_output_tokens;
+    let context_window = runtime.context_window;
+    let compaction = runtime.compaction;
     let cli_reasoning_effort = acp.provider.reasoning_effort;
     let runtime_reasoning_effort = runtime.reasoning_effort;
     let max_turns = acp.max_turns;
@@ -92,8 +94,17 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             max_output_tokens,
             reasoning_effort,
             max_turns,
-            ..AgentConfig::new("")
+            context_window,
+            compaction: compaction.clone(),
         };
+        let system_refresher = make_system_refresher(
+            explicit_system.clone(),
+            workdir.clone(),
+            memory_cfg.clone(),
+            Arc::clone(&skills),
+            plugin_sections.clone(),
+            trust_decision,
+        );
         let mut agent = Agent::new(
             Arc::clone(&wire),
             tools,
@@ -101,7 +112,13 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             agent_cfg,
         )
         .with_hooks(hook_runner.clone())
-        .with_skills(skills);
+        .with_skills(skills)
+        .with_system_refresher(system_refresher);
+        if !shared_plugins.is_empty() {
+            agent = agent.with_plugins(Arc::new(PluginManager::from_clients(
+                shared_plugins.clone(),
+            )));
+        }
         if let Some(resolver) = &attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
         }
@@ -135,7 +152,6 @@ async fn build_chat_agent_with_default_config(
     let mut lookup = chat.provider.to_lookup(project_root);
     lookup.default_config_path = default_config_path;
     let runtime = resolve_provider_with_default(lookup).await?;
-    let reasoning_effort = runtime.reasoning_effort;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
@@ -178,10 +194,19 @@ async fn build_chat_agent_with_default_config(
         model: runtime.wire_model.clone(),
         system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort,
+        reasoning_effort: runtime.reasoning_effort,
         max_turns: chat.max_turns,
-        ..AgentConfig::new("")
+        context_window: runtime.context_window,
+        compaction: runtime.compaction,
     };
+    let system_refresher = make_system_refresher(
+        chat.provider.system,
+        workdir.clone(),
+        runtime.memory,
+        Arc::clone(&skills),
+        plugin_sections,
+        trust_decision,
+    );
     let mut app = App::new(&runtime.wire_model)
         .with_provider(provider_name)
         .with_theme(theme)
@@ -201,10 +226,13 @@ async fn build_chat_agent_with_default_config(
     if let Some(window) = runtime.context_window {
         app = app.with_context_window(window);
     }
-    let tool_ctx = ToolContext::new(workdir.clone());
-    let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
+    let mut agent = Agent::new(wire, tools, ToolContext::new(workdir.clone()), agent_cfg)
         .with_hooks(hook_runner)
-        .with_skills(skills);
+        .with_skills(skills)
+        .with_system_refresher(system_refresher);
+    if !plugins.is_empty() {
+        agent = agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.clone())));
+    }
     if let Some(resolver) =
         build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins)
     {

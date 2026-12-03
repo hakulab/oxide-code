@@ -196,12 +196,25 @@ fn fork_session(
     })
 }
 
+fn load_active_hydrated_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
+    store
+        .load_active_messages(session_id)
+        .with_context(|| format!("failed to load active messages for session {session_id}"))?
+        .into_iter()
+        .map(|message| {
+            store
+                .hydrate_message(&message)
+                .with_context(|| format!("failed to hydrate message in session {session_id}"))
+        })
+        .collect()
+}
+
 fn resume_session(
     store: &SessionStore,
     id: String,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let prior_messages = load_hydrated_messages(store, &id)?;
+    let prior_messages = load_active_hydrated_messages(store, &id)?;
     writeln!(stderr, "[session] resumed {id}")?;
     Ok(ActiveSession { id, prior_messages })
 }
@@ -635,5 +648,64 @@ mod tests {
         )
         .expect("fork session");
         assert_eq!(forked.prior_messages[0].content[1], attachment);
+    }
+
+    #[test]
+    fn prepare_session_resumes_from_compaction_boundary() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let workdir = Path::new("/tmp/workspace");
+
+        let mut stderr = Vec::new();
+        let created = prepare_session(
+            &store,
+            &SessionMode::New,
+            "gemini-4-hydrogen",
+            workdir,
+            "initial task",
+            &mut stderr,
+        )
+        .expect("create session");
+
+        persist_new_messages(
+            &store,
+            &created.id,
+            &[
+                Message::user("turn 1"),
+                Message::assistant("reply 1"),
+                Message::user("turn 2"),
+                Message::assistant("reply 2"),
+            ],
+        )
+        .expect("persist messages");
+
+        let stored = store.load_messages(&created.id).expect("load messages");
+        store
+            .record_compaction(
+                &created.id,
+                stored[1].seq,
+                "<compaction-summary>\nCompacted turn 1\n</compaction-summary>",
+                "manual",
+            )
+            .expect("record compaction");
+
+        let mut stderr = Vec::new();
+        let resumed = prepare_session(
+            &store,
+            &SessionMode::Resume(created.id.clone()),
+            "gemini-4-hydrogen",
+            workdir,
+            "turn 3",
+            &mut stderr,
+        )
+        .expect("resume compacted session");
+
+        assert_eq!(
+            resumed.prior_messages,
+            vec![
+                Message::user("<compaction-summary>\nCompacted turn 1\n</compaction-summary>"),
+                Message::user("turn 2"),
+                Message::assistant("reply 2"),
+            ]
+        );
     }
 }
