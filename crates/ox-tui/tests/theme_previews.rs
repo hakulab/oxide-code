@@ -76,25 +76,30 @@ fn canvas_for_theme(name: &str) -> CanvasPalette {
     }
 }
 
+const ANSI_16: [&str; 16] = [
+    "#1c1c1c", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+    "#5c6370", "#f48771", "#b5e890", "#f0d399", "#82c4ff", "#d898eb", "#78d2dc", "#ffffff",
+];
+
 fn resolve_color(color: Color, default_hex: &str) -> String {
     match color {
         Color::Reset => default_hex.to_owned(),
-        Color::Black => "#1c1c1c".to_owned(),
-        Color::Red => "#e06c75".to_owned(),
-        Color::Green => "#98c379".to_owned(),
-        Color::Yellow => "#e5c07b".to_owned(),
-        Color::Blue => "#61afef".to_owned(),
-        Color::Magenta => "#c678dd".to_owned(),
-        Color::Cyan => "#56b6c2".to_owned(),
-        Color::Gray => "#abb2bf".to_owned(),
-        Color::DarkGray => "#5c6370".to_owned(),
-        Color::LightRed => "#f48771".to_owned(),
-        Color::LightGreen => "#b5e890".to_owned(),
-        Color::LightYellow => "#f0d399".to_owned(),
-        Color::LightBlue => "#82c4ff".to_owned(),
-        Color::LightMagenta => "#d898eb".to_owned(),
-        Color::LightCyan => "#78d2dc".to_owned(),
-        Color::White => "#ffffff".to_owned(),
+        Color::Black => ANSI_16[0].to_owned(),
+        Color::Red => ANSI_16[1].to_owned(),
+        Color::Green => ANSI_16[2].to_owned(),
+        Color::Yellow => ANSI_16[3].to_owned(),
+        Color::Blue => ANSI_16[4].to_owned(),
+        Color::Magenta => ANSI_16[5].to_owned(),
+        Color::Cyan => ANSI_16[6].to_owned(),
+        Color::Gray => ANSI_16[7].to_owned(),
+        Color::DarkGray => ANSI_16[8].to_owned(),
+        Color::LightRed => ANSI_16[9].to_owned(),
+        Color::LightGreen => ANSI_16[10].to_owned(),
+        Color::LightYellow => ANSI_16[11].to_owned(),
+        Color::LightBlue => ANSI_16[12].to_owned(),
+        Color::LightMagenta => ANSI_16[13].to_owned(),
+        Color::LightCyan => ANSI_16[14].to_owned(),
+        Color::White => ANSI_16[15].to_owned(),
         Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
         Color::Indexed(idx) => resolve_indexed_color(idx),
     }
@@ -102,22 +107,7 @@ fn resolve_color(color: Color, default_hex: &str) -> String {
 
 fn resolve_indexed_color(idx: u8) -> String {
     match idx {
-        0 => "#1c1c1c".to_owned(),
-        1 => "#e06c75".to_owned(),
-        2 => "#98c379".to_owned(),
-        3 => "#e5c07b".to_owned(),
-        4 => "#61afef".to_owned(),
-        5 => "#c678dd".to_owned(),
-        6 => "#56b6c2".to_owned(),
-        7 => "#abb2bf".to_owned(),
-        8 => "#5c6370".to_owned(),
-        9 => "#f48771".to_owned(),
-        10 => "#b5e890".to_owned(),
-        11 => "#f0d399".to_owned(),
-        12 => "#82c4ff".to_owned(),
-        13 => "#d898eb".to_owned(),
-        14 => "#78d2dc".to_owned(),
-        15 => "#ffffff".to_owned(),
+        0..=15 => ANSI_16[usize::from(idx)].to_owned(),
         16..=231 => {
             let offset = idx - 16;
             let r = cube_component(offset / 36);
@@ -228,42 +218,42 @@ fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette
     let mut svg = String::new();
     _ = writeln!(
         svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"{title}\">"
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">"#
     );
     _ = writeln!(svg, "  <defs>");
     _ = writeln!(
         svg,
-        "    <clipPath id=\"window-clip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"10\" ry=\"10\"/></clipPath>"
+        r#"    <clipPath id="window-clip"><rect x="0" y="0" width="{width}" height="{height}" rx="10" ry="10"/></clipPath>"#
     );
     _ = writeln!(svg, "  </defs>");
-    _ = writeln!(svg, "  <g clip-path=\"url(#window-clip)\">");
+    _ = writeln!(svg, r#"  <g clip-path="url(#window-clip)">"#);
     _ = writeln!(
         svg,
-        "    <rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" fill=\"{bg_color}\"/>"
+        r#"    <rect x="0" y="0" width="{width}" height="{height}" fill="{bg_color}"/>"#
     );
     _ = writeln!(
         svg,
-        "    <rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{TITLE_BAR_H}\" fill=\"{chrome_bg}\"/>"
+        r#"    <rect x="0" y="0" width="{width}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>"#
     );
     _ = writeln!(
         svg,
-        "    <line x1=\"0\" y1=\"{TITLE_BAR_H}\" x2=\"{width}\" y2=\"{TITLE_BAR_H}\" stroke=\"{border}\" stroke-width=\"1\"/>"
+        r#"    <line x1="0" y1="{TITLE_BAR_H}" x2="{width}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>"#
     );
     _ = writeln!(
         svg,
-        "    <circle cx=\"18\" cy=\"17\" r=\"5\" fill=\"#ff5f56\"/>"
+        r##"    <circle cx="18" cy="17" r="5" fill="#ff5f56"/>"##
     );
     _ = writeln!(
         svg,
-        "    <circle cx=\"34\" cy=\"17\" r=\"5\" fill=\"#ffbd2e\"/>"
+        r##"    <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>"##
     );
     _ = writeln!(
         svg,
-        "    <circle cx=\"50\" cy=\"17\" r=\"5\" fill=\"#27c93f\"/>"
+        r##"    <circle cx="50" cy="17" r="5" fill="#27c93f"/>"##
     );
     _ = writeln!(
         svg,
-        "    <text x=\"{title_x}\" y=\"21\" fill=\"{title_fg}\" font-family=\"{FONT_FAMILY}\" font-size=\"12\" text-anchor=\"middle\">{title}</text>"
+        r#"    <text x="{title_x}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>"#
     );
 
     write_background_fills(&mut svg, buffer, canvas);
@@ -274,7 +264,7 @@ fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette
     let border_h = height - 1;
     _ = writeln!(
         svg,
-        "  <rect x=\"0.5\" y=\"0.5\" width=\"{border_w}\" height=\"{border_h}\" rx=\"9.5\" ry=\"9.5\" fill=\"none\" stroke=\"{border}\" stroke-width=\"1\"/>"
+        r#"  <rect x="0.5" y="0.5" width="{border_w}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>"#
     );
     _ = writeln!(svg, "</svg>");
     svg
@@ -307,7 +297,7 @@ fn write_background_fills(svg: &mut String, buffer: &Buffer, canvas: CanvasPalet
             let w = u32::from(col - start) * CELL_W;
             _ = writeln!(
                 svg,
-                "      <rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{CELL_H}\" fill=\"{bg}\"/>"
+                r#"      <rect x="{x}" y="{y}" width="{w}" height="{CELL_H}" fill="{bg}"/>"#
             );
         }
     }
@@ -318,7 +308,7 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
     let area = buffer.area;
     _ = writeln!(
         svg,
-        "    <g font-family=\"{FONT_FAMILY}\" font-size=\"{FONT_SIZE}\">"
+        r#"    <g font-family="{FONT_FAMILY}" font-size="{FONT_SIZE}">"#
     );
     for row in 0..area.height {
         let mut runs: Vec<(RunStyle, String)> = Vec::new();
@@ -350,22 +340,22 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
         let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
         _ = write!(
             svg,
-            "      <text x=\"{PAD_X}\" y=\"{y}\" xml:space=\"preserve\">"
+            r#"      <text x="{PAD_X}" y="{y}" xml:space="preserve">"#
         );
         for (style, text) in runs {
             let fg = style.fg;
-            _ = write!(svg, "<tspan fill=\"{fg}\"");
+            _ = write!(svg, r#"<tspan fill="{fg}""#);
             if style.modifier.contains(Modifier::BOLD) {
-                _ = write!(svg, " font-weight=\"bold\"");
+                _ = write!(svg, r#" font-weight="bold""#);
             }
             if style.modifier.contains(Modifier::ITALIC) {
-                _ = write!(svg, " font-style=\"italic\"");
+                _ = write!(svg, r#" font-style="italic""#);
             }
             if style.modifier.contains(Modifier::UNDERLINED) {
-                _ = write!(svg, " text-decoration=\"underline\"");
+                _ = write!(svg, r#" text-decoration="underline""#);
             }
             if style.modifier.contains(Modifier::DIM) {
-                _ = write!(svg, " fill-opacity=\"0.6\"");
+                _ = write!(svg, r#" fill-opacity="0.6""#);
             }
             let escaped = escape_xml(&text);
             _ = write!(svg, ">{escaped}</tspan>");
@@ -423,19 +413,17 @@ fn builtin_theme_svg_previews_are_up_to_date() {
         if update {
             fs::write(&path, &svg).expect("SVG preview snapshot must be writable");
         } else {
+            let path_display = path.display();
             let expected = fs::read_to_string(&path).unwrap_or_else(|err| {
                 panic!(
-                    "missing SVG preview snapshot at {} ({err}); run \
-                     `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`",
-                    path.display()
+                    "missing SVG preview snapshot at {path_display} ({err}); run \
+                     `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`"
                 )
             });
             assert_eq!(
-                svg,
-                expected,
-                "SVG preview snapshot out of date at {}; run \
-                 `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`",
-                path.display()
+                svg, expected,
+                "SVG preview snapshot out of date at {path_display}; run \
+                 `UPDATE_THEME_PREVIEWS=1 cargo test -p ox-tui --test theme_previews`"
             );
         }
     }
