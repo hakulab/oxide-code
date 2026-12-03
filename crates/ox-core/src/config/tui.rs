@@ -106,6 +106,12 @@ pub struct TuiInputPatch {
     /// Override for maximum input height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u16>,
+    /// Override for terminal mouse capture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse_capture: Option<bool>,
+    /// Override for transcript lines scrolled per mouse wheel tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse_scroll_lines: Option<u16>,
 }
 
 /// Partial override for TUI transcript chrome settings.
@@ -215,6 +221,11 @@ impl TuiConfigPatch {
             merge_opt(&mut target.padding_x, overlay_input.padding_x);
             merge_opt(&mut target.min_height, overlay_input.min_height);
             merge_opt(&mut target.max_height, overlay_input.max_height);
+            merge_opt(&mut target.mouse_capture, overlay_input.mouse_capture);
+            merge_opt(
+                &mut target.mouse_scroll_lines,
+                overlay_input.mouse_scroll_lines,
+            );
         }
 
         if let Some(overlay_chrome) = overlay.chrome {

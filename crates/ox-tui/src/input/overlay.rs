@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::text_input::TextCursor;
+use crate::input::text_input::TextCursor;
 
 /// Interactive overlay primitive shown above the input box without obscuring the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]

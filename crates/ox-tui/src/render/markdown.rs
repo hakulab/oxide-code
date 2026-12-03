@@ -5,8 +5,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::highlight::{HighlightState, highlight_code_line};
-use crate::theme::Theme;
+use crate::render::highlight::{HighlightState, highlight_code_line};
+use crate::style::theme::Theme;
 
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
@@ -1107,7 +1107,7 @@ mod tests {
     use indoc::indoc;
     use ratatui::style::Modifier;
 
-    use crate::theme::Theme;
+    use crate::style::theme::Theme;
 
     use super::{
         MarkdownCache, THEMATIC_BREAK_RULE, complete_blocks_len, is_thematic_break,

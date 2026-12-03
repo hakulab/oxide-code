@@ -6,13 +6,13 @@ use anyhow::{Context as _, Result, bail};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
-use crate::config::TuiConfigPatch;
-use crate::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
+use crate::style::config::TuiConfigPatch;
+use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_THEME_NAMES: &[&str] = &["default", "catppuccin-mocha", "catppuccin-latte"];
-const DEFAULT_TOML: &str = include_str!("../themes/default.toml");
-const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../themes/catppuccin-mocha.toml");
-const CATPPUCCIN_LATTE_TOML: &str = include_str!("../themes/catppuccin-latte.toml");
+const DEFAULT_TOML: &str = include_str!("../../themes/default.toml");
+const CATPPUCCIN_MOCHA_TOML: &str = include_str!("../../themes/catppuccin-mocha.toml");
+const CATPPUCCIN_LATTE_TOML: &str = include_str!("../../themes/catppuccin-latte.toml");
 
 /// Semantic styles used across the TUI transcript, overlays, input box, and status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -801,30 +801,40 @@ mod tests {
         "#};
 
         let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
-        let user_patch: crate::config::TuiConfigPatch =
+        let user_patch: crate::style::config::TuiConfigPatch =
             toml::from_str(user_toml).expect("user tui patch should parse");
-        let resolved = crate::config::resolve_tui_config(theme.tui_overrides(), None, &user_patch);
+        let resolved =
+            crate::style::config::resolve_tui_config(theme.tui_overrides(), None, &user_patch);
 
         assert!(theme.tui_overrides().is_some());
         assert_eq!(
             resolved.layout.slots,
             vec![
-                crate::config::LayoutSlot::Header,
-                crate::config::LayoutSlot::Transcript,
-                crate::config::LayoutSlot::Input,
-                crate::config::LayoutSlot::Statusline,
-                crate::config::LayoutSlot::Hints,
+                crate::style::config::LayoutSlot::Header,
+                crate::style::config::LayoutSlot::Transcript,
+                crate::style::config::LayoutSlot::Input,
+                crate::style::config::LayoutSlot::Statusline,
+                crate::style::config::LayoutSlot::Hints,
             ]
         );
         assert_eq!(resolved.layout.padding_x, 2);
-        assert_eq!(resolved.input.border, crate::config::InputBorderStyle::None);
+        assert_eq!(
+            resolved.input.border,
+            crate::style::config::InputBorderStyle::None
+        );
         assert_eq!(resolved.input.prompt, "» ");
         assert_eq!(
             resolved.chrome.message_style,
-            crate::config::MessageStyle::Box
+            crate::style::config::MessageStyle::Box
         );
-        assert_eq!(resolved.chrome.tool_style, crate::config::ToolStyle::Card);
-        assert_eq!(resolved.chrome.density, crate::config::Density::Compact);
+        assert_eq!(
+            resolved.chrome.tool_style,
+            crate::style::config::ToolStyle::Card
+        );
+        assert_eq!(
+            resolved.chrome.density,
+            crate::style::config::Density::Compact
+        );
         assert!(!resolved.chrome.show_dividers);
     }
 
@@ -849,7 +859,7 @@ mod tests {
             theme.message.user_prefix.fg,
             Some(Color::Rgb(0x00, 0xff, 0xaa))
         );
-        let resolved = crate::config::resolve_tui_config(
+        let resolved = crate::style::config::resolve_tui_config(
             None,
             None,
             theme
@@ -858,9 +868,12 @@ mod tests {
         );
         assert_eq!(
             resolved.input.border,
-            crate::config::InputBorderStyle::Rounded
+            crate::style::config::InputBorderStyle::Rounded
         );
-        assert_eq!(resolved.chrome.density, crate::config::Density::Normal);
+        assert_eq!(
+            resolved.chrome.density,
+            crate::style::config::Density::Normal
+        );
 
         let dir = tempfile::tempdir().expect("tempdir should be created");
         let parent_path = dir.path().join("parent.toml");
@@ -887,15 +900,18 @@ mod tests {
         .expect("write child theme");
 
         let child = Theme::load_file(&child_path).expect("child theme should load");
-        let child_tui = crate::config::resolve_tui_config(
+        let child_tui = crate::style::config::resolve_tui_config(
             None,
             None,
             child.tui_overrides().expect("child should inherit [tui]"),
         );
-        assert_eq!(child_tui.chrome.density, crate::config::Density::Relaxed);
+        assert_eq!(
+            child_tui.chrome.density,
+            crate::style::config::Density::Relaxed
+        );
         assert_eq!(
             child_tui.input.border,
-            crate::config::InputBorderStyle::None
+            crate::style::config::InputBorderStyle::None
         );
 
         let cycle_a = dir.path().join("a.toml");

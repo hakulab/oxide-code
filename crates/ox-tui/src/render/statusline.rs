@@ -14,7 +14,7 @@ use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, AppStatus};
-use crate::theme::{RenderCtx, Theme};
+use crate::style::theme::{RenderCtx, Theme};
 
 /// Workspace metadata passed to external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,7 +518,7 @@ mod tests {
     use ratatui::style::{Color, Modifier, Style};
 
     use crate::app::App;
-    use crate::theme::{RenderCtx, Theme};
+    use crate::style::theme::{RenderCtx, Theme};
 
     use super::{
         ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,

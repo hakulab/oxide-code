@@ -10,13 +10,13 @@ pub use ox_core::config::{
     TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
 
-use crate::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
+use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
-const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../tui/default.toml");
-const ASCII_TUI_PRESET_TOML: &str = include_str!("../tui/ascii.toml");
-const NERD_TUI_PRESET_TOML: &str = include_str!("../tui/nerd.toml");
-const COMPACT_TUI_PRESET_TOML: &str = include_str!("../tui/compact.toml");
+const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
+const ASCII_TUI_PRESET_TOML: &str = include_str!("../../tui/ascii.toml");
+const NERD_TUI_PRESET_TOML: &str = include_str!("../../tui/nerd.toml");
+const COMPACT_TUI_PRESET_TOML: &str = include_str!("../../tui/compact.toml");
 
 /// Resolved vertical layout and horizontal padding settings for the TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +50,10 @@ pub struct TuiInputConfig {
     pub min_height: u16,
     /// Maximum visible content rows in the input box.
     pub max_height: u16,
+    /// Whether to enable terminal mouse capture for wheel scrolling.
+    pub mouse_capture: bool,
+    /// Number of transcript lines scrolled per mouse wheel tick (minimum `1`).
+    pub mouse_scroll_lines: u16,
 }
 
 impl Default for TuiInputConfig {
@@ -171,6 +175,12 @@ impl TuiConfig {
             }
             if let Some(max_height) = input.max_height {
                 self.input.max_height = max_height;
+            }
+            if let Some(mouse_capture) = input.mouse_capture {
+                self.input.mouse_capture = mouse_capture;
+            }
+            if let Some(mouse_scroll_lines) = input.mouse_scroll_lines {
+                self.input.mouse_scroll_lines = mouse_scroll_lines.max(1);
             }
         }
 
