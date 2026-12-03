@@ -479,9 +479,9 @@ where
 
             AgentEvent::Error(err) => Ok(EventOutcome::Error(err)),
 
-            AgentEvent::TurnUsage(_) | AgentEvent::SteeringInjected { .. } => {
-                Ok(EventOutcome::Continue)
-            }
+            AgentEvent::TurnUsage(_)
+            | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::Compacted { .. } => Ok(EventOutcome::Continue),
         }
     }
 

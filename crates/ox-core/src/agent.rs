@@ -22,8 +22,13 @@ use turn::run_turn;
 
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
+use crate::compaction::{
+    CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger, compact_messages,
+};
+use crate::config::CompactionConfig;
 use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
+use crate::plugin::PluginManager;
 use crate::session::{SessionError, SessionStore, is_user_turn};
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolRegistry};
@@ -44,6 +49,10 @@ pub struct AgentConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
+    /// Optional model context window in tokens used to compute the auto-compaction threshold.
+    pub context_window: Option<u64>,
+    /// Conversation compaction settings.
+    pub compaction: CompactionConfig,
 }
 
 impl AgentConfig {
@@ -55,6 +64,8 @@ impl AgentConfig {
             max_output_tokens: None,
             reasoning_effort: None,
             max_turns: DEFAULT_MAX_TURNS,
+            context_window: None,
+            compaction: CompactionConfig::default(),
         }
     }
 }
@@ -104,6 +115,17 @@ pub enum AgentEvent {
         /// Delivery mode used to inject the steering message.
         mode: SteeringMode,
     },
+    /// Conversation history was compacted.
+    Compacted {
+        /// Number of messages before compaction.
+        before_messages: usize,
+        /// Number of messages after compaction (including the summary message).
+        after_messages: usize,
+        /// Character length of the generated summary message.
+        summary_chars: usize,
+        /// Trigger that initiated compaction.
+        trigger: CompactionTrigger,
+    },
     /// Agent loop finished cleanly.
     Done {
         /// Why the loop stopped.
@@ -135,6 +157,9 @@ pub trait PermissionHandler: Send + Sync {
     ) -> PermissionDecision;
 }
 
+/// Callback invoked after compaction to rebuild the base system prompt.
+pub type SystemPromptRefresher = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// Multi-turn streaming agent that coordinates a [`Wire`] and a [`ToolRegistry`].
 pub struct Agent {
     wire: Arc<dyn Wire>,
@@ -143,6 +168,8 @@ pub struct Agent {
     config: AgentConfig,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    plugins: Option<Arc<PluginManager>>,
+    system_refresher: Option<SystemPromptRefresher>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     history: Vec<Message>,
@@ -164,6 +191,8 @@ impl Agent {
             config,
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
+            plugins: None,
+            system_refresher: None,
             permission_handler: None,
             attachment_resolver: None,
             history: Vec::new(),
@@ -182,6 +211,20 @@ impl Agent {
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// Attaches a [`PluginManager`] for optional plugin-backed compaction (`compaction/compact`).
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
+        self.plugins = Some(plugins);
+        self
+    }
+
+    /// Attaches a callback invoked after compaction to refresh [`AgentConfig::system`].
+    #[must_use]
+    pub fn with_system_refresher(mut self, refresher: SystemPromptRefresher) -> Self {
+        self.system_refresher = Some(refresher);
         self
     }
 
@@ -365,18 +408,53 @@ impl Agent {
 
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
     /// injected compaction guidance.
-    pub async fn run_pre_compact_hooks(&self) -> Option<String> {
-        if self.hooks.is_empty() {
-            return None;
+    pub async fn run_pre_compact_hooks(
+        &self,
+        trigger: CompactionTrigger,
+        custom_instructions: Option<&str>,
+    ) -> Option<String> {
+        run_pre_compact_hooks_inner(
+            &self.hooks,
+            &self.tool_ctx.cwd,
+            self.session.as_ref().map(|(_, id)| id.as_str()),
+            trigger,
+            custom_instructions,
+        )
+        .await
+    }
+
+    /// Compacts [`Agent::history`] in place, persisting a non-destructive compaction record when a
+    /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] when a
+    /// [`SystemPromptRefresher`] is configured.
+    pub async fn compact(
+        &mut self,
+        trigger: CompactionTrigger,
+        focus: Option<&str>,
+    ) -> Result<CompactionOutcome, CompactionError> {
+        let hook_guidance = self.run_pre_compact_hooks(trigger, focus).await;
+        let req = CompactRequest {
+            wire: &*self.wire,
+            model: &self.config.model,
+            cwd: &self.tool_ctx.cwd,
+            config: &self.config.compaction,
+            skills: &self.skills,
+            plugins: self.plugins.as_deref(),
+            trigger,
+            focus,
+            hook_guidance: hook_guidance.as_deref(),
+        };
+        let (next_messages, outcome) = compact_messages(&req, &self.history).await?;
+
+        if let Some((store, session_id)) = &self.session {
+            persist_compaction(store, session_id, &outcome)?;
         }
-        match self
-            .hooks
-            .run(&HookInput::pre_compact(&self.tool_ctx.cwd))
-            .await
-        {
-            HookOutcome::Allow { system_message, .. } => system_message,
-            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+
+        self.history = next_messages;
+        if let Some(refresher) = &self.system_refresher {
+            self.config.system = refresher();
         }
+
+        Ok(outcome)
     }
 
     /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
@@ -417,6 +495,8 @@ impl Agent {
             tool_ctx: self.tool_ctx.clone(),
             hooks: self.hooks.clone(),
             skills: Arc::clone(&self.skills),
+            plugins: self.plugins.clone(),
+            system_refresher: self.system_refresher.clone(),
             permission_handler: self.permission_handler.clone(),
             attachment_resolver: self.attachment_resolver.clone(),
             session: self.session.clone(),
@@ -438,6 +518,8 @@ struct RunContext {
     tool_ctx: ToolContext,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    plugins: Option<Arc<PluginManager>>,
+    system_refresher: Option<SystemPromptRefresher>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     session: Option<(Arc<Mutex<SessionStore>>, String)>,
@@ -464,6 +546,7 @@ async fn run_loop(
     let specs = ctx.tools.specs();
     let mut turns = 0;
     let mut loaded_skills = HashSet::new();
+    let mut last_context_fill: u64 = 0;
 
     inject_always_active_skills(&ctx.skills, &mut config.system, &mut loaded_skills);
 
@@ -472,6 +555,15 @@ async fn run_loop(
     }
 
     while turns < config.max_turns {
+        maybe_auto_compact(
+            &ctx,
+            &mut config,
+            &mut messages,
+            &mut loaded_skills,
+            &mut last_context_fill,
+        )
+        .await;
+
         turns += 1;
 
         let Some(wire_messages) = resolve_wire_messages(&ctx, &messages).await else {
@@ -479,14 +571,7 @@ async fn run_loop(
             return;
         };
 
-        let req = Request {
-            model: config.model.clone(),
-            system: config.system.clone(),
-            messages: wire_messages,
-            tools: specs.clone(),
-            max_output_tokens: config.max_output_tokens,
-            reasoning_effort: config.reasoning_effort,
-        };
+        let req = build_turn_request(&config, wire_messages, specs.clone());
 
         let cancel = external_cancel
             .clone()
@@ -497,12 +582,13 @@ async fn run_loop(
             return;
         };
 
-        if external_cancel
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
-        {
+        if is_cancelled(external_cancel.as_ref()) {
             run_session_end_hook(&ctx).await;
             return;
+        }
+
+        if let Some(usage) = turn.usage {
+            last_context_fill = usage.context_fill();
         }
 
         if !turn.assistant_blocks.is_empty() {
@@ -547,10 +633,7 @@ async fn run_loop(
             return;
         };
 
-        if external_cancel
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
-        {
+        if is_cancelled(external_cancel.as_ref()) {
             run_session_end_hook(&ctx).await;
             return;
         }
@@ -573,6 +656,149 @@ async fn run_loop(
         turns,
         messages,
     });
+}
+
+fn is_cancelled(token: Option<&CancellationToken>) -> bool {
+    token.is_some_and(CancellationToken::is_cancelled)
+}
+
+fn build_turn_request(
+    config: &AgentConfig,
+    messages: Vec<Message>,
+    tools: Vec<crate::message::ToolSpec>,
+) -> Request {
+    Request {
+        model: config.model.clone(),
+        system: config.system.clone(),
+        messages,
+        tools,
+        max_output_tokens: config.max_output_tokens,
+        reasoning_effort: config.reasoning_effort,
+    }
+}
+
+async fn maybe_auto_compact(
+    ctx: &RunContext,
+    config: &mut AgentConfig,
+    messages: &mut Vec<Message>,
+    loaded_skills: &mut HashSet<String>,
+    last_context_fill: &mut u64,
+) {
+    let should_compact = config.compaction.enabled
+        && config
+            .context_window
+            .is_some_and(|w| *last_context_fill >= config.compaction.effective_threshold(w));
+    if !should_compact {
+        return;
+    }
+    let hook_guidance = run_pre_compact_hooks_inner(
+        &ctx.hooks,
+        &ctx.tool_ctx.cwd,
+        ctx.session.as_ref().map(|(_, id)| id.as_str()),
+        CompactionTrigger::Auto,
+        None,
+    )
+    .await;
+
+    let req = CompactRequest {
+        wire: &*ctx.wire,
+        model: &config.model,
+        cwd: &ctx.tool_ctx.cwd,
+        config: &config.compaction,
+        skills: &ctx.skills,
+        plugins: ctx.plugins.as_deref(),
+        trigger: CompactionTrigger::Auto,
+        focus: None,
+        hook_guidance: hook_guidance.as_deref(),
+    };
+
+    match compact_messages(&req, messages).await {
+        Ok((next_messages, outcome)) => {
+            if let Some((store, session_id)) = &ctx.session
+                && let Err(err) = persist_compaction(store, session_id, &outcome)
+            {
+                tracing::warn!(error = %err, "failed to persist auto-compaction record");
+            }
+            *messages = next_messages;
+            loaded_skills.clear();
+            if let Some(refresher) = &ctx.system_refresher {
+                config.system = refresher();
+            }
+            inject_always_active_skills(&ctx.skills, &mut config.system, loaded_skills);
+            *last_context_fill = 0;
+            _ = ctx.tx.send(AgentEvent::Compacted {
+                before_messages: outcome.before_messages,
+                after_messages: outcome.after_messages,
+                summary_chars: outcome.summary.chars().count(),
+                trigger: CompactionTrigger::Auto,
+            });
+        }
+
+        Err(CompactionError::NothingToCompact) => {}
+
+        Err(err) => {
+            tracing::warn!(error = %err, "auto-compaction failed, continuing without compacting");
+        }
+    }
+}
+
+async fn run_pre_compact_hooks_inner(
+    hooks: &HookRunner,
+    cwd: &std::path::Path,
+    session_id: Option<&str>,
+    trigger: CompactionTrigger,
+    custom_instructions: Option<&str>,
+) -> Option<String> {
+    if hooks.is_empty() {
+        return None;
+    }
+    let input = HookInput::pre_compact(
+        cwd,
+        session_id.map(ToOwned::to_owned),
+        Some(trigger.as_str().to_owned()),
+        custom_instructions.map(ToOwned::to_owned),
+    );
+    match hooks.run(&input).await {
+        HookOutcome::Allow { system_message, .. } => system_message,
+        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+    }
+}
+
+fn persist_compaction(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    outcome: &CompactionOutcome,
+) -> Result<(), SessionError> {
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stored = guard.load_messages(session_id)?;
+    let latest = guard.latest_compaction(session_id)?;
+
+    let up_to_seq = if let Some(prev) = latest {
+        // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
+        // `compacted_prefix_len` includes the leading summary message at index 0.
+        let tail_count = outcome.compacted_prefix_len.saturating_sub(1);
+        stored
+            .iter()
+            .filter(|m| m.seq > prev.up_to_seq)
+            .nth(tail_count.saturating_sub(1))
+            .map_or(prev.up_to_seq, |m| m.seq)
+    } else {
+        let idx = outcome.compacted_prefix_len.saturating_sub(1);
+        let Some(msg) = stored.get(idx) else {
+            return Ok(());
+        };
+        msg.seq
+    };
+
+    _ = guard.record_compaction(
+        session_id,
+        up_to_seq,
+        &outcome.summary,
+        outcome.trigger.as_str(),
+    )?;
+    Ok(())
 }
 
 async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option<Vec<Message>> {
@@ -1751,7 +1977,10 @@ mod tests {
         )
         .with_hooks(compact_hooks);
         assert_eq!(
-            agent.run_pre_compact_hooks().await.as_deref(),
+            agent
+                .run_pre_compact_hooks(crate::compaction::CompactionTrigger::Manual, None)
+                .await
+                .as_deref(),
             Some("Keep error traces.")
         );
     }
@@ -2781,6 +3010,7 @@ mod tests {
             prompt_sections: Vec::new(),
             attachment_converters: vec!["application/pdf".into()],
             hints: Vec::new(),
+            compaction: false,
         };
         let plugin = Arc::new(
             ScriptedPlugin::new(manifest)
@@ -2904,5 +3134,162 @@ mod tests {
 
         let log = std::fs::read_to_string(&log_file).expect("read hook log");
         assert_eq!(log.trim(), "SessionEnd");
+    }
+
+    #[tokio::test]
+    async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_plugin() {
+        use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG};
+        use crate::plugin::{PluginManager, PluginManifest, RpcError};
+        use crate::test_support::{ScriptedPlugin, ScriptedReply};
+
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+        {
+            let guard = store.lock().unwrap();
+            guard
+                .create_session("session-compact", "Compact", "mock-model", "/work")
+                .unwrap();
+            guard
+                .append_message("session-compact", &Message::user("first"))
+                .unwrap();
+            guard
+                .append_message("session-compact", &Message::assistant("reply"))
+                .unwrap();
+            guard
+                .append_message("session-compact", &Message::user("second"))
+                .unwrap();
+        }
+
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("## Goal\nFallback summary".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+
+        let failing_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "bad-compactor".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: true,
+            })
+            .on_request("compaction/compact", |_| {
+                ScriptedReply::Error(RpcError::method_not_found("compaction/compact"))
+            })
+            .connect()
+            .await
+            .unwrap(),
+        );
+
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.compaction.keep_recent_tokens = 0;
+
+        let mut agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_session(Arc::clone(&store), "session-compact")
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
+        .with_system_refresher(Arc::new(|| Some("refreshed system".into())))
+        .with_history(vec![
+            Message::user("first"),
+            Message::assistant("reply"),
+            Message::user("second"),
+        ]);
+
+        let outcome = agent
+            .compact(CompactionTrigger::Manual, Some("focus on goal"))
+            .await
+            .expect("manual compact");
+        assert_eq!(outcome.before_messages, 3);
+        assert_eq!(outcome.after_messages, 2);
+        assert!(outcome.summary.contains(SUMMARY_OPEN_TAG));
+        assert!(outcome.summary.contains("Fallback summary"));
+        assert_eq!(agent.config.system.as_deref(), Some("refreshed system"));
+
+        let latest = store
+            .lock()
+            .unwrap()
+            .latest_compaction("session-compact")
+            .unwrap()
+            .expect("persisted compaction");
+        assert_eq!(latest.up_to_seq, 1);
+        assert_eq!(latest.trigger, "manual");
+    }
+
+    #[tokio::test]
+    async fn auto_compact_triggers_in_run_loop_when_context_fill_reaches_threshold() {
+        use crate::compaction::CompactionTrigger;
+
+        let dir = tempdir().expect("create tempdir");
+        // Turn 1: tool call + high usage exceeding threshold -> triggers auto-compact before turn 2.
+        // Compaction call: returns summary.
+        // Turn 2: final answer.
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "c1".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "out.txt", "content": "hi\n" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Usage(Usage {
+                    input_tokens: 9_000,
+                    output_tokens: 500,
+                    reasoning_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                })),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("## Goal\nAuto summary".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("All done.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.context_window = Some(10_000);
+        cfg.compaction.auto_compact_pct = 80;
+        cfg.compaction.reserve_tokens = 1_000;
+        cfg.compaction.keep_recent_tokens = 0;
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_system_refresher(Arc::new(|| Some("fresh-sys".into())));
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("write out.txt"),
+            ])
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Compacted {
+                trigger: CompactionTrigger::Auto,
+                ..
+            }
+        )));
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].system.as_deref(), Some("fresh-sys"));
     }
 }

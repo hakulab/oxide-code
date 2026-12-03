@@ -15,7 +15,7 @@ use crate::fs;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -121,6 +121,23 @@ pub struct StoredMessage {
     /// Decoded wire-neutral conversation message.
     pub message: Message,
     /// Insertion timestamp in Unix epoch milliseconds.
+    pub created_at: i64,
+}
+
+/// A persisted conversation compaction summary boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRecord {
+    /// Auto-incrementing row identifier.
+    pub id: i64,
+    /// Identifier of the owning session.
+    pub session_id: String,
+    /// Inclusive `messages.seq` boundary summarized by this record.
+    pub up_to_seq: i64,
+    /// Persisted compaction summary message text.
+    pub summary: String,
+    /// Compaction trigger (`"manual"` or `"auto"`).
+    pub trigger: String,
+    /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
 }
 
@@ -364,6 +381,97 @@ impl SessionStore {
         Ok(messages)
     }
 
+    /// Records a non-destructive compaction summary covering messages up to and including
+    /// `up_to_seq`, bumping the session's `updated_at` timestamp.
+    pub fn record_compaction(
+        &self,
+        session_id: &str,
+        up_to_seq: i64,
+        summary: &str,
+        trigger: &str,
+    ) -> Result<CompactionRecord, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        touch_session(&tx, session_id, now)?;
+
+        tx.execute(
+            "INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session_id, up_to_seq, summary, trigger, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+
+        Ok(CompactionRecord {
+            id,
+            session_id: session_id.to_owned(),
+            up_to_seq,
+            summary: summary.to_owned(),
+            trigger: trigger.to_owned(),
+            created_at: now,
+        })
+    }
+
+    /// Returns the most recent compaction record for `session_id`, if any.
+    pub fn latest_compaction(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CompactionRecord>, SessionError> {
+        self.conn
+            .query_row(
+                "SELECT id, session_id, up_to_seq, summary, trigger, created_at
+                 FROM compactions
+                 WHERE session_id = ?1
+                 ORDER BY up_to_seq DESC, id DESC
+                 LIMIT 1",
+                params![session_id],
+                |row| {
+                    Ok(CompactionRecord {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        up_to_seq: row.get(2)?,
+                        summary: row.get(3)?,
+                        trigger: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(SessionError::from)
+    }
+
+    /// Loads the active conversation history for `session_id`, applying the latest compaction
+    /// summary boundary when present.
+    pub fn load_active_messages(&self, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        let Some(compaction) = self.latest_compaction(session_id)? else {
+            return Ok(self
+                .load_messages(session_id)?
+                .into_iter()
+                .map(|stored| stored.message)
+                .collect());
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT role, content
+             FROM messages
+             WHERE session_id = ?1 AND seq > ?2
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id, compaction.up_to_seq], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+
+        let mut active = vec![Message::user(compaction.summary)];
+        for row in rows {
+            let (role_raw, content_raw) = row?;
+            let role = role_from_str(&role_raw)?;
+            let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+            active.push(Message { role, content });
+        }
+
+        Ok(active)
+    }
+
     /// Rewinds `session_id` to `message_id`, deleting all messages with a greater `seq` and
     /// bumping the session's `updated_at` timestamp. Returns the number of deleted rows.
     pub fn rewind_to_message(
@@ -392,6 +500,10 @@ impl SessionStore {
 
         let deleted = tx.execute(
             "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
+            params![session_id, target_seq],
+        )?;
+        tx.execute(
+            "DELETE FROM compactions WHERE session_id = ?1 AND up_to_seq >= ?2",
             params![session_id, target_seq],
         )?;
 
@@ -440,6 +552,10 @@ impl SessionStore {
             "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2"
         };
         let deleted = tx.execute(sql, params![session_id, target_seq])?;
+        tx.execute(
+            "DELETE FROM compactions WHERE session_id = ?1 AND up_to_seq >= ?2",
+            params![session_id, target_seq],
+        )?;
 
         tx.commit()?;
         Ok(deleted)
@@ -630,6 +746,17 @@ fn fork_session_in_tx(
         }
     }
 
+    if let Some(limit) = effective_seq {
+        tx.execute(
+            "INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+             SELECT ?1, up_to_seq, summary, trigger, created_at
+             FROM compactions
+             WHERE session_id = ?2 AND up_to_seq <= ?3
+             ORDER BY id ASC",
+            params![new_id, source_id, limit],
+        )?;
+    }
+
     Ok(new_id)
 }
 
@@ -678,6 +805,24 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
              );
 
              PRAGMA user_version = 1;",
+        )?;
+    }
+
+    if version < 2 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS compactions (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 up_to_seq INTEGER NOT NULL,
+                 summary TEXT NOT NULL,
+                 trigger TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
+                 ON compactions (session_id, up_to_seq DESC, id DESC);
+
+             PRAGMA user_version = 2;",
         )?;
     }
 
@@ -1625,5 +1770,100 @@ mod tests {
             store.load_messages(&clamped_id).expect("load child").len(),
             1
         );
+    }
+
+    #[test]
+    fn v1_to_v2_migration_and_compaction_persistence_rewind_fork() {
+        let dir = tempdir().expect("create tempdir");
+        let db_path = dir.path().join("sessions.db");
+
+        // Seed a v1 database manually to verify v1 -> v2 migration.
+        {
+            let conn = Connection::open(&db_path).expect("open raw sqlite");
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     working_dir TEXT NOT NULL,
+                     parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                     forked_from_seq INTEGER,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     UNIQUE (session_id, seq)
+                 );
+                 CREATE TABLE blobs (
+                     sha256 TEXT PRIMARY KEY,
+                     media_type TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     data BLOB NOT NULL,
+                     created_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 1;",
+            )
+            .expect("seed v1 schema");
+        }
+
+        let store = SessionStore::open(&db_path).expect("migrate v1 to v2");
+        store
+            .create_session("s1", "Compaction test", "mock-model", "/work")
+            .expect("create session");
+        store.append_message("s1", &Message::user("u0")).unwrap();
+        store
+            .append_message("s1", &Message::assistant("a0"))
+            .unwrap();
+        store.append_message("s1", &Message::user("u1")).unwrap();
+        store
+            .append_message("s1", &Message::assistant("a1"))
+            .unwrap();
+        store.append_message("s1", &Message::user("u2")).unwrap();
+
+        let rec = store
+            .record_compaction(
+                "s1",
+                1,
+                "<compaction-summary>S1</compaction-summary>",
+                "auto",
+            )
+            .expect("record compaction");
+        assert_eq!(rec.up_to_seq, 1);
+        assert_eq!(store.latest_compaction("s1").unwrap(), Some(rec.clone()));
+
+        // Active messages replace seq 0..=1 with the summary and keep seq 2, 3, 4.
+        let active = store.load_active_messages("s1").expect("load active");
+        assert_eq!(active.len(), 4);
+        assert_eq!(
+            active[0],
+            Message::user("<compaction-summary>S1</compaction-summary>")
+        );
+        assert_eq!(active[1], Message::user("u1"));
+        assert_eq!(active[3], Message::user("u2"));
+        // Full history remains non-destructively intact.
+        assert_eq!(store.load_messages("s1").unwrap().len(), 5);
+
+        // Fork at seq 2 copies the valid compaction (up_to_seq 1 <= 2).
+        let fork_ok = store.fork_session("s1", Some(2)).expect("fork at seq 2");
+        assert_eq!(
+            store
+                .latest_compaction(&fork_ok)
+                .unwrap()
+                .map(|c| c.up_to_seq),
+            Some(1)
+        );
+        // Fork at seq 0 excludes the compaction (up_to_seq 1 > 0).
+        let fork_before = store.fork_session("s1", Some(0)).expect("fork at seq 0");
+        assert!(store.latest_compaction(&fork_before).unwrap().is_none());
+
+        // Rewind to user turn 0 (seq 0) invalidates compaction (up_to_seq 1 >= 0).
+        store.rewind_to_user_turn("s1", 0).expect("rewind to u0");
+        assert!(store.latest_compaction("s1").unwrap().is_none());
     }
 }

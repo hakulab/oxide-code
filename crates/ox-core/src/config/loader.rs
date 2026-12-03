@@ -10,6 +10,7 @@ use crate::hooks::HookConfig;
 use crate::memory::MemoryMode;
 use crate::plugin::PluginConfig;
 
+use super::compaction::RawCompactionConfig;
 use super::{
     AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, KeybindingsConfig,
     ModelConfig, ProviderConfig, StatusLineConfig, TuiConfigPatch,
@@ -134,6 +135,7 @@ pub(super) struct RawConfig {
     pub(super) plugins: Vec<PluginConfig>,
     pub(super) memory: Option<RawMemoryConfig>,
     pub(super) attachments: Option<RawAttachmentsConfig>,
+    pub(super) compaction: Option<RawCompactionConfig>,
     #[serde(default)]
     pub(super) package_roots: Vec<PathBuf>,
 }
@@ -157,6 +159,7 @@ impl From<Config> for RawConfig {
                 .then_some(cfg.attachments.max_bytes),
             converters: cfg.attachments.converters,
         });
+        let compaction = cfg.compaction.into_raw();
         let statusline = (cfg.statusline != StatusLineConfig::default()).then_some(cfg.statusline);
         let tui = (!cfg.tui.is_empty()).then_some(cfg.tui);
 
@@ -173,6 +176,7 @@ impl From<Config> for RawConfig {
             plugins: cfg.plugins,
             memory,
             attachments,
+            compaction,
             package_roots: cfg.package_roots,
         }
     }

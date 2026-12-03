@@ -26,7 +26,7 @@ use crate::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, PermissionDecision,
     matches_tool_matcher,
 };
-use crate::message::{ContentBlock, ToolSpec};
+use crate::message::{ContentBlock, Message, ToolSpec};
 use crate::prompt::PromptSection;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
@@ -193,6 +193,41 @@ pub struct PluginHint {
     pub priority: i32,
 }
 
+/// Parameters sent to a compaction plugin via `compaction/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRpcParams {
+    /// Older conversation messages selected for summarization.
+    pub messages: Vec<Message>,
+    /// Prior compaction summary when performing an incremental compaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_summary: Option<String>,
+    /// Optional user-supplied focus instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// Optional guidance injected by `PreCompact` hooks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_guidance: Option<String>,
+    /// Compaction trigger (`"manual"` or `"auto"`).
+    pub trigger: String,
+    /// Active wire model identifier.
+    pub model: String,
+}
+
+/// Result returned by a compaction plugin in response to `compaction/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRpcResult {
+    /// Summarized conversation body replacing the compacted prefix.
+    pub summary: String,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a predicate taking &T"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -219,6 +254,9 @@ pub struct PluginManifest {
     /// Static contextual hints contributed by the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<PluginHint>,
+    /// Whether this plugin handles custom conversation compaction via `compaction/compact`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compaction: bool,
 }
 
 /// Log severity for standardized `host/log` callbacks.
@@ -632,6 +670,16 @@ impl PluginClient {
         Ok(parsed.blocks)
     }
 
+    /// Requests a custom conversation compaction summary via `compaction/compact`.
+    pub async fn compact(
+        &self,
+        params: &CompactionRpcParams,
+    ) -> Result<CompactionRpcResult, PluginError> {
+        let raw_params = serde_json::to_value(params)?;
+        let result = self.request("compaction/compact", raw_params).await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
     /// Sends a graceful `shutdown` request to the plugin.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         _ = self.request("shutdown", json!({})).await?;
@@ -727,6 +775,12 @@ impl PluginManager {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().name == name)
+    }
+
+    /// Returns the first registered plugin advertising `compaction = true` in its manifest.
+    #[must_use]
+    pub fn find_compactor(&self) -> Option<&Arc<PluginClient>> {
+        self.plugins.iter().find(|p| p.manifest().compaction)
     }
 
     /// Finds the best converter plugin for `media_type`.
@@ -826,6 +880,7 @@ mod tests {
             prompt_sections: Vec::new(),
             attachment_converters: Vec::new(),
             hints: Vec::new(),
+            compaction: false,
         }
     }
 
@@ -1557,5 +1612,43 @@ mod tests {
                 priority: 42,
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn compaction_rpc_and_find_compactor() {
+        let mut compactor_manifest = test_manifest("compactor");
+        compactor_manifest.compaction = true;
+        let plain_manifest = test_manifest("plain");
+
+        let plain = Arc::new(ScriptedPlugin::new(plain_manifest).connect().await.unwrap());
+        let compactor = Arc::new(
+            ScriptedPlugin::new(compactor_manifest)
+                .on_request("compaction/compact", |params| {
+                    assert_eq!(params["trigger"], "manual");
+                    assert_eq!(params["model"], "mock-model");
+                    assert_eq!(params["focus"], "keep errors");
+                    ScriptedReply::Result(json!({ "summary": "## Goal\nPlugin summary" }))
+                })
+                .connect()
+                .await
+                .unwrap(),
+        );
+
+        let manager = PluginManager::from_clients(vec![plain, compactor]);
+        let found = manager.find_compactor().expect("compactor plugin");
+        assert_eq!(found.manifest().name, "compactor");
+
+        let result = found
+            .compact(&CompactionRpcParams {
+                messages: vec![Message::user("hello")],
+                previous_summary: None,
+                focus: Some("keep errors".into()),
+                hook_guidance: None,
+                trigger: "manual".into(),
+                model: "mock-model".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.summary, "## Goal\nPlugin summary");
     }
 }

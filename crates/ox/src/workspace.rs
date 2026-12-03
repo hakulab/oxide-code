@@ -841,6 +841,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
+                compaction: false,
             })
             .with_callback(Arc::clone(&callback))
             .on_request("prompt/sections", |_| {
@@ -866,6 +867,7 @@ mod tests {
                 )],
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
+                compaction: false,
             })
             .with_callback(callback)
             .connect()

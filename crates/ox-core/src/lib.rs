@@ -4,6 +4,7 @@ pub mod agent;
 pub mod attachments;
 pub mod catalog;
 pub mod client;
+pub mod compaction;
 pub mod config;
 pub mod frontmatter;
 pub(crate) mod fs;

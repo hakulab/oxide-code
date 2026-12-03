@@ -616,6 +616,7 @@ mod tests {
             prompt_sections: Vec::new(),
             attachment_converters: patterns.into_iter().map(str::to_owned).collect(),
             hints: Vec::new(),
+            compaction: false,
         };
         Arc::new(
             ScriptedPlugin::new(manifest)
@@ -806,6 +807,7 @@ mod tests {
             prompt_sections: Vec::new(),
             attachment_converters: vec!["video/*".into()],
             hints: Vec::new(),
+            compaction: false,
         };
         let failing_converter = Arc::new(
             ScriptedPlugin::new(failing_manifest)
@@ -956,6 +958,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_converters: vec!["application/pdf".into()],
                 hints: Vec::new(),
+                compaction: false,
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({ "blocks": [] }))
@@ -974,6 +977,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_converters: vec!["video/*".into()],
                 hints: Vec::new(),
+                compaction: false,
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({
@@ -998,6 +1002,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_converters: vec!["audio/*".into()],
                 hints: Vec::new(),
+                compaction: false,
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({

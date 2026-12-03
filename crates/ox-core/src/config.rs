@@ -1,5 +1,6 @@
 //! Provider, model, and workspace configuration with redacted secret handling.
 
+mod compaction;
 mod keybindings;
 mod loader;
 mod provider;
@@ -16,6 +17,9 @@ use crate::hooks::HookConfig;
 use crate::memory::MemoryConfig;
 use crate::plugin::PluginConfig;
 
+pub use compaction::{
+    CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_RESERVE_TOKENS,
+};
 pub use keybindings::{KeyBindingValue, KeybindingsConfig};
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
@@ -198,6 +202,9 @@ pub struct Config {
     /// Multimodal attachment resolution configuration (`[attachments]` in `config.toml`).
     #[serde(default)]
     pub attachments: AttachmentsConfig,
+    /// Conversation compaction configuration (`[compaction]` in `config.toml`).
+    #[serde(default)]
+    pub compaction: CompactionConfig,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
     #[serde(default)]
@@ -252,6 +259,9 @@ impl Config {
                 self.attachments.max_bytes = max_bytes;
             }
             self.attachments.converters.extend(attachments.converters);
+        }
+        if let Some(compaction) = overlay.compaction {
+            self.compaction.apply_raw(compaction);
         }
         if let Some(statusline) = overlay.statusline {
             self.statusline = statusline;
