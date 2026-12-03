@@ -1,6 +1,7 @@
-//! Rendering: syntax highlighting, markdown, status line, and UI layout.
+//! Rendering: syntax highlighting, markdown, status line, UI layout, and text wrapping.
 
 pub(crate) mod highlight;
 pub(crate) mod markdown;
 pub(crate) mod statusline;
 pub(crate) mod ui;
+pub(crate) mod wrapping;

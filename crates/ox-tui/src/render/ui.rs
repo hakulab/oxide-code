@@ -5,13 +5,14 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry};
 use crate::input::overlay::Overlay;
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::statusline::render_statusline;
+use crate::render::wrapping::{WrapOptions, wrap_line, wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiGlyphsConfig,
     TuiInputConfig,
@@ -176,7 +177,7 @@ fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u
                 prompt_pad.as_str()
             };
             let prefixed = format!("{line_prefix}{line}");
-            wrap_single_line(&prefixed, content_width).len()
+            wrap_raw_line_ranges(&prefixed, content_width).len()
         })
         .sum();
     let content_lines = u16::try_from(visual_lines)
@@ -290,7 +291,7 @@ fn render_transcript(
     };
 
     let mut caches = app.markdown_caches().borrow_mut();
-    let lines = build_transcript_lines(
+    let raw_lines = build_transcript_lines(
         app.visible_entries(),
         app.hidden_turns(),
         ctx,
@@ -298,36 +299,19 @@ fn render_transcript(
         inner_width,
         &mut caches,
     );
+    let lines = wrap_lines(&raw_lines, usize::from(inner_width));
 
-    let total_lines = wrapped_line_count(&lines, inner_width);
+    let total_lines = lines.len();
     let max_scroll = total_lines.saturating_sub(inner_height);
     let scroll_offset = usize::from(app.scroll()).min(max_scroll);
     let start = max_scroll.saturating_sub(scroll_offset);
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
-    let mut widget = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((scroll_y, 0));
+    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
     if let Some(block) = block {
         widget = widget.block(block);
     }
     frame.render_widget(widget, render_area);
-}
-
-fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
-    let width = usize::from(width);
-    if width == 0 {
-        return lines.len();
-    }
-    lines
-        .iter()
-        .map(|line| wrapped_single_line_count(line, width))
-        .sum()
-}
-
-fn wrapped_single_line_count(line: &Line<'_>, width: usize) -> usize {
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    wrap_single_line(&text, width).len()
 }
 
 fn build_transcript_lines(
@@ -440,6 +424,7 @@ fn build_transcript_lines(
                     text,
                     ctx.theme.message.system,
                     ctx.theme.message.system,
+                    inner_width,
                 );
             }
         }
@@ -499,6 +484,7 @@ fn render_user_entry(
                 text,
                 ctx.theme.message.user_prefix,
                 ctx.theme.message.user_body,
+                inner_width,
             );
         }
 
@@ -509,6 +495,7 @@ fn render_user_entry(
                 text,
                 ctx.theme.message.user_prefix,
                 ctx.theme.message.user_body,
+                inner_width,
             );
         }
 
@@ -556,6 +543,7 @@ fn render_thinking_entry(
                 trimmed,
                 ctx.theme.message.thinking_prefix,
                 ctx.theme.message.thinking_body,
+                inner_width,
             );
         }
 
@@ -709,102 +697,15 @@ fn push_gutter_lines(
     body_style: Style,
     inner_width: u16,
 ) {
-    let content_width = usize::from(inner_width).saturating_sub(gutter.width());
-    for line in wrap_text(text, content_width) {
-        out.push(Line::from(vec![
-            Span::styled(gutter.to_owned(), gutter_style),
-            Span::styled(line, body_style),
-        ]));
-    }
-}
-
-fn wrap_single_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usize, usize)> {
-    if max_width == 0 || raw_line.is_empty() {
-        return vec![(0, raw_line.len())];
-    }
-
-    let mut out = Vec::new();
-    let mut line_start = 0usize;
-    let mut line_end = 0usize;
-    let mut current_w = 0usize;
-    let mut chars = raw_line.char_indices().peekable();
-
-    while let Some(&(tok_start, ch)) = chars.peek() {
-        let is_ws = ch.is_whitespace();
-        let mut tok_end = tok_start;
-        let mut tok_w = 0usize;
-        while let Some(&(i, c)) = chars.peek() {
-            if c.is_whitespace() != is_ws {
-                break;
-            }
-            chars.next();
-            tok_end = i + c.len_utf8();
-            tok_w += c.width().unwrap_or(0);
-        }
-
-        if is_ws {
-            if current_w + tok_w <= max_width {
-                line_end = tok_end;
-                current_w += tok_w;
-            } else {
-                out.push((line_start, line_end));
-                line_start = tok_end;
-                line_end = tok_end;
-                current_w = 0;
-            }
-            continue;
-        }
-
-        if current_w > 0 && current_w + tok_w > max_width {
-            let trimmed_end = line_start + raw_line[line_start..line_end].trim_end().len();
-            out.push((line_start, trimmed_end));
-            line_start = tok_start;
-            line_end = tok_start;
-            current_w = 0;
-        }
-
-        if current_w + tok_w <= max_width {
-            line_end = tok_end;
-            current_w += tok_w;
-        } else {
-            for (ci, c) in raw_line[tok_start..tok_end].char_indices() {
-                let abs_i = tok_start + ci;
-                let cw = c.width().unwrap_or(0);
-                if current_w > 0 && current_w + cw > max_width {
-                    out.push((line_start, line_end));
-                    line_start = abs_i;
-                    current_w = 0;
-                }
-                line_end = abs_i + c.len_utf8();
-                current_w += cw;
-            }
-        }
-    }
-
-    if line_end > line_start || out.is_empty() {
-        out.push((line_start, line_end));
-    }
-
-    out
-}
-
-fn wrap_single_line(raw_line: &str, max_width: usize) -> Vec<String> {
-    wrap_single_line_ranges(raw_line, max_width)
-        .into_iter()
-        .map(|(start, end)| raw_line[start..end].to_owned())
-        .collect()
-}
-
-fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
-    if max_width == 0 {
-        return text.split('\n').map(str::to_owned).collect();
-    }
-
-    let mut out = Vec::new();
+    let options = WrapOptions::new(usize::from(inner_width))
+        .initial_indent(vec![Span::styled(gutter, gutter_style)])
+        .subsequent_indent(vec![Span::styled(gutter, gutter_style)]);
     for raw_line in text.split('\n') {
-        out.extend(wrap_single_line(raw_line, max_width));
+        out.extend(wrap_line(
+            &Line::from(Span::styled(raw_line, body_style)),
+            &options,
+        ));
     }
-    out
 }
 
 fn push_hanging_lines(
@@ -814,18 +715,26 @@ fn push_hanging_lines(
     text: &str,
     prefix_style: Style,
     body_style: Style,
+    inner_width: u16,
 ) {
-    let mut iter = text.split('\n');
-    let first = iter.next().unwrap_or_default();
-    out.push(Line::from(vec![
-        Span::styled(first_prefix.to_owned(), prefix_style),
-        Span::styled(first.to_owned(), body_style),
-    ]));
-    for rest in iter {
-        out.push(Line::from(vec![
-            Span::styled(continuation_prefix.to_owned(), prefix_style),
-            Span::styled(rest.to_owned(), body_style),
-        ]));
+    let width = usize::from(inner_width);
+    let first_options = WrapOptions::new(width)
+        .initial_indent(vec![Span::styled(first_prefix, prefix_style)])
+        .subsequent_indent(vec![Span::styled(continuation_prefix, prefix_style)]);
+    let rest_options = WrapOptions::new(width)
+        .initial_indent(vec![Span::styled(continuation_prefix, prefix_style)])
+        .subsequent_indent(vec![Span::styled(continuation_prefix, prefix_style)]);
+
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let options = if idx == 0 {
+            &first_options
+        } else {
+            &rest_options
+        };
+        out.extend(wrap_line(
+            &Line::from(Span::styled(raw_line, body_style)),
+            options,
+        ));
     }
 }
 
@@ -835,15 +744,23 @@ fn push_prefixed_lines(
     text: &str,
     prefix_style: Style,
     body_style: Style,
+    inner_width: u16,
 ) {
-    let mut iter = text.split('\n');
-    let first = iter.next().unwrap_or_default();
-    out.push(Line::from(vec![
-        Span::styled(prefix.to_owned(), prefix_style),
-        Span::styled(first.to_owned(), body_style),
-    ]));
-    for rest in iter {
-        out.push(Line::from(Span::styled(rest.to_owned(), body_style)));
+    let width = usize::from(inner_width);
+    let first_options =
+        WrapOptions::new(width).initial_indent(vec![Span::styled(prefix, prefix_style)]);
+    let rest_options = WrapOptions::new(width);
+
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let options = if idx == 0 {
+            &first_options
+        } else {
+            &rest_options
+        };
+        out.extend(wrap_line(
+            &Line::from(Span::styled(raw_line, body_style)),
+            options,
+        ));
     }
 }
 
@@ -1037,7 +954,7 @@ fn render_input(
     let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let lines = if app.input().is_empty() {
+    let raw_lines = if app.input().is_empty() {
         let placeholder = if app.is_busy() {
             "Working..."
         } else {
@@ -1065,13 +982,13 @@ fn render_input(
             .collect()
     };
 
-    let widget = Paragraph::new(lines).wrap(Wrap { trim: false });
-    frame.render_widget(widget, content_area);
+    let content_width = usize::from(content_area.width);
+    let lines = wrap_lines(&raw_lines, content_width);
+    frame.render_widget(Paragraph::new(lines), content_area);
 
     if focused && content_area.width > 0 && content_area.height > 0 {
         let input = app.input();
         let cursor = app.cursor().min(input.len());
-        let content_width = usize::from(content_area.width);
         let mut cursor_row = 0usize;
         let mut cursor_col = usize::from(prompt_width);
         let mut line_byte_start = 0usize;
@@ -1083,7 +1000,7 @@ fn render_input(
                 continuation_pad.as_str()
             };
             let prefixed = format!("{line_prefix}{full_line}");
-            let ranges = wrap_single_line_ranges(&prefixed, content_width);
+            let ranges = wrap_raw_line_ranges(&prefixed, content_width);
             let line_byte_end = line_byte_start + full_line.len();
             if cursor <= line_byte_end {
                 let target = line_prefix.len() + (cursor - line_byte_start);
@@ -1094,9 +1011,9 @@ fn render_input(
                 {
                     cursor_row += row_offset;
                     cursor_col = prefixed[start..target.max(start)].width();
-                } else if let Some(&(start, end)) = ranges.last() {
+                } else if let Some(&(start, _)) = ranges.last() {
                     cursor_row += ranges.len().saturating_sub(1);
-                    cursor_col = prefixed[start..end].width();
+                    cursor_col = prefixed[start..target.max(start)].width();
                 }
                 break;
             }
@@ -1399,43 +1316,6 @@ mod tests {
                 .any(|cache| cache.cached_len() > 0),
             "assistant entry should populate incremental markdown cache"
         );
-    }
-
-    #[test]
-    fn wrapped_line_count_handles_zero_width_long_tokens_and_whitespace() {
-        let cases = [
-            (
-                "zero width falls back to logical line count",
-                vec!["hello", "world"],
-                0,
-                2,
-            ),
-            ("empty line occupies one row", vec![""], 10, 1),
-            (
-                "single token wider than viewport wraps across rows",
-                vec!["abcdefghij"],
-                4,
-                3,
-            ),
-            (
-                "long token after short word breaks to new row then wraps",
-                vec!["hi abcdefgh"],
-                4,
-                3,
-            ),
-            (
-                "whitespace overflowing row wraps cleanly",
-                vec!["abc   x"],
-                4,
-                2,
-            ),
-        ];
-
-        for (name, raw_lines, width, expected) in cases {
-            let lines: Vec<super::Line<'static>> =
-                raw_lines.into_iter().map(super::Line::from).collect();
-            assert_eq!(super::wrapped_line_count(&lines, width), expected, "{name}");
-        }
     }
 
     #[test]
@@ -1842,13 +1722,6 @@ mod tests {
             screen.contains("Enter send | Shift+Enter newline | Ctrl+O expand"),
             "screen:\n{screen}"
         );
-    }
-
-    #[test]
-    fn wrap_text_handles_wide_cjk_characters_and_narrow_widths() {
-        assert_eq!(super::wrap_text("你好世界", 4), vec!["你好", "世界"]);
-        assert_eq!(super::wrap_text("a你b好", 3), vec!["a你", "b好"]);
-        assert_eq!(super::wrap_text("你好", 1), vec!["你", "好"]);
     }
 
     #[test]

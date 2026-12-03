@@ -24,6 +24,7 @@ rustc
 rustls
 serde
 shfmt
+smawk
 ssize
 stdenv
 substituters
