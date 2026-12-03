@@ -396,7 +396,9 @@ mod tests {
             file.path(),
             indoc! {r#"
                 base = "catppuccin-latte"
-                border = { fg = "cyan" }
+
+                [chrome.border]
+                fg = "cyan"
             "#},
         )
         .expect("write theme file");
