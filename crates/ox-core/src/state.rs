@@ -478,6 +478,14 @@ mod tests {
 
         {
             let store = StateStore::open(&db_path).expect("open disk store");
+            let mode: String = store
+                .conn
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .expect("query journal_mode");
+            assert!(
+                mode.eq_ignore_ascii_case("wal"),
+                "expected WAL journal mode, got {mode}"
+            );
             store.set_kv("k", &"v").expect("set value");
         }
 

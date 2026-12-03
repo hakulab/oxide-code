@@ -761,4 +761,20 @@ mod tests {
         assert!(rendered.contains("| Output tokens | 450 |"));
         assert!(rendered.contains("| `gemini-4-hydrogen` | 3 | 1,250 | 450 | 100 | 50 |"));
     }
+
+    #[test]
+    fn stats_range_since_ms_computes_windows_and_saturates() {
+        use super::StatsRange;
+
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        let now = 40 * DAY_MS;
+        assert_eq!(StatsRange::Day.since_ms(now), Some(39 * DAY_MS));
+        assert_eq!(StatsRange::Week.since_ms(now), Some(33 * DAY_MS));
+        assert_eq!(StatsRange::Month.since_ms(now), Some(10 * DAY_MS));
+        assert_eq!(StatsRange::All.since_ms(now), None);
+
+        assert_eq!(StatsRange::Day.since_ms(0), Some(-DAY_MS));
+        assert_eq!(StatsRange::Day.since_ms(i64::MIN), Some(i64::MIN));
+        assert_eq!(StatsRange::Month.since_ms(i64::MIN), Some(i64::MIN));
+    }
 }

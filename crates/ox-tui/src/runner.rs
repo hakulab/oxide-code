@@ -1485,4 +1485,57 @@ mod tests {
         assert!(!formatted.contains(char::REPLACEMENT_CHARACTER));
         assert!(formatted.ends_with("\n... [output truncated at 64 KiB]"));
     }
+
+    #[test]
+    fn record_turn_usage_and_handle_show_stats_cover_store_and_fallback() {
+        use std::sync::{Arc, Mutex};
+
+        use ox_core::client::Usage;
+        use ox_core::state::StateStore;
+
+        use crate::app::TranscriptEntry;
+        use crate::input::command::StatsRange;
+
+        use super::{handle_show_stats, record_turn_usage};
+
+        let mut no_store_app = App::new("gemini-4-hydrogen");
+        record_turn_usage(
+            &no_store_app,
+            Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Usage::default()
+            },
+        );
+        handle_show_stats(&mut no_store_app, StatsRange::All);
+        assert!(matches!(
+            no_store_app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("no state store configured")
+        ));
+
+        let store = Arc::new(Mutex::new(
+            StateStore::open_in_memory().expect("open in-memory state store"),
+        ));
+        let mut app = App::new("gemini-4-hydrogen")
+            .with_provider("google")
+            .with_session_id("session-1")
+            .with_state_store(Arc::clone(&store));
+        record_turn_usage(
+            &app,
+            Usage {
+                input_tokens: 120,
+                output_tokens: 45,
+                cache_read_tokens: 10,
+                cache_write_tokens: 5,
+                ..Usage::default()
+            },
+        );
+        handle_show_stats(&mut app, StatsRange::Day);
+        let Some(TranscriptEntry::Markdown(rendered)) = app.entries().last() else {
+            panic!("expected markdown stats summary entry");
+        };
+        assert!(rendered.contains("## Usage Statistics (Last 24 hours)"));
+        assert!(rendered.contains("| Turns | 1 |"));
+        assert!(rendered.contains("| `gemini-4-hydrogen` | 1 | 120 | 45 | 10 | 5 |"));
+    }
 }
