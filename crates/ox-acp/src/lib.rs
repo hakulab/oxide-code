@@ -709,6 +709,11 @@ fn parse_file_uri(uri: &str) -> std::result::Result<PathBuf, String> {
         ));
     };
     let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') {
+        return Err(format!(
+            "unsupported resource_link URI `{uri}`: only local file:// URIs are supported"
+        ));
+    }
     let decoded = percent_decode_uri(path_part)
         .ok_or_else(|| format!("invalid percent-encoding in URI `{uri}`"))?;
     if decoded.is_empty() {
@@ -1650,7 +1655,7 @@ mod tests {
         .await?;
         _ = read_json_line(&mut lines).await?;
 
-        // Invalid embedded resource and non-file:// resource_link return ERR_INVALID_PARAMS.
+        // Invalid embedded resource, non-file://, and remote-host resource_link return ERR_INVALID_PARAMS.
         for (id, block) in [
             (
                 3,
@@ -1659,6 +1664,10 @@ mod tests {
             (
                 4,
                 json!({ "type": "resource_link", "uri": "https://example.com/a.png" }),
+            ),
+            (
+                5,
+                json!({ "type": "resource_link", "uri": "file://remotehost/a.png" }),
             ),
         ] {
             send_json_line(
@@ -1681,7 +1690,7 @@ mod tests {
             &mut client_tx,
             &json!({
                 "jsonrpc": "2.0",
-                "id": 5,
+                "id": 6,
                 "method": "session/prompt",
                 "params": {
                     "sessionId": "session-1",
@@ -1699,7 +1708,7 @@ mod tests {
         .await?;
         let _chunk = read_json_line(&mut lines).await?;
         let ok_resp = read_json_line(&mut lines).await?;
-        assert_eq!(ok_resp["id"], 5);
+        assert_eq!(ok_resp["id"], 6);
         assert_eq!(ok_resp["result"]["stopReason"], "end_turn");
 
         let recorded = wire.recorded_requests();

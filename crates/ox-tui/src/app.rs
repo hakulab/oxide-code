@@ -2367,5 +2367,19 @@ mod tests {
             app.entries(),
             &[TranscriptEntry::User("[image/png: diagram.png]".into())]
         );
+
+        // Oversized media paste surfaces a system error without staging a chip.
+        let big_png = dir.path().join("huge.png");
+        let mut big_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        big_bytes.resize(2048, 0);
+        std::fs::write(&big_png, big_bytes).expect("write oversized png");
+        let before_count = app.pending_attachments().len();
+        app.handle_paste(big_png.display().to_string());
+        assert_eq!(app.pending_attachments().len(), before_count);
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::System(msg))
+                if msg.contains("failed to attach") && msg.contains("exceeds max size")
+        ));
     }
 }
