@@ -1766,20 +1766,34 @@ mod tests {
         assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
         assert_eq!(app.input(), "see: ");
 
-        // Re-paste and submit -> expands folded chip and clears paste store.
+        // Atomic Delete removes the entire folded chip when cursor is at its start.
         app.handle_paste(long_paste.clone());
         assert_eq!(app.input(), "see: [Pasted text #2 +10 lines]");
+        for _ in 0.."[Pasted text #2 +10 lines]".len() {
+            assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+        }
+        assert_eq!(app.handle_key(key(KeyCode::Delete)), None);
+        assert_eq!(app.input(), "see: ");
+
+        // Paste is ignored while an inline overlay is open.
+        app.open_palette();
+        app.handle_paste("ignored while overlay open".into());
+        assert_eq!(app.input(), "see: ");
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+        // Re-paste and submit -> expands folded chip and clears paste store.
+        app.handle_paste(long_paste.clone());
+        assert_eq!(app.input(), "see: [Pasted text #3 +10 lines]");
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit(format!("see: {expected_expanded}")))
         );
         assert_eq!(app.input(), "");
 
-        // Clearing transcript via /clear also resets paste chip counter.
+        // set_input resets paste store and chip counter.
         app.handle_paste(long_paste);
         assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
-        app.set_input("/clear".into());
-        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        app.set_input(String::new());
         assert_eq!(app.expanded_input(), "");
     }
 }

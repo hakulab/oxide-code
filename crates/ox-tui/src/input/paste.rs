@@ -1,7 +1,5 @@
 //! Bracketed paste normalization and long-paste folding chip storage.
 
-use crate::input::text_input::TextInput;
-
 /// Outcome of inserting pasted text into [`PasteStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PasteResult {
@@ -61,15 +59,30 @@ impl PasteStore {
         PasteResult::Folded(placeholder)
     }
 
-    /// Replaces every stored placeholder chip in `text` with its raw pasted content.
+    /// Replaces every stored placeholder chip in `text` with its raw pasted content in a single
+    /// left-to-right pass so expanded content is never re-expanded by a later chunk.
     #[must_use]
     pub(crate) fn expand_all(&self, text: &str) -> String {
         if self.chunks.is_empty() {
             return text.to_owned();
         }
-        let mut expanded = text.to_owned();
-        for chunk in &self.chunks {
-            expanded = expanded.replace(&chunk.placeholder, &chunk.content);
+        let mut expanded = String::with_capacity(text.len());
+        let mut idx = 0;
+        while idx < text.len() {
+            let rest = &text[idx..];
+            if let Some(chunk) = self
+                .chunks
+                .iter()
+                .find(|chunk| rest.starts_with(&chunk.placeholder))
+            {
+                expanded.push_str(&chunk.content);
+                idx += chunk.placeholder.len();
+            } else if let Some(ch) = rest.chars().next() {
+                expanded.push(ch);
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
         }
         expanded
     }
@@ -98,66 +111,10 @@ impl PasteStore {
         None
     }
 
-    /// Expands a placeholder chip at or adjacent to the cursor in `input` back to its raw text.
-    ///
-    /// Returns `true` if a chip was found and expanded.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "reserved for keybinding to expand paste chips in place"
-        )
-    )]
-    pub(crate) fn expand_at_cursor(&mut self, input: &mut TextInput) -> bool {
-        let text = input.as_str();
-        let cursor = input.cursor();
-
-        let span = self
-            .span_ending_at(text, cursor)
-            .or_else(|| self.span_starting_at(text, cursor))
-            .or_else(|| self.span_containing(text, cursor));
-
-        let Some((start, end)) = span else {
-            return false;
-        };
-
-        let placeholder = &text[start..end];
-        let Some(content) = self
-            .chunks
-            .iter()
-            .find(|chunk| chunk.placeholder == placeholder)
-            .map(|chunk| chunk.content.clone())
-        else {
-            return false;
-        };
-
-        input.replace_range(start, end, &content);
-        true
-    }
-
     /// Clears all stored paste chunks and resets the chip counter.
     pub(crate) fn clear(&mut self) {
         self.chunks.clear();
         self.next_id = 0;
-    }
-
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "helper for expand_at_cursor when cursor is inside a chip"
-        )
-    )]
-    fn span_containing(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
-        for chunk in &self.chunks {
-            for (start, _) in text.match_indices(&chunk.placeholder) {
-                let end = start + chunk.placeholder.len();
-                if start < cursor && cursor < end {
-                    return Some((start, end));
-                }
-            }
-        }
-        None
     }
 }
 
@@ -220,29 +177,40 @@ mod tests {
     }
 
     #[test]
-    fn spans_detect_chip_boundaries_and_expand_at_cursor() {
+    fn expand_all_does_not_re_expand_placeholders_inside_earlier_chunk() {
+        let mut store = PasteStore::default();
+        let first_content = "literal [Pasted text #2 +12 chars] text".to_owned();
+        let second_content = "SECOND_CHUNK".to_owned();
+
+        let PasteResult::Folded(chip1) = store.insert(first_content.clone(), 8, 10) else {
+            panic!("expected first paste to fold");
+        };
+        let PasteResult::Folded(chip2) = store.insert(second_content.clone(), 8, 10) else {
+            panic!("expected second paste to fold");
+        };
+        assert_eq!(chip2, "[Pasted text #2 +12 chars]");
+
+        let input = format!("{chip1} | {chip2}");
+        assert_eq!(
+            store.expand_all(&input),
+            format!("{first_content} | {second_content}")
+        );
+    }
+
+    #[test]
+    fn spans_detect_chip_boundaries_and_clear() {
         let mut store = PasteStore::default();
         let content = "x".repeat(20);
-        let PasteResult::Folded(chip) = store.insert(content.clone(), 8, 10) else {
+        let PasteResult::Folded(chip) = store.insert(content, 8, 10) else {
             panic!("expected folded paste");
         };
 
-        let mut input = TextInput::default();
-        input.insert_str("hi ");
-        input.insert_str(&chip);
-        let end = input.cursor();
-        let start = end - chip.len();
+        let text = format!("hi {chip}");
+        let start = "hi ".len();
+        let end = text.len();
 
-        assert_eq!(
-            store.span_ending_at(input.as_str(), end),
-            Some((start, end))
-        );
-        assert_eq!(
-            store.span_starting_at(input.as_str(), start),
-            Some((start, end))
-        );
-        assert!(store.expand_at_cursor(&mut input));
-        assert_eq!(input.as_str(), format!("hi {content}"));
+        assert_eq!(store.span_ending_at(&text, end), Some((start, end)));
+        assert_eq!(store.span_starting_at(&text, start), Some((start, end)));
 
         store.clear();
         assert_eq!(store.expand_all(&chip), chip);

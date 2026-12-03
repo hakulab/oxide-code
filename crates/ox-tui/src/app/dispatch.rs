@@ -402,7 +402,6 @@ impl App {
                 self.visible_start = 0;
                 self.hidden_turns = 0;
                 self.messages.clear();
-                self.paste_store.clear();
                 self.scroll = 0;
                 None
             }

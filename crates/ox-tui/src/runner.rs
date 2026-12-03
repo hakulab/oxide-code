@@ -1315,4 +1315,50 @@ mod tests {
             ))
         );
     }
+
+    #[tokio::test]
+    async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        let pasted = (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let expected_expanded = (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut events = Box::pin(stream::iter(vec![
+            Ok(Event::Paste(pasted)),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+
+        let mut editor_seen: Option<String> = None;
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
+            |_, initial| {
+                editor_seen = Some(initial.to_owned());
+                Ok(EditorOutcome::Updated("edited".into()))
+            },
+        )
+        .await
+        .expect("run_loop should handle paste and external editor cleanly");
+
+        assert_eq!(editor_seen.as_deref(), Some(expected_expanded.as_str()));
+        assert_eq!(app.input(), "edited");
+    }
 }
