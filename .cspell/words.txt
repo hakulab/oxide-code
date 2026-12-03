@@ -2,6 +2,7 @@ cachix
 Catppuccin
 clippy
 cmark
+Consolas
 Deque
 devkit
 direnv
@@ -11,6 +12,7 @@ hakula
 hakulattic
 indoc
 libiconv
+Menlo
 nixfmt
 nixos
 nixpkgs
@@ -30,6 +32,7 @@ stdenv
 substituters
 syntect
 taplo
+tspan
 usize
 WakaTime
 xhigh
