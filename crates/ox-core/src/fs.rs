@@ -1,11 +1,10 @@
 //! Shared filesystem helpers for directory creation, atomic writes, and optional reads.
 
 use std::fs;
-use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{self, ErrorKind, Write as _};
+use std::path::Path;
 
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+use tempfile::NamedTempFile;
 
 /// Creates missing parent directories for `path`.
 pub(crate) fn ensure_parent_dir(path: &Path) -> io::Result<()> {
@@ -21,17 +20,19 @@ pub(crate) fn ensure_parent_dir(path: &Path) -> io::Result<()> {
 pub(crate) fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     ensure_parent_dir(path)?;
 
-    let temp_path = temp_path_for(path);
-    if let Err(err) = fs::write(&temp_path, contents) {
-        _ = fs::remove_file(&temp_path);
-        return Err(err);
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(contents.as_ref())?;
+    temp.flush()?;
+    match fs::metadata(path) {
+        Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
-
-    if let Err(err) = fs::rename(&temp_path, path) {
-        _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-
+    temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -44,20 +45,6 @@ pub(crate) fn read_optional(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-fn temp_path_for(target: &Path) -> PathBuf {
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let temp_name = format!(".{file_name}.tmp.{pid}.{seq}");
-    match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
-        _ => PathBuf::from(temp_name),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -65,7 +52,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{atomic_write, ensure_parent_dir, read_optional, temp_path_for};
+    use super::{atomic_write, ensure_parent_dir, read_optional};
 
     #[test]
     fn ensure_parent_dir_creates_nested_parents_and_handles_bare_filename() {
@@ -111,7 +98,7 @@ mod tests {
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .expect("read dir")
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .filter(|entry| entry.file_name() != "occupied")
             .collect();
         assert!(leftovers.is_empty());
     }
@@ -133,11 +120,27 @@ mod tests {
         assert!(read_optional(dir.path()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn temp_path_for_handles_filename_without_parent() {
-        let temp = temp_path_for(Path::new("trusted.toml"));
-        assert_eq!(temp.parent(), Some(Path::new("")));
-        let name = temp.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(".trusted.toml.tmp."));
+    fn atomic_write_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("script.sh");
+        fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+        atomic_write(&target, "#!/bin/sh\necho new\n").expect("atomic overwrite");
+
+        let mode = fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(
+            fs::read_to_string(&target).expect("read updated"),
+            "#!/bin/sh\necho new\n"
+        );
     }
 }

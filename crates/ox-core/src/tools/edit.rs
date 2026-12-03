@@ -85,7 +85,10 @@ impl Tool for EditTool {
 
         let updated = content.replace(&args.old_text, &args.new_text);
 
-        tokio::fs::write(&resolved, &updated).await?;
+        let write_path = tokio::fs::canonicalize(&resolved).await?;
+        tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, updated))
+            .await
+            .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
         ctx.file_tracker.record_read(&resolved)?;
 
         Ok(ToolOutput::ok(format!(
@@ -240,5 +243,37 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn edit_preserves_symlink_and_updates_target() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&target, "hello world\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        ReadTool
+            .execute(&ctx, json!({ "path": "link.txt" }))
+            .await
+            .unwrap();
+
+        EditTool
+            .execute(
+                &ctx,
+                json!({ "path": "link.txt", "old_text": "world", "new_text": "oxide" }),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "hello oxide\n");
     }
 }

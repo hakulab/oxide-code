@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader, Lines};
 
-use ox_core::agent::{Agent, AgentEvent, AgentStopReason};
+use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_jsonrpc::{
@@ -244,7 +244,8 @@ where
             }
         };
 
-        let mut stream = agent.run(messages);
+        let cancel = CancellationToken::new();
+        let mut stream = agent.run_with_cancel(messages, cancel.clone());
         let mut stop_reason = "end_turn";
         let mut final_messages = None;
         let mut should_exit = false;
@@ -275,6 +276,7 @@ where
 
                 line = self.lines.next_line() => {
                     let Some(line) = line? else {
+                        cancel.cancel();
                         stop_reason = "cancelled";
                         break;
                     };
@@ -283,11 +285,13 @@ where
                         InFlightAction::Continue => {}
 
                         InFlightAction::Cancel => {
+                            cancel.cancel();
                             stop_reason = "cancelled";
                             break;
                         }
 
                         InFlightAction::Shutdown(sid) => {
+                            cancel.cancel();
                             shutdown_id = sid;
                             should_exit = true;
                             stop_reason = "cancelled";
@@ -1320,6 +1324,134 @@ mod tests {
         assert_eq!(prompt_resp["id"], 2);
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
+        server_task.await??;
+        Ok(())
+    }
+
+    struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for DropNotifier {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                _ = tx.send(());
+            }
+        }
+    }
+
+    struct BlockingTool {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl ox_core::tools::Tool for BlockingTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: "block_forever".into(),
+                description: "Blocks until cancelled.".into(),
+                input_schema: json!({ "type": "object" }),
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _args: Value,
+        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                _ = tx.send(());
+            }
+            let _guard = DropNotifier(self.dropped.lock().unwrap().take());
+            std::future::pending::<()>().await;
+            Ok(ox_core::tools::ToolOutput::ok("unreachable"))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_cancel_cancels_in_flight_tool_execution() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        let tool: Arc<dyn ox_core::tools::Tool> = Arc::new(BlockingTool {
+            started: std::sync::Mutex::new(Some(started_tx)),
+            dropped: std::sync::Mutex::new(Some(dropped_tx)),
+        });
+
+        let (mut client_tx, server_rx) = duplex(8192);
+        let (server_tx, client_rx) = duplex(8192);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                let wire = scripted_wire(vec![Ok(vec![
+                    ResponseEvent::ToolCall {
+                        id: "call_1".into(),
+                        name: "block_forever".into(),
+                        arguments: json!({}),
+                        thought_signature: None,
+                    },
+                    ResponseEvent::Done(StopReason::ToolUse),
+                ])]);
+                let mut tools = ToolRegistry::new();
+                tools.register(Arc::clone(&tool));
+                let tool_ctx = ToolContext::new(cwd.unwrap_or_else(|| default_cwd.clone()));
+                Ok(Agent::new(
+                    wire,
+                    Arc::new(tools),
+                    tool_ctx,
+                    AgentConfig::new("mock-model"),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new" }),
+        )
+        .await?;
+        _ = read_json_line(&mut lines).await?;
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": "session-1", "prompt": "run tool" },
+            }),
+        )
+        .await?;
+
+        let tool_update = read_json_line(&mut lines).await?;
+        assert_eq!(
+            tool_update["params"]["update"]["sessionUpdate"],
+            "tool_call"
+        );
+        started_rx.await?;
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/cancel",
+                "params": { "sessionId": "session-1" },
+            }),
+        )
+        .await?;
+
+        let cancel_resp = read_json_line(&mut lines).await?;
+        assert_eq!(cancel_resp["id"], 3);
+
+        let prompt_resp = read_json_line(&mut lines).await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), dropped_rx).await??;
+
+        drop(client_tx);
         server_task.await??;
         Ok(())
     }
