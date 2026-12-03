@@ -9,10 +9,9 @@ use unicode_width::UnicodeWidthStr as _;
 /// Configuration for wrapping a single Ratatui [`Line`].
 #[derive(Debug, Clone)]
 pub(crate) struct WrapOptions<'a> {
-    pub(crate) width: usize,
-    pub(crate) initial_indent: Vec<Span<'a>>,
-    pub(crate) subsequent_indent: Vec<Span<'a>>,
-    pub(crate) break_words: bool,
+    width: usize,
+    initial_indent: Vec<Span<'a>>,
+    subsequent_indent: Vec<Span<'a>>,
 }
 
 impl<'a> WrapOptions<'a> {
@@ -22,7 +21,6 @@ impl<'a> WrapOptions<'a> {
             width,
             initial_indent: Vec::new(),
             subsequent_indent: Vec::new(),
-            break_words: true,
         }
     }
 
@@ -35,16 +33,6 @@ impl<'a> WrapOptions<'a> {
     /// Sets the styled prefix prepended to each wrapped visual row after the first.
     pub(crate) fn subsequent_indent(mut self, spans: Vec<Span<'a>>) -> Self {
         self.subsequent_indent = spans;
-        self
-    }
-
-    /// Controls whether tokens wider than the available width are split mid-word.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "builder API for future callers")
-    )]
-    pub(crate) fn break_words(mut self, break_words: bool) -> Self {
-        self.break_words = break_words;
         self
     }
 }
@@ -90,7 +78,7 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
         .initial_indent(&initial_pad)
         .subsequent_indent(&subsequent_pad)
         .word_splitter(WordSplitter::NoHyphenation)
-        .break_words(options.break_words)
+        .break_words(true)
         .wrap_algorithm(WrapAlgorithm::OptimalFit(Penalties::new()));
 
     let wrapped = textwrap::wrap(&full_text, tw_options);
@@ -293,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn wrap_line_handles_cjk_empty_zero_width_and_no_word_break() {
+    fn wrap_line_handles_cjk_empty_and_zero_width() {
         let cjk = Line::from("a你b好");
         let cjk_rows = wrap_line(&cjk, &WrapOptions::new(3));
         let texts: Vec<String> = cjk_rows.iter().map(line_text).collect();
@@ -310,13 +298,6 @@ mod tests {
         let zero_rows = wrap_line(&Line::from("hello world"), &WrapOptions::new(0));
         assert_eq!(zero_rows.len(), 1);
         assert_eq!(line_text(&zero_rows[0]), "hello world");
-
-        let unbroken = wrap_line(
-            &Line::from("superlongword"),
-            &WrapOptions::new(5).break_words(false),
-        );
-        assert_eq!(unbroken.len(), 1);
-        assert_eq!(line_text(&unbroken[0]), "superlongword");
     }
 
     #[test]
