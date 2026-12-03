@@ -777,8 +777,13 @@ fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use std::sync::Arc;
+
     use serde_json::json;
     use tempfile::tempdir;
+
+    use crate::plugin::{PluginHookSubscription, PluginManifest, RpcError};
+    use crate::test_support::{ScriptedPlugin, ScriptedReply};
 
     use super::{
         DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
@@ -1151,11 +1156,8 @@ mod tests {
         ));
     }
 
-    fn hook_plugin_manifest(
-        name: &str,
-        hooks: Vec<crate::plugin::PluginHookSubscription>,
-    ) -> crate::plugin::PluginManifest {
-        crate::plugin::PluginManifest {
+    fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
+        PluginManifest {
             name: name.into(),
             version: "0.1.0".into(),
             tools: Vec::new(),
@@ -1167,11 +1169,6 @@ mod tests {
 
     #[tokio::test]
     async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher() {
-        use std::sync::Arc;
-
-        use crate::plugin::PluginHookSubscription;
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = tempdir().expect("create tempdir");
 
         let no_hooks_plugin = Arc::new(
@@ -1245,11 +1242,6 @@ mod tests {
 
     #[tokio::test]
     async fn runner_plugin_hooks_block_and_error_policies() {
-        use std::sync::Arc;
-
-        use crate::plugin::{PluginHookSubscription, RpcError};
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
 
@@ -1324,11 +1316,6 @@ mod tests {
 
     #[tokio::test]
     async fn runner_plugin_permission_request_decisions_and_fallthrough() {
-        use std::sync::Arc;
-
-        use crate::plugin::PluginHookSubscription;
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
 
@@ -1399,11 +1386,6 @@ mod tests {
 
     #[tokio::test]
     async fn runner_plugin_permission_request_block_and_error_policies() {
-        use std::sync::Arc;
-
-        use crate::plugin::{PluginHookSubscription, RpcError};
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
 

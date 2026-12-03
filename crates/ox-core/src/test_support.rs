@@ -292,7 +292,7 @@ impl ScriptedPlugin {
 
                     ScriptedReply::Close => break,
 
-                    ScriptedReply::Hang => std::future::pending::<()>().await,
+                    ScriptedReply::Hang => while peer.read_message().await.is_some() {},
                 }
             }
         })
