@@ -50,9 +50,12 @@ fn canvas_for_theme(name: &str) -> CanvasPalette {
 }
 
 fn build_preview_app(theme: Theme) -> App {
+    let mut tui_config = ox_tui::TuiConfig::default();
+    tui_config.hints.enabled = false;
     let mut app = App::new("claude-opus-5-5")
         .with_model_display_name("Claude Opus 5.5")
         .with_theme(theme)
+        .with_tui_config(tui_config)
         .with_context_window(200_000)
         .with_cwd("oxide-code");
 

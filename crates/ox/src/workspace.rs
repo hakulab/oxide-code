@@ -143,6 +143,8 @@ impl HostCallback for WorkspaceHostCallback {
                 })
             }
 
+            Some(HostRequest::EmitHint(_)) => Ok(json!({ "accepted": true })),
+
             Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
         }
     }
@@ -822,6 +824,7 @@ mod tests {
                 hooks: Vec::new(),
                 prompt_sections: Vec::new(),
                 attachment_converters: Vec::new(),
+                hints: Vec::new(),
             })
             .with_callback(Arc::clone(&callback))
             .on_request("prompt/sections", |_| {
@@ -846,6 +849,7 @@ mod tests {
                     "Manifest fallback section",
                 )],
                 attachment_converters: Vec::new(),
+                hints: Vec::new(),
             })
             .with_callback(callback)
             .connect()

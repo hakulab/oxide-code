@@ -2780,6 +2780,7 @@ mod tests {
             hooks: Vec::new(),
             prompt_sections: Vec::new(),
             attachment_converters: vec!["application/pdf".into()],
+            hints: Vec::new(),
         };
         let plugin = Arc::new(
             ScriptedPlugin::new(manifest)

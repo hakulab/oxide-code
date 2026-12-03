@@ -2,6 +2,7 @@
 
 mod app;
 mod clipboard;
+mod hints;
 mod input;
 mod render;
 mod runner;
@@ -14,6 +15,9 @@ pub use app::{
 pub use clipboard::{
     CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer, copy_to_clipboard,
     detect_multiplexer, detect_multiplexer_from, format_osc52, format_osc52_for,
+};
+pub use hints::{
+    ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, STATE_KV_HINTS_KEY,
 };
 pub use input::command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
@@ -36,10 +40,11 @@ pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig, TuiMousePatch, TuiPasteConfig,
-    TuiPastePatch, TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch, builtin_tui_preset_names,
-    load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
+    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiHintsConfig,
+    TuiHintsPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig,
+    TuiMousePatch, TuiPasteConfig, TuiPastePatch, TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch,
+    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+    load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{
     ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, MarkdownTheme, MarkdownThemePatch,

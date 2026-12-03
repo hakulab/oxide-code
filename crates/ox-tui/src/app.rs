@@ -13,6 +13,7 @@ use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 
+use crate::hints::{ActiveHint, HintContext, HintEngine, now_millis};
 use crate::input::command::{CommandRegistry, StatsRange};
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
@@ -187,6 +188,7 @@ pub struct App {
     overlay: Option<Overlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
+    hint_engine: HintEngine,
     markdown_caches: RefCell<Vec<MarkdownCache>>,
     should_quit: bool,
 }
@@ -194,6 +196,8 @@ pub struct App {
 impl App {
     /// Creates a new idle [`App`] for `model`.
     pub fn new(model: impl Into<String>) -> Self {
+        let tui_config = TuiConfig::default();
+        let hint_engine = HintEngine::new(tui_config.hints);
         Self {
             model: model.into(),
             model_display_name: None,
@@ -220,7 +224,7 @@ impl App {
             cwd: None,
             expanded: false,
             theme: Theme::default(),
-            tui_config: TuiConfig::default(),
+            tui_config,
             statusline: StatusLineConfig::default(),
             external_statusline: None,
             command_segment_outputs: BTreeMap::new(),
@@ -231,6 +235,7 @@ impl App {
             overlay: None,
             last_overlay_outcome: None,
             subagents: Vec::new(),
+            hint_engine,
             markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
@@ -260,6 +265,9 @@ impl App {
     /// Attaches a shared [`StateStore`] for recording turn usage and serving `/stats`.
     #[must_use]
     pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
+        if let Ok(guard) = store.lock() {
+            self.hint_engine.load_from_store(&guard);
+        }
         self.state_store = Some(store);
         self
     }
@@ -294,8 +302,69 @@ impl App {
     /// Sets the active [`TuiConfig`] controlling layout, input, and chrome.
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        self.hint_engine.set_config(tui_config.hints);
         self.tui_config = tui_config;
         self
+    }
+
+    /// Returns the currently active contextual hint, if any.
+    #[must_use]
+    pub const fn active_hint(&self) -> Option<&ActiveHint> {
+        self.hint_engine.active()
+    }
+
+    /// Returns a mutable reference to the contextual [`HintEngine`].
+    pub const fn hint_engine_mut(&mut self) -> &mut HintEngine {
+        &mut self.hint_engine
+    }
+
+    /// Evaluates contextual hints against the current TUI state.
+    pub fn evaluate_hints(&mut self) {
+        let turn_count = self.messages.iter().filter(|msg| is_user_turn(msg)).count();
+        let has_tool_error = self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                TranscriptEntry::ToolCall {
+                    status: ToolCallStatus::Error(_),
+                    ..
+                }
+            )
+        });
+        let has_collapsed_tools = !self.expanded
+            && self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, TranscriptEntry::ToolCall { .. }));
+        let has_long_input = self.input.as_str().chars().count()
+            >= self.tui_config.input.paste.fold_chars
+            || self.input.as_str().lines().count() >= self.tui_config.input.paste.fold_lines;
+
+        let ctx = HintContext {
+            turn_count,
+            has_tool_error,
+            has_collapsed_tools,
+            has_long_input,
+            now_ms: now_millis(),
+        };
+
+        if let Some(store) = self.state_store.clone()
+            && let Ok(guard) = store.lock()
+        {
+            _ = self.hint_engine.evaluate(&ctx, Some(&guard));
+        } else {
+            _ = self.hint_engine.evaluate(&ctx, None);
+        }
+    }
+
+    /// Dismisses the currently active contextual hint, persisting the dismissal if a store is
+    /// attached.
+    pub fn dismiss_active_hint(&mut self) -> bool {
+        if let Some(store) = self.state_store.clone()
+            && let Ok(guard) = store.lock()
+        {
+            return self.hint_engine.dismiss_active(Some(&guard));
+        }
+        self.hint_engine.dismiss_active(None)
     }
 
     /// Sets the active [`Keymap`] for keyboard shortcut resolution.
@@ -786,6 +855,7 @@ impl App {
                         "max turns ({turns}) reached"
                     )));
                 }
+                self.evaluate_hints();
             }
 
             AgentEvent::SteeringInjected { content, .. } => {
@@ -797,6 +867,7 @@ impl App {
                 self.status = AppStatus::Idle;
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
+                self.evaluate_hints();
             }
         }
     }

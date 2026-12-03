@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub use ox_core::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
-    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch, TuiTriggerPatch,
+    TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch,
+    TuiTriggerPatch,
 };
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
@@ -180,7 +181,27 @@ impl TuiGlyphsConfig {
     }
 }
 
-/// Resolved declarative TUI layout, input, chrome, and glyph configuration.
+/// Resolved contextual hint settings for the TUI (`[hints]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiHintsConfig {
+    /// Whether contextual hints are enabled.
+    pub enabled: bool,
+    /// Maximum times each hint is shown before retirement.
+    pub max_shows_per_hint: u32,
+    /// Per-hint cooldown duration in seconds.
+    pub cooldown_secs: u64,
+    /// Minimum interval in seconds between showing any two hints.
+    pub min_interval_secs: u64,
+}
+
+impl Default for TuiHintsConfig {
+    fn default() -> Self {
+        TuiConfig::default().hints
+    }
+}
+
+/// Resolved declarative TUI layout, input, chrome, glyph, and hint configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
@@ -192,6 +213,8 @@ pub struct TuiConfig {
     pub chrome: TuiChromeConfig,
     /// Configurable UI glyphs and separators.
     pub glyphs: TuiGlyphsConfig,
+    /// Contextual hint cadence and suppression settings.
+    pub hints: TuiHintsConfig,
 }
 
 impl Default for TuiConfig {
@@ -256,6 +279,21 @@ impl TuiConfig {
             }
             if let Some(status_separator) = &glyphs.status_separator {
                 self.glyphs.status_separator.clone_from(status_separator);
+            }
+        }
+
+        if let Some(hints) = &patch.hints {
+            if let Some(enabled) = hints.enabled {
+                self.hints.enabled = enabled;
+            }
+            if let Some(max_shows_per_hint) = hints.max_shows_per_hint {
+                self.hints.max_shows_per_hint = max_shows_per_hint;
+            }
+            if let Some(cooldown_secs) = hints.cooldown_secs {
+                self.hints.cooldown_secs = cooldown_secs;
+            }
+            if let Some(min_interval_secs) = hints.min_interval_secs {
+                self.hints.min_interval_secs = min_interval_secs;
             }
         }
     }
@@ -332,6 +370,8 @@ pub struct TuiPresetFile {
     pub chrome: Option<TuiChromePatch>,
     /// Partial glyph overrides (`[glyphs]`).
     pub glyphs: Option<TuiGlyphsPatch>,
+    /// Partial contextual hint overrides (`[hints]`).
+    pub hints: Option<TuiHintsPatch>,
 }
 
 impl TuiPresetFile {
@@ -342,6 +382,7 @@ impl TuiPresetFile {
             input: self.input,
             chrome: self.chrome,
             glyphs: self.glyphs,
+            hints: self.hints,
         }
     }
 }
@@ -429,9 +470,9 @@ mod tests {
 
     use super::{
         Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
-        TuiConfigPatch, TuiGlyphsConfig, TuiInputConfig, TuiLayoutConfig, builtin_tui_preset_names,
-        load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml,
-        resolve_tui_config,
+        TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
+        builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+        load_tui_preset_from_toml, resolve_tui_config,
     };
 
     #[test]
@@ -445,6 +486,11 @@ mod tests {
         assert_eq!(cfg.input, TuiInputConfig::default());
         assert_eq!(cfg.chrome, TuiChromeConfig::default());
         assert_eq!(cfg.glyphs, TuiGlyphsConfig::default());
+        assert_eq!(cfg.hints, TuiHintsConfig::default());
+        assert!(cfg.hints.enabled);
+        assert_eq!(cfg.hints.max_shows_per_hint, 3);
+        assert_eq!(cfg.hints.cooldown_secs, 86_400);
+        assert_eq!(cfg.hints.min_interval_secs, 300);
         assert_eq!(
             cfg.layout.slots,
             vec![
@@ -688,5 +734,27 @@ mod tests {
         let err = toml::from_str::<TuiConfig>(&nested_unknown)
             .expect_err("unknown nested field must be rejected");
         assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn hints_overrides_apply_from_preset_and_user_patch() {
+        let preset = load_tui_preset_from_toml(indoc! {r"
+            [hints]
+            max_shows_per_hint = 5
+            cooldown_secs = 3600
+        "})
+        .expect("preset with hints should parse");
+        let user: TuiConfigPatch = toml::from_str(indoc! {r"
+            [hints]
+            enabled = false
+            min_interval_secs = 60
+        "})
+        .expect("user hints patch should parse");
+
+        let resolved = resolve_tui_config(None, Some(&preset), &user);
+        assert!(!resolved.hints.enabled);
+        assert_eq!(resolved.hints.max_shows_per_hint, 5);
+        assert_eq!(resolved.hints.cooldown_secs, 3600);
+        assert_eq!(resolved.hints.min_interval_secs, 60);
     }
 }

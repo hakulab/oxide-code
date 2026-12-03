@@ -48,6 +48,9 @@ pub const HOST_METHOD_INVOKE_TOOL: &str = "host/invoke_tool";
 /// Standardized host callback method for running a model completion through the host.
 pub const HOST_METHOD_COMPLETE: &str = "host/complete";
 
+/// Standardized host callback method for emitting a dynamic contextual TUI hint.
+pub const HOST_METHOD_EMIT_HINT: &str = "host/emit_hint";
+
 /// Tool declaration advertised by a plugin manifest.
 pub type ToolDefinition = ToolSpec;
 
@@ -178,6 +181,18 @@ pub struct AttachmentConvertParams {
     pub target_modalities: Vec<InputModality>,
 }
 
+/// Contextual TUI hint advertised by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginHint {
+    /// Stable identifier used for rate limiting and dismissal persistence.
+    pub id: String,
+    /// Single-line tip text rendered in the TUI hint bar.
+    pub text: String,
+    /// Optional selection priority (higher values win, defaults to `0`).
+    #[serde(default)]
+    pub priority: i32,
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -201,6 +216,9 @@ pub struct PluginManifest {
     /// this plugin's `attachment/convert` RPC.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachment_converters: Vec<String>,
+    /// Static contextual hints contributed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<PluginHint>,
 }
 
 /// Log severity for standardized `host/log` callbacks.
@@ -241,6 +259,18 @@ pub struct HostAskPermissionParams {
     /// Optional human-readable reason for the request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Parameters for the standardized `host/emit_hint` callback notification or request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEmitHintParams {
+    /// Stable identifier used for rate limiting and dismissal persistence.
+    pub id: String,
+    /// Single-line tip text rendered in the TUI hint bar.
+    pub text: String,
+    /// Optional selection priority (higher values win, defaults to `0`).
+    #[serde(default)]
+    pub priority: i32,
 }
 
 /// Result returned by the host for a `host/ask_permission` callback request.
@@ -303,6 +333,8 @@ pub enum HostRequest {
     InvokeTool(HostInvokeToolParams),
     /// Host model completion (`host/complete`).
     Complete(HostCompleteParams),
+    /// Dynamic contextual TUI hint (`host/emit_hint`).
+    EmitHint(HostEmitHintParams),
 }
 
 impl HostRequest {
@@ -333,6 +365,10 @@ impl HostRequest {
 
             HOST_METHOD_COMPLETE => {
                 parse_params(method, params).map(|parsed| Some(Self::Complete(parsed)))
+            }
+
+            HOST_METHOD_EMIT_HINT => {
+                parse_params(method, params).map(|parsed| Some(Self::EmitHint(parsed)))
             }
 
             _ => Ok(None),
@@ -789,6 +825,7 @@ mod tests {
             hooks: Vec::new(),
             prompt_sections: Vec::new(),
             attachment_converters: Vec::new(),
+            hints: Vec::new(),
         }
     }
 
@@ -1474,6 +1511,51 @@ mod tests {
                 arguments: json!({ "command": "ls" }),
                 reason: None,
             }]
+        );
+    }
+
+    #[test]
+    fn plugin_hints_and_emit_hint_params_round_trip() {
+        assert_eq!(HOST_METHOD_EMIT_HINT, "host/emit_hint");
+
+        let mut manifest = test_manifest("hint-plugin");
+        let empty_json = serde_json::to_value(&manifest).unwrap();
+        assert!(empty_json.get("hints").is_none());
+
+        manifest.hints.push(PluginHint {
+            id: "hint.demo".into(),
+            text: "Use /demo to run the demo".into(),
+            priority: 15,
+        });
+        let encoded = serde_json::to_string(&manifest).unwrap();
+        let decoded: PluginManifest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.hints, manifest.hints);
+
+        let params: HostEmitHintParams = serde_json::from_value(json!({
+            "id": "hint.dynamic",
+            "text": "Dynamic plugin tip",
+        }))
+        .unwrap();
+        assert_eq!(params.id, "hint.dynamic");
+        assert_eq!(params.text, "Dynamic plugin tip");
+        assert_eq!(params.priority, 0);
+
+        let parsed = HostRequest::parse(
+            HOST_METHOD_EMIT_HINT,
+            json!({
+                "id": "hint.dynamic",
+                "text": "Dynamic plugin tip",
+                "priority": 42,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Some(HostRequest::EmitHint(HostEmitHintParams {
+                id: "hint.dynamic".into(),
+                text: "Dynamic plugin tip".into(),
+                priority: 42,
+            }))
         );
     }
 }
