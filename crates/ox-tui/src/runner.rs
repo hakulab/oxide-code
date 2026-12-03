@@ -254,24 +254,15 @@ where
                                 terminal.clear()?;
                             }
 
-                            Some(AppAction::Fork(turn)) => match fork_session(turn) {
-                                Ok(Some((new_id, synced_messages))) => {
-                                    if let Some(messages) = synced_messages {
-                                        app.replace_messages(messages);
-                                    }
-                                    app.push_system_message(format!("Forked session -> {new_id}"));
-                                }
+                            Some(AppAction::Fork(turn)) => {
+                                apply_fork_result(app, fork_session(turn));
+                            }
 
-                                Ok(None) => {
-                                    app.push_system_message(
-                                        "Session persistence is disabled, cannot fork.",
-                                    );
-                                }
-
-                                Err(err) => {
-                                    app.push_system_message(format!("fork failed: {err}"));
-                                }
-                            },
+                            Some(AppAction::RunShell { command, inject }) => {
+                                let (output, exit_code) =
+                                    run_local_shell_command(&command, app.cwd());
+                                app.record_shell_result(command, output, exit_code, inject);
+                            }
 
                             Some(AppAction::Quit) => break,
 
@@ -324,6 +315,58 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
     match stream {
         Some(inner) => inner.next().await,
         None => None,
+    }
+}
+
+fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
+    match result {
+        Ok(Some((new_id, synced_messages))) => {
+            if let Some(messages) = synced_messages {
+                app.replace_messages(messages);
+            }
+            app.push_system_message(format!("Forked session -> {new_id}"));
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot fork.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("fork failed: {err}"));
+        }
+    }
+}
+
+/// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
+const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+
+fn run_local_shell_command(command: &str, cwd: Option<&str>) -> (String, Option<i32>) {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg(command);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    match cmd.output() {
+        Ok(output) => {
+            let mut combined = Vec::with_capacity(output.stdout.len() + output.stderr.len());
+            combined.extend_from_slice(&output.stdout);
+            if !output.stderr.is_empty() {
+                if !combined.is_empty() && !combined.ends_with(b"\n") {
+                    combined.push(b'\n');
+                }
+                combined.extend_from_slice(&output.stderr);
+            }
+            let truncated = combined.len() > MAX_SHELL_OUTPUT_BYTES;
+            if truncated {
+                combined.truncate(MAX_SHELL_OUTPUT_BYTES);
+            }
+            let mut text = String::from_utf8_lossy(&combined).trim_end().to_owned();
+            if truncated {
+                text.push_str("\n... [output truncated at 64 KiB]");
+            }
+            (text, output.status.code())
+        }
+        Err(err) => (format!("failed to execute shell command: {err}"), None),
     }
 }
 

@@ -49,18 +49,38 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.input]`
 
-| Field                | Type      | Default                     | Description                                                                 |
-| -------------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
-| `border`             | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
-| `prompt`             | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
-| `placeholder`        | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
-| `padding_x`          | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
-| `min_height`         | `integer` | `1`                         | Minimum visible content rows in the input box                               |
-| `max_height`         | `integer` | `6`                         | Maximum visible content rows in the input box                               |
-| `mouse_capture`      | `boolean` | `true`                      | Enable terminal mouse capture for scroll-wheel transcript navigation        |
-| `mouse_scroll_lines` | `integer` | `3`                         | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`) |
-| `paste_fold_lines`   | `integer` | `8`                         | Line count threshold above which bracketed pastes fold into a chip          |
-| `paste_fold_chars`   | `integer` | `500`                       | Character count threshold above which bracketed pastes fold into a chip     |
+| Field         | Type      | Default                     | Description                                                                 |
+| ------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
+| `border`      | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
+| `prompt`      | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
+| `placeholder` | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
+| `padding_x`   | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
+| `min_height`  | `integer` | `1`                         | Minimum visible content rows in the input box                               |
+| `max_height`  | `integer` | `6`                         | Maximum visible content rows in the input box                               |
+
+#### `[tui.input.mouse]`
+
+| Field          | Type      | Default | Description                                                                 |
+| -------------- | --------- | ------- | --------------------------------------------------------------------------- |
+| `capture`      | `boolean` | `true`  | Enable terminal mouse capture for scroll-wheel transcript navigation        |
+| `scroll_lines` | `integer` | `3`     | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`) |
+
+#### `[tui.input.paste]`
+
+| Field        | Type      | Default | Description                                                             |
+| ------------ | --------- | ------- | ----------------------------------------------------------------------- |
+| `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into a chip      |
+| `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into a chip |
+
+#### `[tui.input.triggers]`
+
+| Field                  | Type      | Default | Description                                                                               |
+| ---------------------- | --------- | ------- | ----------------------------------------------------------------------------------------- |
+| `command`              | `string`  | `"/"`   | Line-start trigger prefix for slash commands                                              |
+| `shell`                | `string`  | `"!"`   | Line-start trigger prefix for local shell execution (`!!` inverts `shell_inject_default`) |
+| `file`                 | `string`  | `"@"`   | Inline trigger prefix for workspace file completion                                       |
+| `skill`                | `string`  | `"$"`   | Inline trigger prefix for skill completion and submit-time expansion                      |
+| `shell_inject_default` | `boolean` | `true`  | Whether single-prefix `!cmd` injects its output into conversation context by default      |
 
 ### `[tui.chrome]`
 
@@ -86,7 +106,7 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ## Mouse Interaction
 
-`ox-tui` enables terminal mouse capture by default (`tui.input.mouse_capture = true`) so the scroll wheel scrolls the transcript (`tui.input.mouse_scroll_lines`, default `3` lines per tick). Set `tui.input.mouse_capture = false` to disable mouse capture completely. Mouse wheel events are ignored while an inline overlay is open.
+`ox-tui` enables terminal mouse capture by default (`tui.input.mouse.capture = true`) so the scroll wheel scrolls the transcript (`tui.input.mouse.scroll_lines`, default `3` lines per tick). Set `tui.input.mouse.capture = false` to disable mouse capture completely. Mouse wheel events are ignored while an inline overlay is open.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 

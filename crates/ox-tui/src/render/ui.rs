@@ -12,6 +12,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
+use crate::input::trigger::ActiveTrigger;
 use crate::render::statusline::render_statusline;
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -37,11 +38,16 @@ const HINT_ITEMS: &[&str] = &[
     "Ctrl+C quit",
 ];
 
-/// Resolved vertical slot entry, including optional inline overlay and subagent strip.
+/// Maximum visible candidate rows in the non-blocking completion popup.
+const MAX_COMPLETION_ROWS: usize = 8;
+
+/// Resolved vertical slot entry, including optional inline overlay, completion popup, and subagent
+/// strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
     Overlay,
+    CompletionPopup,
     SubagentStrip,
 }
 
@@ -55,10 +61,16 @@ pub fn render(app: &App, frame: &mut Frame) {
     let config = app.tui_config();
     let ascii = config.glyphs.is_ascii();
     let input_height = input::compute_input_height(app.input(), &config.input, frame.area().width);
+    let completion = if app.overlay().is_none() {
+        app.active_trigger()
+    } else {
+        None
+    };
 
     let (slots, constraints) = build_layout_plan(
         config,
         app.overlay(),
+        completion,
         !app.subagents().is_empty(),
         input_height,
     );
@@ -92,6 +104,12 @@ pub fn render(app: &App, frame: &mut Frame) {
                 }
             }
 
+            ResolvedSlot::CompletionPopup => {
+                if let Some(trigger) = completion {
+                    render_completion_popup(trigger, ctx, config, frame, area);
+                }
+            }
+
             ResolvedSlot::SubagentStrip => {
                 render_subagent_strip(app.subagents(), ctx, config, frame, area);
             }
@@ -102,12 +120,16 @@ pub fn render(app: &App, frame: &mut Frame) {
 fn build_layout_plan(
     config: &TuiConfig,
     overlay: Option<&Overlay>,
+    completion: Option<&ActiveTrigger>,
     has_subagents: bool,
     input_height: u16,
 ) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
-    let extra = usize::from(overlay.is_some()) + usize::from(has_subagents);
+    let extra = usize::from(overlay.is_some())
+        + usize::from(completion.is_some())
+        + usize::from(has_subagents);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut overlay_inserted = overlay.is_none();
+    let mut completion_inserted = completion.is_none();
     let mut subagent_inserted = !has_subagents;
 
     for &slot in &config.layout.slots {
@@ -115,6 +137,10 @@ fn build_layout_plan(
             if !overlay_inserted {
                 slots.push(ResolvedSlot::Overlay);
                 overlay_inserted = true;
+            }
+            if !completion_inserted {
+                slots.push(ResolvedSlot::CompletionPopup);
+                completion_inserted = true;
             }
             if !subagent_inserted {
                 slots.push(ResolvedSlot::SubagentStrip);
@@ -127,11 +153,17 @@ fn build_layout_plan(
     if !overlay_inserted {
         slots.push(ResolvedSlot::Overlay);
     }
+    if !completion_inserted {
+        slots.push(ResolvedSlot::CompletionPopup);
+    }
     if !subagent_inserted {
         slots.push(ResolvedSlot::SubagentStrip);
     }
 
     let overlay_h = overlay.map_or(0, overlay::overlay_height);
+    let completion_h = completion.map_or(0, |t| {
+        u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS)).unwrap_or(u16::MAX)
+    });
     let constraints = slots
         .iter()
         .map(|slot| match slot {
@@ -142,10 +174,57 @@ fn build_layout_plan(
             )
             | ResolvedSlot::SubagentStrip => Constraint::Length(1),
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
+            ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
         })
         .collect();
 
     (slots, constraints)
+}
+
+fn render_completion_popup(
+    trigger: &ActiveTrigger,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let total = trigger.candidates.len();
+    let window = total.min(MAX_COMPLETION_ROWS);
+    let start = if trigger.selected >= window {
+        trigger.selected + 1 - window
+    } else {
+        0
+    };
+    let end = (start + window).min(total);
+
+    let lines: Vec<Line<'static>> = trigger.candidates[start..end]
+        .iter()
+        .enumerate()
+        .map(|(offset, candidate)| {
+            let is_selected = start + offset == trigger.selected;
+            let row_style = if is_selected {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.chrome.muted
+            };
+            let marker = if is_selected { "> " } else { "  " };
+            let mut spans = vec![
+                Span::styled(marker.to_owned(), row_style),
+                Span::styled(format!("{} ", candidate.source_tag), ctx.theme.chrome.muted),
+                Span::styled(candidate.insert_text.clone(), row_style),
+            ];
+            if !candidate.description.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {}", candidate.description),
+                    ctx.theme.chrome.muted,
+                ));
+            }
+            Line::from(spans)
+        })
+        .collect();
+
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {

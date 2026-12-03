@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use ox_core::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
-    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
+    TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch, TuiTriggerPatch,
 };
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
@@ -34,6 +34,60 @@ impl Default for TuiLayoutConfig {
     }
 }
 
+/// Resolved mouse input settings for the TUI (`[input.mouse]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiMouseConfig {
+    /// Whether to enable terminal mouse capture for wheel scrolling.
+    pub capture: bool,
+    /// Number of transcript lines scrolled per mouse wheel tick (minimum `1`).
+    pub scroll_lines: u16,
+}
+
+impl Default for TuiMouseConfig {
+    fn default() -> Self {
+        TuiConfig::default().input.mouse
+    }
+}
+
+/// Resolved bracketed-paste folding settings for the TUI (`[input.paste]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiPasteConfig {
+    /// Line count threshold above which pasted text folds into a placeholder chip.
+    pub fold_lines: usize,
+    /// Character count threshold above which pasted text folds into a placeholder chip.
+    pub fold_chars: usize,
+}
+
+impl Default for TuiPasteConfig {
+    fn default() -> Self {
+        TuiConfig::default().input.paste
+    }
+}
+
+/// Resolved input trigger prefix settings for the TUI (`[input.triggers]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiTriggerConfig {
+    /// Line-start prefix character for slash commands (default `'/'`).
+    pub command: char,
+    /// Line-start prefix character for local shell execution (default `'!'`).
+    pub shell: char,
+    /// Inline prefix character for workspace file completion (default `'@'`).
+    pub file: char,
+    /// Inline prefix character for skill completion and expansion (default `'$'`).
+    pub skill: char,
+    /// Whether single-prefix shell commands inject their output into context by default.
+    pub shell_inject_default: bool,
+}
+
+impl Default for TuiTriggerConfig {
+    fn default() -> Self {
+        TuiConfig::default().input.triggers
+    }
+}
+
 /// Resolved prompt input box settings for the TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,14 +104,12 @@ pub struct TuiInputConfig {
     pub min_height: u16,
     /// Maximum visible content rows in the input box.
     pub max_height: u16,
-    /// Whether to enable terminal mouse capture for wheel scrolling.
-    pub mouse_capture: bool,
-    /// Number of transcript lines scrolled per mouse wheel tick (minimum `1`).
-    pub mouse_scroll_lines: u16,
-    /// Line count threshold above which pasted text folds into a placeholder chip.
-    pub paste_fold_lines: usize,
-    /// Character count threshold above which pasted text folds into a placeholder chip.
-    pub paste_fold_chars: usize,
+    /// Mouse capture and wheel scroll settings (`[input.mouse]`).
+    pub mouse: TuiMouseConfig,
+    /// Bracketed-paste folding thresholds (`[input.paste]`).
+    pub paste: TuiPasteConfig,
+    /// Configurable input trigger prefixes (`[input.triggers]`).
+    pub triggers: TuiTriggerConfig,
 }
 
 impl Default for TuiInputConfig {
@@ -162,36 +214,7 @@ impl TuiConfig {
         }
 
         if let Some(input) = &patch.input {
-            if let Some(border) = input.border {
-                self.input.border = border;
-            }
-            if let Some(prompt) = &input.prompt {
-                self.input.prompt.clone_from(prompt);
-            }
-            if let Some(placeholder) = &input.placeholder {
-                self.input.placeholder.clone_from(placeholder);
-            }
-            if let Some(padding_x) = input.padding_x {
-                self.input.padding_x = padding_x;
-            }
-            if let Some(min_height) = input.min_height {
-                self.input.min_height = min_height;
-            }
-            if let Some(max_height) = input.max_height {
-                self.input.max_height = max_height;
-            }
-            if let Some(mouse_capture) = input.mouse_capture {
-                self.input.mouse_capture = mouse_capture;
-            }
-            if let Some(mouse_scroll_lines) = input.mouse_scroll_lines {
-                self.input.mouse_scroll_lines = mouse_scroll_lines.max(1);
-            }
-            if let Some(paste_fold_lines) = input.paste_fold_lines {
-                self.input.paste_fold_lines = paste_fold_lines;
-            }
-            if let Some(paste_fold_chars) = input.paste_fold_chars {
-                self.input.paste_fold_chars = paste_fold_chars;
-            }
+            apply_input_patch(&mut self.input, input);
         }
 
         if let Some(chrome) = &patch.chrome {
@@ -234,6 +257,60 @@ impl TuiConfig {
             if let Some(status_separator) = &glyphs.status_separator {
                 self.glyphs.status_separator.clone_from(status_separator);
             }
+        }
+    }
+}
+
+fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
+    if let Some(border) = patch.border {
+        target.border = border;
+    }
+    if let Some(prompt) = &patch.prompt {
+        target.prompt.clone_from(prompt);
+    }
+    if let Some(placeholder) = &patch.placeholder {
+        target.placeholder.clone_from(placeholder);
+    }
+    if let Some(padding_x) = patch.padding_x {
+        target.padding_x = padding_x;
+    }
+    if let Some(min_height) = patch.min_height {
+        target.min_height = min_height;
+    }
+    if let Some(max_height) = patch.max_height {
+        target.max_height = max_height;
+    }
+    if let Some(mouse) = &patch.mouse {
+        if let Some(capture) = mouse.capture {
+            target.mouse.capture = capture;
+        }
+        if let Some(scroll_lines) = mouse.scroll_lines {
+            target.mouse.scroll_lines = scroll_lines.max(1);
+        }
+    }
+    if let Some(paste) = &patch.paste {
+        if let Some(fold_lines) = paste.fold_lines {
+            target.paste.fold_lines = fold_lines;
+        }
+        if let Some(fold_chars) = paste.fold_chars {
+            target.paste.fold_chars = fold_chars;
+        }
+    }
+    if let Some(triggers) = &patch.triggers {
+        if let Some(command) = triggers.command {
+            target.triggers.command = command;
+        }
+        if let Some(shell) = triggers.shell {
+            target.triggers.shell = shell;
+        }
+        if let Some(file) = triggers.file {
+            target.triggers.file = file;
+        }
+        if let Some(skill) = triggers.skill {
+            target.triggers.skill = skill;
+        }
+        if let Some(shell_inject_default) = triggers.shell_inject_default {
+            target.triggers.shell_inject_default = shell_inject_default;
         }
     }
 }
@@ -383,10 +460,15 @@ mod tests {
         assert_eq!(cfg.input.padding_x, 1);
         assert_eq!(cfg.input.min_height, 1);
         assert_eq!(cfg.input.max_height, 6);
-        assert!(cfg.input.mouse_capture);
-        assert_eq!(cfg.input.mouse_scroll_lines, 3);
-        assert_eq!(cfg.input.paste_fold_lines, 8);
-        assert_eq!(cfg.input.paste_fold_chars, 500);
+        assert!(cfg.input.mouse.capture);
+        assert_eq!(cfg.input.mouse.scroll_lines, 3);
+        assert_eq!(cfg.input.paste.fold_lines, 8);
+        assert_eq!(cfg.input.paste.fold_chars, 500);
+        assert_eq!(cfg.input.triggers.command, '/');
+        assert_eq!(cfg.input.triggers.shell, '!');
+        assert_eq!(cfg.input.triggers.file, '@');
+        assert_eq!(cfg.input.triggers.skill, '$');
+        assert!(cfg.input.triggers.shell_inject_default);
         assert!(!cfg.chrome.transcript_border);
         assert_eq!(cfg.chrome.message_style, MessageStyle::AccentBar);
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);

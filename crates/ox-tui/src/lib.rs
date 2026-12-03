@@ -13,6 +13,10 @@ pub use app::{
 pub use input::command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
 pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+pub use input::trigger::{
+    ActiveTrigger, TriggerCandidate, TriggerContext, TriggerProvider, TriggerRouter, TriggerScope,
+    TriggerSource, expand_inline_skills,
+};
 pub use render::markdown::{
     Hyperlink, MarkdownCache, extract_links, format_osc8, render_markdown,
     render_markdown_incremental,
@@ -27,7 +31,8 @@ pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiInputConfig,
-    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiPresetFile, builtin_tui_preset_names,
+    TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig, TuiMousePatch, TuiPasteConfig,
+    TuiPastePatch, TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch, builtin_tui_preset_names,
     load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{

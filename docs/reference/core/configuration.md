@@ -187,7 +187,7 @@ Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process 
 
 ## `[tui]`
 
-Optional declarative TUI preset, layout, input box (including `paste_fold_lines` and `paste_fold_chars` for long bracketed pastes), transcript chrome, and glyph settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
+Optional declarative TUI preset, layout, input box (including `[tui.input.mouse]`, `[tui.input.paste]`, and `[tui.input.triggers]`), transcript chrome, and glyph settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
 
 ## `[statusline]`
 

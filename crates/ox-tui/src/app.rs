@@ -17,6 +17,7 @@ use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
+use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
@@ -60,6 +61,17 @@ pub enum TranscriptEntry {
     System(String),
     /// Formatted Markdown document produced by the harness (for example `/help`).
     Markdown(String),
+    /// Local shell command executed via the `!` or `!!` prefix.
+    Shell {
+        /// Shell command string executed.
+        command: String,
+        /// Combined stdout and stderr output.
+        output: String,
+        /// Process exit code, or `None` if terminated by signal or spawn failure.
+        exit_code: Option<i32>,
+        /// Whether the output was injected into conversation context.
+        injected: bool,
+    },
 }
 
 /// High-level activity state shown in the status bar.
@@ -120,6 +132,13 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Execute a local shell command via `sh -c` in the active working directory.
+    RunShell {
+        /// Shell command string to execute.
+        command: String,
+        /// Whether to inject the output into conversation history.
+        inject: bool,
+    },
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -154,6 +173,8 @@ pub struct App {
     command_segment_outputs: BTreeMap<Vec<String>, String>,
     keymap: Keymap,
     commands: CommandRegistry,
+    skills: Option<Arc<SkillRegistry>>,
+    active_trigger: Option<ActiveTrigger>,
     overlay: Option<Overlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
@@ -192,6 +213,8 @@ impl App {
             command_segment_outputs: BTreeMap::new(),
             keymap: Keymap::default(),
             commands: CommandRegistry::with_builtins(),
+            skills: None,
+            active_trigger: None,
             overlay: None,
             last_overlay_outcome: None,
             subagents: Vec::new(),
@@ -256,23 +279,57 @@ impl App {
         self
     }
 
-    /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
+    /// Registers all `user_invocable` skills from `skills` as slash commands and inline triggers.
     #[must_use]
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
         self.commands.register_skills(skills);
+        self.skills = Some(Arc::clone(skills));
         self
+    }
+
+    /// Returns the currently active completion popup state, if any.
+    #[must_use]
+    pub const fn active_trigger(&self) -> Option<&ActiveTrigger> {
+        self.active_trigger.as_ref()
+    }
+
+    /// Records the result of a local `!` / `!!` shell command in the transcript and optionally
+    /// injects its output into conversation history.
+    pub fn record_shell_result(
+        &mut self,
+        command: String,
+        output: String,
+        exit_code: Option<i32>,
+        injected: bool,
+    ) {
+        if injected {
+            let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
+            let body = if output.is_empty() {
+                format!("$ {command}\n(exit {status})")
+            } else {
+                format!("$ {command}\n(exit {status})\n{output}")
+            };
+            self.messages.push(Message::user(body));
+        }
+        self.entries.push(TranscriptEntry::Shell {
+            command,
+            output,
+            exit_code,
+            injected,
+        });
+        self.scroll = 0;
     }
 
     /// Configures whether the terminal runner enables mouse capture for wheel scrolling.
     #[must_use]
     pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
-        self.tui_config.input.mouse_capture = enabled;
+        self.tui_config.input.mouse.capture = enabled;
         self
     }
 
     /// Returns `true` when terminal mouse capture is enabled for wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
-        self.tui_config.input.mouse_capture
+        self.tui_config.input.mouse.capture
     }
 
     /// Returns the active model identifier.
@@ -1463,12 +1520,16 @@ mod tests {
     fn tui_config_overrides_mouse_capture_and_scroll_lines() {
         use crossterm::event::{MouseEvent, MouseEventKind};
 
-        use crate::style::config::{TuiConfigPatch, TuiInputPatch, resolve_tui_config};
+        use crate::style::config::{
+            TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config,
+        };
 
         let patch = TuiConfigPatch {
             input: Some(TuiInputPatch {
-                mouse_capture: Some(false),
-                mouse_scroll_lines: Some(5),
+                mouse: Some(TuiMousePatch {
+                    capture: Some(false),
+                    scroll_lines: Some(5),
+                }),
                 ..TuiInputPatch::default()
             }),
             ..TuiConfigPatch::default()
@@ -1485,16 +1546,19 @@ mod tests {
         });
         assert_eq!(app.scroll(), 5);
 
-        // Zero mouse_scroll_lines is clamped to 1.
+        // Zero scroll_lines is clamped to 1.
         let clamped_patch = TuiConfigPatch {
             input: Some(TuiInputPatch {
-                mouse_scroll_lines: Some(0),
+                mouse: Some(TuiMousePatch {
+                    scroll_lines: Some(0),
+                    ..TuiMousePatch::default()
+                }),
                 ..TuiInputPatch::default()
             }),
             ..TuiConfigPatch::default()
         };
         let clamped = resolve_tui_config(None, None, &clamped_patch);
-        assert_eq!(clamped.input.mouse_scroll_lines, 1);
+        assert_eq!(clamped.input.mouse.scroll_lines, 1);
     }
 
     #[test]
@@ -1795,5 +1859,84 @@ mod tests {
         assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
         app.set_input(String::new());
         assert_eq!(app.expanded_input(), "");
+    }
+
+    #[test]
+    fn shell_prefix_dispatches_single_and_double_bang_and_records_result() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        type_text(&mut app, "!echo hi");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::RunShell {
+                command: "echo hi".into(),
+                inject: true,
+            })
+        );
+
+        type_text(&mut app, "!!pwd");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::RunShell {
+                command: "pwd".into(),
+                inject: false,
+            })
+        );
+
+        app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
+        assert_eq!(app.messages().len(), 1);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::Shell {
+                command: "echo hi".into(),
+                output: "hi".into(),
+                exit_code: Some(0),
+                injected: true,
+            })
+        );
+
+        app.record_shell_result("pwd".into(), "/tmp".into(), Some(0), false);
+        assert_eq!(app.messages().len(), 1);
+    }
+
+    #[test]
+    fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
+        use std::sync::Arc;
+
+        use indoc::indoc;
+        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+        use tempfile::TempDir;
+
+        let temp = TempDir::new().expect("tempdir");
+        let skill_dir = temp.path().join("review");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join(SKILL_FILENAME),
+            indoc! {"
+                ---
+                name: review
+                description: Review changes
+                ---
+
+                Check edge cases carefully.
+            "},
+        )
+        .unwrap();
+        let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+        let mut app = App::new("gemini-4-hydrogen").with_skills(&skills);
+
+        type_text(&mut app, "please $rev");
+        assert!(app.active_trigger().is_some());
+        assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(app.input(), "please $review ");
+        assert!(app.active_trigger().is_none());
+
+        type_text(&mut app, "$HOME");
+        let Some(AppAction::Submit(submitted)) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("expected submit action");
+        };
+        assert!(submitted.contains("<skill name=\"review\">"));
+        assert!(submitted.contains("Check edge cases carefully."));
+        assert!(submitted.ends_with("please $review $HOME"));
     }
 }
