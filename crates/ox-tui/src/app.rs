@@ -103,6 +103,8 @@ pub enum AppAction {
     OpenEditor,
     /// Clear and force a full terminal redraw.
     ClearScreen,
+    /// Fork the active session, optionally up to a zero-based user turn index.
+    Fork(Option<usize>),
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -287,6 +289,42 @@ impl App {
     /// Returns the full conversation history passed to the agent.
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Populates conversation history and transcript entries from prior session messages.
+    #[must_use]
+    pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
+        self.replace_messages(messages);
+        self
+    }
+
+    /// Replaces conversation history and rebuilds transcript entries from `messages`.
+    pub fn replace_messages(&mut self, messages: Vec<Message>) {
+        self.entries.clear();
+        self.visible_start = 0;
+        self.hidden_turns = 0;
+        self.scroll = 0;
+        for msg in &messages {
+            let text: String = msg
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.is_empty() {
+                continue;
+            }
+            match msg.role {
+                ox_core::message::Role::User => self.entries.push(TranscriptEntry::User(text)),
+                ox_core::message::Role::Assistant => {
+                    self.entries.push(TranscriptEntry::Assistant(text));
+                }
+            }
+        }
+        self.messages = messages;
     }
 
     /// Returns the current input buffer contents.
@@ -983,6 +1021,15 @@ impl App {
                     None
                 } else {
                     Some(AppAction::Submit(prompt))
+                }
+            }
+
+            CommandEffect::Fork(turn) => {
+                if self.is_busy() {
+                    self.push_system_message("cannot fork while a turn is in progress");
+                    None
+                } else {
+                    Some(AppAction::Fork(turn))
                 }
             }
         }
@@ -1774,5 +1821,27 @@ mod tests {
             Some(AppAction::OpenEditor)
         );
         assert!(app.overlay().is_none());
+    }
+
+    #[test]
+    fn fork_command_emits_action_when_idle_and_warns_when_busy() {
+        let mut app = App::new("test-model")
+            .with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
+        assert_eq!(app.messages().len(), 2);
+        assert_eq!(app.entries().len(), 2);
+
+        type_text(&mut app, "/fork 0");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Fork(Some(0)))
+        );
+
+        _ = app.submit_user_message("in flight".into());
+        type_text(&mut app, "/fork");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("cannot fork while a turn is in progress")
+        ));
     }
 }

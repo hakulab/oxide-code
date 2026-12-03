@@ -48,13 +48,20 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
-    run_loop(
+    let agent = std::cell::RefCell::new(agent);
+    run_loop_with_fork(
         guard.terminal_mut(),
         &mut app,
         &mut events,
-        |messages| agent.run(messages),
+        |messages| agent.borrow().run(messages),
         |terminal, initial| {
             suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
+        },
+        |turn| {
+            let mut agent = agent.borrow_mut();
+            let new_id = agent.fork_session(turn)?;
+            let synced_messages = turn.map(|_| agent.history().to_vec());
+            Ok(new_id.map(|id| (id, synced_messages)))
         },
     )
     .await
@@ -136,12 +143,13 @@ impl StatuslineRefresher {
     }
 }
 
+#[cfg(test)]
 async fn run_loop<B, S, F, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    mut start_turn: F,
-    mut open_editor: E,
+    start_turn: F,
+    open_editor: E,
 ) -> Result<()>
 where
     B: Backend,
@@ -149,6 +157,25 @@ where
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>) -> AgentEventStream,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+{
+    run_loop_with_fork(terminal, app, events, start_turn, open_editor, |_| Ok(None)).await
+}
+
+async fn run_loop_with_fork<B, S, F, E, K>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    mut start_turn: F,
+    mut open_editor: E,
+    mut fork_session: K,
+) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    F: FnMut(Vec<Message>) -> AgentEventStream,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
     let mut refresher = StatuslineRefresher::new();
@@ -184,6 +211,25 @@ where
                             Some(AppAction::ClearScreen) => {
                                 terminal.clear()?;
                             }
+
+                            Some(AppAction::Fork(turn)) => match fork_session(turn) {
+                                Ok(Some((new_id, synced_messages))) => {
+                                    if let Some(messages) = synced_messages {
+                                        app.replace_messages(messages);
+                                    }
+                                    app.push_system_message(format!("Forked session -> {new_id}"));
+                                }
+
+                                Ok(None) => {
+                                    app.push_system_message(
+                                        "Session persistence is disabled, cannot fork.",
+                                    );
+                                }
+
+                                Err(err) => {
+                                    app.push_system_message(format!("fork failed: {err}"));
+                                }
+                            },
 
                             Some(AppAction::Quit) => break,
 
@@ -967,5 +1013,77 @@ mod tests {
         let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
         assert!(!disabled_seq.contains("\x1b[>1u"));
         assert!(!disabled_seq.contains("\x1b[<1u"));
+    }
+
+    #[tokio::test]
+    async fn run_loop_with_fork_handles_ok_none_and_error() {
+        use ox_core::message::Message;
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("test-model").with_messages(vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+        ]);
+
+        let mut raw_events = Vec::new();
+        for cmd in ["/fork 0", "/fork", "/fork"] {
+            for ch in cmd.chars() {
+                raw_events.push(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Char(ch),
+                    KeyModifiers::NONE,
+                ))));
+            }
+            raw_events.push(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ))));
+        }
+        let mut events = futures_util::stream::iter(raw_events);
+
+        let mut call_idx = 0usize;
+        super::run_loop_with_fork(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_| Box::pin(futures_util::stream::empty()),
+            |_, _| Ok(EditorOutcome::Updated(String::new())),
+            |turn| {
+                let current = call_idx;
+                call_idx += 1;
+                match current {
+                    0 => {
+                        assert_eq!(turn, Some(0));
+                        Ok(Some(("fork-1".into(), Some(vec![Message::user("turn 0")]))))
+                    }
+                    1 => Ok(None),
+                    _ => Err(anyhow::anyhow!("sqlite busy")),
+                }
+            },
+        )
+        .await
+        .expect("run_loop_with_fork should succeed");
+
+        assert_eq!(app.messages(), &[Message::user("turn 0")]);
+        let system_msgs: Vec<&str> = app
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                crate::app::TranscriptEntry::System(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            system_msgs
+                .iter()
+                .any(|s| s.contains("Forked session -> fork-1"))
+        );
+        assert!(system_msgs.iter().any(|s| s.contains("cannot fork")));
+        assert!(
+            system_msgs
+                .iter()
+                .any(|s| s.contains("fork failed: sqlite busy"))
+        );
     }
 }

@@ -1,13 +1,14 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::hooks::HookRunner;
 use ox_core::plugin::{HostCallback, PluginClient};
+use ox_core::session::SessionStore;
 use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 use ox_tui::{App, Keymap, resolve_tui_config};
@@ -17,6 +18,7 @@ use crate::runtime::{
     build_wire, resolve_default_config_path, resolve_provider, resolve_provider_with_default,
     resolve_reasoning_effort, resolve_theme, resolve_tui_preset, resolve_workdir,
 };
+use crate::sessions::{SessionMode, prepare_session, resolve_session_db_path};
 use crate::workspace::{
     WorkspaceHostCallback, build_system_prompt, build_tool_registry, build_tools_and_plugins,
     collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
@@ -177,10 +179,31 @@ async fn build_chat_agent_with_default_config(
     if let Some(window) = runtime.context_window {
         app = app.with_context_window(window);
     }
-    let tool_ctx = ToolContext::new(workdir);
-    let agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
+    let tool_ctx = ToolContext::new(workdir.clone());
+    let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
         .with_skills(skills);
+
+    let session_mode = chat.session.to_mode();
+    if session_mode != SessionMode::Ephemeral {
+        let db_path = resolve_session_db_path(chat.session.session_db)?;
+        let store = SessionStore::open(&db_path)
+            .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+        let active = prepare_session(
+            &store,
+            &session_mode,
+            &runtime.wire_model,
+            &workdir,
+            "Interactive session",
+            std::io::sink(),
+        )?;
+        if !active.prior_messages.is_empty() {
+            app = app.with_messages(active.prior_messages.clone());
+            agent = agent.with_history(active.prior_messages);
+        }
+        agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
+    }
+
     Ok((agent, app, plugins))
 }
 
@@ -194,9 +217,16 @@ mod tests {
     use ox_tui::Theme;
 
     use crate::workspace::shutdown_plugins;
-    use crate::{ChatArgs, ProviderArgs};
+    use crate::{ChatArgs, ProviderArgs, SessionArgs};
 
     use super::build_chat_agent_with_default_config;
+
+    fn ephemeral_session_args() -> SessionArgs {
+        SessionArgs {
+            no_session: true,
+            ..Default::default()
+        }
+    }
 
     #[tokio::test]
     async fn build_chat_agent_constructs_agent_and_validates_args() {
@@ -213,6 +243,7 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                session: ephemeral_session_args(),
                 trust: false,
             },
             None,
@@ -254,6 +285,7 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                session: ephemeral_session_args(),
                 trust: false,
             },
             None,
@@ -281,6 +313,7 @@ mod tests {
                 },
                 cwd: None,
                 max_turns: DEFAULT_MAX_TURNS,
+                session: ephemeral_session_args(),
                 trust: false,
             },
             None,
@@ -360,6 +393,7 @@ mod tests {
                 },
                 cwd: Some(dir.path().to_path_buf()),
                 max_turns: DEFAULT_MAX_TURNS,
+                session: ephemeral_session_args(),
                 trust: false,
             },
             None,

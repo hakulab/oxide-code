@@ -348,6 +348,45 @@ impl Agent {
         Ok(removed)
     }
 
+    /// Forks the attached session into a new session and switches the active session ID to the
+    /// fork.
+    ///
+    /// When `user_turn_index` is `Some(idx)`, the fork includes messages up to and including that
+    /// zero-based human user turn. Returns `Ok(None)` when no [`SessionStore`] is attached.
+    pub fn fork_session(
+        &mut self,
+        user_turn_index: Option<usize>,
+    ) -> Result<Option<String>, SessionError> {
+        let Some((store, session_id)) = &self.session else {
+            return Ok(None);
+        };
+
+        let new_id = {
+            let guard = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match user_turn_index {
+                Some(idx) => guard.fork_session_at_user_turn(session_id, idx)?,
+                None => guard.fork_session(session_id, None)?,
+            }
+        };
+
+        if let Some(idx) = user_turn_index {
+            let target_idx = self
+                .history
+                .iter()
+                .enumerate()
+                .filter_map(|(i, message)| is_user_turn(message).then_some(i))
+                .nth(idx);
+            if let Some(target_idx) = target_idx {
+                self.history.truncate(target_idx + 1);
+            }
+        }
+
+        self.session = Some((Arc::clone(store), new_id.clone()));
+        Ok(Some(new_id))
+    }
+
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
     /// injected compaction guidance.
     pub async fn run_pre_compact_hooks(&self) -> Option<String> {
@@ -3058,5 +3097,77 @@ mod tests {
             .expect("load messages");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].message, Message::user("persisted"));
+    }
+
+    #[test]
+    fn agent_fork_session_handles_full_turn_detached_and_errors() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::new(Vec::new()));
+        let mut detached = Agent::new(
+            Arc::clone(&wire),
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path().to_path_buf()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+        assert_eq!(detached.fork_session(None).expect("detached fork"), None);
+
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("session-1", "Fork", "claude-sonnet-5-5", "/work")
+                .expect("create session");
+            guard
+                .append_message("session-1", &Message::user("turn 0"))
+                .expect("append turn 0");
+            guard
+                .append_message("session-1", &Message::assistant("reply 0"))
+                .expect("append reply 0");
+            guard
+                .append_message("session-1", &Message::user("turn 1"))
+                .expect("append turn 1");
+        }
+
+        let initial_history = vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+        ];
+        let mut agent = Agent::new(
+            wire,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path().to_path_buf()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_session(Arc::clone(&store), "session-1")
+        .with_history(initial_history);
+
+        let err = agent
+            .fork_session(Some(5))
+            .expect_err("out of range turn must fail");
+        assert!(matches!(err, SessionError::InvalidRewindTarget { .. }));
+        assert_eq!(agent.history().len(), 3);
+
+        let full_fork = agent
+            .fork_session(None)
+            .expect("full fork")
+            .expect("fork id");
+        assert_ne!(full_fork, "session-1");
+        assert_eq!(agent.history().len(), 3);
+
+        let turn_fork = agent
+            .fork_session(Some(0))
+            .expect("fork at turn 0")
+            .expect("fork id");
+        assert_ne!(turn_fork, full_fork);
+        assert_eq!(agent.history(), &[Message::user("turn 0")]);
+        let stored = store
+            .lock()
+            .expect("lock store")
+            .load_messages(&turn_fork)
+            .expect("load forked messages");
+        assert_eq!(stored.len(), 1);
     }
 }

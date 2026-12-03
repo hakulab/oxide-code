@@ -88,6 +88,47 @@ pub(crate) struct PromptArgs {
     pub(crate) provider: ProviderArgs,
 }
 
+/// Shared session persistence flags for interactive and headless runs.
+#[derive(Debug, Default, Clone, Args)]
+pub(crate) struct SessionArgs {
+    /// Resume an existing session by identifier.
+    #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
+    pub(crate) session: Option<String>,
+    /// Resume the most recently updated session.
+    #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
+    pub(crate) continue_session: bool,
+    /// Fork the resumed or most recent session into a new session before running.
+    #[arg(long, conflicts_with = "no_session")]
+    pub(crate) fork: bool,
+    /// Run without reading or persisting session state.
+    #[arg(long, conflicts_with_all = ["session", "continue_session", "fork"])]
+    pub(crate) no_session: bool,
+    /// Override the SQLite session database path.
+    #[arg(long)]
+    pub(crate) session_db: Option<PathBuf>,
+}
+
+impl SessionArgs {
+    pub(crate) fn to_mode(&self) -> crate::sessions::SessionMode {
+        use crate::sessions::SessionMode;
+
+        if self.no_session {
+            SessionMode::Ephemeral
+        } else if self.fork {
+            match &self.session {
+                Some(id) => SessionMode::Fork(id.clone()),
+                None => SessionMode::ForkLatest,
+            }
+        } else if self.continue_session {
+            SessionMode::Continue
+        } else if let Some(id) = &self.session {
+            SessionMode::Resume(id.clone())
+        } else {
+            SessionMode::New
+        }
+    }
+}
+
 /// Interactive chat TUI flags.
 #[derive(Debug, Args)]
 pub(crate) struct ChatArgs {
@@ -100,6 +141,9 @@ pub(crate) struct ChatArgs {
     /// Maximum number of model turns per prompt.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     pub(crate) max_turns: usize,
+    /// Session persistence flags.
+    #[command(flatten)]
+    pub(crate) session: SessionArgs,
     /// Trust the working directory (enables project-local skills, memory, models, and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
@@ -117,18 +161,9 @@ pub(crate) struct RunArgs {
     /// Maximum number of model turns.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     pub(crate) max_turns: usize,
-    /// Resume an existing session by identifier.
-    #[arg(long, conflicts_with_all = ["continue_session", "no_session"])]
-    pub(crate) session: Option<String>,
-    /// Resume the most recently updated session.
-    #[arg(long = "continue", conflicts_with_all = ["session", "no_session"])]
-    pub(crate) continue_session: bool,
-    /// Run without reading or persisting session state.
-    #[arg(long, conflicts_with_all = ["session", "continue_session"])]
-    pub(crate) no_session: bool,
-    /// Override the SQLite session database path.
-    #[arg(long)]
-    pub(crate) session_db: Option<PathBuf>,
+    /// Session persistence flags.
+    #[command(flatten)]
+    pub(crate) session: SessionArgs,
     /// Trust the working directory (enables project-local skills, memory, models, and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
@@ -281,7 +316,8 @@ mod tests {
     use ox_core::client::ReasoningEffort;
     use ox_core::session::SessionStore;
 
-    use super::{Cli, Command, RunArgs, SessionsCommand, run_sessions_command};
+    use super::{Cli, Command, RunArgs, SessionArgs, SessionsCommand, run_sessions_command};
+    use crate::sessions::SessionMode;
 
     #[test]
     fn cli_parses_acp_subcommand() {
@@ -364,9 +400,6 @@ mod tests {
                 cwd,
                 max_turns,
                 session,
-                continue_session,
-                no_session,
-                session_db,
                 trust,
             })) => {
                 assert_eq!(common.prompt, "hello");
@@ -377,10 +410,12 @@ mod tests {
                 );
                 assert_eq!(cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(max_turns, 5);
-                assert_eq!(session.as_deref(), Some("session-123"));
-                assert!(!continue_session);
-                assert!(!no_session);
-                assert_eq!(session_db, Some(PathBuf::from("/tmp/test.db")));
+                assert_eq!(session.session.as_deref(), Some("session-123"));
+                assert!(!session.continue_session);
+                assert!(!session.fork);
+                assert!(!session.no_session);
+                assert_eq!(session.session_db, Some(PathBuf::from("/tmp/test.db")));
+                assert_eq!(session.to_mode(), SessionMode::Resume("session-123".into()));
                 assert!(!trust);
             }
 
@@ -393,33 +428,24 @@ mod tests {
             Some(Command::Run(RunArgs {
                 max_turns: DEFAULT_MAX_TURNS,
                 cwd: None,
-                session: None,
-                continue_session: false,
-                no_session: false,
-                session_db: None,
+                session: SessionArgs {
+                    session: None,
+                    continue_session: false,
+                    fork: false,
+                    no_session: false,
+                    session_db: None,
+                },
                 ..
             }))
         ));
 
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
             .expect("parse ox run --continue");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Run(RunArgs {
-                continue_session: true,
-                ..
-            }))
-        ));
+        assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.continue_session));
 
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
             .expect("parse ox run --no-session");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Run(RunArgs {
-                no_session: true,
-                ..
-            }))
-        ));
+        assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.no_session));
 
         assert!(
             Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--continue"])
@@ -438,6 +464,33 @@ mod tests {
 
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
+    }
+
+    #[test]
+    fn cli_parses_fork_session_flags() {
+        let cli =
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork"]).expect("parse ox run --fork");
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("expected Run command");
+        };
+        assert_eq!(run.session.to_mode(), SessionMode::ForkLatest);
+
+        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--fork"])
+            .expect("parse ox run --session s1 --fork");
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("expected Run command");
+        };
+        assert_eq!(run.session.to_mode(), SessionMode::Fork("s1".into()));
+
+        let cli = Cli::try_parse_from(["ox", "--fork", "--session-db", "/tmp/ox.db"])
+            .expect("parse interactive ox --fork");
+        assert!(cli.command.is_none());
+        assert_eq!(cli.chat.session.to_mode(), SessionMode::ForkLatest);
+
+        assert!(
+            Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork", "--no-session"]).is_err(),
+            "--fork and --no-session must conflict"
+        );
     }
 
     #[test]
