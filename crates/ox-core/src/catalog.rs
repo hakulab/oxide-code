@@ -41,6 +41,26 @@ fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
     }
 }
 
+/// Input media modality accepted by a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputModality {
+    /// Plain text input.
+    Text,
+    /// Raster or vector image input.
+    Image,
+    /// PDF document input.
+    Pdf,
+    /// Audio input.
+    Audio,
+    /// Video input.
+    Video,
+}
+
+fn default_input_modalities() -> Vec<InputModality> {
+    vec![InputModality::Text]
+}
+
 /// Objective metadata for a single model in a [`ModelCatalog`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +85,12 @@ pub struct CatalogModel {
     /// When empty and `supports_reasoning` is `true`, any [`ReasoningEffort`] passes through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_efforts: Vec<ReasoningEffort>,
+    /// Input modalities accepted by this model (defaults to text only).
+    #[serde(default = "default_input_modalities")]
+    pub input_modalities: Vec<InputModality>,
+    /// Optional maximum attachment payload size in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_attachment_bytes: Option<u64>,
 }
 
 impl CatalogModel {
@@ -72,6 +98,32 @@ impl CatalogModel {
     #[must_use]
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Returns `true` when this model accepts attachments with the given MIME `media_type`.
+    #[must_use]
+    pub fn supports_media_type(&self, media_type: &str) -> bool {
+        let mime = media_type.split(';').next().unwrap_or("").trim();
+        let Some((ty, subtype)) = mime.split_once('/') else {
+            return false;
+        };
+        if subtype.is_empty() {
+            return false;
+        }
+        let modality = if ty.eq_ignore_ascii_case("text") {
+            InputModality::Text
+        } else if ty.eq_ignore_ascii_case("image") {
+            InputModality::Image
+        } else if ty.eq_ignore_ascii_case("application") && subtype.eq_ignore_ascii_case("pdf") {
+            InputModality::Pdf
+        } else if ty.eq_ignore_ascii_case("audio") {
+            InputModality::Audio
+        } else if ty.eq_ignore_ascii_case("video") {
+            InputModality::Video
+        } else {
+            return false;
+        };
+        self.input_modalities.contains(&modality)
     }
 
     /// Clamps a requested [`ReasoningEffort`] to what this model supports.
@@ -229,12 +281,22 @@ mod tests {
         let carbon = catalog.get("gemini-4-carbon").unwrap();
         assert_eq!(carbon.wire, ProviderWire::Google);
         assert!(carbon.supports_reasoning);
+        assert_eq!(
+            carbon.input_modalities,
+            vec![
+                InputModality::Text,
+                InputModality::Image,
+                InputModality::Pdf
+            ]
+        );
 
         let astra = catalog.get("gpt-6.2-astra").unwrap();
         assert_eq!(astra.wire, ProviderWire::OpenAi);
+        assert!(astra.supports_media_type("image/png"));
 
         let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
         assert_eq!(sonnet.wire, ProviderWire::Anthropic);
+        assert!(sonnet.supports_media_type("application/pdf"));
 
         assert_eq!(catalog.models().count(), 9);
     }
@@ -454,6 +516,8 @@ mod tests {
             max_output_tokens: 4_096,
             supports_reasoning: false,
             supported_efforts: vec![ReasoningEffort::Low],
+            input_modalities: vec![InputModality::Text],
+            max_attachment_bytes: None,
         };
         assert_eq!(non_reasoning.display_name(), "my-local-model");
         assert_eq!(
@@ -469,6 +533,8 @@ mod tests {
             max_output_tokens: 16_384,
             supports_reasoning: true,
             supported_efforts: Vec::new(),
+            input_modalities: vec![InputModality::Text],
+            max_attachment_bytes: None,
         };
         assert_eq!(unconstrained.display_name(), "My Reasoning Model");
         assert_eq!(
@@ -484,6 +550,8 @@ mod tests {
             max_output_tokens: 16_384,
             supports_reasoning: true,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Low],
+            input_modalities: vec![InputModality::Text],
+            max_attachment_bytes: None,
         };
         assert_eq!(
             bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::High),
@@ -532,5 +600,45 @@ mod tests {
             catalog.clamp_reasoning_effort("unknown-model", Some(ReasoningEffort::Xhigh)),
             Some(ReasoningEffort::Xhigh)
         );
+    }
+
+    #[test]
+    fn input_modalities_default_and_supports_media_type() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "text-only"
+            provider_wire = "openai"
+            context_window = 32768
+            max_output_tokens = 4096
+
+            [[models]]
+            id = "full-multimodal"
+            provider_wire = "google"
+            context_window = 1048576
+            max_output_tokens = 65536
+            input_modalities = ["text", "image", "pdf", "audio", "video"]
+            max_attachment_bytes = 20971520
+        "#})
+        .unwrap();
+
+        let text_only = catalog.get("text-only").unwrap();
+        assert_eq!(text_only.input_modalities, vec![InputModality::Text]);
+        assert_eq!(text_only.max_attachment_bytes, None);
+        assert!(text_only.supports_media_type("text/plain"));
+        assert!(text_only.supports_media_type("TEXT/MARKDOWN; charset=utf-8"));
+        assert!(!text_only.supports_media_type("text/"));
+        assert!(!text_only.supports_media_type("image/png"));
+        assert!(!text_only.supports_media_type("application/pdf"));
+
+        let multimodal = catalog.get("full-multimodal").unwrap();
+        assert_eq!(multimodal.max_attachment_bytes, Some(20_971_520));
+        assert!(multimodal.supports_media_type("text/plain"));
+        assert!(multimodal.supports_media_type("image/jpeg"));
+        assert!(!multimodal.supports_media_type("image/"));
+        assert!(!multimodal.supports_media_type("text"));
+        assert!(multimodal.supports_media_type("application/pdf"));
+        assert!(multimodal.supports_media_type("audio/mpeg"));
+        assert!(multimodal.supports_media_type("video/mp4"));
+        assert!(!multimodal.supports_media_type("application/octet-stream"));
     }
 }

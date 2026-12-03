@@ -58,6 +58,9 @@ pub enum ClientError {
     /// Failed to decode or parse an SSE event payload.
     #[error("stream parse error: {0}")]
     StreamParse(String),
+    /// Request contained a content block not supported by this provider wire.
+    #[error("unsupported content block: {0}")]
+    UnsupportedContent(String),
 }
 
 /// Reason a model stopped generating tokens.

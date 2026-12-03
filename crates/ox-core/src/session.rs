@@ -1,16 +1,20 @@
 //! SQLite-backed persistence for conversation sessions and messages.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::fs;
-use crate::message::{ContentBlock, Message, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Errors produced while opening or querying a [`SessionStore`].
 #[derive(Debug, Error)]
@@ -64,6 +68,15 @@ pub enum SessionError {
         /// Raw role value read from SQLite.
         role: String,
     },
+    /// Referenced content-addressed blob does not exist in the store.
+    #[error("blob not found: {sha256}")]
+    BlobNotFound {
+        /// Lowercase hex SHA-256 digest of the missing blob.
+        sha256: String,
+    },
+    /// Attachment payload contained invalid base64 data.
+    #[error("invalid base64 attachment payload: {0}")]
+    InvalidBase64(#[from] base64::DecodeError),
     /// Failed to serialize or deserialize message content JSON.
     #[error("failed to encode or decode message content: {0}")]
     Json(#[from] serde_json::Error),
@@ -212,18 +225,23 @@ impl SessionStore {
 
     /// Appends a message to an existing session, assigning the next sequence number and bumping the
     /// session's `updated_at` timestamp.
+    ///
+    /// Inline base64 attachments are decoded, deduplicated into the `blobs` table by SHA-256, and
+    /// persisted as [`AttachmentSource::BlobRef`] blocks.
     pub fn append_message(
         &self,
         session_id: &str,
         message: &Message,
     ) -> Result<StoredMessage, SessionError> {
-        let content_json = serde_json::to_string(&message.content)?;
         let role = role_to_str(message.role);
         let now = now_millis();
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
         touch_session(&tx, session_id, now)?;
+
+        let persisted_content = store_message_blobs(&tx, &message.content, now)?;
+        let content_json = serde_json::to_string(&persisted_content)?;
 
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -244,8 +262,57 @@ impl SessionStore {
             id,
             session_id: session_id.to_owned(),
             seq,
-            message: message.clone(),
+            message: Message {
+                role: message.role,
+                content: persisted_content,
+            },
             created_at: now,
+        })
+    }
+
+    /// Fetches raw bytes for a content-addressed blob by its lowercase hex SHA-256 digest.
+    pub fn get_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        self.conn
+            .query_row(
+                "SELECT data FROM blobs WHERE sha256 = ?1",
+                params![sha256],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(SessionError::from)
+    }
+
+    /// Returns a copy of `message` with any [`AttachmentSource::BlobRef`] attachments resolved to
+    /// inline [`AttachmentSource::Base64`] payloads.
+    pub fn hydrate_message(&self, message: &Message) -> Result<Message, SessionError> {
+        let mut content = Vec::with_capacity(message.content.len());
+        for block in &message.content {
+            match block {
+                ContentBlock::Attachment {
+                    media_type,
+                    filename,
+                    source: AttachmentSource::BlobRef { sha256, .. },
+                } => {
+                    let Some(bytes) = self.get_blob(sha256)? else {
+                        return Err(SessionError::BlobNotFound {
+                            sha256: sha256.clone(),
+                        });
+                    };
+                    content.push(ContentBlock::Attachment {
+                        media_type: media_type.clone(),
+                        filename: filename.clone(),
+                        source: AttachmentSource::Base64 {
+                            data: BASE64_STANDARD.encode(bytes),
+                        },
+                    });
+                }
+
+                other => content.push(other.clone()),
+            }
+        }
+        Ok(Message {
+            role: message.role,
+            content,
         })
     }
 
@@ -432,8 +499,66 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
         )?;
     }
 
+    if version < 2 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS blobs (
+                 sha256 TEXT PRIMARY KEY,
+                 media_type TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL,
+                 data BLOB NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+
+             PRAGMA user_version = 2;",
+        )?;
+    }
+
     tx.commit()?;
     Ok(())
+}
+
+fn store_message_blobs(
+    tx: &Transaction<'_>,
+    blocks: &[ContentBlock],
+    now: i64,
+) -> Result<Vec<ContentBlock>, SessionError> {
+    let mut persisted = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match block {
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                source: AttachmentSource::Base64 { data },
+            } => {
+                let raw = BASE64_STANDARD.decode(data)?;
+                let sha256 = sha256_hex(&raw);
+                let size_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+                let size_bytes_i64 = i64::try_from(raw.len()).unwrap_or(i64::MAX);
+                tx.execute(
+                    "INSERT OR IGNORE INTO blobs (sha256, media_type, size_bytes, data, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![sha256, media_type, size_bytes_i64, raw, now],
+                )?;
+                persisted.push(ContentBlock::Attachment {
+                    media_type: media_type.clone(),
+                    filename: filename.clone(),
+                    source: AttachmentSource::BlobRef { sha256, size_bytes },
+                });
+            }
+
+            other => persisted.push(other.clone()),
+        }
+    }
+    Ok(persisted)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {
@@ -966,5 +1091,176 @@ mod tests {
         let loaded = store.load_messages("session-1").expect("load messages");
         let sequences: Vec<i64> = loaded.iter().map(|msg| msg.seq).collect();
         assert_eq!(sequences, vec![0, 1]);
+    }
+
+    #[test]
+    fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Images", "model-a", "/work")
+            .expect("create session-1");
+
+        let raw_bytes = b"\x89PNG\r\n\x1a\nhello-image";
+        let encoded = BASE64_STANDARD.encode(raw_bytes);
+        let expected_sha = sha256_hex(raw_bytes);
+
+        let msg = Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "Describe this".into(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: Some("shot.png".into()),
+                    source: AttachmentSource::Base64 {
+                        data: encoded.clone(),
+                    },
+                },
+            ],
+        };
+
+        let first = store
+            .append_message("session-1", &msg)
+            .expect("append first attachment");
+        let second = store
+            .append_message("session-1", &msg)
+            .expect("append duplicate attachment");
+
+        let expected_block = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("shot.png".into()),
+            source: AttachmentSource::BlobRef {
+                sha256: expected_sha.clone(),
+                size_bytes: u64::try_from(raw_bytes.len()).expect("len fits u64"),
+            },
+        };
+        assert_eq!(first.message.content[1], expected_block);
+        assert_eq!(second.message.content[1], expected_block);
+
+        let blob_count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
+            .expect("count blobs");
+        assert_eq!(blob_count, 1);
+
+        assert_eq!(
+            store.get_blob(&expected_sha).expect("get existing blob"),
+            Some(raw_bytes.to_vec())
+        );
+        assert_eq!(store.get_blob("missing").expect("get missing blob"), None);
+
+        let loaded = store.load_messages("session-1").expect("load messages");
+        assert_eq!(loaded[0].message.content[1], expected_block);
+
+        let hydrated = store
+            .hydrate_message(&loaded[0].message)
+            .expect("hydrate message");
+        assert_eq!(hydrated, msg);
+    }
+
+    #[test]
+    fn hydrate_message_errors_on_missing_blob() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "application/pdf".into(),
+                filename: None,
+                source: AttachmentSource::BlobRef {
+                    sha256: "deadbeef".into(),
+                    size_bytes: 12,
+                },
+            }],
+        };
+
+        let err = store
+            .hydrate_message(&msg)
+            .expect_err("missing blob should fail");
+        assert!(matches!(err, SessionError::BlobNotFound { sha256 } if sha256 == "deadbeef"));
+    }
+
+    #[test]
+    fn append_message_rejects_invalid_base64_attachment() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Bad base64", "model-a", "/work")
+            .expect("create session-1");
+
+        let msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: None,
+                source: AttachmentSource::Base64 {
+                    data: "not valid base64!!!".into(),
+                },
+            }],
+        };
+
+        let err = store
+            .append_message("session-1", &msg)
+            .expect_err("invalid base64 should fail");
+        assert!(matches!(err, SessionError::InvalidBase64(_)));
+        assert_eq!(
+            store.load_messages("session-1").expect("load messages"),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn migrates_v1_database_without_blobs_table_to_v2() {
+        let dir = tempdir().expect("create tempdir");
+        let db_path = dir.path().join("v1.db");
+
+        {
+            let conn = Connection::open(&db_path).expect("open raw v1 db");
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     model TEXT NOT NULL,
+                     working_dir TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     UNIQUE (session_id, seq)
+                 );
+                 PRAGMA user_version = 1;",
+            )
+            .expect("seed v1 schema");
+        }
+
+        let store = SessionStore::open(&db_path).expect("migrate v1 db to v2");
+        let version: u32 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+        store
+            .create_session("s1", "Migrated", "model-a", "/work")
+            .expect("create session after migration");
+        let payload = BASE64_STANDARD.encode(b"upgraded");
+        store
+            .append_message(
+                "s1",
+                &Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Attachment {
+                        media_type: "image/png".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 { data: payload },
+                    }],
+                },
+            )
+            .expect("store blob after v1 -> v2 migration");
     }
 }

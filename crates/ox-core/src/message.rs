@@ -13,6 +13,24 @@ pub enum Role {
     Assistant,
 }
 
+/// Storage representation for a [`ContentBlock::Attachment`] payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AttachmentSource {
+    /// Inline base64-encoded payload.
+    Base64 {
+        /// Standard base64-encoded bytes.
+        data: String,
+    },
+    /// Content-addressed reference to a blob stored in [`crate::session::SessionStore`].
+    BlobRef {
+        /// Lowercase hex SHA-256 digest of the raw bytes.
+        sha256: String,
+        /// Raw payload size in bytes.
+        size_bytes: u64,
+    },
+}
+
 /// A single structured block inside a [`Message`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -21,6 +39,16 @@ pub enum ContentBlock {
     Text {
         /// Text body.
         text: String,
+    },
+    /// Binary or document attachment supplied in a message.
+    Attachment {
+        /// MIME media type (for example `image/png` or `application/pdf`).
+        media_type: String,
+        /// Optional original filename.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filename: Option<String>,
+        /// Inline or content-addressed payload source.
+        source: AttachmentSource,
     },
     /// Model reasoning text with an optional provider-specific replay signature.
     Reasoning {
@@ -172,5 +200,38 @@ mod tests {
         let spec: ToolSpec = serde_json::from_str(raw).unwrap();
         assert_eq!(spec.name, "list_files");
         assert_eq!(spec.input_schema["required"][0], "path");
+    }
+
+    #[test]
+    fn attachment_blocks_round_trip_json() {
+        let base64_block = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("diagram.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        };
+        let blob_ref_block = ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: None,
+            source: AttachmentSource::BlobRef {
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+                size_bytes: 5,
+            },
+        };
+
+        let msg = Message {
+            role: Role::User,
+            content: vec![base64_block, blob_ref_block],
+        };
+
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"attachment""#));
+        assert!(json.contains(r#""kind":"base64""#));
+        assert!(json.contains(r#""kind":"blob_ref""#));
+        assert!(!json.contains(r#""filename":null"#));
+
+        let decoded: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, msg);
     }
 }

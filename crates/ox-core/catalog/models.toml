@@ -5,6 +5,7 @@ provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "gemini-4-neon"
@@ -13,6 +14,7 @@ provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "gemini-4-hydrogen"
@@ -21,6 +23,7 @@ provider_wire = "google"
 context_window = 1048576
 max_output_tokens = 65536
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "gpt-6.2-astra"
@@ -29,6 +32,7 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "gpt-6.2-sol"
@@ -37,6 +41,7 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "gpt-6-luna"
@@ -45,6 +50,7 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "claude-opus-5-5"
@@ -53,6 +59,7 @@ provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "claude-sonnet-5-5"
@@ -61,6 +68,7 @@ provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
 
 [[models]]
 id = "claude-haiku-5-5"
@@ -69,3 +77,4 @@ provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
