@@ -2,7 +2,7 @@
 
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -25,7 +25,7 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 
 /// JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpcError {
     /// Numeric JSON-RPC error code.
     pub code: i64,
@@ -80,7 +80,7 @@ impl RpcError {
 }
 
 /// JSON-RPC 2.0 request or notification message.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// JSON-RPC version string (`"2.0"`).
     pub jsonrpc: String,
@@ -122,7 +122,7 @@ impl Request {
 }
 
 /// JSON-RPC 2.0 notification message (a request without an `id`).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notification {
     /// JSON-RPC version string (`"2.0"`).
     pub jsonrpc: String,
@@ -145,7 +145,7 @@ impl Notification {
 }
 
 /// JSON-RPC 2.0 response message.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     /// JSON-RPC version string (`"2.0"`).
     pub jsonrpc: String,
