@@ -373,13 +373,18 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
 
     let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
     _ = write!(svg, r#"      <text y="{y}" xml:space="preserve">"#);
+    let mut prev_end_col: Option<u16> = None;
     for run in runs {
         if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
             continue;
         }
-        let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
         let fg = run.style.fg;
-        _ = write!(svg, r#"<tspan x="{run_x:.1}" fill="{fg}""#);
+        if prev_end_col == Some(run.start_col) {
+            _ = write!(svg, r#"<tspan fill="{fg}""#);
+        } else {
+            let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
+            _ = write!(svg, r#"<tspan x="{run_x:.1}" fill="{fg}""#);
+        }
         if run.style.modifier.contains(Modifier::BOLD) {
             _ = write!(svg, r#" font-weight="bold""#);
         }
@@ -394,6 +399,7 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
         }
         let escaped = escape_xml(&run.text);
         _ = write!(svg, ">{escaped}</tspan>");
+        prev_end_col = Some(run.start_col + run.cols);
     }
     _ = writeln!(svg, "</text>");
 }
@@ -641,5 +647,45 @@ mod tests {
 
         assert!(svg.contains(r#"aria-label="A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;""#));
         assert!(svg.contains("&lt;&amp;&gt;&quot;&#39;界a</tspan>"));
+    }
+
+    #[test]
+    fn omits_x_on_contiguous_styled_runs_and_emits_x_after_gaps_or_vector_glyphs() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
+        buf.set_string(0, 0, "see ", Style::default());
+        buf.set_string(
+            4,
+            0,
+            "code",
+            Style::default().fg(Color::Rgb(0x88, 0xaa, 0xff)),
+        );
+        buf.set_string(8, 0, ".", Style::default().add_modifier(Modifier::BOLD));
+        // Columns 9..11 are default-styled spaces (skipped whitespace-only run).
+        buf.set_string(
+            11,
+            0,
+            "gap",
+            Style::default().fg(Color::Rgb(0xff, 0x88, 0x44)),
+        );
+        // Column 14 is a box-drawing vector glyph.
+        buf.set_string(14, 0, "│", Style::default());
+        buf.set_string(15, 0, "end", Style::default());
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "tspan-spacing".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        // First run sets x, contiguous runs omit x.
+        assert!(svg.contains(
+            r##"<tspan x="16.0" fill="#e6e0e9">see </tspan><tspan fill="#88aaff">code</tspan><tspan fill="#e6e0e9" font-weight="bold">.</tspan>"##
+        ));
+        // Run after skipped whitespace-only run emits x (16.0 + 11 * 7.8 = 101.8).
+        assert!(svg.contains(r##"<tspan x="101.8" fill="#ff8844">gap</tspan>"##));
+        // Run after vector glyph emits x (16.0 + 15 * 7.8 = 133.0).
+        assert!(svg.contains(r##"<tspan x="133.0" fill="#e6e0e9">end"##));
     }
 }

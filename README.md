@@ -8,7 +8,7 @@
 A minimal, extensible Rust coding agent harness (`ox`) built for experienced engineers who want direct control over models, gateways, configuration, and extensions in an open, customizable ecosystem.
 
 > [!NOTE]
-> `oxide-code` is under active v0.2 development. The previous v0.1 codebase is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1).
+> `oxide-code` is under active v0.2 development. v0.1 is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1).
 
 [![oxide-code terminal UI preview](docs/assets/themes/catppuccin-mocha.svg)](docs/reference/tui/themes.md#previews)
 

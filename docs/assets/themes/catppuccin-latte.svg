@@ -304,19 +304,19 @@
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="39.4" fill="#4c4f69">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="39.4" fill="#9ca0b0" font-style="italic">Inspecting crates/ox-tui/src/style/theme.rs to verify built-in palette loading.</tspan></text>
-      <text y="131" xml:space="preserve"><tspan x="23.8" fill="#1e66f5">▸ ✓ read</tspan><tspan x="86.2" fill="#9ca0b0">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
+      <text y="131" xml:space="preserve"><tspan x="23.8" fill="#1e66f5">▸ ✓ read</tspan><tspan fill="#9ca0b0">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
       <text y="167" xml:space="preserve"><tspan x="23.8" fill="#1e66f5" font-weight="bold">Built-in Palettes</tspan></text>
-      <text y="203" xml:space="preserve"><tspan x="23.8" fill="#1e66f5">• </tspan><tspan x="39.4" fill="#4c4f69">Embedded from </tspan><tspan x="148.6" fill="#df8e1d">crates/ox-tui/themes/</tspan><tspan x="312.4" fill="#4c4f69"> and documented in </tspan><tspan x="460.6" fill="#1e66f5" text-decoration="underline">Themes</tspan><tspan x="507.4" fill="#4c4f69">.                        </tspan></text>
+      <text y="203" xml:space="preserve"><tspan x="23.8" fill="#1e66f5">• </tspan><tspan fill="#4c4f69">Embedded from </tspan><tspan fill="#df8e1d">crates/ox-tui/themes/</tspan><tspan fill="#4c4f69"> and documented in </tspan><tspan fill="#1e66f5" text-decoration="underline">Themes</tspan><tspan fill="#4c4f69">.                        </tspan></text>
       <text y="239" xml:space="preserve"><tspan x="31.6" fill="#9ca0b0"> rust</tspan></text>
       <text y="257" xml:space="preserve"><tspan x="39.4" fill="#9ca0b0" font-style="italic">// Resolve a built-in palette by name</tspan></text>
-      <text y="275" xml:space="preserve"><tspan x="39.4" fill="#8839ef">pub</tspan><tspan x="70.6" fill="#8839ef">fn</tspan><tspan x="86.2" fill="#6c6f85"> load_palette(name: </tspan><tspan x="242.2" fill="#8839ef">&amp;</tspan><tspan x="250.0" fill="#df8e1d">str</tspan><tspan x="273.4" fill="#6c6f85">) -&gt; Theme {</tspan></text>
+      <text y="275" xml:space="preserve"><tspan x="39.4" fill="#8839ef">pub</tspan><tspan x="70.6" fill="#8839ef">fn</tspan><tspan fill="#6c6f85"> load_palette(name: </tspan><tspan fill="#8839ef">&amp;</tspan><tspan fill="#df8e1d">str</tspan><tspan fill="#6c6f85">) -&gt; Theme {</tspan></text>
       <text y="293" xml:space="preserve"><tspan x="39.4" fill="#6c6f85">    Theme::by_name(name).unwrap_or_default()</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="39.4" fill="#6c6f85">}</tspan></text>
       <text y="365" xml:space="preserve"><tspan x="31.6" fill="#1e66f5" font-weight="bold"> Theme            </tspan><tspan x="179.8" fill="#1e66f5" font-weight="bold"> Mode  </tspan></text>
       <text y="401" xml:space="preserve"><tspan x="31.6" fill="#4c4f69"> catppuccin-mocha </tspan><tspan x="179.8" fill="#4c4f69"> Dark  </tspan></text>
       <text y="419" xml:space="preserve"><tspan x="31.6" fill="#4c4f69"> catppuccin-latte </tspan><tspan x="179.8" fill="#4c4f69"> Light </tspan></text>
-      <text y="509" xml:space="preserve"><tspan x="16.0" fill="#209fb5" font-weight="bold">❯ </tspan><tspan x="31.6" fill="#4c4f69">Show the semantic slots table                                                         </tspan></text>
-      <text y="545" xml:space="preserve"><tspan x="23.8" fill="#4c4f69" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" fill="#9ca0b0"> · </tspan><tspan x="164.2" fill="#1e66f5">Ctx: 9%</tspan></text>
+      <text y="509" xml:space="preserve"><tspan x="16.0" fill="#209fb5" font-weight="bold">❯ </tspan><tspan fill="#4c4f69">Show the semantic slots table                                                         </tspan></text>
+      <text y="545" xml:space="preserve"><tspan x="23.8" fill="#4c4f69" font-weight="bold">Claude Opus 5.5</tspan><tspan fill="#9ca0b0"> · </tspan><tspan fill="#1e66f5">Ctx: 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="561" rx="9.5" ry="9.5" fill="none" stroke="#bcc0cc" stroke-width="1"/>
