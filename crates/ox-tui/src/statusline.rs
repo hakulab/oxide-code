@@ -265,7 +265,7 @@ impl StatusLineProvider for CommandStatusLine {
 /// Renders the statusline for `app` into `area`.
 pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let line = build_statusline(app, ctx, area.width);
-    let widget = Paragraph::new(line).style(ctx.theme.status_bar);
+    let widget = Paragraph::new(line).style(ctx.theme.chrome.status_bar);
     frame.render_widget(widget, area);
 }
 
@@ -295,7 +295,7 @@ fn render_segments(
             continue;
         };
         if !first {
-            out.push(Span::styled(ctx.separator.to_owned(), theme.muted));
+            out.push(Span::styled(ctx.separator.to_owned(), theme.chrome.muted));
         }
         out.push(span);
         first = false;
@@ -313,18 +313,20 @@ fn render_segment(
     match segment {
         StatusSegment::Model => Some(Span::styled(
             ctx.model_display.to_owned(),
-            theme.status_bar.add_modifier(Modifier::BOLD),
+            theme.chrome.status_bar.add_modifier(Modifier::BOLD),
         )),
 
         StatusSegment::Context => Some(render_context_segment(thresholds, ctx, theme)),
 
-        StatusSegment::Expanded => ctx.expanded.then(|| Span::styled("expanded", theme.muted)),
+        StatusSegment::Expanded => ctx
+            .expanded
+            .then(|| Span::styled("expanded", theme.chrome.muted)),
 
         StatusSegment::Status => match ctx.status {
             AppStatus::Idle => None,
-            AppStatus::Thinking => Some(Span::styled("thinking", theme.tool_running)),
-            AppStatus::Streaming => Some(Span::styled("streaming", theme.tool_ok)),
-            AppStatus::RunningTool(name) => Some(Span::styled(name.clone(), theme.tool_running)),
+            AppStatus::Thinking => Some(Span::styled("thinking", theme.tool.running)),
+            AppStatus::Streaming => Some(Span::styled("streaming", theme.tool.ok)),
+            AppStatus::RunningTool(name) => Some(Span::styled(name.clone(), theme.tool.running)),
         },
 
         StatusSegment::Command(cmd) => {
@@ -349,15 +351,15 @@ fn render_context_segment(
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
         let style = if pct >= u64::from(thresholds.error_pct) {
-            theme.tool_error
+            theme.tool.error
         } else if pct >= u64::from(thresholds.warn_pct) {
-            theme.tool_running
+            theme.tool.running
         } else {
-            theme.tool_ok
+            theme.tool.ok
         };
         Span::styled(format!("Ctx: {pct}%"), style)
     } else {
-        Span::styled(format!("Ctx: {used_label}"), theme.status_bar)
+        Span::styled(format!("Ctx: {used_label}"), theme.chrome.status_bar)
     }
 }
 
@@ -686,7 +688,7 @@ mod tests {
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
         assert_eq!(ctx_span.content.as_ref(), "Ctx: 1%");
-        assert_eq!(ctx_span.style, theme.tool_ok);
+        assert_eq!(ctx_span.style, theme.tool.ok);
 
         // >= 50%: warning
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -701,7 +703,7 @@ mod tests {
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
         assert_eq!(ctx_span.content.as_ref(), "Ctx: 51%");
-        assert_eq!(ctx_span.style, theme.tool_running);
+        assert_eq!(ctx_span.style, theme.tool.running);
 
         // >= 80%: error
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -716,7 +718,7 @@ mod tests {
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
         assert_eq!(ctx_span.content.as_ref(), "Ctx: 81%");
-        assert_eq!(ctx_span.style, theme.tool_error);
+        assert_eq!(ctx_span.style, theme.tool.error);
     }
 
     #[test]
@@ -743,7 +745,7 @@ mod tests {
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
         assert_eq!(warn_span.content.as_ref(), "Ctx: 25%");
-        assert_eq!(warn_span.style, theme.tool_running);
+        assert_eq!(warn_span.style, theme.tool.running);
 
         // 45% triggers error under custom thresholds
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -758,7 +760,7 @@ mod tests {
             .find(|s| s.content.starts_with("Ctx:"))
             .expect("context span");
         assert_eq!(err_span.content.as_ref(), "Ctx: 45%");
-        assert_eq!(err_span.style, theme.tool_error);
+        assert_eq!(err_span.style, theme.tool.error);
 
         // Serde defaults populate 50 / 80 when omitted
         let parsed: StatusLineConfig = toml::from_str("").expect("deserialize empty config");

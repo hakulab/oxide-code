@@ -1,110 +1,110 @@
 # Default dark / light-safe ANSI palette for oxide-code.
 # Uses terminal default foreground / background with semantic ANSI accents and modifiers.
 
-[border]
+[chrome.border]
 dim = true
 
-[border_focused]
+[chrome.border_focused]
 fg = "cyan"
 
-[muted]
+[chrome.muted]
 dim = true
 
-[user_prefix]
+[chrome.status_bar]
+fg = "reset"
+
+[message.user_prefix]
 fg = "cyan"
 bold = true
 
-[user_body]
+[message.user_body]
 fg = "reset"
 
-[thinking_prefix]
+[message.thinking_prefix]
 dim = true
 italic = true
 
-[thinking_body]
+[message.thinking_body]
 dim = true
 italic = true
 
-[assistant_prefix]
+[message.assistant_prefix]
 fg = "green"
 bold = true
 
-[assistant_body]
+[message.assistant_body]
 fg = "reset"
 
-[tool_running]
+[message.system]
+fg = "magenta"
+
+[tool.running]
 fg = "yellow"
 
-[tool_ok]
+[tool.ok]
 fg = "green"
 
-[tool_error]
+[tool.error]
 fg = "red"
 
-[tool_body]
+[tool.body]
 dim = true
 
-[system]
-fg = "magenta"
-
-[md_heading]
+[markdown.heading]
 fg = "cyan"
 bold = true
 
-[md_bullet]
+[markdown.bullet]
 fg = "cyan"
 
-[md_inline_code]
+[markdown.inline_code]
 fg = "yellow"
 
-[md_code_block]
+[markdown.code_block]
 dim = true
 
-[md_code_fence]
+[markdown.code_fence]
 dim = true
 
-[md_blockquote]
+[markdown.blockquote]
 dim = true
 italic = true
 
-[md_rule]
+[markdown.rule]
 dim = true
 
-[md_table_border]
+[markdown.table_border]
 dim = true
 
-[md_table_header]
+[markdown.table_header]
 fg = "cyan"
 bold = true
 
-[md_code_keyword]
+[code.keyword]
 fg = "magenta"
 bold = true
 
-[md_code_string]
+[code.string]
 fg = "green"
 
-[md_code_comment]
+[code.comment]
 dim = true
 italic = true
 
-[md_code_number]
+[code.number]
 fg = "yellow"
 
-[md_code_type]
+[code.type]
 fg = "cyan"
 
-[overlay_title]
+[overlay.title]
 fg = "cyan"
 bold = true
 
-[overlay_selected]
+[overlay.selected]
 fg = "black"
 bg = "cyan"
 bold = true
 
-[overlay_item]
-fg = "reset"
-
-[status_bar]
+[overlay.item]
 fg = "reset"

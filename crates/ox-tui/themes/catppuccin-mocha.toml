@@ -1,110 +1,110 @@
 # Catppuccin Mocha palette for oxide-code.
 # Copy this file and customize any section to create your own theme.
 
-[border]
+[chrome.border]
 fg = "#45475a"
 
-[border_focused]
+[chrome.border_focused]
 fg = "#b4befe"
 
-[muted]
+[chrome.muted]
 fg = "#6c7086"
 
-[user_prefix]
+[chrome.status_bar]
+fg = "#cdd6f4"
+bg = "#313244"
+
+[message.user_prefix]
 fg = "#74c7ec"
 bold = true
 
-[user_body]
+[message.user_body]
 fg = "#cdd6f4"
 
-[thinking_prefix]
+[message.thinking_prefix]
 fg = "#6c7086"
 italic = true
 
-[thinking_body]
+[message.thinking_body]
 fg = "#6c7086"
 italic = true
 
-[assistant_prefix]
+[message.assistant_prefix]
 fg = "#a6e3a1"
 bold = true
 
-[assistant_body]
+[message.assistant_body]
 fg = "#cdd6f4"
 
-[tool_running]
+[message.system]
+fg = "#cba6f7"
+
+[tool.running]
 fg = "#f9e2af"
 
-[tool_ok]
+[tool.ok]
 fg = "#89b4fa"
 
-[tool_error]
+[tool.error]
 fg = "#f38ba8"
 
-[tool_body]
+[tool.body]
 fg = "#a6adc8"
 
-[system]
-fg = "#cba6f7"
-
-[md_heading]
+[markdown.heading]
 fg = "#89b4fa"
 bold = true
 
-[md_bullet]
+[markdown.bullet]
 fg = "#89b4fa"
 
-[md_inline_code]
+[markdown.inline_code]
 fg = "#f9e2af"
 
-[md_code_block]
+[markdown.code_block]
 fg = "#a6adc8"
 
-[md_code_fence]
+[markdown.code_fence]
 fg = "#6c7086"
 
-[md_blockquote]
+[markdown.blockquote]
 fg = "#a6adc8"
 italic = true
 
-[md_rule]
+[markdown.rule]
 fg = "#6c7086"
 
-[md_table_border]
+[markdown.table_border]
 fg = "#6c7086"
 
-[md_table_header]
+[markdown.table_header]
 fg = "#89b4fa"
 bold = true
 
-[md_code_keyword]
+[code.keyword]
 fg = "#cba6f7"
 
-[md_code_string]
+[code.string]
 fg = "#a6e3a1"
 
-[md_code_comment]
+[code.comment]
 fg = "#6c7086"
 italic = true
 
-[md_code_number]
+[code.number]
 fg = "#fab387"
 
-[md_code_type]
+[code.type]
 fg = "#f9e2af"
 
-[overlay_title]
+[overlay.title]
 fg = "#89b4fa"
 bold = true
 
-[overlay_selected]
+[overlay.selected]
 fg = "#1e1e2e"
 bg = "#b4befe"
 bold = true
 
-[overlay_item]
+[overlay.item]
 fg = "#cdd6f4"
-
-[status_bar]
-fg = "#cdd6f4"
-bg = "#313244"
