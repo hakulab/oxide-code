@@ -223,6 +223,91 @@ impl fmt::Display for KeyChord {
     }
 }
 
+/// Ordered sequence of one or more [`KeyChord`]s used as a keymap lookup key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeySequence(Vec<KeyChord>);
+
+impl KeySequence {
+    /// Creates a single-chord sequence.
+    #[must_use]
+    pub fn single(chord: KeyChord) -> Self {
+        Self(vec![chord])
+    }
+
+    /// Creates a sequence from a list of chords.
+    #[must_use]
+    pub const fn from_chords(chords: Vec<KeyChord>) -> Self {
+        Self(chords)
+    }
+
+    /// Returns the ordered chords in this sequence.
+    #[must_use]
+    pub fn chords(&self) -> &[KeyChord] {
+        &self.0
+    }
+
+    /// Returns the number of chords in this sequence.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` when this sequence contains no chords.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<KeyChord> for KeySequence {
+    fn from(chord: KeyChord) -> Self {
+        Self::single(chord)
+    }
+}
+
+impl FromStr for KeySequence {
+    type Err = KeymapError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let mut chords = Vec::new();
+        for token in input.split_ascii_whitespace() {
+            chords.push(token.parse::<KeyChord>()?);
+        }
+        if chords.is_empty() {
+            return Err(KeymapError::InvalidChord {
+                chord: input.to_owned(),
+                reason: "empty key sequence",
+            });
+        }
+        Ok(Self(chords))
+    }
+}
+
+impl fmt::Display for KeySequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (idx, chord) in self.0.iter().enumerate() {
+            if idx > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{chord}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Result of resolving a candidate [`KeyChord`] slice against a [`Keymap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMatch {
+    /// Exact match with no longer sequence sharing this prefix.
+    Exact(CommandId),
+    /// Exact match that is also a strict prefix of one or more longer sequences.
+    ExactAndPrefix(CommandId),
+    /// Strict prefix of one or more longer sequences with no exact match.
+    Prefix,
+    /// Neither an exact match nor a prefix of any bound sequence.
+    None,
+}
+
 /// Semantic TUI command triggered by a [`KeyChord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
@@ -280,6 +365,8 @@ pub enum CommandId {
     OpenPalette,
     /// Open the current input buffer in an external editor.
     OpenEditor,
+    /// Open the interactive conversation rewind picker.
+    OpenRewind,
     /// Redraw the terminal and hide earlier turns while preserving history.
     ClearScreen,
     /// Toggle expanded / collapsed tool call details.
@@ -322,6 +409,7 @@ impl CommandId {
         Self::PageDown,
         Self::OpenPalette,
         Self::OpenEditor,
+        Self::OpenRewind,
         Self::ClearScreen,
         Self::ToggleExpand,
         Self::DismissOverlay,
@@ -360,6 +448,7 @@ impl CommandId {
             Self::PageDown => "page-down",
             Self::OpenPalette => "open-palette",
             Self::OpenEditor => "open-editor",
+            Self::OpenRewind => "open-rewind",
             Self::ClearScreen => "clear-screen",
             Self::ToggleExpand => "toggle-expand",
             Self::DismissOverlay => "dismiss-overlay",
@@ -405,6 +494,7 @@ impl CommandId {
             Self::PageDown => "Scroll transcript down by page",
             Self::OpenPalette => "Open command palette",
             Self::OpenEditor => "Edit prompt in $VISUAL / $EDITOR",
+            Self::OpenRewind => "Rewind conversation to an earlier turn",
             Self::ClearScreen => "Clear screen (keep recent turns)",
             Self::ToggleExpand => "Toggle tool output",
             Self::DismissOverlay => "Dismiss overlay",
@@ -414,10 +504,10 @@ impl CommandId {
     }
 }
 
-/// Configurable mapping from [`KeyChord`] to [`CommandId`].
+/// Configurable mapping from [`KeySequence`] to [`CommandId`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    bindings: HashMap<KeyChord, CommandId>,
+    bindings: HashMap<KeySequence, CommandId>,
 }
 
 impl Default for Keymap {
@@ -430,145 +520,224 @@ impl Default for Keymap {
     }
 }
 
-fn bind_default_cursor(bindings: &mut HashMap<KeyChord, CommandId>) {
+fn insert_chord(
+    bindings: &mut HashMap<KeySequence, CommandId>,
+    chord: KeyChord,
+    command: CommandId,
+) {
+    bindings.insert(KeySequence::single(chord), command);
+}
+
+fn bind_default_cursor(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Cursor: character
-    bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
-    bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Left),
+        CommandId::MoveCursorLeft,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Right),
+        CommandId::MoveCursorRight,
+    );
 
     // Cursor: word
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
         CommandId::MoveWordLeft,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
         CommandId::MoveWordLeft,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
         CommandId::MoveWordRight,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
         CommandId::MoveWordRight,
     );
 
     // Cursor: line and buffer
-    bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart);
-    bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
-    bindings.insert(
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Home),
+        CommandId::MoveLineStart,
+    );
+    insert_chord(bindings, KeyChord::ctrl('a'), CommandId::MoveLineStart);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
         CommandId::MoveLineStart,
     );
-    bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd);
-    bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
-    bindings.insert(
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::End),
+        CommandId::MoveLineEnd,
+    );
+    insert_chord(bindings, KeyChord::ctrl('e'), CommandId::MoveLineEnd);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
         CommandId::MoveLineEnd,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
         CommandId::MoveCursorHome,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
         CommandId::MoveCursorHome,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
         CommandId::MoveCursorEnd,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
         CommandId::MoveCursorEnd,
     );
 }
 
-fn bind_default_editing(bindings: &mut HashMap<KeyChord, CommandId>) {
+fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Deletion and yank
-    bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
-    bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
-    bindings.insert(
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Backspace),
+        CommandId::Backspace,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Delete),
+        CommandId::Delete,
+    );
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
         CommandId::KillWordLeft,
     );
-    bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
-    bindings.insert(
+    insert_chord(bindings, KeyChord::ctrl('w'), CommandId::KillWordLeft);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
         CommandId::KillWordLeft,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
         CommandId::KillWordRight,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
         CommandId::KillWordRight,
     );
-    bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
-    bindings.insert(
+    insert_chord(bindings, KeyChord::ctrl('u'), CommandId::KillToLineStart);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
         CommandId::KillToLineStart,
     );
-    bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
-    bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
+    insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
+    insert_chord(bindings, KeyChord::ctrl('y'), CommandId::Yank);
 
     // History and search
-    bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
-    bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
-    bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
+    insert_chord(bindings, KeyChord::ctrl('p'), CommandId::HistoryPrev);
+    insert_chord(bindings, KeyChord::ctrl('n'), CommandId::HistoryNext);
+    insert_chord(bindings, KeyChord::ctrl('r'), CommandId::ReverseSearch);
 
     // Submit and newline
-    bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
-    bindings.insert(
+    insert_chord(bindings, KeyChord::plain(KeyCode::Enter), CommandId::Submit);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
         CommandId::SteerInterrupt,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
         CommandId::InsertNewline,
     );
-    bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
-    bindings.insert(
+    insert_chord(bindings, KeyChord::ctrl('j'), CommandId::InsertNewline);
+    insert_chord(
+        bindings,
         KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
         CommandId::InsertNewline,
     );
 }
 
-fn bind_default_session(bindings: &mut HashMap<KeyChord, CommandId>) {
+fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Transcript scroll
-    bindings.insert(KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
-    bindings.insert(KeyChord::plain(KeyCode::Down), CommandId::ScrollDown);
-    bindings.insert(KeyChord::plain(KeyCode::PageUp), CommandId::PageUp);
-    bindings.insert(KeyChord::plain(KeyCode::PageDown), CommandId::PageDown);
+    insert_chord(bindings, KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Down),
+        CommandId::ScrollDown,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::PageUp),
+        CommandId::PageUp,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::PageDown),
+        CommandId::PageDown,
+    );
 
     // Session and app
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(
             KeyCode::Char('p'),
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         ),
         CommandId::OpenPalette,
     );
-    bindings.insert(
+    insert_chord(
+        bindings,
         KeyChord::new(
             KeyCode::Char('p'),
             KeyModifiers::SUPER | KeyModifiers::SHIFT,
         ),
         CommandId::OpenPalette,
     );
-    bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
-    bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
-    bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
-    bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
-    bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
-    bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
+    insert_chord(bindings, KeyChord::ctrl('g'), CommandId::OpenEditor);
+    bindings.insert(
+        KeySequence::from_chords(vec![KeyChord::ctrl('x'), KeyChord::ctrl('e')]),
+        CommandId::OpenEditor,
+    );
+    bindings.insert(
+        KeySequence::from_chords(vec![
+            KeyChord::plain(KeyCode::Esc),
+            KeyChord::plain(KeyCode::Esc),
+        ]),
+        CommandId::OpenRewind,
+    );
+    insert_chord(bindings, KeyChord::ctrl('l'), CommandId::ClearScreen);
+    insert_chord(bindings, KeyChord::ctrl('o'), CommandId::ToggleExpand);
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Esc),
+        CommandId::DismissOverlay,
+    );
+    insert_chord(bindings, KeyChord::ctrl('c'), CommandId::Quit);
+    insert_chord(bindings, KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
 }
 
 impl Keymap {
     /// Builds a [`Keymap`] by applying `[keybindings]` overrides on top of [`Keymap::default`].
     ///
-    /// Each configured action replaces all default chords for that action. An empty list unbinds
+    /// Each configured action replaces all default sequences for that action. An empty list unbinds
     /// the action completely.
     pub fn from_config(config: &KeybindingsConfig) -> Result<Self, KeymapError> {
         let mut keymap = Self::default();
@@ -576,44 +745,102 @@ impl Keymap {
             let command = CommandId::from_name(action_name)
                 .ok_or_else(|| KeymapError::UnknownAction(action_name.clone()))?;
             keymap.unbind_command(command);
-            for raw_chord in binding_value.chords() {
-                let chord = raw_chord.parse::<KeyChord>()?;
-                keymap.bind(chord, command);
+            for raw_sequence in binding_value.chords() {
+                let sequence = raw_sequence.parse::<KeySequence>()?;
+                keymap.bind(sequence, command);
             }
         }
         Ok(keymap)
     }
 
-    /// Binds or overrides `chord` to trigger `command`.
-    pub fn bind(&mut self, chord: KeyChord, command: CommandId) {
-        self.bindings.insert(chord, command);
+    /// Binds or overrides `sequence` to trigger `command`.
+    pub fn bind(&mut self, sequence: impl Into<KeySequence>, command: CommandId) {
+        self.bindings.insert(sequence.into(), command);
     }
 
-    /// Removes any binding for `chord`.
+    /// Removes any single-chord binding for `chord`.
     pub fn unbind(&mut self, chord: &KeyChord) {
-        self.bindings.remove(chord);
+        self.bindings.remove(&KeySequence::single(*chord));
     }
 
-    /// Removes every chord currently bound to `command`.
+    /// Removes any binding for `sequence`.
+    pub fn unbind_sequence(&mut self, sequence: &KeySequence) {
+        self.bindings.remove(sequence);
+    }
+
+    /// Removes every sequence currently bound to `command`.
     pub fn unbind_command(&mut self, command: CommandId) {
         self.bindings.retain(|_, bound| *bound != command);
     }
 
-    /// Returns all chords currently bound to `command` in deterministic display order.
+    /// Returns all single-chord bindings for `command` in deterministic display order.
     #[must_use]
     pub fn chords_for(&self, command: CommandId) -> Vec<KeyChord> {
         let mut chords: Vec<KeyChord> = self
             .bindings
             .iter()
-            .filter_map(|(&chord, &bound)| (bound == command).then_some(chord))
+            .filter_map(|(seq, &bound)| {
+                if bound == command && seq.len() == 1 {
+                    seq.chords().first().copied()
+                } else {
+                    None
+                }
+            })
             .collect();
         chords.sort_by_key(|chord| (modifier_rank(chord.modifiers), chord.to_string()));
         chords
     }
 
-    /// Resolves a terminal [`KeyEvent`] to its bound [`CommandId`], if any.
+    /// Returns all sequences currently bound to `command` in deterministic display order.
+    #[must_use]
+    pub fn sequences_for(&self, command: CommandId) -> Vec<KeySequence> {
+        let mut sequences: Vec<KeySequence> = self
+            .bindings
+            .iter()
+            .filter(|&(_, &bound)| bound == command)
+            .map(|(seq, _)| seq.clone())
+            .collect();
+        sequences.sort_by_key(|seq| {
+            let first_rank = seq
+                .chords()
+                .first()
+                .map_or(u8::MAX, |chord| modifier_rank(chord.modifiers));
+            (seq.len(), first_rank, seq.to_string())
+        });
+        sequences
+    }
+
+    /// Resolves a single terminal [`KeyEvent`] to its bound [`CommandId`], if any.
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
-        self.bindings.get(&KeyChord::from(key)).copied()
+        self.bindings
+            .get(&KeySequence::single(KeyChord::from(key)))
+            .copied()
+    }
+
+    /// Resolves a candidate [`KeyChord`] prefix against all bound sequences.
+    #[must_use]
+    pub fn resolve_sequence(&self, prefix: &[KeyChord]) -> KeyMatch {
+        if prefix.is_empty() {
+            return KeyMatch::None;
+        }
+
+        let mut exact = None;
+        let mut has_longer = false;
+        for (seq, &cmd) in &self.bindings {
+            let chords = seq.chords();
+            if chords == prefix {
+                exact = Some(cmd);
+            } else if chords.len() > prefix.len() && chords.starts_with(prefix) {
+                has_longer = true;
+            }
+        }
+
+        match (exact, has_longer) {
+            (Some(cmd), true) => KeyMatch::ExactAndPrefix(cmd),
+            (Some(cmd), false) => KeyMatch::Exact(cmd),
+            (None, true) => KeyMatch::Prefix,
+            (None, false) => KeyMatch::None,
+        }
     }
 }
 
@@ -638,7 +865,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ox_core::config::{KeyBindingValue, KeybindingsConfig};
 
-    use super::{CommandId, KeyChord, Keymap, KeymapError};
+    use super::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
 
     #[test]
     fn default_keymap_maps_core_bindings_and_reserves_esc() {
@@ -992,6 +1219,110 @@ mod tests {
         assert_eq!(
             format_chords(CommandId::OpenPalette),
             ["Ctrl+Shift+P", "Shift+Cmd+P"]
+        );
+    }
+
+    #[test]
+    fn key_sequence_parses_formats_and_rejects_empty() {
+        let single: KeySequence = "Ctrl+G".parse().expect("parse single chord");
+        assert_eq!(single.len(), 1);
+        assert!(!single.is_empty());
+        assert_eq!(single.to_string(), "Ctrl+G");
+
+        let seq: KeySequence = "  ctrl+x   ctrl+e  ".parse().expect("parse chord sequence");
+        assert_eq!(
+            seq,
+            KeySequence::from_chords(vec![KeyChord::ctrl('x'), KeyChord::ctrl('e')])
+        );
+        assert_eq!(seq.len(), 2);
+        assert_eq!(seq.to_string(), "Ctrl+X Ctrl+E");
+        assert_eq!(
+            seq.to_string()
+                .parse::<KeySequence>()
+                .expect("roundtrip display"),
+            seq
+        );
+
+        let esc_esc: KeySequence = "esc esc".parse().expect("parse Esc Esc");
+        assert_eq!(esc_esc.to_string(), "Esc Esc");
+
+        for bad in ["", "   ", "Ctrl+X BadKey"] {
+            assert!(
+                matches!(
+                    bad.parse::<KeySequence>(),
+                    Err(KeymapError::InvalidChord { .. })
+                ),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn default_keymap_resolves_multi_key_sequences_and_prefixes() {
+        let keymap = Keymap::default();
+
+        assert_eq!(
+            keymap.resolve_sequence(&[]),
+            KeyMatch::None,
+            "empty prefix should not match"
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::plain(KeyCode::Esc)]),
+            KeyMatch::ExactAndPrefix(CommandId::DismissOverlay)
+        );
+        assert_eq!(
+            keymap
+                .resolve_sequence(&[KeyChord::plain(KeyCode::Esc), KeyChord::plain(KeyCode::Esc),]),
+            KeyMatch::Exact(CommandId::OpenRewind)
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::ctrl('x')]),
+            KeyMatch::Prefix
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::ctrl('x'), KeyChord::ctrl('e')]),
+            KeyMatch::Exact(CommandId::OpenEditor)
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::ctrl('g')]),
+            KeyMatch::Exact(CommandId::OpenEditor)
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::ctrl('x'), KeyChord::ctrl('a')]),
+            KeyMatch::None
+        );
+
+        let editor_sequences: Vec<String> = keymap
+            .sequences_for(CommandId::OpenEditor)
+            .into_iter()
+            .map(|seq| seq.to_string())
+            .collect();
+        assert_eq!(editor_sequences, ["Ctrl+G", "Ctrl+X Ctrl+E"]);
+
+        let rewind_sequences: Vec<String> = keymap
+            .sequences_for(CommandId::OpenRewind)
+            .into_iter()
+            .map(|seq| seq.to_string())
+            .collect();
+        assert_eq!(rewind_sequences, ["Esc Esc"]);
+    }
+
+    #[test]
+    fn from_config_supports_multi_key_sequences() {
+        let mut config = KeybindingsConfig::new();
+        config.insert(
+            "open-rewind".into(),
+            KeyBindingValue::Single("Ctrl+X r".into()),
+        );
+        let keymap = Keymap::from_config(&config).expect("valid sequence override");
+        assert_eq!(
+            keymap
+                .resolve_sequence(&[KeyChord::plain(KeyCode::Esc), KeyChord::plain(KeyCode::Esc),]),
+            KeyMatch::None
+        );
+        assert_eq!(
+            keymap.resolve_sequence(&[KeyChord::ctrl('x'), KeyChord::plain(KeyCode::Char('r'))]),
+            KeyMatch::Exact(CommandId::OpenRewind)
         );
     }
 }

@@ -521,13 +521,13 @@ impl CommandRegistry {
         lines.push("| --- | --- | --- |".to_owned());
 
         for &action in CommandId::ALL {
-            let chords = keymap.chords_for(action);
-            let keys = if chords.is_empty() {
+            let sequences = keymap.sequences_for(action);
+            let keys = if sequences.is_empty() {
                 "*(unbound)*".to_owned()
             } else {
-                chords
+                sequences
                     .into_iter()
-                    .map(|chord| format!("`{chord}`"))
+                    .map(|seq| format!("`{seq}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             };

@@ -151,6 +151,9 @@ pub struct TuiInputPatch {
     /// Override for maximum input height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_height: Option<u16>,
+    /// Override for the multi-key chord sequence timeout in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chord_timeout_ms: Option<u64>,
     /// Partial mouse input overrides (`[tui.input.mouse]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse: Option<TuiMousePatch>,
@@ -337,6 +340,7 @@ fn merge_input_patch(target: &mut TuiInputPatch, overlay: TuiInputPatch) {
     merge_opt(&mut target.padding_x, overlay.padding_x);
     merge_opt(&mut target.min_height, overlay.min_height);
     merge_opt(&mut target.max_height, overlay.max_height);
+    merge_opt(&mut target.chord_timeout_ms, overlay.chord_timeout_ms);
 
     if let Some(overlay_mouse) = overlay.mouse {
         let mouse = target.mouse.get_or_insert_with(TuiMousePatch::default);

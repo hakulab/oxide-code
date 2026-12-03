@@ -1,7 +1,7 @@
 //! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -11,13 +11,15 @@ use ox_core::message::ContentBlock;
 use ox_core::session::is_user_turn;
 
 use crate::input::command::{CommandContext, CommandEffect};
-use crate::input::keymap::CommandId;
+use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{PasteResult, parse_pasted_file_paths};
 use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
 use crate::render::markdown::CodeBlockSnippet;
 
-use super::{App, AppAction, PendingAttachment, format_attachment_label, message_text};
+use super::{
+    App, AppAction, PendingAttachment, PendingChord, format_attachment_label, message_text,
+};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
@@ -31,6 +33,7 @@ impl App {
     ///
     /// Paste events are ignored while an inline overlay is open.
     pub fn handle_paste(&mut self, text: String) {
+        self.pending_chord = None;
         if self.overlay.is_some() {
             return;
         }
@@ -94,67 +97,76 @@ impl App {
 
     /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        self.handle_key_at(key, Instant::now())
+    }
+
+    /// Handles a terminal key event at an explicit monotonic timestamp `now`.
+    pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         if key.kind != KeyEventKind::Press {
             return None;
         }
 
+        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+        if let Some(pending) = &self.pending_chord
+            && now.saturating_duration_since(pending.started_at) >= timeout
+        {
+            self.pending_chord = None;
+        }
+
         if self.keymap.resolve(&key) == Some(CommandId::Quit) {
+            self.pending_chord = None;
             self.should_quit = true;
             return Some(AppAction::Quit);
         }
 
-        if let Some(overlay) = self.overlay.as_mut() {
-            if let Some(outcome) = overlay.handle_key(key) {
-                self.overlay = None;
-                let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
-                let rewind_prefill = self.rewind_picker_prefill.take();
-                let copy_blocks = self.copy_code_blocks.take();
-                if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
-                    self.set_input(selected.clone());
+        if self.overlay.is_some() {
+            self.pending_chord = None;
+            return self.handle_overlay_key(key);
+        }
+
+        if self.active_trigger.is_some() {
+            self.pending_chord = None;
+            if self.handle_trigger_key(key) {
+                return None;
+            }
+        }
+
+        let chord = KeyChord::from(&key);
+        let had_pending = self.pending_chord.is_some();
+        let mut candidate = self
+            .pending_chord
+            .take()
+            .map_or_else(Vec::new, |pending| pending.chords);
+        candidate.push(chord);
+
+        match self.keymap.resolve_sequence(&candidate) {
+            KeyMatch::Exact(command) => {
+                let action = self.execute_command_id(command);
+                self.refresh_trigger();
+                return action;
+            }
+            KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
+                if !self.is_busy() && self.active_hint().is_some() {
+                    self.dismiss_active_hint();
                 }
-                let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
-                    OverlayOutcome::Selected(label) => {
-                        parse_numbered_item_index(label).map(|turn_index| (turn_index, prefill))
-                    }
-                    _ => None,
+                self.pending_chord = Some(PendingChord {
+                    chords: candidate,
+                    started_at: now,
                 });
-                let copy_selection = copy_blocks.and_then(|blocks| match &outcome {
-                    OverlayOutcome::Selected(label) => {
-                        let idx = parse_numbered_item_index(label)?;
-                        blocks.get(idx).map(|block| block.code.clone())
-                    }
-                    _ => None,
+                return None;
+            }
+            KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
+                self.pending_chord = Some(PendingChord {
+                    chords: candidate,
+                    started_at: now,
                 });
-                let palette_target = match &outcome {
-                    OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
-                    _ => None,
-                };
-                self.last_overlay_outcome = Some(outcome);
-                if let Some((turn_index, prefill)) = rewind_selection {
-                    self.apply_rewind(turn_index, prefill);
-                    return Some(AppAction::Rewind {
-                        turn_index,
-                        prefill,
-                    });
-                }
-                if let Some(code) = copy_selection {
-                    return Some(AppAction::CopyToClipboard(code));
-                }
-                if let Some(target) = palette_target {
-                    return self.execute_palette_target(target);
+                return None;
+            }
+            KeyMatch::None => {
+                if had_pending {
+                    return self.handle_key_at(key, now);
                 }
             }
-            return None;
-        }
-
-        if self.handle_trigger_key(key) {
-            return None;
-        }
-
-        if let Some(command) = self.keymap.resolve(&key) {
-            let action = self.execute_command_id(command);
-            self.refresh_trigger();
-            return action;
         }
 
         if let KeyCode::Char(ch) = key.code
@@ -167,6 +179,49 @@ impl App {
             self.refresh_trigger();
         }
 
+        None
+    }
+
+    fn handle_overlay_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        let outcome = self.overlay.as_mut()?.handle_key(key)?;
+        self.overlay = None;
+        let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
+        let rewind_prefill = self.rewind_picker_prefill.take();
+        let copy_blocks = self.copy_code_blocks.take();
+        if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
+            self.set_input(selected.clone());
+        }
+        let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
+            OverlayOutcome::Selected(label) => {
+                parse_numbered_item_index(label).map(|turn_index| (turn_index, prefill))
+            }
+            _ => None,
+        });
+        let copy_selection = copy_blocks.and_then(|blocks| match &outcome {
+            OverlayOutcome::Selected(label) => {
+                let idx = parse_numbered_item_index(label)?;
+                blocks.get(idx).map(|block| block.code.clone())
+            }
+            _ => None,
+        });
+        let palette_target = match &outcome {
+            OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
+            _ => None,
+        };
+        self.last_overlay_outcome = Some(outcome);
+        if let Some((turn_index, prefill)) = rewind_selection {
+            self.apply_rewind(turn_index, prefill);
+            return Some(AppAction::Rewind {
+                turn_index,
+                prefill,
+            });
+        }
+        if let Some(code) = copy_selection {
+            return Some(AppAction::CopyToClipboard(code));
+        }
+        if let Some(target) = palette_target {
+            return self.execute_palette_target(target);
+        }
         None
     }
 
@@ -272,6 +327,10 @@ impl App {
                 None
             }
             CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
+            CommandId::OpenRewind => {
+                self.open_rewind_picker(true);
+                None
+            }
             CommandId::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(1);
                 None

@@ -49,14 +49,15 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.input]`
 
-| Field         | Type      | Default                     | Description                                                                 |
-| ------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
-| `border`      | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
-| `prompt`      | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
-| `placeholder` | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
-| `padding_x`   | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
-| `min_height`  | `integer` | `1`                         | Minimum visible content rows in the input box                               |
-| `max_height`  | `integer` | `6`                         | Maximum visible content rows in the input box                               |
+| Field              | Type      | Default                     | Description                                                                                 |
+| ------------------ | --------- | --------------------------- | ------------------------------------------------------------------------------------------- |
+| `border`           | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"`                 |
+| `prompt`           | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                                          |
+| `placeholder`      | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                                      |
+| `padding_x`        | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                                 |
+| `min_height`       | `integer` | `1`                         | Minimum visible content rows in the input box                                               |
+| `max_height`       | `integer` | `6`                         | Maximum visible content rows in the input box                                               |
+| `chord_timeout_ms` | `integer` | `500`                       | Timeout in milliseconds before a pending multi-key chord prefix expires (clamped to `≥ 50`) |
 
 #### `[tui.input.mouse]`
 

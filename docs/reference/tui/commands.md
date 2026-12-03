@@ -69,9 +69,10 @@ While the non-blocking completion popup is open, `Up` and `Down` navigate candid
 | `Down`                                      | Scroll transcript down by 1 line                                                                            |
 | `PageUp`                                    | Scroll transcript up by 5 lines                                                                             |
 | `PageDown`                                  | Scroll transcript down by 5 lines                                                                           |
-| `Ctrl+G`                                    | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`                   | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
+| `Esc Esc`                                   | Open the interactive rewind picker (same as `/rewind`)                                                      |
 | `Ctrl+L`                                    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
 | `Ctrl+O`                                    | Toggle expanded tool call details                                                                           |
-| `Esc`                                       | Dismiss active overlay                                                                                      |
+| `Esc`                                       | Dismiss active overlay or completion popup                                                                  |
 | `Ctrl+C`                                    | Quit                                                                                                        |
 | `Ctrl+D`                                    | Delete character at cursor, or quit when the input buffer is empty                                          |
