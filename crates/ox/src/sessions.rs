@@ -167,6 +167,19 @@ pub(crate) fn prepare_session(
     }
 }
 
+fn load_hydrated_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
+    store
+        .load_messages(session_id)
+        .with_context(|| format!("failed to load messages for session {session_id}"))?
+        .into_iter()
+        .map(|stored| {
+            store
+                .hydrate_message(&stored.message)
+                .with_context(|| format!("failed to hydrate message in session {session_id}"))
+        })
+        .collect()
+}
+
 fn fork_session(
     store: &SessionStore,
     source_id: &str,
@@ -175,12 +188,7 @@ fn fork_session(
     let new_id = store
         .fork_session(source_id, None)
         .with_context(|| format!("failed to fork session {source_id}"))?;
-    let prior_messages = store
-        .load_messages(&new_id)
-        .with_context(|| format!("failed to load messages for forked session {new_id}"))?
-        .into_iter()
-        .map(|stored| stored.message)
-        .collect();
+    let prior_messages = load_hydrated_messages(store, &new_id)?;
     writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
     Ok(ActiveSession {
         id: new_id,
@@ -193,12 +201,7 @@ fn resume_session(
     id: String,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let prior_messages = store
-        .load_messages(&id)
-        .with_context(|| format!("failed to load messages for session {id}"))?
-        .into_iter()
-        .map(|stored| stored.message)
-        .collect();
+    let prior_messages = load_hydrated_messages(store, &id)?;
     writeln!(stderr, "[session] resumed {id}")?;
     Ok(ActiveSession { id, prior_messages })
 }
@@ -263,7 +266,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
-    use ox_core::message::{ContentBlock, Message, Role};
+    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
 
     use super::{
@@ -559,5 +562,78 @@ mod tests {
         let err = run_sessions_delete(&store, "session-1", &mut stdout)
             .expect_err("deleting missing session must fail");
         assert!(err.to_string().contains("session not found: session-1"));
+    }
+
+    #[test]
+    fn prepare_session_hydrates_attachments_on_resume_and_fork() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        let workdir = Path::new("/tmp/workspace");
+
+        let mut stderr = Vec::new();
+        let created = prepare_session(
+            &store,
+            &SessionMode::New,
+            "gemini-4-hydrogen",
+            workdir,
+            "inspect image",
+            &mut stderr,
+        )
+        .expect("create session");
+
+        let attachment = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("diagram.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".into(),
+            },
+        };
+        persist_new_messages(
+            &store,
+            &created.id,
+            &[Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "inspect image".into(),
+                    },
+                    attachment.clone(),
+                ],
+            }],
+        )
+        .expect("persist message with attachment");
+
+        // Stored message on disk uses BlobRef, while resume/fork must hydrate back to Base64.
+        let raw_stored = store.load_messages(&created.id).expect("load raw messages");
+        assert!(matches!(
+            &raw_stored[0].message.content[1],
+            ContentBlock::Attachment {
+                source: AttachmentSource::BlobRef { .. },
+                ..
+            }
+        ));
+
+        let mut stderr = Vec::new();
+        let resumed = prepare_session(
+            &store,
+            &SessionMode::Resume(created.id.clone()),
+            "gemini-4-hydrogen",
+            workdir,
+            "follow up",
+            &mut stderr,
+        )
+        .expect("resume session");
+        assert_eq!(resumed.prior_messages[0].content[1], attachment);
+
+        let mut stderr = Vec::new();
+        let forked = prepare_session(
+            &store,
+            &SessionMode::Fork(created.id),
+            "gemini-4-hydrogen",
+            workdir,
+            "forked follow up",
+            &mut stderr,
+        )
+        .expect("fork session");
+        assert_eq!(forked.prior_messages[0].content[1], attachment);
     }
 }

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
-use ox_core::message::{ContentBlock, Message};
+use ox_core::config::AttachmentsConfig;
+use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -109,11 +110,25 @@ pub struct SubagentStatus {
     pub state: SubagentState,
 }
 
+/// A staged file attachment displayed as a chip above the input box until submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttachment {
+    /// Compact display label shown in the chip strip.
+    pub label: String,
+    /// Loaded attachment content block included in the next user message.
+    pub block: ContentBlock,
+}
+
 /// Side-effect requested by [`App::handle_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
-    /// Submit a user prompt to the agent.
-    Submit(String),
+    /// Submit a user prompt and any staged attachments to the agent.
+    Submit {
+        /// Prompt text submitted by the user (may be empty when attachments are present).
+        text: String,
+        /// Staged attachment blocks submitted alongside the prompt.
+        attachments: Vec<ContentBlock>,
+    },
     /// Inject a mid-stream steering message into the active agent run.
     Steer {
         /// Steering text submitted by the user.
@@ -164,6 +179,8 @@ pub struct App {
     messages: Vec<Message>,
     input: TextInput,
     paste_store: PasteStore,
+    pending_attachments: Vec<PendingAttachment>,
+    attachment_max_bytes: usize,
     history: Vec<String>,
     history_index: Option<usize>,
     history_draft: Option<String>,
@@ -211,6 +228,8 @@ impl App {
             messages: Vec::new(),
             input: TextInput::default(),
             paste_store: PasteStore::default(),
+            pending_attachments: Vec::new(),
+            attachment_max_bytes: AttachmentsConfig::default().max_bytes,
             history: Vec::new(),
             history_index: None,
             history_draft: None,
@@ -395,6 +414,18 @@ impl App {
         self
     }
 
+    /// Sets the maximum byte size allowed when loading pasted file attachments.
+    #[must_use]
+    pub const fn with_attachment_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.attachment_max_bytes = max_bytes;
+        self
+    }
+
+    /// Returns the currently staged file attachments awaiting submission.
+    pub fn pending_attachments(&self) -> &[PendingAttachment] {
+        &self.pending_attachments
+    }
+
     /// Sets the default number of recent turns kept visible when clearing the screen.
     #[must_use]
     pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
@@ -504,23 +535,13 @@ impl App {
         self.hidden_turns = 0;
         self.scroll = 0;
         for msg in &messages {
-            let text: String = msg
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = message_text(msg);
             if text.is_empty() {
                 continue;
             }
             match msg.role {
-                ox_core::message::Role::User => self.entries.push(TranscriptEntry::User(text)),
-                ox_core::message::Role::Assistant => {
-                    self.entries.push(TranscriptEntry::Assistant(text));
-                }
+                Role::User => self.entries.push(TranscriptEntry::User(text)),
+                Role::Assistant => self.entries.push(TranscriptEntry::Assistant(text)),
             }
         }
         self.messages = messages;
@@ -762,11 +783,25 @@ impl App {
         !matches!(self.status, AppStatus::Idle)
     }
 
-    /// Records a submitted user prompt, transitions to thinking, and returns the conversation
-    /// messages to send to the agent.
-    pub fn submit_user_message(&mut self, text: String) -> Vec<Message> {
-        self.entries.push(TranscriptEntry::User(text.clone()));
-        self.messages.push(Message::user(text));
+    /// Records a submitted user prompt and attachments, transitions to thinking, and returns the
+    /// conversation messages to send to the agent.
+    pub fn submit_user_message(
+        &mut self,
+        text: String,
+        attachments: Vec<ContentBlock>,
+    ) -> Vec<Message> {
+        let mut content = Vec::with_capacity(usize::from(!text.is_empty()) + attachments.len());
+        if !text.is_empty() {
+            content.push(ContentBlock::Text { text });
+        }
+        content.extend(attachments);
+        let msg = Message {
+            role: Role::User,
+            content,
+        };
+        let display = message_text(&msg);
+        self.entries.push(TranscriptEntry::User(display));
+        self.messages.push(msg);
         self.status = AppStatus::Thinking;
         self.scroll = 0;
         self.messages.clone()
@@ -958,11 +993,24 @@ impl App {
     }
 }
 
+pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
+    match filename {
+        Some(name) => format!("[{media_type}: {name}]"),
+        None => format!("[{media_type}]"),
+    }
+}
+
 fn message_text(message: &Message) -> String {
     let mut parts = Vec::new();
     for block in &message.content {
-        if let ContentBlock::Text { text } = block {
-            parts.push(text.as_str());
+        match block {
+            ContentBlock::Text { text } if !text.is_empty() => parts.push(text.clone()),
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            } => parts.push(format_attachment_label(media_type, filename.as_deref())),
+            _ => {}
         }
     }
     parts.join("\n")
@@ -1023,7 +1071,7 @@ mod tests {
         app.handle_key(key(KeyCode::PageUp));
         assert!(app.scroll() > 0);
 
-        let messages = app.submit_user_message("hello".into());
+        let messages = app.submit_user_message("hello".into(), Vec::new());
         assert_eq!(messages.len(), 1);
         assert_eq!(app.entries(), &[TranscriptEntry::User("hello".into())]);
         assert_eq!(app.status(), &AppStatus::Thinking);
@@ -1150,7 +1198,7 @@ mod tests {
         for i in 1..=4 {
             let prompt = format!("turn-{i}");
             let reply = format!("reply-{i}");
-            app.submit_user_message(prompt.clone());
+            app.submit_user_message(prompt.clone(), Vec::new());
             app.apply_agent_event(AgentEvent::TextDelta(reply.clone()));
             history.push(Message::user(prompt));
             history.push(Message::assistant(reply));
@@ -1251,7 +1299,10 @@ mod tests {
         // Submit clears input and returns Submit action
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
-            Some(AppAction::Submit("é\n2".into()))
+            Some(AppAction::Submit {
+                text: "é\n2".into(),
+                attachments: Vec::new()
+            })
         );
         assert_eq!(app.input(), "");
         assert_eq!(app.cursor(), 0);
@@ -1261,7 +1312,7 @@ mod tests {
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
         // Submitting while busy queues a steering message
-        app.submit_user_message("hi".into());
+        app.submit_user_message("hi".into(), Vec::new());
         app.handle_key(key(KeyCode::Char('a')));
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
@@ -1332,7 +1383,7 @@ mod tests {
     #[test]
     fn handle_key_routes_slash_commands_and_overlays() {
         let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("hello".into());
+        app.submit_user_message("hello".into(), Vec::new());
         app.apply_agent_event(AgentEvent::Done {
             reason: AgentStopReason::Completed(StopReason::EndTurn),
             turns: 1,
@@ -1414,8 +1465,8 @@ mod tests {
         type_text(&mut app, "/review crates/ox-tui");
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
-            Some(AppAction::Submit(
-                indoc! {"
+            Some(AppAction::Submit {
+                text: indoc! {"
                     <skill name=\"review\">
                     Check error handling.
                     </skill>
@@ -1424,11 +1475,12 @@ mod tests {
                 "}
                 .trim_end()
                 .into(),
-            ))
+                attachments: Vec::new(),
+            })
         );
 
         // Busy app ignores skill prompt submissions until the active turn completes.
-        app.submit_user_message("in flight".into());
+        app.submit_user_message("in flight".into(), Vec::new());
         type_text(&mut app, "/review");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     }
@@ -1517,7 +1569,10 @@ mod tests {
             type_text(&mut app, prompt);
             assert_eq!(
                 app.handle_key(key(KeyCode::Enter)),
-                Some(AppAction::Submit(prompt.into()))
+                Some(AppAction::Submit {
+                    text: prompt.into(),
+                    attachments: Vec::new()
+                })
             );
         }
         assert_eq!(app.history(), &["first", "second"]);
@@ -1557,7 +1612,10 @@ mod tests {
             type_text(&mut app, prompt);
             assert_eq!(
                 app.handle_key(key(KeyCode::Enter)),
-                Some(AppAction::Submit(prompt.into()))
+                Some(AppAction::Submit {
+                    text: prompt.into(),
+                    attachments: Vec::new()
+                })
             );
         }
 
@@ -1596,7 +1654,7 @@ mod tests {
             Some(AppAction::OpenEditor)
         );
 
-        app.submit_user_message("busy".into());
+        app.submit_user_message("busy".into(), Vec::new());
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
             None
@@ -1781,7 +1839,7 @@ mod tests {
             Some(AppAction::Fork(Some(0)))
         );
 
-        _ = app.submit_user_message("in flight".into());
+        _ = app.submit_user_message("in flight".into(), Vec::new());
         type_text(&mut app, "/fork");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert!(matches!(
@@ -1806,7 +1864,7 @@ mod tests {
 
         // Start a turn so the app becomes busy.
         app.set_input(String::new());
-        app.submit_user_message("initial".into());
+        app.submit_user_message("initial".into(), Vec::new());
         assert!(app.is_busy());
 
         // Enter while busy emits queued steering.
@@ -1859,7 +1917,7 @@ mod tests {
 
         // Populate two completed turns (second has a long prompt to exercise preview truncation).
         let long_prompt = "second turn prompt with enough words to exceed sixty characters easily";
-        app.submit_user_message("first turn".into());
+        app.submit_user_message("first turn".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
         app.apply_agent_event(AgentEvent::Done {
             reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -1867,7 +1925,7 @@ mod tests {
             messages: vec![Message::user("first turn"), Message::assistant("reply 1")],
         });
 
-        app.submit_user_message(long_prompt.into());
+        app.submit_user_message(long_prompt.into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("reply 2".into()));
         app.apply_agent_event(AgentEvent::Done {
             reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -1917,7 +1975,7 @@ mod tests {
         assert_eq!(app.input(), "");
 
         // Busy guard blocks /rewind.
-        app.submit_user_message("busy turn".into());
+        app.submit_user_message("busy turn".into(), Vec::new());
         type_text(&mut app, "/rewind");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert!(app.overlay().is_none());
@@ -1977,7 +2035,10 @@ mod tests {
         assert_eq!(app.input(), "see: [Pasted text #3 +10 lines]");
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
-            Some(AppAction::Submit(format!("see: {expected_expanded}")))
+            Some(AppAction::Submit {
+                text: format!("see: {expected_expanded}"),
+                attachments: Vec::new(),
+            })
         );
         assert_eq!(app.input(), "");
 
@@ -2059,7 +2120,10 @@ mod tests {
         assert!(app.active_trigger().is_none());
 
         type_text(&mut app, "$HOME");
-        let Some(AppAction::Submit(submitted)) = app.handle_key(key(KeyCode::Enter)) else {
+        let Some(AppAction::Submit {
+            text: submitted, ..
+        }) = app.handle_key(key(KeyCode::Enter))
+        else {
             panic!("expected submit action");
         };
         assert!(submitted.contains("<skill name=\"review\">"));
@@ -2135,7 +2199,10 @@ mod tests {
         assert!(popup_app.active_trigger().is_none());
         assert_eq!(
             popup_app.handle_key(key(KeyCode::Enter)),
-            Some(AppAction::Submit("x".into()))
+            Some(AppAction::Submit {
+                text: "x".into(),
+                attachments: Vec::new()
+            })
         );
     }
 
@@ -2150,7 +2217,7 @@ mod tests {
         );
 
         app.apply_agent_event(AgentEvent::TextDelta("First answer".into()));
-        app.submit_user_message("follow up".into());
+        app.submit_user_message("follow up".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("Second **answer**".into()));
 
         app.set_input("/copy".into());
@@ -2173,7 +2240,7 @@ mod tests {
         app.apply_agent_event(AgentEvent::TextDelta(
             "Here is code:\n```rust\nlet x = 42;\n```\n".into(),
         ));
-        app.submit_user_message("thanks".into());
+        app.submit_user_message("thanks".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("You're welcome!".into()));
 
         app.set_input("/copy code".into());
@@ -2228,5 +2295,77 @@ mod tests {
             Some(AppAction::CopyToClipboard("print(2)\nprint(3)\n".into()))
         );
         assert!(app.overlay().is_none());
+    }
+
+    #[test]
+    fn paste_media_file_stages_removes_and_submits_attachments() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let png = dir.path().join("diagram.png");
+        let pdf = dir.path().join("spec.pdf");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+        std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
+
+        let mut app = App::new("gemini-4-hydrogen").with_attachment_max_bytes(1024);
+        app.handle_paste(format!("{} {}", png.display(), pdf.display()));
+        assert_eq!(app.input(), "");
+        assert_eq!(app.pending_attachments().len(), 2);
+        assert_eq!(
+            app.pending_attachments()[0].label,
+            "[image/png: diagram.png]"
+        );
+        assert_eq!(
+            app.pending_attachments()[1].label,
+            "[application/pdf: spec.pdf]"
+        );
+
+        // Ctrl+D must not quit while pending attachments remain.
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert!(!app.should_quit());
+
+        // Backspace at cursor 0 pops the last pending attachment.
+        assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+        assert_eq!(app.pending_attachments().len(), 1);
+        assert_eq!(
+            app.pending_attachments()[0].label,
+            "[image/png: diagram.png]"
+        );
+
+        // Attachment-only submit is allowed and clears pending attachments.
+        let action = app.handle_key(key(KeyCode::Enter));
+        let Some(AppAction::Submit { text, attachments }) = action else {
+            panic!("expected attachment-only Submit action");
+        };
+        assert_eq!(text, "");
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(app.pending_attachments(), []);
+
+        let messages = app.submit_user_message(text, attachments);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            app.entries(),
+            &[TranscriptEntry::User("[image/png: diagram.png]".into())]
+        );
+
+        // Submitting while busy with pending attachments warns and keeps them.
+        app.handle_paste(pdf.display().to_string());
+        assert_eq!(app.pending_attachments().len(), 1);
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(app.pending_attachments().len(), 1);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "cannot attach files while the agent is busy".into()
+            ))
+        );
+
+        // Resumed sessions format attachment labels in transcript entries.
+        app.replace_messages(messages);
+        assert_eq!(
+            app.entries(),
+            &[TranscriptEntry::User("[image/png: diagram.png]".into())]
+        );
     }
 }

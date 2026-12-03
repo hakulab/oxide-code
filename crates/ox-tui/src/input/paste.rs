@@ -1,4 +1,10 @@
-//! Bracketed paste normalization and long-paste folding chip storage.
+//! Bracketed paste normalization, long-paste folding chip storage, and pasted media path parsing.
+
+use std::fs::File;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use ox_core::attachments::infer_media_type;
 
 /// Outcome of inserting pasted text into [`PasteStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +131,164 @@ fn normalize_line_endings(text: String) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Parses pasted text as one or more local media file paths (for example from drag-and-drop).
+///
+/// Supports whitespace- or newline-separated paths, single- and double-quoted paths,
+/// backslash-escaped spaces, and `file://` URIs with percent-encoding. Returns a non-empty list
+/// only when every token resolves to an existing regular file whose inferred MIME type is
+/// `image/*`, `application/pdf`, `audio/*`, or `video/*`.
+#[must_use]
+pub(crate) fn parse_pasted_file_paths(text: &str) -> Vec<PathBuf> {
+    let Some(tokens) = tokenize_pasted_paths(text) else {
+        return Vec::new();
+    };
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let mut paths = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let Some(path) = parse_single_path_token(&token) else {
+            return Vec::new();
+        };
+        if !is_attachable_media_file(&path) {
+            return Vec::new();
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+fn tokenize_pasted_paths(text: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut has_token = false;
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\'
+                && let Some(&next) = chars.peek()
+                && matches!(next, '"' | '\\')
+            {
+                current.push(chars.next().expect("peeked char"));
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            '\\' => {
+                has_token = true;
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                } else {
+                    current.push('\\');
+                }
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            other => {
+                has_token = true;
+                current.push(other);
+            }
+        }
+    }
+
+    if in_single || in_double {
+        return None;
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    Some(tokens)
+}
+
+fn parse_single_path_token(token: &str) -> Option<PathBuf> {
+    if token.is_empty() {
+        return None;
+    }
+    if let Some(rest) = token.strip_prefix("file://") {
+        let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = percent_decode(path_part)?;
+        return (!decoded.is_empty()).then(|| PathBuf::from(decoded));
+    }
+    Some(PathBuf::from(token))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hi = hex_val(*bytes.get(idx + 1)?)?;
+            let lo = hex_val(*bytes.get(idx + 2)?)?;
+            out.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_attachable_media_file(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let mut header = [0u8; 32];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    let media_type = infer_media_type(Some(path), &header[..read]);
+    media_type.starts_with("image/")
+        || media_type == "application/pdf"
+        || media_type.starts_with("audio/")
+        || media_type.starts_with("video/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +378,55 @@ mod tests {
 
         store.clear();
         assert_eq!(store.expand_all(&chip), chip);
+    }
+
+    #[test]
+    fn parse_pasted_file_paths_supports_single_multi_quoted_escaped_and_file_uris() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let png = dir.path().join("diagram.png");
+        let pdf = dir.path().join("my report.pdf");
+        let audio = dir.path().join("clip.wav");
+        let txt = dir.path().join("notes.txt");
+
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+        std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
+        std::fs::write(&audio, b"RIFF\x00\x00\x00\x00WAVE").expect("write wav");
+        std::fs::write(&txt, b"plain text").expect("write txt");
+
+        // Single plain path
+        assert_eq!(
+            parse_pasted_file_paths(&png.display().to_string()),
+            vec![png.clone()]
+        );
+
+        // Quoted path with space + newline-separated second path
+        let multi = format!("'{}'\n\"{}\"", pdf.display(), audio.display());
+        assert_eq!(parse_pasted_file_paths(&multi), vec![pdf.clone(), audio]);
+
+        // Backslash-escaped space
+        let escaped = pdf.display().to_string().replace(' ', "\\ ");
+        assert_eq!(parse_pasted_file_paths(&escaped), vec![pdf.clone()]);
+
+        // file:// URI with percent-encoded space
+        let uri = format!("file://{}", pdf.display().to_string().replace(' ', "%20"));
+        assert_eq!(parse_pasted_file_paths(&uri), vec![pdf]);
+
+        // Text files remain normal text paste
+        assert_eq!(
+            parse_pasted_file_paths(&txt.display().to_string()),
+            Vec::<PathBuf>::new()
+        );
+
+        // Mixed media + non-media or nonexistent path returns empty
+        let mixed = format!("{} {}", png.display(), txt.display());
+        assert_eq!(parse_pasted_file_paths(&mixed), Vec::<PathBuf>::new());
+        assert_eq!(
+            parse_pasted_file_paths("/nonexistent/file.png"),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_pasted_file_paths("hello world"),
+            Vec::<PathBuf>::new()
+        );
     }
 }

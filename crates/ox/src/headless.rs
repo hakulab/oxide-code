@@ -8,14 +8,14 @@ use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
 
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason};
-use ox_core::attachments::{AttachmentResolver, load_attachment_from_path};
+use ox_core::attachments::load_attachment_from_path;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
 use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::{PluginConfig, PluginManager};
+use ox_core::plugin::PluginConfig;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::ToolContext;
@@ -27,8 +27,8 @@ use crate::sessions::{
     SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
 };
 use crate::workspace::{
-    build_system_prompt, build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    resolve_workspace_trust, shutdown_plugins,
+    build_attachment_resolver, build_system_prompt, build_tools_and_plugins,
+    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -202,14 +202,10 @@ async fn run_agent_with_io(
     let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
         .with_hooks(hook_runner)
         .with_skills(skills);
-    if let Some(model) = catalog_model {
-        let mut resolver = AttachmentResolver::new(attachments_cfg, model);
-        if !plugin_clients.is_empty() {
-            resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(
-                plugin_clients.clone(),
-            )));
-        }
-        agent = agent.with_attachment_resolver(Arc::new(resolver));
+    if let Some(resolver) =
+        build_attachment_resolver(attachments_cfg, catalog_model, &plugin_clients)
+    {
+        agent = agent.with_attachment_resolver(resolver);
     }
     let stream = agent.run(messages);
     let run_result = render_agent_stream(stream, stdout, stderr).await;

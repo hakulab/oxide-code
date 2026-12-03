@@ -259,8 +259,8 @@ where
                 match maybe_event {
                     Some(Ok(Event::Key(key))) => {
                         match app.handle_key(key) {
-                            Some(AppAction::Submit(prompt)) => {
-                                let messages = app.submit_user_message(prompt);
+                            Some(AppAction::Submit { text, attachments }) => {
+                                let messages = app.submit_user_message(text, attachments);
                                 let (tx, rx) = steering_channel();
                                 active_steering = Some(tx);
                                 active_stream = Some(start_turn(messages, rx));
@@ -900,7 +900,7 @@ mod tests {
         let mut app = App::new("gemini-4-hydrogen");
 
         for i in 1..=3 {
-            app.submit_user_message(format!("turn-{i}"));
+            app.submit_user_message(format!("turn-{i}"), Vec::new());
             app.apply_agent_event(ox_core::agent::AgentEvent::Done {
                 reason: ox_core::agent::AgentStopReason::Completed(StopReason::EndTurn),
                 turns: 1,
@@ -1375,13 +1375,13 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gemini-4-hydrogen");
 
-        app.submit_user_message("first".into());
+        app.submit_user_message("first".into(), Vec::new());
         app.apply_agent_event(AgentEvent::Done {
             reason: AgentStopReason::Completed(StopReason::EndTurn),
             turns: 1,
             messages: vec![Message::user("first"), Message::assistant("reply 1")],
         });
-        app.submit_user_message("second".into());
+        app.submit_user_message("second".into(), Vec::new());
         app.apply_agent_event(AgentEvent::Done {
             reason: AgentStopReason::Completed(StopReason::EndTurn),
             turns: 1,

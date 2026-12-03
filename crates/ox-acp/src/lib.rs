@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader, Lines};
 
 use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken};
+use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::StopReason;
-use ox_core::message::Message;
+use ox_core::config::AttachmentsConfig;
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_jsonrpc::{
     INTERNAL_ERROR as ERR_INTERNAL, INVALID_PARAMS as ERR_INVALID_PARAMS,
     INVALID_REQUEST as ERR_INVALID_REQUEST, METHOD_NOT_FOUND as ERR_METHOD_NOT_FOUND,
@@ -165,9 +167,9 @@ where
                 },
                 "capabilities": {
                     "promptCapabilities": {
-                        "embeddedContext": false,
-                        "image": false,
-                        "audio": false,
+                        "embeddedContext": true,
+                        "image": true,
+                        "audio": true,
                     },
                 },
             });
@@ -230,8 +232,20 @@ where
             return Ok(false);
         };
 
+        let content = match parsed.prompt.into_content_blocks() {
+            Ok(content) => content,
+
+            Err(err) => {
+                self.write_error(id, ERR_INVALID_PARAMS, err).await?;
+                return Ok(false);
+            }
+        };
+
         let mut messages = session.messages.clone();
-        messages.push(Message::user(parsed.prompt.into_text()));
+        messages.push(Message {
+            role: Role::User,
+            content,
+        });
         let cwd = session.cwd.clone();
 
         let agent = match (self.factory)(cwd) {
@@ -583,25 +597,160 @@ enum PromptInput {
 }
 
 impl PromptInput {
-    fn into_text(self) -> String {
+    fn into_content_blocks(self) -> std::result::Result<Vec<ContentBlock>, String> {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) => Ok(vec![ContentBlock::Text { text }]),
 
             Self::Blocks(blocks) => blocks
                 .into_iter()
-                .filter_map(|block| (block.kind == "text").then_some(block.text))
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("\n"),
+                .map(PromptBlock::into_content_block)
+                .collect(),
         }
     }
 }
 
 #[derive(Debug, Deserialize)]
-struct PromptBlock {
-    #[serde(rename = "type")]
-    kind: String,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PromptBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+    Audio {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+    Resource {
+        resource: EmbeddedResource,
+    },
+    ResourceLink {
+        uri: String,
+        #[serde(rename = "mimeType")]
+        mime_type: Option<String>,
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddedResource {
+    uri: String,
+    mime_type: Option<String>,
     text: Option<String>,
+    blob: Option<String>,
+}
+
+impl PromptBlock {
+    fn into_content_block(self) -> std::result::Result<ContentBlock, String> {
+        match self {
+            Self::Text { text } => Ok(ContentBlock::Text { text }),
+
+            Self::Image { data, mime_type } | Self::Audio { data, mime_type } => {
+                Ok(ContentBlock::Attachment {
+                    media_type: mime_type,
+                    filename: None,
+                    source: AttachmentSource::Base64 { data },
+                })
+            }
+
+            Self::Resource { resource } => match (resource.text, resource.blob) {
+                (Some(text), None) => Ok(ContentBlock::Text { text }),
+
+                (None, Some(blob)) => Ok(ContentBlock::Attachment {
+                    media_type: resource
+                        .mime_type
+                        .unwrap_or_else(|| "application/octet-stream".to_owned()),
+                    filename: filename_from_uri(&resource.uri),
+                    source: AttachmentSource::Base64 { data: blob },
+                }),
+
+                _ => {
+                    Err("embedded resource must provide exactly one of `text` or `blob`".to_owned())
+                }
+            },
+
+            Self::ResourceLink {
+                uri,
+                mime_type,
+                name,
+            } => {
+                let path = parse_file_uri(&uri)?;
+                let mut block =
+                    load_attachment_from_path(&path, AttachmentsConfig::default().max_bytes)
+                        .map_err(|err| err.to_string())?;
+                if let ContentBlock::Attachment {
+                    media_type,
+                    filename,
+                    ..
+                } = &mut block
+                {
+                    if let Some(mt) = mime_type {
+                        *media_type = mt;
+                    }
+                    if let Some(n) = name {
+                        *filename = Some(n);
+                    }
+                }
+                Ok(block)
+            }
+        }
+    }
+}
+
+fn parse_file_uri(uri: &str) -> std::result::Result<PathBuf, String> {
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return Err(format!(
+            "unsupported resource_link URI `{uri}`: only file:// URIs are supported"
+        ));
+    };
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    let decoded = percent_decode_uri(path_part)
+        .ok_or_else(|| format!("invalid percent-encoding in URI `{uri}`"))?;
+    if decoded.is_empty() {
+        return Err(format!("empty file path in URI `{uri}`"));
+    }
+    Ok(PathBuf::from(decoded))
+}
+
+fn filename_from_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim_end_matches('/');
+    let segment = trimmed.split('/').next_back()?;
+    if segment.is_empty() {
+        return None;
+    }
+    percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
+}
+
+fn percent_decode_uri(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hi = hex_nibble(*bytes.get(idx + 1)?)?;
+            let lo = hex_nibble(*bytes.get(idx + 2)?)?;
+            out.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1450,6 +1599,113 @@ mod tests {
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
         tokio::time::timeout(std::time::Duration::from_secs(2), dropped_rx).await??;
+
+        drop(client_tx);
+        server_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+        let png_path = dir.path().join("chart.png");
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake")?;
+
+        let wire = scripted_wire(vec![Ok(vec![
+            ResponseEvent::TextDelta("seen".to_owned()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ])]);
+        let wire_for_server = Arc::clone(&wire);
+
+        let (mut client_tx, server_rx) = duplex(8192);
+        let (server_tx, client_rx) = duplex(8192);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                Ok(make_agent(
+                    Arc::clone(&wire_for_server) as Arc<dyn Wire>,
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+        )
+        .await?;
+        let init = read_json_line(&mut lines).await?;
+        let caps = &init["result"]["capabilities"]["promptCapabilities"];
+        assert_eq!(caps["embeddedContext"], true);
+        assert_eq!(caps["image"], true);
+        assert_eq!(caps["audio"], true);
+
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        _ = read_json_line(&mut lines).await?;
+
+        // Invalid embedded resource and non-file:// resource_link return ERR_INVALID_PARAMS.
+        for (id, block) in [
+            (
+                3,
+                json!({ "type": "resource", "resource": { "uri": "file:///a.txt" } }),
+            ),
+            (
+                4,
+                json!({ "type": "resource_link", "uri": "https://example.com/a.png" }),
+            ),
+        ] {
+            send_json_line(
+                &mut client_tx,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/prompt",
+                    "params": { "sessionId": "session-1", "prompt": [block] },
+                }),
+            )
+            .await?;
+            let err_resp = read_json_line(&mut lines).await?;
+            assert_eq!(err_resp["error"]["code"], ERR_INVALID_PARAMS);
+        }
+
+        // Valid multimodal prompt with all five block kinds succeeds with clean history.
+        let file_uri = format!("file://{}", png_path.display());
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": "session-1",
+                    "prompt": [
+                        { "type": "text", "text": "inspect" },
+                        { "type": "image", "data": "aW1n", "mimeType": "image/png" },
+                        { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
+                        { "type": "resource", "resource": { "uri": "file:///note.md", "text": "ctx" } },
+                        { "type": "resource", "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" } },
+                        { "type": "resource_link", "uri": file_uri },
+                    ],
+                },
+            }),
+        )
+        .await?;
+        let _chunk = read_json_line(&mut lines).await?;
+        let ok_resp = read_json_line(&mut lines).await?;
+        assert_eq!(ok_resp["id"], 5);
+        assert_eq!(ok_resp["result"]["stopReason"], "end_turn");
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[0].messages[0].content.len(), 6);
 
         drop(client_tx);
         server_task.await??;

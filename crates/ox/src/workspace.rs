@@ -8,13 +8,16 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use ox_core::attachments::AttachmentResolver;
+use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
+use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::{HookConfig, HookInput, HookRunner, PermissionDecision};
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionResult, HostCallback, HostInvokeToolResult, HostLogLevel,
-    HostLogParams, HostRequest, PluginClient, PluginConfig, PromptSectionsParams, RpcError,
-    register_plugin_tools,
+    HostLogParams, HostRequest, PluginClient, PluginConfig, PluginManager, PromptSectionsParams,
+    RpcError, register_plugin_tools,
 };
 use ox_core::prompt::{PromptSection, SystemPromptBuilder};
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
@@ -183,6 +186,19 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     for client in clients {
         _ = client.shutdown().await;
     }
+}
+
+pub(crate) fn build_attachment_resolver(
+    attachments_cfg: AttachmentsConfig,
+    catalog_model: Option<CatalogModel>,
+    plugins: &[Arc<PluginClient>],
+) -> Option<Arc<AttachmentResolver>> {
+    let model = catalog_model?;
+    let mut resolver = AttachmentResolver::new(attachments_cfg, model);
+    if !plugins.is_empty() {
+        resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())));
+    }
+    Some(Arc::new(resolver))
 }
 
 pub(crate) fn build_tool_registry(

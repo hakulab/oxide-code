@@ -697,7 +697,7 @@ mod tests {
         assert!(!idle_text.contains("idle"));
         assert!(!idle_text.contains("expanded"));
 
-        app.submit_user_message("hi".into());
+        app.submit_user_message("hi".into(), Vec::new());
         let thinking_line = build_statusline(&app, render_ctx(&theme, true), 80);
         let thinking_text: String = thinking_line
             .spans
