@@ -28,8 +28,9 @@ pub use render::markdown::{
 };
 pub use render::statusline::{
     CommandStatusLine, ContextInput, ContextThresholds, ModelInput, SegmentStatusLine,
-    StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusSegment,
-    WorkspaceInput, build_statusline, parse_ansi_line, render_statusline, run_statusline_command,
+    StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusLineStyle,
+    StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line, render_statusline,
+    run_statusline_command,
 };
 pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};

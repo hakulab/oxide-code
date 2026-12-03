@@ -13,6 +13,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use eventsource_stream::{EventStreamError, Eventsource as _};
 use futures_util::{Stream, StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -344,96 +345,134 @@ pub(crate) fn normalize_media_type(raw: &str) -> Option<String> {
     ))
 }
 
-/// Wraps a `reqwest` response byte stream in an SSE line framer driven by `parser`.
+/// Wraps a `reqwest` response byte stream in an SSE framer driven by `parser`.
 pub(crate) fn sse_event_stream<P: SseParser>(
     response: reqwest::Response,
     parser: P,
 ) -> EventStream {
-    let state = SseStreamState {
-        byte_stream: response.bytes_stream(),
-        buffer: Vec::new(),
-        pending: VecDeque::new(),
-        finished: false,
-        parser,
-    };
+    sse_event_stream_from_bytes(response.bytes_stream(), parser)
+}
 
-    let event_stream = stream::unfold(state, |mut state| async move {
-        loop {
-            if let Some(item) = state.pending.pop_front() {
-                return Some((item, state));
-            }
-
-            if state.finished {
+/// Wraps an arbitrary byte stream in an SSE framer driven by `parser`.
+pub(crate) fn sse_event_stream_from_bytes<S, B, E, P>(byte_stream: S, parser: P) -> EventStream
+where
+    S: Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: Into<ClientError> + Send + 'static,
+    P: SseParser,
+{
+    let guarded = stream::unfold(
+        (Box::pin(byte_stream), 0usize, false),
+        |(mut stream, mut line_len, done)| async move {
+            if done {
                 return None;
             }
-
-            match state.byte_stream.next().await {
+            match stream.next().await {
                 Some(Ok(chunk)) => {
-                    state.buffer.extend_from_slice(&chunk);
-                    state.drain_complete_lines();
+                    if let Err(err) = check_sse_line_limit(chunk.as_ref(), &mut line_len) {
+                        return Some((Err(err), (stream, line_len, true)));
+                    }
+                    Some((Ok(chunk), (stream, line_len, false)))
+                }
+                Some(Err(err)) => Some((Err(err.into()), (stream, line_len, true))),
+                None => None,
+            }
+        },
+    );
+
+    let sse_stream = Box::pin(guarded.eventsource());
+    let state = (sse_stream, parser, VecDeque::new(), false);
+
+    let event_stream = stream::unfold(
+        state,
+        |(mut sse_stream, mut parser, mut pending, mut finished)| async move {
+            loop {
+                if let Some(item) = pending.pop_front() {
+                    return Some((item, (sse_stream, parser, pending, finished)));
+                }
+                if finished {
+                    return None;
                 }
 
-                Some(Err(err)) => {
-                    state.finished = true;
-                    return Some((Err(ClientError::Http(err)), state));
-                }
-
-                None => {
-                    state.finished = true;
-                    state.flush_remaining();
+                match sse_stream.next().await {
+                    Some(Ok(event)) => {
+                        let payload = event.data.trim();
+                        if !payload.is_empty() && payload != "[DONE]" {
+                            parser.on_data(payload, &mut pending);
+                        }
+                    }
+                    Some(Err(err)) => {
+                        finished = true;
+                        return Some((
+                            Err(map_sse_error(err)),
+                            (sse_stream, parser, pending, finished),
+                        ));
+                    }
+                    None => {
+                        finished = true;
+                        parser.on_eof(&mut pending);
+                    }
                 }
             }
-        }
-    });
+        },
+    );
 
     Box::pin(event_stream)
 }
 
-pub(crate) struct SseStreamState<S, P> {
-    byte_stream: S,
-    pub(crate) buffer: Vec<u8>,
-    pub(crate) pending: VecDeque<Result<ResponseEvent, ClientError>>,
-    finished: bool,
-    pub(crate) parser: P,
+fn check_sse_line_limit(bytes: &[u8], line_len: &mut usize) -> Result<(), ClientError> {
+    for &b in bytes {
+        if b == b'\n' {
+            *line_len = 0;
+        } else {
+            *line_len += 1;
+            if *line_len > MAX_SSE_LINE_BYTES {
+                return Err(ClientError::StreamParse(format!(
+                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
-#[cfg(test)]
-impl<P: SseParser> SseStreamState<(), P> {
-    pub(crate) fn for_test(parser: P) -> Self {
-        Self {
-            byte_stream: (),
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            finished: false,
-            parser,
+fn map_sse_error(err: EventStreamError<ClientError>) -> ClientError {
+    match err {
+        EventStreamError::Transport(client_err) => client_err,
+        EventStreamError::Utf8(utf8_err) => {
+            ClientError::StreamParse(format!("invalid UTF-8 in SSE stream: {utf8_err}"))
+        }
+        EventStreamError::Parser(parse_err) => {
+            ClientError::StreamParse(format!("SSE parse error: {parse_err}"))
         }
     }
 }
 
-impl<S, P: SseParser> SseStreamState<S, P> {
-    fn fail_line_too_long(&mut self) {
-        self.buffer.clear();
-        self.finished = true;
-        self.pending.push_back(Err(ClientError::StreamParse(format!(
-            "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-        ))));
+#[cfg(test)]
+pub(crate) struct SseStreamState<P> {
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) pending: VecDeque<Result<ResponseEvent, ClientError>>,
+    pub(crate) parser: P,
+}
+
+#[cfg(test)]
+impl<P: SseParser> SseStreamState<P> {
+    pub(crate) fn for_test(parser: P) -> Self {
+        Self {
+            buffer: Vec::new(),
+            pending: VecDeque::new(),
+            parser,
+        }
     }
 
     pub(crate) fn drain_complete_lines(&mut self) {
         while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            if pos > MAX_SSE_LINE_BYTES {
-                self.fail_line_too_long();
-                return;
-            }
             let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
             line_bytes.pop();
             if line_bytes.last() == Some(&b'\r') {
                 line_bytes.pop();
             }
             self.process_line(&line_bytes);
-        }
-        if self.buffer.len() > MAX_SSE_LINE_BYTES {
-            self.fail_line_too_long();
         }
     }
 
@@ -449,25 +488,16 @@ impl<S, P: SseParser> SseStreamState<S, P> {
     }
 
     fn process_line(&mut self, line_bytes: &[u8]) {
-        if line_bytes.is_empty() {
-            return;
-        }
         let Ok(line) = std::str::from_utf8(line_bytes) else {
-            self.pending.push_back(Err(ClientError::StreamParse(
-                "invalid UTF-8 in SSE line".into(),
-            )));
             return;
         };
-
         let Some(payload) = line.strip_prefix("data:") else {
             return;
         };
         let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            return;
+        if !payload.is_empty() && payload != "[DONE]" {
+            self.parser.on_data(payload, &mut self.pending);
         }
-
-        self.parser.on_data(payload, &mut self.pending);
     }
 }
 
@@ -566,6 +596,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use futures_util::{StreamExt as _, stream};
     use indoc::indoc;
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
     use wiremock::matchers::method;
@@ -573,8 +604,8 @@ mod tests {
 
     use super::{
         ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent,
-        SseParser, SseStreamState, StopReason, build_http_client, normalize_media_type,
-        parse_retry_after, resolve_credential, retry_delay, send_with_retry,
+        SseParser, StopReason, build_http_client, normalize_media_type, parse_retry_after,
+        resolve_credential, retry_delay, send_with_retry, sse_event_stream_from_bytes,
     };
     use crate::config::ProviderWire;
     use crate::test_support::test_provider_config;
@@ -854,68 +885,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sse_stream_state_handles_crlf_empty_done_and_trailing_flush() {
-        let mut state = SseStreamState::for_test(RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        });
-        state.buffer.extend_from_slice(
-            b"\r\n: comment\r\ndata:   \r\ndata: [DONE]\r\ndata: first\r\ndata: trailing\r",
+    #[tokio::test]
+    async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
+        let raw = b"\r\n: comment\r\ndata:   \r\n\r\ndata: [DONE]\r\n\r\ndata: first\r\n\r\ndata: second\r\n\r\n";
+        let bytes = stream::iter([Ok::<_, ClientError>(raw.as_slice())]);
+        let mut events = sse_event_stream_from_bytes(
+            bytes,
+            RecordingParser {
+                payloads: Vec::new(),
+                eof_called: false,
+            },
         );
-        state.drain_complete_lines();
-        assert_eq!(state.parser.payloads, vec!["first"]);
-        assert!(!state.parser.eof_called);
 
-        state.flush_remaining();
-        assert_eq!(state.parser.payloads, vec!["first", "trailing"]);
-        assert!(state.parser.eof_called);
-        assert_eq!(state.pending.len(), 3);
+        let mut collected = Vec::new();
+        while let Some(item) = events.next().await {
+            collected.push(item.expect("valid SSE event"));
+        }
+
+        assert_eq!(
+            collected,
+            vec![
+                ResponseEvent::TextDelta("first".into()),
+                ResponseEvent::TextDelta("second".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ]
+        );
     }
 
-    #[test]
-    fn sse_stream_state_reports_invalid_utf8_and_line_overflow() {
-        let mut state = SseStreamState::for_test(RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        });
-        state.buffer.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        state.drain_complete_lines();
+    #[tokio::test]
+    async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
+        let invalid_utf8 = stream::iter([Ok::<_, ClientError>(vec![0xff, 0xfe, b'\n'])]);
+        let mut utf8_stream = sse_event_stream_from_bytes(
+            invalid_utf8,
+            RecordingParser {
+                payloads: Vec::new(),
+                eof_called: false,
+            },
+        );
         assert!(matches!(
-            state.pending.pop_front(),
+            utf8_stream.next().await,
             Some(Err(ClientError::StreamParse(msg))) if msg.contains("invalid UTF-8")
         ));
 
         // Complete line exceeding MAX_SSE_LINE_BYTES.
-        let mut complete_overflow = SseStreamState::for_test(RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        });
-        complete_overflow
-            .buffer
-            .resize(MAX_SSE_LINE_BYTES + 1, b'a');
-        complete_overflow.buffer.push(b'\n');
-        complete_overflow.drain_complete_lines();
-        assert!(complete_overflow.finished);
-        assert_eq!(complete_overflow.buffer, b"");
+        let mut complete_buf = vec![b'a'; MAX_SSE_LINE_BYTES + 1];
+        complete_buf.push(b'\n');
+        let mut complete_stream = sse_event_stream_from_bytes(
+            stream::iter([Ok::<_, ClientError>(complete_buf)]),
+            RecordingParser {
+                payloads: Vec::new(),
+                eof_called: false,
+            },
+        );
         assert!(matches!(
-            complete_overflow.pending.pop_front(),
+            complete_stream.next().await,
             Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
         ));
+        assert!(complete_stream.next().await.is_none());
 
         // Unterminated buffer exceeding MAX_SSE_LINE_BYTES.
-        let mut partial_overflow = SseStreamState::for_test(RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        });
-        partial_overflow.buffer.resize(MAX_SSE_LINE_BYTES + 1, b'b');
-        partial_overflow.drain_complete_lines();
-        assert!(partial_overflow.finished);
-        assert_eq!(partial_overflow.buffer, b"");
+        let partial_buf = vec![b'b'; MAX_SSE_LINE_BYTES + 1];
+        let mut partial_stream = sse_event_stream_from_bytes(
+            stream::iter([Ok::<_, ClientError>(partial_buf)]),
+            RecordingParser {
+                payloads: Vec::new(),
+                eof_called: false,
+            },
+        );
         assert!(matches!(
-            partial_overflow.pending.pop_front(),
+            partial_stream.next().await,
             Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
         ));
+        assert!(partial_stream.next().await.is_none());
     }
 
     #[tokio::test]

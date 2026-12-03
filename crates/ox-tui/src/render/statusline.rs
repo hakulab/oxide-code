@@ -5,10 +5,10 @@ use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
+pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,8 @@ pub struct StatusContext<'a> {
     pub width: u16,
     /// Separator placed between adjacent statusline segments.
     pub separator: &'a str,
+    /// Whether ASCII-only fallback glyphs should be used instead of Unicode/Powerline symbols.
+    pub ascii: bool,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
     /// Cached stdout values for configured [`StatusSegment::Command`] entries.
@@ -138,6 +140,7 @@ impl<'a> StatusContext<'a> {
             expanded: ctx.expanded,
             width,
             separator: app.tui_config().glyphs.status_separator.as_str(),
+            ascii: app.tui_config().glyphs.is_ascii(),
             external_output: app.external_statusline(),
             command_outputs: app.command_segment_outputs(),
         }
@@ -202,36 +205,11 @@ impl SegmentStatusLine {
 
 impl StatusLineProvider for SegmentStatusLine {
     fn render(&self, ctx: &StatusContext<'_>, theme: &Theme) -> Line<'static> {
-        let left_spans = render_segments(
-            &self.config.left,
-            self.config.context_thresholds,
-            ctx,
-            theme,
-        );
-        let right_spans = render_segments(
-            &self.config.right,
-            self.config.context_thresholds,
-            ctx,
-            theme,
-        );
-
-        let mut spans = Vec::new();
-        spans.push(Span::raw(" "));
-        spans.extend(left_spans);
-
-        if !right_spans.is_empty() {
-            let left_width: usize = spans.iter().map(Span::width).sum();
-            let right_width: usize = right_spans.iter().map(Span::width).sum();
-            let total = usize::from(ctx.width);
-            let pad = total
-                .saturating_sub(left_width)
-                .saturating_sub(right_width)
-                .saturating_sub(1);
-            spans.push(Span::raw(" ".repeat(pad.max(2))));
-            spans.extend(right_spans);
+        match self.config.style {
+            StatusLineStyle::Default => render_default_bar(&self.config, ctx, theme),
+            StatusLineStyle::Compact => render_compact_bar(&self.config, ctx, theme),
+            StatusLineStyle::Powerline => render_powerline_bar(&self.config, ctx, theme),
         }
-
-        Line::from(spans)
     }
 }
 
@@ -281,21 +259,205 @@ pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'stat
     SegmentStatusLine::new(app.statusline().clone()).render(&status_ctx, ctx.theme)
 }
 
+fn render_default_bar(
+    config: &StatusLineConfig,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    let left_spans = render_segments(
+        &config.left,
+        config.context_thresholds,
+        ctx,
+        theme,
+        ctx.separator,
+        false,
+    );
+    let right_spans = render_segments(
+        &config.right,
+        config.context_thresholds,
+        ctx,
+        theme,
+        ctx.separator,
+        false,
+    );
+
+    let mut spans = Vec::new();
+    spans.push(Span::raw(" "));
+    spans.extend(left_spans);
+
+    if !right_spans.is_empty() {
+        let left_width: usize = spans.iter().map(Span::width).sum();
+        let right_width: usize = right_spans.iter().map(Span::width).sum();
+        let total = usize::from(ctx.width);
+        let pad = total
+            .saturating_sub(left_width)
+            .saturating_sub(right_width)
+            .saturating_sub(1);
+        spans.push(Span::raw(" ".repeat(pad.max(2))));
+        spans.extend(right_spans);
+    }
+
+    Line::from(spans)
+}
+
+fn render_compact_bar(
+    config: &StatusLineConfig,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    let left_spans = render_segments(
+        &config.left,
+        config.context_thresholds,
+        ctx,
+        theme,
+        " ",
+        true,
+    );
+    let right_spans = render_segments(
+        &config.right,
+        config.context_thresholds,
+        ctx,
+        theme,
+        " ",
+        true,
+    );
+
+    let mut spans = left_spans;
+    if !right_spans.is_empty() {
+        let left_width: usize = spans.iter().map(Span::width).sum();
+        let right_width: usize = right_spans.iter().map(Span::width).sum();
+        let total = usize::from(ctx.width);
+        let pad = total.saturating_sub(left_width).saturating_sub(right_width);
+        spans.push(Span::raw(" ".repeat(pad.max(1))));
+        spans.extend(right_spans);
+    }
+
+    Line::from(spans)
+}
+
+fn render_powerline_bar(
+    config: &StatusLineConfig,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    let left_items: Vec<Span<'static>> = config
+        .left
+        .iter()
+        .filter_map(|seg| render_segment(seg, config.context_thresholds, ctx, theme, false))
+        .collect();
+    let right_items: Vec<Span<'static>> = config
+        .right
+        .iter()
+        .filter_map(|seg| render_segment(seg, config.context_thresholds, ctx, theme, false))
+        .collect();
+
+    let left_chevron = if ctx.ascii { ">" } else { "\u{e0b0}" };
+    let right_chevron = if ctx.ascii { "<" } else { "\u{e0b2}" };
+
+    let mut spans = build_powerline_left(&left_items, left_chevron, theme);
+    let right_spans = build_powerline_right(&right_items, right_chevron, theme);
+
+    if !right_spans.is_empty() {
+        let left_width: usize = spans.iter().map(Span::width).sum();
+        let right_width: usize = right_spans.iter().map(Span::width).sum();
+        let total = usize::from(ctx.width);
+        let pad = total.saturating_sub(left_width).saturating_sub(right_width);
+        spans.push(Span::styled(
+            " ".repeat(pad.max(1)),
+            theme.chrome.status_bar,
+        ));
+        spans.extend(right_spans);
+    }
+
+    Line::from(spans)
+}
+
+fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
+    if index.is_multiple_of(2) {
+        theme.overlay.selected
+    } else {
+        theme.chrome.status_bar
+    }
+}
+
+fn apply_pill_bg(span: &Span<'static>, pill_style: Style) -> Span<'static> {
+    let style = match pill_style.bg {
+        Some(bg) => span.style.bg(bg),
+        None => span.style,
+    };
+    Span::styled(span.content.clone(), style)
+}
+
+fn chevron_style(from_style: Style, to_style: Style) -> Style {
+    let mut style = Style::default();
+    if let Some(fg) = from_style.bg {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = to_style.bg {
+        style = style.bg(bg);
+    }
+    style
+}
+
+fn build_powerline_left(
+    items: &[Span<'static>],
+    chevron: &'static str,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let pill = powerline_pill_style(idx, theme);
+        let next_bg = if idx + 1 < items.len() {
+            powerline_pill_style(idx + 1, theme)
+        } else {
+            theme.chrome.status_bar
+        };
+        out.push(Span::styled(" ", pill));
+        out.push(apply_pill_bg(item, pill));
+        out.push(Span::styled(" ", pill));
+        out.push(Span::styled(chevron, chevron_style(pill, next_bg)));
+    }
+    out
+}
+
+fn build_powerline_right(
+    items: &[Span<'static>],
+    chevron: &'static str,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let pill = powerline_pill_style(idx, theme);
+        let prev_bg = if idx > 0 {
+            powerline_pill_style(idx - 1, theme)
+        } else {
+            theme.chrome.status_bar
+        };
+        out.push(Span::styled(chevron, chevron_style(pill, prev_bg)));
+        out.push(Span::styled(" ", pill));
+        out.push(apply_pill_bg(item, pill));
+        out.push(Span::styled(" ", pill));
+    }
+    out
+}
+
 fn render_segments(
     segments: &[StatusSegment],
     thresholds: ContextThresholds,
     ctx: &StatusContext<'_>,
     theme: &Theme,
+    separator: &str,
+    compact: bool,
 ) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     let mut first = true;
 
     for segment in segments {
-        let Some(span) = render_segment(segment, thresholds, ctx, theme) else {
+        let Some(span) = render_segment(segment, thresholds, ctx, theme, compact) else {
             continue;
         };
         if !first {
-            out.push(Span::styled(ctx.separator.to_owned(), theme.chrome.muted));
+            out.push(Span::styled(separator.to_owned(), theme.chrome.muted));
         }
         out.push(span);
         first = false;
@@ -309,6 +471,7 @@ fn render_segment(
     thresholds: ContextThresholds,
     ctx: &StatusContext<'_>,
     theme: &Theme,
+    compact: bool,
 ) -> Option<Span<'static>> {
     match segment {
         StatusSegment::Model => Some(Span::styled(
@@ -316,7 +479,7 @@ fn render_segment(
             theme.chrome.status_bar.add_modifier(Modifier::BOLD),
         )),
 
-        StatusSegment::Context => Some(render_context_segment(thresholds, ctx, theme)),
+        StatusSegment::Context => Some(render_context_segment(thresholds, ctx, theme, compact)),
 
         StatusSegment::Expanded => ctx
             .expanded
@@ -345,6 +508,7 @@ fn render_context_segment(
     thresholds: ContextThresholds,
     ctx: &StatusContext<'_>,
     theme: &Theme,
+    compact: bool,
 ) -> Span<'static> {
     let used_label = format_tokens_k(ctx.used_tokens);
 
@@ -357,9 +521,19 @@ fn render_context_segment(
         } else {
             theme.tool.ok
         };
-        Span::styled(format!("Ctx: {pct}%"), style)
+        let label = if compact {
+            format!("{pct}%")
+        } else {
+            format!("Ctx: {pct}%")
+        };
+        Span::styled(label, style)
     } else {
-        Span::styled(format!("Ctx: {used_label}"), theme.chrome.status_bar)
+        let label = if compact {
+            used_label
+        } else {
+            format!("Ctx: {used_label}")
+        };
+        Span::styled(label, theme.chrome.status_bar)
     }
 }
 
@@ -381,134 +555,15 @@ fn format_tokens_k(tokens: u64) -> String {
 
 /// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
 ///
-/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus bold, dim,
-/// italic, underline, and reset modifiers. Unknown or incomplete escape sequences are skipped.
+/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard
+/// SGR modifiers and resets. Falls back to raw text if ANSI parsing fails.
 #[must_use]
 pub fn parse_ansi_line(input: &str) -> Line<'static> {
-    let line = input.lines().next().unwrap_or_default();
-    let bytes = line.as_bytes();
-    let mut spans = Vec::new();
-    let mut style = Style::default();
-    let mut text_start = 0;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            if i > text_start {
-                spans.push(Span::styled(line[text_start..i].to_owned(), style));
-            }
-            let seq_start = i + 2;
-            let mut j = seq_start;
-            while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
-                j += 1;
-            }
-            if j < bytes.len() {
-                if bytes[j] == b'm' {
-                    apply_sgr(&mut style, &line[seq_start..j]);
-                }
-                i = j + 1;
-                text_start = i;
-            } else {
-                // Incomplete CSI sequence at end of line
-                text_start = bytes.len();
-                break;
-            }
-        } else {
-            i += 1;
-        }
-    }
-
-    if text_start < bytes.len() {
-        spans.push(Span::styled(line[text_start..].to_owned(), style));
-    }
-
-    Line::from(spans)
-}
-
-fn apply_sgr(style: &mut Style, params: &str) {
-    if params.is_empty() {
-        *style = Style::default();
-        return;
-    }
-
-    let codes: Vec<u16> = params
-        .split(';')
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .collect();
-
-    let mut idx = 0;
-    while idx < codes.len() {
-        match codes[idx] {
-            0 => *style = Style::default(),
-            1 => *style = style.add_modifier(Modifier::BOLD),
-            2 => *style = style.add_modifier(Modifier::DIM),
-            3 => *style = style.add_modifier(Modifier::ITALIC),
-            4 => *style = style.add_modifier(Modifier::UNDERLINED),
-            22 => *style = style.remove_modifier(Modifier::BOLD | Modifier::DIM),
-            23 => *style = style.remove_modifier(Modifier::ITALIC),
-            24 => *style = style.remove_modifier(Modifier::UNDERLINED),
-            30..=37 => *style = style.fg(ansi_basic_color(codes[idx] - 30, false)),
-            39 => *style = style.fg(Color::Reset),
-            40..=47 => *style = style.bg(ansi_basic_color(codes[idx] - 40, false)),
-            49 => *style = style.bg(Color::Reset),
-            90..=97 => *style = style.fg(ansi_basic_color(codes[idx] - 90, true)),
-            100..=107 => *style = style.bg(ansi_basic_color(codes[idx] - 100, true)),
-
-            38 | 48 => {
-                let is_fg = codes[idx] == 38;
-                if let Some((color, consumed)) = parse_extended_color(&codes[idx + 1..]) {
-                    *style = if is_fg {
-                        style.fg(color)
-                    } else {
-                        style.bg(color)
-                    };
-                    idx += consumed;
-                }
-            }
-
-            _ => {}
-        }
-        idx += 1;
-    }
-}
-
-fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {
-    match rest.first().copied() {
-        Some(5) => {
-            let index = u8::try_from(*rest.get(1)?).ok()?;
-            Some((Color::Indexed(index), 2))
-        }
-
-        Some(2) => {
-            let r = u8::try_from(*rest.get(1)?).ok()?;
-            let g = u8::try_from(*rest.get(2)?).ok()?;
-            let b = u8::try_from(*rest.get(3)?).ok()?;
-            Some((Color::Rgb(r, g, b), 4))
-        }
-
-        _ => None,
-    }
-}
-
-const fn ansi_basic_color(offset: u16, bright: bool) -> Color {
-    match (offset, bright) {
-        (0, false) => Color::Black,
-        (1, false) => Color::Red,
-        (2, false) => Color::Green,
-        (3, false) => Color::Yellow,
-        (4, false) => Color::Blue,
-        (5, false) => Color::Magenta,
-        (6, false) => Color::Cyan,
-        (7, false) => Color::Gray,
-        (0, true) => Color::DarkGray,
-        (1, true) => Color::LightRed,
-        (2, true) => Color::LightGreen,
-        (3, true) => Color::LightYellow,
-        (4, true) => Color::LightBlue,
-        (5, true) => Color::LightMagenta,
-        (6, true) => Color::LightCyan,
-        _ => Color::White,
-    }
+    let first_line = input.lines().next().unwrap_or_default();
+    ansi_to_tui::IntoText::into_text(&first_line)
+        .ok()
+        .and_then(|text| text.lines.into_iter().next())
+        .unwrap_or_else(|| Line::raw(first_line.to_owned()))
 }
 
 #[cfg(test)]
@@ -522,7 +577,8 @@ mod tests {
 
     use super::{
         ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,
-        StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line, run_statusline_command,
+        StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line,
+        run_statusline_command,
     };
 
     fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
@@ -805,7 +861,7 @@ mod tests {
                 .add_modifier(Modifier::BOLD)
         );
         assert_eq!(ext_line.spans[1].content.as_ref(), " plain");
-        assert_eq!(ext_line.spans[1].style, Style::default());
+        assert_eq!(ext_line.spans[1].style, Style::reset());
     }
 
     #[test]
@@ -860,6 +916,70 @@ mod tests {
                 .remove_modifier(cleared)
         );
         assert_eq!(line.spans[4].content.as_ref(), " end");
-        assert_eq!(line.spans[4].style, Style::default());
+        assert_eq!(line.spans[4].style, Style::reset());
+    }
+
+    #[test]
+    fn build_statusline_supports_compact_and_powerline_styles() {
+        let theme = Theme::default();
+
+        // Compact style: no leading space, single-space separator, short context label.
+        let mut compact_app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Compact));
+        compact_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 25_000,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        compact_app.submit_user_message("hi".into());
+
+        let compact_line = build_statusline(&compact_app, render_ctx(&theme, false), 40);
+        let compact_text: String = compact_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(compact_text.starts_with("gemini-4 25%"));
+        assert!(!compact_text.contains("Ctx:"));
+        assert!(compact_text.ends_with("thinking"));
+
+        // Powerline style (Unicode): pill backgrounds and powerline chevrons.
+        let mut pl_app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
+        pl_app.submit_user_message("hi".into());
+        let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
+        let pl_text: String = pl_line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(pl_text.contains('\u{e0b0}'));
+        assert!(pl_text.contains('\u{e0b2}'));
+        assert!(pl_text.contains("gemini-4"));
+        assert!(pl_text.contains("thinking"));
+
+        // Powerline style (ASCII fallback): '>' and '<' chevrons.
+        let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
+        let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
+        let mut ascii_app = App::new("gemini-4")
+            .with_tui_config(ascii_tui)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
+        ascii_app.submit_user_message("hi".into());
+        let ascii_line = build_statusline(&ascii_app, render_ctx(&theme, false), 60);
+        let ascii_text: String = ascii_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(ascii_text.contains('>'));
+        assert!(ascii_text.contains('<'));
+        assert!(!ascii_text.contains('\u{e0b0}'));
+        assert!(!ascii_text.contains('\u{e0b2}'));
+
+        // Serde deserialization for all three styles.
+        let parsed_compact: StatusLineConfig =
+            toml::from_str("style = \"compact\"").expect("parse compact");
+        assert_eq!(parsed_compact.style, StatusLineStyle::Compact);
+        let parsed_powerline: StatusLineConfig =
+            toml::from_str("style = \"powerline\"").expect("parse powerline");
+        assert_eq!(parsed_powerline.style, StatusLineStyle::Powerline);
     }
 }

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ansi-to-tui.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 crossterm.workspace = true

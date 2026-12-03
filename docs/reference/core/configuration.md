@@ -191,4 +191,4 @@ Optional declarative TUI preset, layout, input box (including `[tui.input.mouse]
 
 ## `[statusline]`
 
-Optional TUI statusline segment layout, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
+Optional TUI statusline layout style (`style`: `"default"`, `"compact"`, or `"powerline"`), segment layout, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.

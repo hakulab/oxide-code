@@ -113,5 +113,5 @@ To select and copy text natively with your terminal emulator while mouse capture
 ## Related References
 
 - [Themes](themes.md): color palettes, semantic slots, and theme-bundled `[tui]` defaults.
-- [Statusline](statusline.md): built-in statusline segments and external ANSI command protocol.
+- [Statusline](statusline.md): built-in statusline styles (`default`, `compact`, `powerline`), segments, and external ANSI command protocol.
 - [Commands](commands.md): interactive TUI slash commands and default keybindings.
