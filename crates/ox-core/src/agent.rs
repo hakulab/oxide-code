@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt as _};
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
@@ -86,10 +87,12 @@ pub enum AgentEvent {
     },
     /// Token usage reported for a turn.
     TurnUsage(Usage),
-    /// A queued mid-stream steering message was injected into the conversation.
+    /// A mid-stream steering message was injected into the conversation.
     SteeringInjected {
         /// Text content of the injected steering message.
         content: String,
+        /// Delivery mode used to inject the steering message.
+        mode: SteeringMode,
     },
     /// Agent loop finished cleanly.
     Done {
@@ -107,16 +110,37 @@ pub enum AgentEvent {
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 
+/// Delivery mode for a mid-stream steering message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SteeringMode {
+    /// Queue the message for injection at the next agent loop boundary.
+    #[default]
+    Queue,
+    /// Interrupt the active stream or tool batch and inject the message immediately.
+    Interrupt,
+}
+
 /// Sender half of a mid-stream steering queue passed to frontends while an [`Agent`] is running.
 #[derive(Debug, Clone)]
 pub struct SteeringSender {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::UnboundedSender<(String, SteeringMode)>,
+    cancel: Arc<Mutex<CancellationToken>>,
 }
 
 impl SteeringSender {
-    /// Queues a steering message to be injected at the next agent loop boundary.
-    pub fn send(&self, message: impl Into<String>) -> Result<(), String> {
-        self.tx.send(message.into()).map_err(|err| err.0)
+    /// Queues a steering message to be injected with the given [`SteeringMode`].
+    pub fn send(&self, message: impl Into<String>, mode: SteeringMode) -> Result<(), String> {
+        let content = message.into();
+        let guard = self
+            .cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_non_empty = !content.trim().is_empty();
+        self.tx.send((content, mode)).map_err(|err| err.0.0)?;
+        if mode == SteeringMode::Interrupt && is_non_empty {
+            guard.cancel();
+        }
+        Ok(())
     }
 
     /// Returns `true` when the corresponding [`SteeringReceiver`] has been dropped.
@@ -128,17 +152,30 @@ impl SteeringSender {
 /// Receiver half of a mid-stream steering queue consumed by [`Agent::run_with_steering`].
 #[derive(Debug)]
 pub struct SteeringReceiver {
-    rx: mpsc::UnboundedReceiver<String>,
+    rx: mpsc::UnboundedReceiver<(String, SteeringMode)>,
+    cancel: Arc<Mutex<CancellationToken>>,
 }
 
 impl SteeringReceiver {
-    fn drain_non_empty(&mut self) -> Vec<String> {
+    fn active_token(&self) -> CancellationToken {
+        self.cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn drain_and_reset(&mut self) -> Vec<(String, SteeringMode)> {
+        let mut guard = self
+            .cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut drained = Vec::new();
-        while let Ok(message) = self.rx.try_recv() {
+        while let Ok((message, mode)) = self.rx.try_recv() {
             if !message.trim().is_empty() {
-                drained.push(message);
+                drained.push((message, mode));
             }
         }
+        *guard = CancellationToken::new();
         drained
     }
 }
@@ -146,7 +183,14 @@ impl SteeringReceiver {
 /// Creates a connected [`SteeringSender`] and [`SteeringReceiver`] pair for mid-stream steering.
 pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
     let (tx, rx) = mpsc::unbounded_channel();
-    (SteeringSender { tx }, SteeringReceiver { rx })
+    let cancel = Arc::new(Mutex::new(CancellationToken::new()));
+    (
+        SteeringSender {
+            tx,
+            cancel: Arc::clone(&cancel),
+        },
+        SteeringReceiver { rx, cancel },
+    )
 }
 
 /// Fallback permission handler consulted when [`HookEvent::PermissionRequest`] hooks ask for
@@ -246,6 +290,23 @@ impl Agent {
     /// Returns a mutable reference to the in-memory conversation history owned by this [`Agent`].
     pub fn history_mut(&mut self) -> &mut Vec<Message> {
         &mut self.history
+    }
+
+    /// Replaces the in-memory conversation history owned by this [`Agent`].
+    pub fn set_history(&mut self, history: Vec<Message>) {
+        self.history = history;
+    }
+
+    /// Appends `message` to the attached [`SessionStore`], or succeeds as a no-op when no session
+    /// is attached.
+    pub fn append_session_message(&self, message: &Message) -> Result<(), SessionError> {
+        if let Some((store, session_id)) = &self.session {
+            store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .append_message(session_id, message)?;
+        }
+        Ok(())
     }
 
     /// Rewinds the conversation to the zero-based `user_turn_index`. When a [`SessionStore`] is
@@ -399,7 +460,9 @@ async fn run_loop(
             reasoning_effort: config.reasoning_effort,
         };
 
-        let Some(turn) = run_turn(&*ctx.wire, req, &ctx.tx).await else {
+        let cancel = steering.as_ref().map(SteeringReceiver::active_token);
+
+        let Some(turn) = run_turn(&*ctx.wire, req, &ctx.tx, cancel.as_ref()).await else {
             run_session_end_hook(&ctx).await;
             return;
         };
@@ -439,7 +502,8 @@ async fn run_loop(
             return;
         }
 
-        let Some(tool_results) = execute_tools(&ctx, &mut loaded_skills, turn.tool_calls).await
+        let Some(tool_results) =
+            execute_tools(&ctx, &mut loaded_skills, turn.tool_calls, cancel.as_ref()).await
         else {
             run_session_end_hook(&ctx).await;
             return;
@@ -493,9 +557,9 @@ fn inject_steering(
         return Ok(0);
     };
 
-    let queued = receiver.drain_non_empty();
+    let queued = receiver.drain_and_reset();
     let count = queued.len();
-    for content in queued {
+    for (content, mode) in queued {
         let message = Message::user(&content);
         if let Some((store, session_id)) = &ctx.session
             && let Err(err) = store
@@ -509,7 +573,7 @@ fn inject_steering(
         messages.push(message);
         if ctx
             .tx
-            .send(AgentEvent::SteeringInjected { content })
+            .send(AgentEvent::SteeringInjected { content, mode })
             .is_err()
         {
             return Err(());
@@ -590,69 +654,69 @@ async fn run_session_start_hooks(
     true
 }
 
-async fn run_turn(
-    wire: &dyn Wire,
-    req: Request,
-    tx: &mpsc::UnboundedSender<AgentEvent>,
-) -> Option<TurnOutput> {
-    let mut stream = match wire.stream(req).await {
-        Ok(stream) => stream,
+async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
 
-        Err(err) => {
-            _ = tx.send(AgentEvent::Error(err.to_string()));
-            return None;
+struct TurnAccumulator {
+    assistant_blocks: Vec<ContentBlock>,
+    text_buf: String,
+    reasoning_buf: String,
+    reasoning_sig: Option<String>,
+    tool_calls: Vec<(String, String, Value)>,
+    stop_reason: StopReason,
+}
+
+impl TurnAccumulator {
+    fn new() -> Self {
+        Self {
+            assistant_blocks: Vec::new(),
+            text_buf: String::new(),
+            reasoning_buf: String::new(),
+            reasoning_sig: None,
+            tool_calls: Vec::new(),
+            stop_reason: StopReason::EndTurn,
         }
-    };
+    }
 
-    let mut assistant_blocks = Vec::new();
-    let mut text_buf = String::new();
-    let mut reasoning_buf = String::new();
-    let mut reasoning_sig: Option<String> = None;
-    let mut tool_calls = Vec::new();
-    let mut stop_reason = StopReason::EndTurn;
-
-    while let Some(item) = stream.next().await {
-        let event = match item {
-            Ok(event) => event,
-
-            Err(err) => {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
-            }
-        };
-
+    fn apply_event(
+        &mut self,
+        event: ResponseEvent,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> bool {
         match event {
             ResponseEvent::TextDelta(text) => {
                 flush_reasoning(
-                    &mut reasoning_buf,
-                    &mut reasoning_sig,
-                    &mut assistant_blocks,
+                    &mut self.reasoning_buf,
+                    &mut self.reasoning_sig,
+                    &mut self.assistant_blocks,
                 );
-                text_buf.push_str(&text);
-                if tx.send(AgentEvent::TextDelta(text)).is_err() {
-                    return None;
-                }
+                self.text_buf.push_str(&text);
+                tx.send(AgentEvent::TextDelta(text)).is_ok()
             }
 
             ResponseEvent::ReasoningDelta { text, signature } => {
-                flush_text(&mut text_buf, &mut assistant_blocks);
-                reasoning_buf.push_str(&text);
+                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.reasoning_buf.push_str(&text);
                 if signature.is_some() {
-                    reasoning_sig = signature;
+                    self.reasoning_sig = signature;
                 }
-                if !text.is_empty() && tx.send(AgentEvent::ThinkingDelta(text)).is_err() {
-                    return None;
-                }
+                text.is_empty() || tx.send(AgentEvent::ThinkingDelta(text)).is_ok()
             }
 
             ResponseEvent::RedactedReasoning(data) => {
                 flush_reasoning(
-                    &mut reasoning_buf,
-                    &mut reasoning_sig,
-                    &mut assistant_blocks,
+                    &mut self.reasoning_buf,
+                    &mut self.reasoning_sig,
+                    &mut self.assistant_blocks,
                 );
-                flush_text(&mut text_buf, &mut assistant_blocks);
-                assistant_blocks.push(ContentBlock::RedactedReasoning { data });
+                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.assistant_blocks
+                    .push(ContentBlock::RedactedReasoning { data });
+                true
             }
 
             ResponseEvent::ToolCall {
@@ -662,54 +726,137 @@ async fn run_turn(
                 thought_signature,
             } => {
                 flush_reasoning(
-                    &mut reasoning_buf,
-                    &mut reasoning_sig,
-                    &mut assistant_blocks,
+                    &mut self.reasoning_buf,
+                    &mut self.reasoning_sig,
+                    &mut self.assistant_blocks,
                 );
-                flush_text(&mut text_buf, &mut assistant_blocks);
-                assistant_blocks.push(ContentBlock::ToolCall {
+                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.assistant_blocks.push(ContentBlock::ToolCall {
                     id: id.clone(),
                     name: name.clone(),
                     arguments: arguments.clone(),
                     thought_signature,
                 });
-                tool_calls.push((id, name, arguments));
+                self.tool_calls.push((id, name, arguments));
+                true
             }
 
-            ResponseEvent::Usage(usage) => {
-                if tx.send(AgentEvent::TurnUsage(usage)).is_err() {
-                    return None;
-                }
-            }
+            ResponseEvent::Usage(usage) => tx.send(AgentEvent::TurnUsage(usage)).is_ok(),
 
             ResponseEvent::Done(reason) => {
-                stop_reason = reason;
+                self.stop_reason = reason;
+                true
             }
         }
     }
 
-    flush_reasoning(
-        &mut reasoning_buf,
-        &mut reasoning_sig,
-        &mut assistant_blocks,
-    );
-    flush_text(&mut text_buf, &mut assistant_blocks);
+    fn finish(mut self, interrupted: bool) -> TurnOutput {
+        flush_reasoning(
+            &mut self.reasoning_buf,
+            &mut self.reasoning_sig,
+            &mut self.assistant_blocks,
+        );
+        flush_text(&mut self.text_buf, &mut self.assistant_blocks);
 
-    Some(TurnOutput {
-        assistant_blocks,
-        tool_calls,
-        stop_reason,
-    })
+        if interrupted {
+            self.assistant_blocks
+                .retain(|block| !matches!(block, ContentBlock::ToolCall { .. }));
+            self.tool_calls.clear();
+        }
+
+        TurnOutput {
+            assistant_blocks: self.assistant_blocks,
+            tool_calls: self.tool_calls,
+            stop_reason: self.stop_reason,
+        }
+    }
+}
+
+async fn run_turn(
+    wire: &dyn Wire,
+    req: Request,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+    cancel: Option<&CancellationToken>,
+) -> Option<TurnOutput> {
+    let mut stream = tokio::select! {
+        biased;
+        () = cancelled_or_pending(cancel) => {
+            return Some(TurnAccumulator::new().finish(true));
+        }
+        res = wire.stream(req) => match res {
+            Ok(stream) => stream,
+
+            Err(err) => {
+                _ = tx.send(AgentEvent::Error(err.to_string()));
+                return None;
+            }
+        },
+    };
+
+    let mut acc = TurnAccumulator::new();
+    let mut interrupted = false;
+
+    loop {
+        let item = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => {
+                interrupted = true;
+                break;
+            }
+            next = stream.next() => match next {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        let event = match item {
+            Ok(event) => event,
+
+            Err(err) => {
+                _ = tx.send(AgentEvent::Error(err.to_string()));
+                return None;
+            }
+        };
+
+        if !acc.apply_event(event, tx) {
+            return None;
+        }
+    }
+
+    Some(acc.finish(interrupted))
 }
 
 async fn execute_tools(
     ctx: &RunContext,
     loaded_skills: &mut HashSet<String>,
     tool_calls: Vec<(String, String, Value)>,
+    cancel: Option<&CancellationToken>,
 ) -> Option<Vec<ContentBlock>> {
+    const CANCELLED_MESSAGE: &str = "Cancelled by user interrupt";
+
     let mut tool_results = Vec::with_capacity(tool_calls.len());
 
     for (id, name, mut arguments) in tool_calls {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            if ctx
+                .tx
+                .send(AgentEvent::ToolResult {
+                    call_id: id.clone(),
+                    name,
+                    content: CANCELLED_MESSAGE.into(),
+                    is_error: true,
+                })
+                .is_err()
+            {
+                return None;
+            }
+            tool_results.push(ContentBlock::ToolResult {
+                call_id: id,
+                content: CANCELLED_MESSAGE.into(),
+                is_error: true,
+            });
+            continue;
+        }
+
         if ctx
             .tx
             .send(AgentEvent::ToolCallStart {
@@ -722,54 +869,10 @@ async fn execute_tools(
             return None;
         }
 
-        let (blocked, pre_context) = run_pre_tool_hooks(ctx, &name, &mut arguments).await;
-        let blocked = match blocked {
-            Some(out) => Some(out),
-            None => check_tool_permission(ctx, &name, &arguments).await,
-        };
-
-        let output = if let Some(out) = blocked {
-            out
-        } else {
-            let injected_skills =
-                collect_matching_skills(&ctx.skills, loaded_skills, &name, &arguments);
-
-            let mut out = match ctx
-                .tools
-                .execute(&ctx.tool_ctx, &name, arguments.clone())
-                .await
-            {
-                Ok(out) => out,
-                Err(err) => ToolOutput::error(err.to_string()),
-            };
-            record_explicit_skill_load(loaded_skills, &name, &arguments, out.is_error);
-
-            let post_context = if ctx.hooks.is_empty() {
-                None
-            } else {
-                let post_input = HookInput::post_tool_use(
-                    &ctx.tool_ctx.cwd,
-                    &name,
-                    arguments,
-                    &out.content,
-                    out.is_error,
-                );
-                match ctx.hooks.run(&post_input).await {
-                    HookOutcome::Allow { system_message, .. } => system_message,
-                    HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-                }
-            };
-
-            if let Some(pre) = pre_context {
-                append_tool_context(&mut out.content, &pre);
-            }
-            if let Some(post) = post_context {
-                append_tool_context(&mut out.content, &post);
-            }
-            for skill_ctx in injected_skills {
-                append_tool_context(&mut out.content, &skill_ctx);
-            }
-            out
+        let output = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_MESSAGE),
+            output = run_single_tool(ctx, loaded_skills, &name, &mut arguments) => output,
         };
 
         if ctx
@@ -793,6 +896,62 @@ async fn execute_tools(
     }
 
     Some(tool_results)
+}
+
+async fn run_single_tool(
+    ctx: &RunContext,
+    loaded_skills: &mut HashSet<String>,
+    name: &str,
+    arguments: &mut Value,
+) -> ToolOutput {
+    let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
+    let blocked = match blocked {
+        Some(out) => Some(out),
+        None => check_tool_permission(ctx, name, arguments).await,
+    };
+
+    if let Some(out) = blocked {
+        return out;
+    }
+
+    let injected_skills = collect_matching_skills(&ctx.skills, loaded_skills, name, arguments);
+
+    let mut out = match ctx
+        .tools
+        .execute(&ctx.tool_ctx, name, arguments.clone())
+        .await
+    {
+        Ok(out) => out,
+        Err(err) => ToolOutput::error(err.to_string()),
+    };
+    record_explicit_skill_load(loaded_skills, name, arguments, out.is_error);
+
+    let post_context = if ctx.hooks.is_empty() {
+        None
+    } else {
+        let post_input = HookInput::post_tool_use(
+            &ctx.tool_ctx.cwd,
+            name,
+            arguments.clone(),
+            &out.content,
+            out.is_error,
+        );
+        match ctx.hooks.run(&post_input).await {
+            HookOutcome::Allow { system_message, .. } => system_message,
+            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+        }
+    };
+
+    if let Some(pre) = pre_context {
+        append_tool_context(&mut out.content, &pre);
+    }
+    if let Some(post) = post_context {
+        append_tool_context(&mut out.content, &post);
+    }
+    for skill_ctx in injected_skills {
+        append_tool_context(&mut out.content, &skill_ctx);
+    }
+    out
 }
 
 async fn run_pre_tool_hooks(
@@ -994,7 +1153,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, steering_channel,
+        Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, SteeringMode,
+        steering_channel,
     };
     use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
@@ -2085,8 +2245,9 @@ mod tests {
 
         let (tx, rx) = steering_channel();
         assert!(!tx.is_closed());
-        tx.send("   ").expect("queue blank steering");
-        tx.send("Also check formatting.")
+        tx.send("   ", SteeringMode::Queue)
+            .expect("queue blank steering");
+        tx.send("Also check formatting.", SteeringMode::Queue)
             .expect("queue steering message");
 
         let events: Vec<AgentEvent> = agent
@@ -2096,7 +2257,10 @@ mod tests {
 
         assert!(events.iter().any(|event| matches!(
             event,
-            AgentEvent::SteeringInjected { content } if content == "Also check formatting."
+            AgentEvent::SteeringInjected {
+                content,
+                mode: SteeringMode::Queue,
+            } if content == "Also check formatting."
         )));
 
         let requests = wire.recorded_requests();
@@ -2140,7 +2304,7 @@ mod tests {
         );
 
         let (tx, rx) = steering_channel();
-        tx.send("Refine the answer.")
+        tx.send("Refine the answer.", SteeringMode::Queue)
             .expect("queue pre-completion steering");
 
         let events: Vec<AgentEvent> = agent
@@ -2150,7 +2314,10 @@ mod tests {
 
         assert!(events.iter().any(|event| matches!(
             event,
-            AgentEvent::SteeringInjected { content } if content == "Refine the answer."
+            AgentEvent::SteeringInjected {
+                content,
+                mode: SteeringMode::Queue,
+            } if content == "Refine the answer."
         )));
         assert!(matches!(
             events.last(),
@@ -2264,8 +2431,9 @@ mod tests {
         );
 
         let (tx, rx) = steering_channel();
-        tx.send("   ").expect("queue spaces");
-        tx.send("\n\t").expect("queue newline and tab");
+        tx.send("   ", SteeringMode::Queue).expect("queue spaces");
+        tx.send("\n\t", SteeringMode::Queue)
+            .expect("queue newline and tab");
 
         let events: Vec<AgentEvent> = agent
             .run_with_steering(vec![Message::user("Hello")], rx)
@@ -2307,7 +2475,8 @@ mod tests {
         );
 
         let (tx, rx) = steering_channel();
-        tx.send("Follow up after limit").expect("queue steering");
+        tx.send("Follow up after limit", SteeringMode::Queue)
+            .expect("queue steering");
 
         let events: Vec<AgentEvent> = agent
             .run_with_steering(vec![Message::user("Hello")], rx)
@@ -2355,7 +2524,8 @@ mod tests {
         .with_session(Arc::clone(&store), "missing-session");
 
         let (tx, rx) = steering_channel();
-        tx.send("persist at tool boundary").expect("queue steering");
+        tx.send("persist at tool boundary", SteeringMode::Queue)
+            .expect("queue steering");
         let tool_events: Vec<AgentEvent> = tool_agent
             .run_with_steering(vec![Message::user("Write note.txt")], rx)
             .collect()
@@ -2390,7 +2560,7 @@ mod tests {
         .with_session(store, "missing-session");
 
         let (tx, rx) = steering_channel();
-        tx.send("persist before completion")
+        tx.send("persist before completion", SteeringMode::Queue)
             .expect("queue steering");
         let completion_events: Vec<AgentEvent> = completion_agent
             .run_with_steering(vec![Message::user("Hello")], rx)
@@ -2503,7 +2673,7 @@ mod tests {
         .with_session(Arc::clone(&store), "session-1");
 
         let (tx, rx) = steering_channel();
-        tx.send("Should not be injected on max turns")
+        tx.send("Should not be injected on max turns", SteeringMode::Queue)
             .expect("queue steering");
 
         let events: Vec<AgentEvent> = agent
@@ -2532,5 +2702,409 @@ mod tests {
                 .expect("load messages"),
             Vec::new()
         );
+    }
+
+    struct GatedStreamWire {
+        turns: Mutex<std::collections::VecDeque<Vec<ResponseEvent>>>,
+        requests: Mutex<Vec<crate::client::Request>>,
+        hold_first_turn: bool,
+        first_chunk_sent: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatedStreamWire {
+        fn new(
+            turns: Vec<Vec<ResponseEvent>>,
+            hold_first_turn: bool,
+            first_chunk_sent: Arc<tokio::sync::Notify>,
+        ) -> Self {
+            Self {
+                turns: Mutex::new(turns.into()),
+                requests: Mutex::new(Vec::new()),
+                hold_first_turn,
+                first_chunk_sent,
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<crate::client::Request> {
+            self.requests.lock().expect("lock requests").clone()
+        }
+    }
+
+    #[async_trait]
+    impl Wire for GatedStreamWire {
+        async fn stream(
+            &self,
+            request: crate::client::Request,
+        ) -> Result<crate::client::EventStream, ClientError> {
+            let turn_idx = {
+                let mut requests = self.requests.lock().expect("lock requests");
+                requests.push(request);
+                requests.len() - 1
+            };
+            let events = self
+                .turns
+                .lock()
+                .expect("lock turns")
+                .pop_front()
+                .expect("scripted turn");
+
+            let hold = self.hold_first_turn && turn_idx == 0;
+            let notify = Arc::clone(&self.first_chunk_sent);
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+
+            tokio::spawn(async move {
+                for event in events {
+                    if tx.send(Ok(event)).is_err() {
+                        return;
+                    }
+                }
+                if hold {
+                    notify.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            });
+
+            Ok(Box::pin(futures_util::stream::unfold(
+                rx,
+                |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+            )))
+        }
+    }
+
+    struct BlockingTool {
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl crate::tools::Tool for BlockingTool {
+        fn spec(&self) -> crate::message::ToolSpec {
+            crate::message::ToolSpec {
+                name: "blocking_tool".into(),
+                description: "Blocks until cancelled.".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _args: Value,
+        ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+            self.started.notify_one();
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_next_turn() {
+        let dir = tempdir().expect("create tempdir");
+        let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+        let wire = Arc::new(GatedStreamWire::new(
+            vec![
+                vec![ResponseEvent::TextDelta("Partial ".into())],
+                vec![
+                    ResponseEvent::TextDelta("Redirected answer.".into()),
+                    ResponseEvent::Done(StopReason::EndTurn),
+                ],
+            ],
+            true,
+            Arc::clone(&first_chunk_sent),
+        ));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        let tx_clone = tx.clone();
+        let notify_clone = Arc::clone(&first_chunk_sent);
+        tokio::spawn(async move {
+            notify_clone.notified().await;
+            tx_clone
+                .send("Switch direction.", SteeringMode::Interrupt)
+                .expect("send interrupt");
+        });
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Original prompt")], rx)
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SteeringInjected {
+                content,
+                mode: SteeringMode::Interrupt,
+            } if content == "Switch direction."
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].messages,
+            vec![
+                Message::user("Original prompt"),
+                Message::assistant("Partial "),
+                Message::user("Switch direction."),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
+        let dir = tempdir().expect("create tempdir");
+        let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+        let wire = Arc::new(GatedStreamWire::new(
+            vec![
+                vec![
+                    ResponseEvent::TextDelta("Let me check.".into()),
+                    ResponseEvent::ToolCall {
+                        id: "call_1".into(),
+                        name: "write".into(),
+                        arguments: json!({ "path": "never.txt", "content": "nope" }),
+                        thought_signature: None,
+                    },
+                ],
+                vec![
+                    ResponseEvent::TextDelta("Stopped before tool.".into()),
+                    ResponseEvent::Done(StopReason::EndTurn),
+                ],
+            ],
+            true,
+            Arc::clone(&first_chunk_sent),
+        ));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        let tx_clone = tx.clone();
+        let notify_clone = Arc::clone(&first_chunk_sent);
+        tokio::spawn(async move {
+            notify_clone.notified().await;
+            tx_clone
+                .send("Do not write the file.", SteeringMode::Interrupt)
+                .expect("send interrupt");
+        });
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Write never.txt")], rx)
+            .collect()
+            .await;
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallStart { .. }))
+        );
+        assert!(!dir.path().join("never.txt").exists());
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].messages,
+            vec![
+                Message::user("Write never.txt"),
+                Message::assistant("Let me check."),
+                Message::user("Do not write the file."),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_injects_steering() {
+        let dir = tempdir().expect("create tempdir");
+        let started = Arc::new(tokio::sync::Notify::new());
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(BlockingTool {
+            started: Arc::clone(&started),
+        }));
+
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "blocking_tool".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_2".into(),
+                    name: "blocking_tool".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta(
+                    "Recovered after interrupt.".into(),
+                )),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(tools),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        let tx_clone = tx.clone();
+        let started_clone = Arc::clone(&started);
+        tokio::spawn(async move {
+            started_clone.notified().await;
+            tx_clone
+                .send("Abort tools and summarize.", SteeringMode::Interrupt)
+                .expect("send interrupt");
+        });
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Run blocking tools")], rx)
+            .collect()
+            .await;
+
+        let tool_results: Vec<(&str, &str, bool)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } => Some((call_id.as_str(), content.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tool_results,
+            vec![
+                ("call_1", "Cancelled by user interrupt", true),
+                ("call_2", "Cancelled by user interrupt", true),
+            ]
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::SteeringInjected {
+                content,
+                mode: SteeringMode::Interrupt,
+            } if content == "Abort tools and summarize."
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn interrupt_is_reset_between_turns_so_subsequent_turn_completes() {
+        let dir = tempdir().expect("create tempdir");
+        let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+        let wire = Arc::new(GatedStreamWire::new(
+            vec![
+                vec![ResponseEvent::TextDelta("Turn 1 partial.".into())],
+                vec![
+                    ResponseEvent::TextDelta("Turn 2 complete.".into()),
+                    ResponseEvent::Done(StopReason::EndTurn),
+                ],
+            ],
+            true,
+            Arc::clone(&first_chunk_sent),
+        ));
+
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        let (tx, rx) = steering_channel();
+        let tx_clone = tx.clone();
+        let notify_clone = Arc::clone(&first_chunk_sent);
+        tokio::spawn(async move {
+            notify_clone.notified().await;
+            tx_clone
+                .send("Proceed to turn 2.", SteeringMode::Interrupt)
+                .expect("send interrupt");
+        });
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Start")], rx)
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TextDelta(text) if text == "Turn 2 complete."
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn agent_set_history_and_append_session_message() {
+        let dir = tempdir().expect("create tempdir");
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        );
+
+        agent.set_history(vec![Message::user("hello")]);
+        assert_eq!(agent.history(), &[Message::user("hello")]);
+        agent
+            .append_session_message(&Message::assistant("no-op"))
+            .expect("no-op without session");
+
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session("session-1", "Append", "claude-sonnet-5-5", "/work")
+            .expect("create session");
+
+        let agent = agent.with_session(Arc::clone(&store), "session-1");
+        agent
+            .append_session_message(&Message::user("persisted"))
+            .expect("append to session");
+        let loaded = store
+            .lock()
+            .expect("lock store")
+            .load_messages("session-1")
+            .expect("load messages");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].message, Message::user("persisted"));
     }
 }
