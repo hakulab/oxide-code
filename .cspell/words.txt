@@ -27,6 +27,7 @@ shfmt
 ssize
 stdenv
 substituters
+syntect
 taplo
 usize
 WakaTime
