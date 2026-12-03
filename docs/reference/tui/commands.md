@@ -20,17 +20,17 @@ Built-in interactive TUI slash commands and default keybindings.
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `Left`                                      | Move cursor left by one character                                                                           |
 | `Right`                                     | Move cursor right by one character                                                                          |
-| `Alt+Left`, `Ctrl+Left`                     | Move cursor left by one word                                                                                |
-| `Alt+Right`, `Ctrl+Right`                   | Move cursor right by one word                                                                               |
-| `Home`, `Cmd+Left`, `Ctrl+A`                | Move cursor to the start of the current line                                                                |
-| `End`, `Cmd+Right`, `Ctrl+E`                | Move cursor to the end of the current line                                                                  |
+| `Ctrl+Left`, `Alt+Left`                     | Move cursor left by one word                                                                                |
+| `Ctrl+Right`, `Alt+Right`                   | Move cursor right by one word                                                                               |
+| `Home`, `Ctrl+A`, `Cmd+Left`                | Move cursor to the start of the current line                                                                |
+| `End`, `Ctrl+E`, `Cmd+Right`                | Move cursor to the end of the current line                                                                  |
 | `Ctrl+Home`, `Cmd+Up`                       | Move cursor to the start of the input buffer                                                                |
 | `Ctrl+End`, `Cmd+Down`                      | Move cursor to the end of the input buffer                                                                  |
 | `Backspace`                                 | Delete character before the cursor                                                                          |
 | `Delete`                                    | Delete character at the cursor                                                                              |
-| `Alt+Backspace`, `Ctrl+Backspace`, `Ctrl+W` | Kill the word before the cursor                                                                             |
-| `Alt+Delete`, `Ctrl+Delete`                 | Kill the word after the cursor                                                                              |
-| `Cmd+Backspace`, `Ctrl+U`                   | Kill text to the start of the current line                                                                  |
+| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace` | Kill the word before the cursor                                                                             |
+| `Ctrl+Delete`, `Alt+Delete`                 | Kill the word after the cursor                                                                              |
+| `Ctrl+U`, `Cmd+Backspace`                   | Kill text to the start of the current line                                                                  |
 | `Ctrl+K`                                    | Kill text to the end of the current line                                                                    |
 | `Ctrl+Y`                                    | Yank the most recently killed text at the cursor                                                            |
 | `Ctrl+P`                                    | Navigate to the previous prompt in session history                                                          |
@@ -38,7 +38,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | `Ctrl+R`                                    | Open interactive reverse search over session prompt history                                                 |
 | `Enter`                                     | Submit prompt or slash command (or queue steering when the agent is busy)                                   |
 | `Ctrl+Enter`                                | Interrupt the active turn and inject the current input as steering (`steer-interrupt`)                      |
-| `Shift+Enter`, `Alt+Enter`, `Ctrl+J`        | Insert a literal newline in the input buffer                                                                |
+| `Shift+Enter`, `Ctrl+J`, `Alt+Enter`        | Insert a literal newline in the input buffer                                                                |
 | `Up`                                        | Scroll transcript up by 1 line                                                                              |
 | `Down`                                      | Scroll transcript down by 1 line                                                                            |
 | `PageUp`                                    | Scroll transcript up by 5 lines                                                                             |
@@ -49,5 +49,3 @@ Built-in interactive TUI slash commands and default keybindings.
 | `Esc`                                       | Dismiss active overlay                                                                                      |
 | `Ctrl+C`                                    | Quit                                                                                                        |
 | `Ctrl+D`                                    | Delete character at cursor, or quit when the input buffer is empty                                          |
-
-When configuring custom `[keybindings]` chords, use `Plus` for the `+` key (for example `Ctrl+Plus` or `Plus`).

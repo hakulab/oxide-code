@@ -437,35 +437,35 @@ fn bind_default_cursor(bindings: &mut HashMap<KeyChord, CommandId>) {
 
     // Cursor: word
     bindings.insert(
-        KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
-        CommandId::MoveWordLeft,
-    );
-    bindings.insert(
         KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
         CommandId::MoveWordLeft,
     );
     bindings.insert(
-        KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
-        CommandId::MoveWordRight,
+        KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
+        CommandId::MoveWordLeft,
     );
     bindings.insert(
         KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
         CommandId::MoveWordRight,
     );
+    bindings.insert(
+        KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
+        CommandId::MoveWordRight,
+    );
 
     // Cursor: line and buffer
     bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart);
+    bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
     bindings.insert(
         KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
         CommandId::MoveLineStart,
     );
-    bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
     bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd);
+    bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
     bindings.insert(
         KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
         CommandId::MoveLineEnd,
     );
-    bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
     bindings.insert(
         KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
         CommandId::MoveCursorHome,
@@ -489,27 +489,27 @@ fn bind_default_editing(bindings: &mut HashMap<KeyChord, CommandId>) {
     bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
     bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
     bindings.insert(
-        KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
-        CommandId::KillWordLeft,
-    );
-    bindings.insert(
         KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
         CommandId::KillWordLeft,
     );
     bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
     bindings.insert(
-        KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
-        CommandId::KillWordRight,
+        KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+        CommandId::KillWordLeft,
     );
     bindings.insert(
         KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
         CommandId::KillWordRight,
     );
     bindings.insert(
+        KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
+        CommandId::KillWordRight,
+    );
+    bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
+    bindings.insert(
         KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
         CommandId::KillToLineStart,
     );
-    bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
     bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
     bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
 
@@ -528,11 +528,11 @@ fn bind_default_editing(bindings: &mut HashMap<KeyChord, CommandId>) {
         KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
         CommandId::InsertNewline,
     );
+    bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
     bindings.insert(
         KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
         CommandId::InsertNewline,
     );
-    bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
 }
 
 fn bind_default_session(bindings: &mut HashMap<KeyChord, CommandId>) {
@@ -607,13 +607,29 @@ impl Keymap {
             .iter()
             .filter_map(|(&chord, &bound)| (bound == command).then_some(chord))
             .collect();
-        chords.sort_by_key(ToString::to_string);
+        chords.sort_by_key(|chord| (modifier_rank(chord.modifiers), chord.to_string()));
         chords
     }
 
     /// Resolves a terminal [`KeyEvent`] to its bound [`CommandId`], if any.
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
         self.bindings.get(&KeyChord::from(key)).copied()
+    }
+}
+
+const fn modifier_rank(modifiers: KeyModifiers) -> u8 {
+    if modifiers.is_empty() {
+        0
+    } else if modifiers.bits() == KeyModifiers::SHIFT.bits() {
+        1
+    } else if modifiers.contains(KeyModifiers::CONTROL) {
+        2
+    } else if modifiers.contains(KeyModifiers::ALT) {
+        3
+    } else if modifiers.contains(KeyModifiers::SUPER) {
+        4
+    } else {
+        5
     }
 }
 
@@ -908,7 +924,7 @@ mod tests {
         assert_eq!(keymap.chords_for(CommandId::ToggleExpand), []);
         assert_eq!(
             keymap.chords_for(CommandId::OpenPalette),
-            vec![KeyChord::ctrl('k'), KeyChord::plain(KeyCode::F(1))]
+            vec![KeyChord::plain(KeyCode::F(1)), KeyChord::ctrl('k')]
         );
 
         let mut bad_action = KeybindingsConfig::new();
@@ -919,6 +935,63 @@ mod tests {
         assert_eq!(
             Keymap::from_config(&bad_action),
             Err(KeymapError::UnknownAction("no-such-action".into()))
+        );
+    }
+
+    #[test]
+    fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
+        let keymap = Keymap::default();
+        let format_chords = |cmd| -> Vec<String> {
+            keymap
+                .chords_for(cmd)
+                .into_iter()
+                .map(|c| c.to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            format_chords(CommandId::MoveWordLeft),
+            ["Ctrl+Left", "Alt+Left"]
+        );
+        assert_eq!(
+            format_chords(CommandId::MoveWordRight),
+            ["Ctrl+Right", "Alt+Right"]
+        );
+        assert_eq!(
+            format_chords(CommandId::MoveLineStart),
+            ["Home", "Ctrl+A", "Cmd+Left"]
+        );
+        assert_eq!(
+            format_chords(CommandId::MoveLineEnd),
+            ["End", "Ctrl+E", "Cmd+Right"]
+        );
+        assert_eq!(
+            format_chords(CommandId::MoveCursorHome),
+            ["Ctrl+Home", "Cmd+Up"]
+        );
+        assert_eq!(
+            format_chords(CommandId::MoveCursorEnd),
+            ["Ctrl+End", "Cmd+Down"]
+        );
+        assert_eq!(
+            format_chords(CommandId::KillWordLeft),
+            ["Ctrl+Backspace", "Ctrl+W", "Alt+Backspace"]
+        );
+        assert_eq!(
+            format_chords(CommandId::KillWordRight),
+            ["Ctrl+Delete", "Alt+Delete"]
+        );
+        assert_eq!(
+            format_chords(CommandId::KillToLineStart),
+            ["Ctrl+U", "Cmd+Backspace"]
+        );
+        assert_eq!(
+            format_chords(CommandId::InsertNewline),
+            ["Shift+Enter", "Ctrl+J", "Alt+Enter"]
+        );
+        assert_eq!(
+            format_chords(CommandId::OpenPalette),
+            ["Ctrl+Shift+P", "Shift+Cmd+P"]
         );
     }
 }
