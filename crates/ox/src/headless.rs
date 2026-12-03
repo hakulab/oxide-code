@@ -173,6 +173,7 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
+    let state_db_path = ox_core::state::default_state_db_path();
     let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
         &workdir,
         &plugins,
@@ -181,6 +182,7 @@ async fn run_agent_with_io(
         &agent_cfg.model,
         agent_cfg.max_turns,
         hooks,
+        state_db_path.as_deref(),
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;

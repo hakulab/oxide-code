@@ -164,11 +164,14 @@ impl HostCallback for WorkspaceHostCallback {
 pub(crate) async fn spawn_plugins(
     plugins: &[PluginConfig],
     callback: Arc<dyn HostCallback>,
+    state_db_path: Option<&Path>,
 ) -> Result<Vec<Arc<PluginClient>>> {
     let mut clients = Vec::with_capacity(plugins.len());
 
     for plugin_cfg in plugins {
-        match PluginClient::spawn(plugin_cfg, Arc::clone(&callback)).await {
+        match PluginClient::spawn_with_state_db(plugin_cfg, Arc::clone(&callback), state_db_path)
+            .await
+        {
             Ok(client) => clients.push(Arc::new(client)),
 
             Err(err) => {
@@ -234,6 +237,10 @@ pub(crate) fn build_tool_registry(
     Arc::new(root_registry)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "workspace bootstrap wires plugins, skills, wire, hooks, and state DB together"
+)]
 pub(crate) async fn build_tools_and_plugins(
     workdir: &Path,
     plugins: &[PluginConfig],
@@ -242,10 +249,11 @@ pub(crate) async fn build_tools_and_plugins(
     wire_model: &str,
     max_turns: usize,
     hooks: Vec<HookConfig>,
+    state_db_path: Option<&Path>,
 ) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
     let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
     let host_callback: Arc<dyn HostCallback> = callback.clone();
-    let clients = spawn_plugins(plugins, host_callback).await?;
+    let clients = spawn_plugins(plugins, host_callback, state_db_path).await?;
     let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, &hook_runner);
@@ -574,6 +582,7 @@ mod tests {
             "gemini-4-hydrogen",
             DEFAULT_MAX_TURNS,
             Vec::new(),
+            None,
         )
         .await
         .expect("build tools");
@@ -932,7 +941,7 @@ mod tests {
             env: BTreeMap::new(),
             config: Value::Null,
         }];
-        let err = spawn_plugins(&bad, callback)
+        let err = spawn_plugins(&bad, callback, None)
             .await
             .expect_err("empty command should fail");
         assert!(

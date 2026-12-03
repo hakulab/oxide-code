@@ -76,8 +76,7 @@ pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<Cop
     writer.write_all(sequence.as_bytes())?;
     writer.flush()?;
 
-    let lines = text.lines().count();
-    let bytes = text.len();
+    let (lines, bytes) = crate::transcript::text_line_and_byte_counts(text);
 
     Ok(CopySummary {
         lines,

@@ -37,7 +37,8 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     let wire = build_wire(runtime.provider)?;
     let callback = Arc::new(WorkspaceHostCallback::new(default_workdir.clone()));
     let host_callback: Arc<dyn HostCallback> = callback.clone();
-    let plugins = spawn_plugins(&runtime.plugins, host_callback).await?;
+    let state_db_path = ox_core::state::default_state_db_path();
+    let plugins = spawn_plugins(&runtime.plugins, host_callback, state_db_path.as_deref()).await?;
     let hook_runner = HookRunner::new(runtime.hooks).with_plugins(plugins.clone());
     callback.set_hooks(hook_runner.clone());
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &default_workdir).await;
@@ -142,6 +143,10 @@ async fn build_chat_agent_with_default_config(
     let provider_name = format!("{:?}", runtime.provider.wire).to_ascii_lowercase();
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
+    let state_store = open_state_store_gracefully();
+    let state_db_path = state_store
+        .as_ref()
+        .and_then(|store| store.path().map(PathBuf::from));
     let (tools, hook_runner, plugins) = build_tools_and_plugins(
         &workdir,
         &runtime.plugins,
@@ -150,6 +155,7 @@ async fn build_chat_agent_with_default_config(
         &runtime.wire_model,
         chat.max_turns,
         runtime.hooks,
+        state_db_path.as_deref(),
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &workdir).await;
@@ -183,9 +189,10 @@ async fn build_chat_agent_with_default_config(
         .with_keymap(keymap)
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
+        .with_plugins(plugins.clone())
         .with_skills(&skills)
         .with_attachment_max_bytes(runtime.attachments.max_bytes);
-    if let Some(state_store) = open_state_store_gracefully() {
+    if let Some(state_store) = state_store {
         app = app.with_state_store(Arc::new(Mutex::new(state_store)));
     }
     if let Some(name) = runtime.model_display_name {
@@ -206,26 +213,45 @@ async fn build_chat_agent_with_default_config(
 
     let session_mode = chat.session.to_mode();
     if session_mode != SessionMode::Ephemeral {
-        let db_path = resolve_session_db_path(chat.session.session_db)?;
-        let store = SessionStore::open(&db_path)
-            .with_context(|| format!("failed to open session database {}", db_path.display()))?;
-        let active = prepare_session(
-            &store,
+        (app, agent) = attach_chat_session(
+            app,
+            agent,
+            chat.session.session_db,
             &session_mode,
             &runtime.wire_model,
             &workdir,
-            "Interactive session",
-            std::io::sink(),
         )?;
-        if !active.prior_messages.is_empty() {
-            app = app.with_messages(active.prior_messages.clone());
-            agent = agent.with_history(active.prior_messages);
-        }
-        app = app.with_session_id(active.id.clone());
-        agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
     }
 
     Ok((agent, app, plugins))
+}
+
+fn attach_chat_session(
+    mut app: App,
+    mut agent: Agent,
+    session_db: Option<PathBuf>,
+    session_mode: &SessionMode,
+    wire_model: &str,
+    workdir: &std::path::Path,
+) -> Result<(App, Agent)> {
+    let db_path = resolve_session_db_path(session_db)?;
+    let store = SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    let active = prepare_session(
+        &store,
+        session_mode,
+        wire_model,
+        workdir,
+        "Interactive session",
+        std::io::sink(),
+    )?;
+    if !active.prior_messages.is_empty() {
+        app = app.with_messages(active.prior_messages.clone());
+        agent = agent.with_history(active.prior_messages);
+    }
+    app = app.with_session_id(active.id.clone());
+    agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
+    Ok((app, agent))
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {

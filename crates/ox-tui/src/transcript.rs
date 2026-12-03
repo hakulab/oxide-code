@@ -1,0 +1,348 @@
+//! Shared transcript inspection and Markdown export helpers.
+
+use std::fmt::Write as _;
+
+use crate::app::{ToolCallStatus, TranscriptEntry};
+use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
+
+/// Maximum number of characters taken from a session identifier for default export filenames.
+const SESSION_PREFIX_LEN: usize = 8;
+
+/// Metadata included in the header of an exported conversation Markdown document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportMetadata<'a> {
+    /// Active model identifier or display name.
+    pub model: &'a str,
+    /// Optional active session identifier.
+    pub session_id: Option<&'a str>,
+}
+
+/// Returns the text of the most recent [`TranscriptEntry::Assistant`] entry, if any.
+#[must_use]
+pub fn last_assistant_message(entries: &[TranscriptEntry]) -> Option<&str> {
+    entries.iter().rev().find_map(|entry| match entry {
+        TranscriptEntry::Assistant(text) => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// Returns all fenced code blocks from the most recent [`TranscriptEntry::Assistant`] entry that
+/// contains at least one fenced code block.
+#[must_use]
+pub fn latest_assistant_code_blocks(entries: &[TranscriptEntry]) -> Option<Vec<CodeBlockSnippet>> {
+    entries.iter().rev().find_map(|entry| {
+        let TranscriptEntry::Assistant(text) = entry else {
+            return None;
+        };
+        let extracted = extract_code_blocks(text);
+        (!extracted.is_empty()).then_some(extracted)
+    })
+}
+
+/// Returns the `(line_count, byte_count)` pair for `text`.
+#[must_use]
+pub fn text_line_and_byte_counts(text: &str) -> (usize, usize) {
+    (text.lines().count(), text.len())
+}
+
+/// Builds a default Markdown export filename for the given optional `session_id` and Unix epoch
+/// timestamp `now_secs`.
+#[must_use]
+pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> String {
+    if let Some(id) = session_id {
+        let prefix: String = id
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+            .take(SESSION_PREFIX_LEN)
+            .collect();
+        if !prefix.is_empty() {
+            return format!("ox-export-{prefix}.md");
+        }
+    }
+    format!("ox-export-{now_secs}.md")
+}
+
+/// Formats exportable transcript entries as a GitHub Flavored Markdown document.
+///
+/// Includes `User`, `Assistant`, `ToolCall` (as collapsible `<details>` blocks), and `Shell`
+/// entries. Skips `Thinking`, `System`, and `Markdown` entries. Returns `None` when no exportable
+/// entries are present.
+#[must_use]
+pub fn format_transcript_markdown(
+    entries: &[TranscriptEntry],
+    meta: &ExportMetadata<'_>,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    for entry in entries {
+        if let Some(section) = format_entry(entry) {
+            sections.push(section);
+        }
+    }
+    if sections.is_empty() {
+        return None;
+    }
+
+    let mut out = String::from("# Conversation Export\n\n");
+    _ = writeln!(out, "- **Model**: `{}`", meta.model);
+    if let Some(session_id) = meta.session_id.filter(|id| !id.is_empty()) {
+        _ = writeln!(out, "- **Session**: `{session_id}`");
+    }
+
+    for section in sections {
+        out.push('\n');
+        out.push_str(&section);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+
+    Some(out)
+}
+
+fn format_entry(entry: &TranscriptEntry) -> Option<String> {
+    match entry {
+        TranscriptEntry::User(text) => Some(format!("## User\n\n{text}\n")),
+
+        TranscriptEntry::Assistant(text) => Some(format!("## Assistant\n\n{text}\n")),
+
+        TranscriptEntry::ToolCall {
+            name,
+            arguments,
+            status,
+            ..
+        } => Some(format_tool_call(name, arguments, status)),
+
+        TranscriptEntry::Shell {
+            command,
+            output,
+            exit_code,
+            ..
+        } => Some(format_shell_entry(command, output, *exit_code)),
+
+        TranscriptEntry::Thinking(_)
+        | TranscriptEntry::System(_)
+        | TranscriptEntry::Markdown(_) => None,
+    }
+}
+
+fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> String {
+    let status_label = match status {
+        ToolCallStatus::Running => "running",
+        ToolCallStatus::Ok(_) => "ok",
+        ToolCallStatus::Error(_) => "error",
+    };
+
+    let mut out =
+        format!("<details>\n<summary>Tool: <code>{name}</code> ({status_label})</summary>\n");
+
+    let trimmed_args = arguments.trim();
+    if !trimmed_args.is_empty() {
+        let fence = safe_fence(trimmed_args);
+        _ = write!(
+            out,
+            "\n**Arguments**\n\n{fence}json\n{trimmed_args}\n{fence}\n"
+        );
+    }
+
+    match status {
+        ToolCallStatus::Running => {}
+
+        ToolCallStatus::Ok(body) => {
+            if !body.is_empty() {
+                let fence = safe_fence(body);
+                _ = write!(out, "\n**Output**\n\n{fence}\n{body}\n{fence}\n");
+            }
+        }
+
+        ToolCallStatus::Error(err) => {
+            if !err.is_empty() {
+                let fence = safe_fence(err);
+                _ = write!(out, "\n**Error**\n\n{fence}\n{err}\n{fence}\n");
+            }
+        }
+    }
+
+    out.push_str("\n</details>\n");
+    out
+}
+
+fn format_shell_entry(command: &str, output: &str, exit_code: Option<i32>) -> String {
+    let mut out = String::from("## Shell\n\n");
+    let cmd_fence = safe_fence(command);
+    _ = write!(out, "{cmd_fence}sh\n{command}\n{cmd_fence}\n");
+
+    if let Some(code) = exit_code {
+        _ = writeln!(out, "\nExit code: `{code}`");
+    }
+
+    if !output.is_empty() {
+        let out_fence = safe_fence(output);
+        _ = write!(out, "\n{out_fence}\n{output}\n{out_fence}\n");
+    }
+
+    out
+}
+
+fn safe_fence(content: &str) -> String {
+    let mut max_run = 0usize;
+    let mut current = 0usize;
+    for ch in content.chars() {
+        if ch == '`' {
+            current += 1;
+            max_run = max_run.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    "`".repeat((max_run + 1).max(3))
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+
+    use super::*;
+
+    #[test]
+    fn last_assistant_message_returns_latest_assistant_entry() {
+        let entries = vec![
+            TranscriptEntry::User("hi".into()),
+            TranscriptEntry::Assistant("first".into()),
+            TranscriptEntry::System("notice".into()),
+            TranscriptEntry::Assistant("second".into()),
+        ];
+
+        assert_eq!(last_assistant_message(&entries), Some("second"));
+        assert_eq!(last_assistant_message(&[]), None);
+    }
+
+    #[test]
+    fn latest_assistant_code_blocks_skips_assistant_without_code() {
+        let with_code = indoc! {"
+            Here is code:
+            ```rust
+            fn main() {}
+            ```
+        "};
+        let entries = vec![
+            TranscriptEntry::Assistant(with_code.into()),
+            TranscriptEntry::Assistant("no code here".into()),
+        ];
+
+        let blocks = latest_assistant_code_blocks(&entries).expect("expected code blocks");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].lang, "rust");
+        assert_eq!(blocks[0].code, "fn main() {}\n");
+    }
+
+    #[test]
+    fn text_line_and_byte_counts_handles_empty_and_multiline() {
+        assert_eq!(text_line_and_byte_counts(""), (0, 0));
+        assert_eq!(text_line_and_byte_counts("one\ntwo\n"), (2, 8));
+    }
+
+    #[test]
+    fn default_export_filename_prefers_sanitized_session_prefix() {
+        assert_eq!(
+            default_export_filename(Some("session-1234567890"), 1_700_000_000),
+            "ox-export-session-.md"
+        );
+        assert_eq!(
+            default_export_filename(None, 1_700_000_000),
+            "ox-export-1700000000.md"
+        );
+        assert_eq!(
+            default_export_filename(Some("///"), 1_700_000_000),
+            "ox-export-1700000000.md"
+        );
+    }
+
+    #[test]
+    fn format_transcript_markdown_returns_none_for_non_exportable_only() {
+        let entries = vec![
+            TranscriptEntry::Thinking("hmm".into()),
+            TranscriptEntry::System("info".into()),
+            TranscriptEntry::Markdown("# help".into()),
+        ];
+        let meta = ExportMetadata {
+            model: "claude-sonnet",
+            session_id: None,
+        };
+
+        assert_eq!(format_transcript_markdown(&entries, &meta), None);
+    }
+
+    #[test]
+    fn format_transcript_markdown_renders_user_assistant_tool_and_shell() {
+        let entries = vec![
+            TranscriptEntry::User("list files".into()),
+            TranscriptEntry::Thinking("internal thought".into()),
+            TranscriptEntry::ToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                arguments: r#"{"cmd":"ls"}"#.into(),
+                status: ToolCallStatus::Ok("Cargo.toml".into()),
+            },
+            TranscriptEntry::Assistant("Found `Cargo.toml`.".into()),
+            TranscriptEntry::Shell {
+                command: "git status -s".into(),
+                output: "M src/lib.rs".into(),
+                exit_code: Some(0),
+                injected: true,
+            },
+            TranscriptEntry::System("ignored".into()),
+            TranscriptEntry::Markdown("## ignored".into()),
+        ];
+        let meta = ExportMetadata {
+            model: "claude-sonnet",
+            session_id: Some("session-abc12345"),
+        };
+
+        let rendered = format_transcript_markdown(&entries, &meta).expect("expected export");
+        let expected = indoc! {r#"
+            # Conversation Export
+
+            - **Model**: `claude-sonnet`
+            - **Session**: `session-abc12345`
+
+            ## User
+
+            list files
+
+            <details>
+            <summary>Tool: <code>bash</code> (ok)</summary>
+
+            **Arguments**
+
+            ```json
+            {"cmd":"ls"}
+            ```
+
+            **Output**
+
+            ```
+            Cargo.toml
+            ```
+
+            </details>
+
+            ## Assistant
+
+            Found `Cargo.toml`.
+
+            ## Shell
+
+            ```sh
+            git status -s
+            ```
+
+            Exit code: `0`
+
+            ```
+            M src/lib.rs
+            ```
+        "#};
+
+        assert_eq!(rendered, expected);
+    }
+}

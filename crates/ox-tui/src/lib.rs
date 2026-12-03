@@ -7,6 +7,7 @@ mod input;
 mod render;
 mod runner;
 mod style;
+pub mod transcript;
 
 pub use app::{
     App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, SubagentState, SubagentStatus,
@@ -19,7 +20,9 @@ pub use clipboard::{
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, STATE_KV_HINTS_KEY,
 };
-pub use input::command::{CommandEffect, CommandRegistry, CommandSpec};
+pub use input::command::{
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec,
+};
 pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
 pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use input::trigger::{

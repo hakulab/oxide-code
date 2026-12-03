@@ -1,6 +1,7 @@
 //! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 
@@ -9,16 +10,14 @@ use ox_core::attachments::load_attachment_from_path;
 use ox_core::message::ContentBlock;
 use ox_core::session::is_user_turn;
 
-use crate::input::command::CommandEffect;
+use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::CommandId;
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{PasteResult, parse_pasted_file_paths};
 use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
-use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
+use crate::render::markdown::CodeBlockSnippet;
 
-use super::{
-    App, AppAction, PendingAttachment, TranscriptEntry, format_attachment_label, message_text,
-};
+use super::{App, AppAction, PendingAttachment, format_attachment_label, message_text};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
@@ -422,7 +421,7 @@ impl App {
         if trimmed_start.starts_with(triggers.command) {
             let text = self.take_expanded_input();
             self.record_history(&text);
-            if let Some(effect) = self.commands.dispatch_with_prefix(&text, triggers.command) {
+            if let Some(effect) = self.dispatch_command(&text, triggers.command) {
                 return self.apply_command_effect(effect);
             }
             return None;
@@ -548,12 +547,28 @@ impl App {
         self.reverse_search_active = true;
     }
 
+    fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let ctx = CommandContext {
+            entries: &self.entries,
+            model: self.model_display_name.as_deref().unwrap_or(&self.model),
+            session_id: self.session_id.as_deref(),
+            cwd: self.cwd.as_deref().map(Path::new),
+            keymap: &self.keymap,
+            registry: &self.commands,
+            now_secs,
+        };
+        self.commands.dispatch_with_prefix(input, prefix, &ctx)
+    }
+
     fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
         match target {
             PaletteTarget::SlashCommand(name) => {
                 let input = format!("/{name}");
-                self.commands
-                    .dispatch(&input)
+                self.dispatch_command(&input, '/')
                     .and_then(|effect| self.apply_command_effect(effect))
             }
 
@@ -582,12 +597,6 @@ impl App {
                 Some(AppAction::ClearScreen)
             }
 
-            CommandEffect::ShowHelp => {
-                let help = self.commands.format_help_markdown(&self.keymap);
-                self.push_markdown_message(help);
-                None
-            }
-
             CommandEffect::ShowStats(range) => Some(AppAction::ShowStats(range)),
 
             CommandEffect::OpenPalette => {
@@ -602,6 +611,11 @@ impl App {
 
             CommandEffect::SystemMessage(msg) => {
                 self.push_system_message(msg);
+                None
+            }
+
+            CommandEffect::MarkdownMessage(md) => {
+                self.push_markdown_message(md);
                 None
             }
 
@@ -630,62 +644,33 @@ impl App {
                 }
             }
 
-            CommandEffect::CopyLastAssistant => self.copy_last_assistant(),
+            CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
-            CommandEffect::CopyCodeBlock(index) => self.copy_code_block(index),
-        }
-    }
-
-    fn copy_last_assistant(&mut self) -> Option<AppAction> {
-        let last = self.entries.iter().rev().find_map(|entry| match entry {
-            TranscriptEntry::Assistant(text) => Some(text.clone()),
-            _ => None,
-        });
-        if let Some(text) = last {
-            Some(AppAction::CopyToClipboard(text))
-        } else {
-            self.push_system_message("Nothing to copy yet");
-            None
-        }
-    }
-
-    fn copy_code_block(&mut self, index: Option<usize>) -> Option<AppAction> {
-        let blocks = self.entries.iter().rev().find_map(|entry| {
-            let TranscriptEntry::Assistant(text) = entry else {
-                return None;
-            };
-            let extracted = extract_code_blocks(text);
-            (!extracted.is_empty()).then_some(extracted)
-        });
-        let Some(blocks) = blocks else {
-            self.push_system_message("No code blocks found");
-            return None;
-        };
-
-        if let Some(one_based) = index {
-            return if let Some(block) = one_based.checked_sub(1).and_then(|idx| blocks.get(idx)) {
-                Some(AppAction::CopyToClipboard(block.code.clone()))
-            } else {
-                self.push_system_message(format!(
-                    "Code block #{one_based} not found (available: 1..={})",
-                    blocks.len()
-                ));
+            CommandEffect::OpenCodeBlockPicker(blocks) => {
+                let items: Vec<String> = blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
+                    .collect();
+                self.open_overlay(Overlay::select("Copy code block", items));
+                self.copy_code_blocks = Some(blocks);
                 None
-            };
-        }
+            }
 
-        if blocks.len() == 1 {
-            return Some(AppAction::CopyToClipboard(blocks[0].code.clone()));
-        }
+            CommandEffect::WriteFile { path, content } => {
+                Some(AppAction::WriteFile { path, content })
+            }
 
-        let items: Vec<String> = blocks
-            .iter()
-            .enumerate()
-            .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
-            .collect();
-        self.open_overlay(Overlay::select("Copy code block", items));
-        self.copy_code_blocks = Some(blocks);
-        None
+            CommandEffect::InvokePluginCommand {
+                plugin,
+                command,
+                args,
+            } => Some(AppAction::InvokePluginCommand {
+                plugin,
+                command,
+                args,
+            }),
+        }
     }
 }
 

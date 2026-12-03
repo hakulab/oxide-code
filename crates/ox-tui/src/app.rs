@@ -4,12 +4,14 @@ mod dispatch;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::plugin::{PluginClient, PluginCommandContext};
 use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -160,6 +162,22 @@ pub enum AppAction {
     ShowStats(StatsRange),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
+    /// Write UTF-8 text content to a file on disk.
+    WriteFile {
+        /// Destination file path.
+        path: PathBuf,
+        /// UTF-8 file content to write.
+        content: String,
+    },
+    /// Invoke a plugin-provided slash command asynchronously via `command/invoke`.
+    InvokePluginCommand {
+        /// Name of the plugin owning the command.
+        plugin: String,
+        /// Command name without the leading `/`.
+        command: String,
+        /// Raw argument string passed after the command name.
+        args: String,
+    },
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -200,6 +218,7 @@ pub struct App {
     command_segment_outputs: BTreeMap<Vec<String>, String>,
     keymap: Keymap,
     commands: CommandRegistry,
+    plugins: Vec<Arc<PluginClient>>,
     skills: Option<Arc<SkillRegistry>>,
     active_trigger: Option<ActiveTrigger>,
     overlay: Option<Overlay>,
@@ -249,6 +268,7 @@ impl App {
             command_segment_outputs: BTreeMap::new(),
             keymap: Keymap::default(),
             commands: CommandRegistry::with_builtins(),
+            plugins: Vec::new(),
             skills: None,
             active_trigger: None,
             overlay: None,
@@ -309,6 +329,43 @@ impl App {
     /// Returns the shared [`StateStore`], if attached.
     pub fn state_store(&self) -> Option<&Arc<Mutex<StateStore>>> {
         self.state_store.as_ref()
+    }
+
+    /// Returns the filesystem path of the attached [`StateStore`], if file-backed.
+    #[must_use]
+    pub fn state_db_path(&self) -> Option<PathBuf> {
+        let store = self.state_store.as_ref()?;
+        let guard = store.lock().ok()?;
+        guard.path().map(Path::to_path_buf)
+    }
+
+    /// Attaches active [`PluginClient`]s and registers their advertised slash commands.
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
+        _ = self.commands.register_plugin_commands(&plugins);
+        self.plugins = plugins;
+        self
+    }
+
+    /// Finds an attached [`PluginClient`] by its manifest name.
+    #[must_use]
+    pub fn plugin_by_name(&self, name: &str) -> Option<Arc<PluginClient>> {
+        self.plugins
+            .iter()
+            .find(|client| client.manifest().name == name)
+            .cloned()
+    }
+
+    /// Builds a [`PluginCommandContext`] from the current application state.
+    #[must_use]
+    pub fn plugin_command_context(&self) -> PluginCommandContext {
+        PluginCommandContext {
+            state_db_path: self.state_db_path(),
+            session_id: self.session_id.clone(),
+            cwd: self.cwd.as_deref().map(PathBuf::from),
+            model: Some(self.model.clone()),
+            provider: self.provider.clone(),
+        }
     }
 
     /// Sets the active [`Theme`] for rendering.
