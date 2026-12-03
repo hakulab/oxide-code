@@ -20,12 +20,15 @@ use futures_util::{Stream, StreamExt as _};
 use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
 };
+use ox_core::client::Usage;
 use ox_core::message::Message;
+use ox_core::state::{UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::sync::mpsc;
 
 use crate::app::{App, AppAction};
+use crate::input::command::{StatsRange, format_usage_summary_markdown};
 use crate::render::statusline::{StatusLineInput, StatusSegment, run_statusline_command};
 use crate::render::ui::render;
 use crate::style::theme::Theme;
@@ -79,6 +82,46 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
 enum EditorOutcome {
     Updated(String),
     Failed(anyhow::Error),
+}
+
+fn record_turn_usage(app: &App, usage: Usage) {
+    let Some(store) = app.state_store() else {
+        return;
+    };
+    let event = UsageEvent {
+        ts_ms: now_millis(),
+        session_id: app.session_id().map(str::to_owned),
+        provider: app.provider().unwrap_or("unknown").to_owned(),
+        model: app.model().to_owned(),
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cost_micros: None,
+        duration_ms: None,
+    };
+    if let Ok(guard) = store.lock() {
+        _ = guard.record_usage(&event);
+    }
+}
+
+fn handle_show_stats(app: &mut App, range: StatsRange) {
+    let Some(store) = app.state_store().cloned() else {
+        app.push_system_message("usage statistics are unavailable (no state store configured)");
+        return;
+    };
+    let result = store
+        .lock()
+        .map_err(|_| "state store lock poisoned".to_owned())
+        .and_then(|guard| {
+            guard
+                .query_usage_since(range.since_ms(now_millis()))
+                .map_err(|err| err.to_string())
+        });
+    match result {
+        Ok(summary) => app.push_markdown_message(format_usage_summary_markdown(range, &summary)),
+        Err(err) => app.push_system_message(format!("failed to query usage statistics: {err}")),
+    }
 }
 
 struct StatuslineRefresher {
@@ -264,6 +307,10 @@ where
                                 app.record_shell_result(command, output, exit_code, inject);
                             }
 
+                            Some(AppAction::ShowStats(range)) => {
+                                handle_show_stats(app, range);
+                            }
+
                             Some(AppAction::Quit) => break,
 
                             None => {}
@@ -284,6 +331,9 @@ where
 
             maybe_agent = next_agent_event(&mut active_stream), if active_stream.is_some() => {
                 if let Some(event) = maybe_agent {
+                    if let AgentEvent::TurnUsage(usage) = &event {
+                        record_turn_usage(app, *usage);
+                    }
                     app.apply_agent_event(event);
                 } else {
                     active_stream = None;
@@ -324,6 +374,7 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
             if let Some(messages) = synced_messages {
                 app.replace_messages(messages);
             }
+            app.set_session_id(&new_id);
             app.push_system_message(format!("Forked session -> {new_id}"));
         }
 
@@ -1433,5 +1484,58 @@ mod tests {
         let formatted = format_shell_output(&payload, b"");
         assert!(!formatted.contains(char::REPLACEMENT_CHARACTER));
         assert!(formatted.ends_with("\n... [output truncated at 64 KiB]"));
+    }
+
+    #[test]
+    fn record_turn_usage_and_handle_show_stats_cover_store_and_fallback() {
+        use std::sync::{Arc, Mutex};
+
+        use ox_core::client::Usage;
+        use ox_core::state::StateStore;
+
+        use crate::app::TranscriptEntry;
+        use crate::input::command::StatsRange;
+
+        use super::{handle_show_stats, record_turn_usage};
+
+        let mut no_store_app = App::new("gemini-4-hydrogen");
+        record_turn_usage(
+            &no_store_app,
+            Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                ..Usage::default()
+            },
+        );
+        handle_show_stats(&mut no_store_app, StatsRange::All);
+        assert!(matches!(
+            no_store_app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("no state store configured")
+        ));
+
+        let store = Arc::new(Mutex::new(
+            StateStore::open_in_memory().expect("open in-memory state store"),
+        ));
+        let mut app = App::new("gemini-4-hydrogen")
+            .with_provider("google")
+            .with_session_id("session-1")
+            .with_state_store(Arc::clone(&store));
+        record_turn_usage(
+            &app,
+            Usage {
+                input_tokens: 120,
+                output_tokens: 45,
+                cache_read_tokens: 10,
+                cache_write_tokens: 5,
+                ..Usage::default()
+            },
+        );
+        handle_show_stats(&mut app, StatsRange::Day);
+        let Some(TranscriptEntry::Markdown(rendered)) = app.entries().last() else {
+            panic!("expected markdown stats summary entry");
+        };
+        assert!(rendered.contains("## Usage Statistics (Last 24 hours)"));
+        assert!(rendered.contains("| Turns | 1 |"));
+        assert!(rendered.contains("| `gemini-4-hydrogen` | 1 | 120 | 45 | 10 | 5 |"));
     }
 }

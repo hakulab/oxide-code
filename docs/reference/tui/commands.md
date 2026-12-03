@@ -4,15 +4,16 @@ Built-in interactive TUI slash commands and default keybindings.
 
 ## Slash Commands
 
-| Command                  | Aliases       | Description                                                                                                |
-| ------------------------ | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `/clear`                 | None          | Clear transcript and conversation history                                                                  |
-| `/clear-screen [N]`      | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
-| `/fork [turn]`           | None          | Fork the active session, optionally up to a zero-based user turn index                                     |
-| `/help`                  | None          | Show available slash commands and keybindings                                                              |
-| `/palette`               | None          | Open searchable command palette                                                                            |
-| `/quit`                  | `/exit`, `/q` | Exit the TUI                                                                                               |
-| `/rewind [--no-prefill]` | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
+| Command                          | Aliases       | Description                                                                                                |
+| -------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `/clear`                         | None          | Clear transcript and conversation history                                                                  |
+| `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
+| `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                     |
+| `/help`                          | None          | Show available slash commands and keybindings                                                              |
+| `/palette`                       | None          | Open searchable command palette                                                                            |
+| `/quit`                          | `/exit`, `/q` | Exit the TUI                                                                                               |
+| `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
+| `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`)                                        |
 
 ## Input Triggers and Local Shell
 

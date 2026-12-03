@@ -9,6 +9,7 @@ use ox_core::agent::{Agent, AgentConfig};
 use ox_core::hooks::HookRunner;
 use ox_core::plugin::{HostCallback, PluginClient};
 use ox_core::session::SessionStore;
+use ox_core::state::StateStore;
 use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 use ox_tui::{App, Keymap, resolve_tui_config};
@@ -131,6 +132,7 @@ async fn build_chat_agent_with_default_config(
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
     let keymap = Keymap::from_config(&runtime.keybindings)?;
+    let provider_name = format!("{:?}", runtime.provider.wire).to_ascii_lowercase();
     let wire = build_wire(runtime.provider)?;
     let skills = discover_skills(&workdir, trust_decision);
     let (tools, hook_runner, plugins) = build_tools_and_plugins(
@@ -167,12 +169,16 @@ async fn build_chat_agent_with_default_config(
         max_turns: chat.max_turns,
     };
     let mut app = App::new(&runtime.wire_model)
+        .with_provider(provider_name)
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_keymap(keymap)
         .with_cwd(workdir.display().to_string())
         .with_statusline(runtime.statusline)
         .with_skills(&skills);
+    if let Some(state_store) = open_state_store_gracefully() {
+        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
+    }
     if let Some(name) = runtime.model_display_name {
         app = app.with_model_display_name(name);
     }
@@ -201,10 +207,24 @@ async fn build_chat_agent_with_default_config(
             app = app.with_messages(active.prior_messages.clone());
             agent = agent.with_history(active.prior_messages);
         }
+        app = app.with_session_id(active.id.clone());
         agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
     }
 
     Ok((agent, app, plugins))
+}
+
+fn open_state_store_gracefully() -> Option<StateStore> {
+    match StateStore::open_default() {
+        Ok(store) => Some(store),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "failed to open state store, falling back to in-memory usage tracking"
+            );
+            StateStore::open_in_memory().ok()
+        }
+    }
 }
 
 #[cfg(test)]
