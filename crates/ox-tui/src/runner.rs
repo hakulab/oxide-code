@@ -16,7 +16,9 @@ use crossterm::terminal::{
     supports_keyboard_enhancement,
 };
 use futures_util::{Stream, StreamExt as _};
-use ox_core::agent::{Agent, AgentEvent, AgentEventStream};
+use ox_core::agent::{
+    Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
+};
 use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -53,7 +55,14 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
         guard.terminal_mut(),
         &mut app,
         &mut events,
-        |messages| agent.borrow().run(messages),
+        |messages, steering| agent.borrow().run_with_steering(messages, steering),
+        |turn_index, messages| {
+            let mut agent = agent.borrow_mut();
+            if turn_index > 0 {
+                _ = agent.rewind_to_user_message(turn_index - 1);
+            }
+            agent.set_history(messages.to_vec());
+        },
         |terminal, initial| {
             suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
         },
@@ -144,28 +153,40 @@ impl StatuslineRefresher {
 }
 
 #[cfg(test)]
-async fn run_loop<B, S, F, E>(
+async fn run_loop<B, S, F, R, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     start_turn: F,
+    on_rewind: R,
     open_editor: E,
 ) -> Result<()>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]),
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
-    run_loop_with_fork(terminal, app, events, start_turn, open_editor, |_| Ok(None)).await
+    run_loop_with_fork(
+        terminal,
+        app,
+        events,
+        start_turn,
+        on_rewind,
+        open_editor,
+        |_| Ok(None),
+    )
+    .await
 }
 
-async fn run_loop_with_fork<B, S, F, E, K>(
+async fn run_loop_with_fork<B, S, F, R, E, K>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     mut start_turn: F,
+    mut on_rewind: R,
     mut open_editor: E,
     mut fork_session: K,
 ) -> Result<()>
@@ -173,11 +194,13 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]),
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
+    let mut active_steering: Option<SteeringSender> = None;
     let mut refresher = StatuslineRefresher::new();
 
     loop {
@@ -195,7 +218,23 @@ where
                         match app.handle_key(key) {
                             Some(AppAction::Submit(prompt)) => {
                                 let messages = app.submit_user_message(prompt);
-                                active_stream = Some(start_turn(messages));
+                                let (tx, rx) = steering_channel();
+                                active_steering = Some(tx);
+                                active_stream = Some(start_turn(messages, rx));
+                            }
+
+                            Some(AppAction::Steer { text, mode }) => {
+                                if let Some(ref tx) = active_steering
+                                    && let Err(err) = tx.send(text, mode)
+                                {
+                                    app.push_system_message(format!(
+                                        "failed to send steering message: {err}"
+                                    ));
+                                }
+                            }
+
+                            Some(AppAction::Rewind { turn_index, .. }) => {
+                                on_rewind(turn_index, app.messages());
                             }
 
                             Some(AppAction::OpenEditor) => {
@@ -252,6 +291,7 @@ where
                     app.apply_agent_event(event);
                 } else {
                     active_stream = None;
+                    active_steering = None;
                     if app.is_busy() {
                         app.apply_agent_event(AgentEvent::Error(
                             "agent stream ended unexpectedly".into(),
@@ -615,7 +655,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |messages| agent.run(messages),
+                |messages, steering| agent.run_with_steering(messages, steering),
+                |_, _| {},
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -665,7 +706,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| {},
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -695,7 +737,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -706,7 +749,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut err_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -744,7 +788,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -775,7 +820,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| {},
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -809,7 +855,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| {},
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -880,7 +927,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut ok_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, initial| Ok(EditorOutcome::Updated(format!("{initial}from editor"))),
         )
         .await
@@ -903,7 +951,8 @@ mod tests {
             &mut terminal,
             &mut err_app,
             &mut err_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
         )
         .await
@@ -925,7 +974,8 @@ mod tests {
             &mut terminal,
             &mut fatal_app,
             &mut fatal_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, _| anyhow::bail!("failed to restore terminal"),
         )
         .await
@@ -978,7 +1028,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| {},
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -1047,7 +1098,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(futures_util::stream::empty()),
+            |_, _| Box::pin(futures_util::stream::empty()),
+            |_, _| {},
             |_, _| Ok(EditorOutcome::Updated(String::new())),
             |turn| {
                 let current = call_idx;

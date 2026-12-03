@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
+use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
 
 use crate::input::command::{CommandEffect, CommandRegistry};
@@ -23,6 +24,8 @@ use crate::style::theme::{RenderCtx, Theme};
 const PAGE_SCROLL_STEP: u16 = 5;
 /// Default number of recent turns kept visible when clearing the screen.
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
+/// Maximum character length of a user prompt preview in the `/rewind` picker.
+const REWIND_PREVIEW_MAX_CHARS: usize = 60;
 
 /// Execution status of a tool call displayed in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,20 @@ pub struct SubagentStatus {
 pub enum AppAction {
     /// Submit a user prompt to the agent.
     Submit(String),
+    /// Inject a mid-stream steering message into the active agent run.
+    Steer {
+        /// Steering text submitted by the user.
+        text: String,
+        /// Delivery mode (`Queue` or `Interrupt`).
+        mode: SteeringMode,
+    },
+    /// Rewind the conversation history to before the zero-based `turn_index`.
+    Rewind {
+        /// Zero-based user turn index to rewind before.
+        turn_index: usize,
+        /// Whether the input composer was prefilled with the rewound turn's prompt.
+        prefill: bool,
+    },
     /// Open the current input buffer in an external editor.
     OpenEditor,
     /// Clear and force a full terminal redraw.
@@ -124,6 +141,7 @@ pub struct App {
     history_index: Option<usize>,
     history_draft: Option<String>,
     reverse_search_active: bool,
+    rewind_picker_prefill: Option<bool>,
     scroll: u16,
     status: AppStatus,
     usage: Usage,
@@ -160,6 +178,7 @@ impl App {
             history_index: None,
             history_draft: None,
             reverse_search_active: false,
+            rewind_picker_prefill: None,
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
@@ -471,6 +490,7 @@ impl App {
     /// Opens an inline [`Overlay`] above the input box.
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.reverse_search_active = false;
+        self.rewind_picker_prefill = None;
         self.overlay = Some(overlay);
     }
 
@@ -632,23 +652,7 @@ impl App {
                 self.status = AppStatus::Thinking;
             }
 
-            AgentEvent::TurnUsage(turn) => {
-                self.usage.input_tokens = self.usage.input_tokens.saturating_add(turn.input_tokens);
-                self.usage.output_tokens =
-                    self.usage.output_tokens.saturating_add(turn.output_tokens);
-                self.usage.reasoning_tokens = self
-                    .usage
-                    .reasoning_tokens
-                    .saturating_add(turn.reasoning_tokens);
-                self.usage.cache_read_tokens = self
-                    .usage
-                    .cache_read_tokens
-                    .saturating_add(turn.cache_read_tokens);
-                self.usage.cache_write_tokens = self
-                    .usage
-                    .cache_write_tokens
-                    .saturating_add(turn.cache_write_tokens);
-            }
+            AgentEvent::TurnUsage(turn) => self.apply_turn_usage(turn),
 
             AgentEvent::Done {
                 reason,
@@ -664,7 +668,10 @@ impl App {
                 }
             }
 
-            AgentEvent::SteeringInjected { .. } => {}
+            AgentEvent::SteeringInjected { content, .. } => {
+                self.entries.push(TranscriptEntry::User(content));
+                self.scroll = 0;
+            }
 
             AgentEvent::Error(err) => {
                 self.status = AppStatus::Idle;
@@ -672,6 +679,23 @@ impl App {
                     .push(TranscriptEntry::System(format!("error: {err}")));
             }
         }
+    }
+
+    const fn apply_turn_usage(&mut self, turn: Usage) {
+        self.usage.input_tokens = self.usage.input_tokens.saturating_add(turn.input_tokens);
+        self.usage.output_tokens = self.usage.output_tokens.saturating_add(turn.output_tokens);
+        self.usage.reasoning_tokens = self
+            .usage
+            .reasoning_tokens
+            .saturating_add(turn.reasoning_tokens);
+        self.usage.cache_read_tokens = self
+            .usage
+            .cache_read_tokens
+            .saturating_add(turn.cache_read_tokens);
+        self.usage.cache_write_tokens = self
+            .usage
+            .cache_write_tokens
+            .saturating_add(turn.cache_write_tokens);
     }
 
     /// Hides earlier turns above a visual divider without mutating session history.
@@ -739,14 +763,28 @@ impl App {
             if let Some(outcome) = overlay.handle_key(key) {
                 self.overlay = None;
                 let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
+                let rewind_prefill = self.rewind_picker_prefill.take();
                 if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
                     self.set_input(selected.clone());
                 }
+                let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
+                    OverlayOutcome::Selected(label) => {
+                        parse_rewind_turn_index(label).map(|turn_index| (turn_index, prefill))
+                    }
+                    _ => None,
+                });
                 let palette_target = match &outcome {
                     OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
                     _ => None,
                 };
                 self.last_overlay_outcome = Some(outcome);
+                if let Some((turn_index, prefill)) = rewind_selection {
+                    self.apply_rewind(turn_index, prefill);
+                    return Some(AppAction::Rewind {
+                        turn_index,
+                        prefill,
+                    });
+                }
                 if let Some(target) = palette_target {
                     return self.execute_palette_target(target);
                 }
@@ -789,6 +827,7 @@ impl App {
             CommandId::DismissOverlay => {
                 if self.overlay.take().is_some() {
                     self.reverse_search_active = false;
+                    self.rewind_picker_prefill = None;
                     self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
                 }
                 None
@@ -802,6 +841,7 @@ impl App {
                 Some(AppAction::ClearScreen)
             }
             CommandId::Submit => self.handle_submit(),
+            CommandId::SteerInterrupt => self.handle_steer_interrupt(),
             CommandId::OpenPalette => {
                 self.open_palette();
                 None
@@ -899,12 +939,91 @@ impl App {
         }
 
         if self.is_busy() {
-            return None;
+            let text = self.input.take_text();
+            self.record_history(&text);
+            return Some(AppAction::Steer {
+                text,
+                mode: SteeringMode::Queue,
+            });
         }
 
         let text = self.input.take_text();
         self.record_history(&text);
         Some(AppAction::Submit(text))
+    }
+
+    fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
+        if !self.is_busy() || self.input.as_str().trim().is_empty() {
+            return None;
+        }
+        let text = self.input.take_text();
+        self.record_history(&text);
+        Some(AppAction::Steer {
+            text,
+            mode: SteeringMode::Interrupt,
+        })
+    }
+
+    /// Rewinds the conversation history and transcript to before the zero-based `turn_index`.
+    ///
+    /// When `prefill` is `true`, the input composer is populated with the rewound turn's user
+    /// prompt. Returns the removed user prompt text if `turn_index` matched a user turn.
+    pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
+        let (msg_idx, msg) = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| is_user_turn(message))
+            .nth(turn_index)?;
+        let prompt = message_text(msg);
+
+        self.messages.truncate(msg_idx);
+        if let Some((entry_idx, _)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, TranscriptEntry::User(_)))
+            .nth(turn_index)
+        {
+            self.entries.truncate(entry_idx);
+        }
+        self.visible_start = self.visible_start.min(self.entries.len());
+        self.hidden_turns = self
+            .entries
+            .iter()
+            .take(self.visible_start)
+            .filter(|entry| matches!(entry, TranscriptEntry::User(_)))
+            .count();
+        self.scroll = 0;
+
+        if prefill {
+            self.set_input(prompt.clone());
+        }
+        self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
+        Some(prompt)
+    }
+
+    fn open_rewind_picker(&mut self, prefill: bool) {
+        if self.is_busy() {
+            self.push_system_message("cannot rewind while the agent is busy");
+            return;
+        }
+        let items: Vec<String> = self
+            .messages
+            .iter()
+            .filter(|message| is_user_turn(message))
+            .enumerate()
+            .map(|(idx, message)| {
+                let preview = truncate_rewind_preview(&message_text(message));
+                format!("#{}: {preview}", idx + 1)
+            })
+            .collect();
+        if items.is_empty() {
+            self.push_system_message("no user turns to rewind to");
+            return;
+        }
+        self.open_overlay(Overlay::select("Rewind to turn", items));
+        self.rewind_picker_prefill = Some(prefill);
     }
 
     fn record_history(&mut self, text: &str) {
@@ -1006,6 +1125,11 @@ impl App {
                 None
             }
 
+            CommandEffect::OpenRewind { prefill } => {
+                self.open_rewind_picker(prefill);
+                None
+            }
+
             CommandEffect::SystemMessage(msg) => {
                 self.push_system_message(msg);
                 None
@@ -1034,6 +1158,34 @@ impl App {
             }
         }
     }
+}
+
+fn message_text(message: &Message) -> String {
+    let mut parts = Vec::new();
+    for block in &message.content {
+        if let ContentBlock::Text { text } = block {
+            parts.push(text.as_str());
+        }
+    }
+    parts.join("\n")
+}
+
+fn truncate_rewind_preview(text: &str) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let prefix: String = chars.by_ref().take(REWIND_PREVIEW_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn parse_rewind_turn_index(label: &str) -> Option<usize> {
+    let rest = label.strip_prefix('#')?;
+    let (num, _) = rest.split_once(':')?;
+    let one_based: usize = num.parse().ok()?;
+    one_based.checked_sub(1)
 }
 
 #[cfg(test)]
@@ -1328,10 +1480,16 @@ mod tests {
         app.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-        // Cannot submit while busy
+        // Submitting while busy queues a steering message
         app.submit_user_message("hi".into());
         app.handle_key(key(KeyCode::Char('a')));
-        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Steer {
+                text: " a".into(),
+                mode: ox_core::agent::SteeringMode::Queue,
+            })
+        );
     }
 
     #[test]
@@ -1843,5 +2001,144 @@ mod tests {
             app.entries().last(),
             Some(TranscriptEntry::System(msg)) if msg.contains("cannot fork while a turn is in progress")
         ));
+    }
+
+    #[test]
+    fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
+        use ox_core::agent::SteeringMode;
+
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Ctrl+Enter while idle does nothing.
+        type_text(&mut app, "idle");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.input(), "idle");
+
+        // Start a turn so the app becomes busy.
+        app.set_input(String::new());
+        app.submit_user_message("initial".into());
+        assert!(app.is_busy());
+
+        // Enter while busy emits queued steering.
+        type_text(&mut app, "follow up");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Steer {
+                text: "follow up".into(),
+                mode: SteeringMode::Queue,
+            })
+        );
+        assert_eq!(app.input(), "");
+
+        // Ctrl+Enter while busy emits interrupt steering.
+        type_text(&mut app, "stop and switch");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            Some(AppAction::Steer {
+                text: "stop and switch".into(),
+                mode: SteeringMode::Interrupt,
+            })
+        );
+        assert_eq!(app.input(), "");
+
+        // SteeringInjected appends the user entry to the transcript.
+        app.apply_agent_event(AgentEvent::SteeringInjected {
+            content: "stop and switch".into(),
+            mode: SteeringMode::Interrupt,
+        });
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::User("stop and switch".into()))
+        );
+    }
+
+    #[test]
+    fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Empty history shows a system notice.
+        type_text(&mut app, "/rewind");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(app.overlay().is_none());
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "no user turns to rewind to".into()
+            ))
+        );
+
+        // Populate two completed turns (second has a long prompt to exercise preview truncation).
+        let long_prompt = "second turn prompt with enough words to exceed sixty characters easily";
+        app.submit_user_message("first turn".into());
+        app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![Message::user("first turn"), Message::assistant("reply 1")],
+        });
+
+        app.submit_user_message(long_prompt.into());
+        app.apply_agent_event(AgentEvent::TextDelta("reply 2".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("first turn"),
+                Message::assistant("reply 1"),
+                Message::user(long_prompt),
+                Message::assistant("reply 2"),
+            ],
+        });
+
+        // Open /rewind, dismiss with Esc, and verify no state changed.
+        type_text(&mut app, "/rewind");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+        assert!(app.overlay().is_none());
+        assert_eq!(app.messages().len(), 4);
+
+        // Open /rewind, move Down to turn #2, confirm -> truncates and prefills composer.
+        type_text(&mut app, "/rewind");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Rewind {
+                turn_index: 1,
+                prefill: true,
+            })
+        );
+        assert_eq!(app.messages().len(), 2);
+        assert_eq!(app.input(), long_prompt);
+
+        // Open /rewind --no-prefill, confirm turn #1 -> truncates without overwriting composer.
+        app.set_input(String::new());
+        type_text(&mut app, "/rewind --no-prefill");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Rewind {
+                turn_index: 0,
+                prefill: false,
+            })
+        );
+        assert_eq!(app.messages(), []);
+        assert_eq!(app.input(), "");
+
+        // Busy guard blocks /rewind.
+        app.submit_user_message("busy turn".into());
+        type_text(&mut app, "/rewind");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(app.overlay().is_none());
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "cannot rewind while the agent is busy".into()
+            ))
+        );
     }
 }
