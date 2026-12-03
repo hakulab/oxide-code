@@ -1300,7 +1300,7 @@ mod tests {
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
         )
         .await?;
-        let _created = read_json_line(&mut lines).await?;
+        _ = read_json_line(&mut lines).await?;
 
         send_json_line(
             &mut client_tx,
@@ -1316,7 +1316,6 @@ mod tests {
         assert_eq!(err_resp["id"], 2);
         assert_eq!(err_resp["error"]["code"], ERR_INTERNAL);
 
-        // Malformed params on session/cancel returns ERR_INVALID_PARAMS.
         send_json_line(
             &mut client_tx,
             &json!({
@@ -1360,7 +1359,7 @@ mod tests {
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
         )
         .await?;
-        let _created = read_json_line(&mut lines).await?;
+        _ = read_json_line(&mut lines).await?;
 
         send_json_line(
             &mut client_tx,
@@ -1373,7 +1372,6 @@ mod tests {
         )
         .await?;
 
-        // Blank line in flight is ignored, then EOF cancels the prompt.
         client_tx.write_all(b"\n").await?;
         client_tx.flush().await?;
         drop(client_tx);

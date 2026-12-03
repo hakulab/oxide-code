@@ -764,7 +764,6 @@ mod tests {
     async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
         let mut bridge = McpBridge::new(McpConfig::default());
 
-        // Notification without `id` produces no response and does not exit.
         let (resp, should_exit) = bridge
             .handle_request(RpcRequest {
                 jsonrpc: "2.0".to_owned(),
@@ -776,46 +775,44 @@ mod tests {
         assert!(resp.is_none());
         assert!(!should_exit);
 
-        // `tool/call` with invalid params returns RPC_INVALID_PARAMS.
-        let (resp, _) = bridge
-            .handle_request(RpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(1)),
-                method: "tool/call".to_owned(),
-                params: json!({"wrong": true}),
-            })
-            .await;
-        assert_eq!(
-            resp.expect("response").error.expect("error").code,
-            RPC_INVALID_PARAMS
-        );
-
-        // `command/invoke` with invalid params returns RPC_INVALID_PARAMS.
-        let (resp, _) = bridge
-            .handle_request(RpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(2)),
-                method: "command/invoke".to_owned(),
-                params: json!({"wrong": true}),
-            })
-            .await;
-        assert_eq!(
-            resp.expect("response").error.expect("error").code,
-            RPC_INVALID_PARAMS
-        );
-
-        // `command/invoke` for an unknown server returns RPC_INVALID_PARAMS.
-        let (resp, _) = bridge
-            .handle_request(RpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(3)),
-                method: "command/invoke".to_owned(),
-                params: json!({"name": "missing:prompt", "arguments": {}}),
-            })
-            .await;
-        let err = resp.expect("response").error.expect("error");
-        assert_eq!(err.code, RPC_INVALID_PARAMS);
-        assert!(err.message.contains("unknown MCP server"));
+        let cases = [
+            (
+                1,
+                "tool/call",
+                json!({"wrong": true}),
+                "invalid tool/call params",
+            ),
+            (
+                2,
+                "command/invoke",
+                json!({"wrong": true}),
+                "invalid command/invoke params",
+            ),
+            (
+                3,
+                "command/invoke",
+                json!({"name": "missing:prompt", "arguments": {}}),
+                "unknown MCP server",
+            ),
+        ];
+        for (id, method, params, expected_msg) in cases {
+            let (resp, should_exit) = bridge
+                .handle_request(RpcRequest {
+                    jsonrpc: "2.0".to_owned(),
+                    id: Some(json!(id)),
+                    method: method.to_owned(),
+                    params,
+                })
+                .await;
+            assert!(!should_exit);
+            let err = resp.expect("response").error.expect("error");
+            assert_eq!(err.code, RPC_INVALID_PARAMS);
+            assert!(
+                err.message.contains(expected_msg),
+                "expected `{expected_msg}` in `{}`",
+                err.message
+            );
+        }
     }
 
     #[tokio::test]

@@ -908,7 +908,6 @@ mod tests {
     async fn stdio_client_handles_eof_notifications_blank_lines_and_timeout() {
         use crate::config::CommandSpec;
 
-        // Server exits immediately (EOF) -> McpError::Closed.
         let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
             args: Vec::new(),
@@ -921,7 +920,6 @@ mod tests {
             .expect("eof should fail");
         assert!(matches!(err, McpError::Closed));
 
-        // Server emits blank lines and notifications before the matching response id.
         let noisy_script = indoc! {r#"
             while IFS= read -r line; do
               id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -945,7 +943,6 @@ mod tests {
             .expect("noisy server handshake should succeed");
         client.shutdown().await;
 
-        // Server stalls past timeout -> McpError::Timeout.
         let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
             args: Vec::new(),
