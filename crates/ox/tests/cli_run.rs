@@ -284,7 +284,7 @@ async fn run_session_lifecycle() {
 }
 
 #[tokio::test]
-async fn run_with_hooks_and_plugins() {
+async fn run_with_hooks() {
     let server = MockServer::start().await;
     let tmp = TempDir::new().expect("create temp dir");
     let marker = tmp.path().join("hook-ran.txt");

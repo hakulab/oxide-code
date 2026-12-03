@@ -3,14 +3,16 @@
 mod common;
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::Command;
+use tokio::sync::Notify;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::common::{anthropic_text_sse, ox_bin, write_anthropic_config};
 
@@ -30,6 +32,22 @@ async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildS
     serde_json::from_str(&line).expect("parse ACP JSON line")
 }
 
+fn spawn_acp_child(config: &std::path::Path, cwd: &std::path::Path) -> tokio::process::Child {
+    Command::new(ox_bin())
+        .arg("acp")
+        .arg("--config")
+        .arg(config)
+        .arg("-C")
+        .arg(cwd)
+        .arg("--no-session")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn ox acp")
+}
+
 #[tokio::test]
 async fn acp_initialize_new_prompt_shutdown() {
     let server = MockServer::start().await;
@@ -46,19 +64,7 @@ async fn acp_initialize_new_prompt_shutdown() {
         .mount(&server)
         .await;
 
-    let mut child = Command::new(ox_bin())
-        .arg("acp")
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .arg("--no-session")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn ox acp");
+    let mut child = spawn_acp_child(&config, tmp.path());
 
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
@@ -153,30 +159,22 @@ async fn acp_cancel_in_flight_prompt() {
     let tmp = TempDir::new().expect("create temp dir");
     let config = write_anthropic_config(tmp.path(), &server.uri(), "");
 
+    let request_started = Arc::new(Notify::new());
+    let request_started_clone = Arc::clone(&request_started);
+
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
-        .respond_with(
+        .respond_with(move |_req: &Request| {
+            request_started_clone.notify_one();
             ResponseTemplate::new(200)
                 .set_delay(Duration::from_secs(5))
                 .insert_header("content-type", "text/event-stream")
-                .set_body_string(anthropic_text_sse("too late")),
-        )
+                .set_body_string(anthropic_text_sse("too late"))
+        })
         .mount(&server)
         .await;
 
-    let mut child = Command::new(ox_bin())
-        .arg("acp")
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .arg("--no-session")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn ox acp");
+    let mut child = spawn_acp_child(&config, tmp.path());
 
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
@@ -225,7 +223,9 @@ async fn acp_cancel_in_flight_prompt() {
     )
     .await;
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(5), request_started.notified())
+        .await
+        .expect("timed out waiting for in-flight request");
 
     send_json(
         &mut stdin,
