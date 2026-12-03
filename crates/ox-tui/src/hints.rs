@@ -198,27 +198,25 @@ impl HintEngine {
             text: selected.text.clone(),
         };
 
-        let record = self.records.entry(active.id.clone()).or_default();
+        let hint_id = active.id.clone();
+        let record = self.records.entry(hint_id.clone()).or_default();
         record.shown_count = record.shown_count.saturating_add(1);
         record.last_shown_ms = ctx.now_ms;
         self.last_any_shown_ms = Some(ctx.now_ms);
         self.active = Some(active);
 
         if let Some(store) = store {
-            let hint_id = self.active.as_ref().map(|h| h.id.clone());
-            if let Some(id) = hint_id {
-                let now_ms = ctx.now_ms;
-                _ = store.update_kv::<BTreeMap<String, HintRecord>, _>(
-                    STATE_KV_HINTS_KEY,
-                    |existing| {
-                        let mut map = existing.unwrap_or_default();
-                        let entry = map.entry(id).or_default();
-                        entry.shown_count = entry.shown_count.saturating_add(1);
-                        entry.last_shown_ms = now_ms;
-                        map
-                    },
-                );
-            }
+            let now_ms = ctx.now_ms;
+            _ = store.update_kv::<BTreeMap<String, HintRecord>, _>(
+                STATE_KV_HINTS_KEY,
+                |existing| {
+                    let mut map = existing.unwrap_or_default();
+                    let entry = map.entry(hint_id).or_default();
+                    entry.shown_count = entry.shown_count.saturating_add(1);
+                    entry.last_shown_ms = now_ms;
+                    map
+                },
+            );
         }
 
         self.active.as_ref()
@@ -538,5 +536,92 @@ mod tests {
             .expect("plugin hint should win on priority");
         assert_eq!(active.id, "plugin.git");
         assert_eq!(active.text, "Run /diff to review staged changes");
+    }
+
+    #[test]
+    fn zero_max_shows_clock_skew_and_disable_config_edge_cases() {
+        // max_shows_per_hint = 0 suppresses all hints.
+        let mut zero_cfg = test_config();
+        zero_cfg.max_shows_per_hint = 0;
+        let mut zero_engine = HintEngine::with_empty_catalog(zero_cfg);
+        zero_engine.register(HintSpec {
+            id: "zero".to_owned(),
+            text: "Never shown".to_owned(),
+            priority: 1,
+            trigger: HintTrigger::Always,
+        });
+        assert!(
+            zero_engine
+                .evaluate(
+                    &HintContext {
+                        now_ms: 100_000,
+                        ..HintContext::default()
+                    },
+                    None,
+                )
+                .is_none()
+        );
+
+        // Clock skew (now_ms < last_shown_ms) saturates to 0 elapsed and respects intervals.
+        let mut skew_engine = HintEngine::with_empty_catalog(test_config());
+        skew_engine.register(HintSpec {
+            id: "a".to_owned(),
+            text: "Tip A".to_owned(),
+            priority: 2,
+            trigger: HintTrigger::Always,
+        });
+        skew_engine.register(HintSpec {
+            id: "b".to_owned(),
+            text: "Tip B".to_owned(),
+            priority: 1,
+            trigger: HintTrigger::Always,
+        });
+        assert!(
+            skew_engine
+                .evaluate(
+                    &HintContext {
+                        now_ms: 50_000,
+                        ..HintContext::default()
+                    },
+                    None,
+                )
+                .is_some()
+        );
+        assert!(skew_engine.dismiss_active(None));
+        assert!(
+            skew_engine
+                .evaluate(
+                    &HintContext {
+                        now_ms: 10_000,
+                        ..HintContext::default()
+                    },
+                    None,
+                )
+                .is_none()
+        );
+
+        // set_config with enabled = false clears an already active hint.
+        let mut toggle_engine = HintEngine::with_empty_catalog(test_config());
+        toggle_engine.register(HintSpec {
+            id: "active".to_owned(),
+            text: "Active tip".to_owned(),
+            priority: 1,
+            trigger: HintTrigger::Always,
+        });
+        assert!(
+            toggle_engine
+                .evaluate(
+                    &HintContext {
+                        now_ms: 10_000,
+                        ..HintContext::default()
+                    },
+                    None,
+                )
+                .is_some()
+        );
+        let mut disabled = test_config();
+        disabled.enabled = false;
+        toggle_engine.set_config(disabled);
+        assert!(toggle_engine.active().is_none());
     }
 }

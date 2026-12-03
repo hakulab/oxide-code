@@ -39,6 +39,7 @@ impl App {
         self.input.insert_str(&inserted);
         self.reset_history_browsing();
         self.refresh_trigger();
+        self.evaluate_hints();
     }
 
     /// Handles a terminal mouse event for transcript wheel scrolling.

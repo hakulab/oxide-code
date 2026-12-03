@@ -335,7 +335,8 @@ impl App {
                 .entries
                 .iter()
                 .any(|entry| matches!(entry, TranscriptEntry::ToolCall { .. }));
-        let has_long_input = self.input.as_str().len() >= self.tui_config.input.paste.fold_chars
+        let has_long_input = self.input.as_str().chars().count()
+            >= self.tui_config.input.paste.fold_chars
             || self.input.as_str().lines().count() >= self.tui_config.input.paste.fold_lines;
 
         let ctx = HintContext {

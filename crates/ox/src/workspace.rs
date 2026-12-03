@@ -143,6 +143,8 @@ impl HostCallback for WorkspaceHostCallback {
                 })
             }
 
+            Some(HostRequest::EmitHint(_)) => Ok(json!({ "accepted": true })),
+
             Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
         }
     }

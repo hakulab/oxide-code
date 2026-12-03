@@ -333,6 +333,8 @@ pub enum HostRequest {
     InvokeTool(HostInvokeToolParams),
     /// Host model completion (`host/complete`).
     Complete(HostCompleteParams),
+    /// Dynamic contextual TUI hint (`host/emit_hint`).
+    EmitHint(HostEmitHintParams),
 }
 
 impl HostRequest {
@@ -363,6 +365,10 @@ impl HostRequest {
 
             HOST_METHOD_COMPLETE => {
                 parse_params(method, params).map(|parsed| Some(Self::Complete(parsed)))
+            }
+
+            HOST_METHOD_EMIT_HINT => {
+                parse_params(method, params).map(|parsed| Some(Self::EmitHint(parsed)))
             }
 
             _ => Ok(None),
@@ -1533,5 +1539,23 @@ mod tests {
         assert_eq!(params.id, "hint.dynamic");
         assert_eq!(params.text, "Dynamic plugin tip");
         assert_eq!(params.priority, 0);
+
+        let parsed = HostRequest::parse(
+            HOST_METHOD_EMIT_HINT,
+            json!({
+                "id": "hint.dynamic",
+                "text": "Dynamic plugin tip",
+                "priority": 42,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Some(HostRequest::EmitHint(HostEmitHintParams {
+                id: "hint.dynamic".into(),
+                text: "Dynamic plugin tip".into(),
+                priority: 42,
+            }))
+        );
     }
 }
