@@ -759,4 +759,117 @@ mod tests {
         // shutdown succeeds
         assert_eq!(lines[5]["result"], json!({}));
     }
+
+    #[tokio::test]
+    async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
+        let mut bridge = McpBridge::new(McpConfig::default());
+
+        // Notification without `id` produces no response and does not exit.
+        let (resp, should_exit) = bridge
+            .handle_request(RpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: None,
+                method: "notifications/cancelled".to_owned(),
+                params: json!({}),
+            })
+            .await;
+        assert!(resp.is_none());
+        assert!(!should_exit);
+
+        // `tool/call` with invalid params returns RPC_INVALID_PARAMS.
+        let (resp, _) = bridge
+            .handle_request(RpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(1)),
+                method: "tool/call".to_owned(),
+                params: json!({"wrong": true}),
+            })
+            .await;
+        assert_eq!(
+            resp.expect("response").error.expect("error").code,
+            RPC_INVALID_PARAMS
+        );
+
+        // `command/invoke` with invalid params returns RPC_INVALID_PARAMS.
+        let (resp, _) = bridge
+            .handle_request(RpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(2)),
+                method: "command/invoke".to_owned(),
+                params: json!({"wrong": true}),
+            })
+            .await;
+        assert_eq!(
+            resp.expect("response").error.expect("error").code,
+            RPC_INVALID_PARAMS
+        );
+
+        // `command/invoke` for an unknown server returns RPC_INVALID_PARAMS.
+        let (resp, _) = bridge
+            .handle_request(RpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(3)),
+                method: "command/invoke".to_owned(),
+                params: json!({"name": "missing:prompt", "arguments": {}}),
+            })
+            .await;
+        let err = resp.expect("response").error.expect("error");
+        assert_eq!(err.code, RPC_INVALID_PARAMS);
+        assert!(err.message.contains("unknown MCP server"));
+    }
+
+    #[tokio::test]
+    async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients() {
+        use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
+
+        let mock_good_script = indoc! {r#"
+            while IFS= read -r line; do
+              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
+                  ;;
+                *'"method":"tools/list"'*)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
+                  ;;
+              esac
+            done
+        "#};
+
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "a_good".to_owned(),
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec!["sh".into(), "-c".into(), mock_good_script.into()]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: Some(5_000),
+            }),
+        );
+        servers.insert(
+            "b_bad".to_owned(),
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 1".into()]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: Some(5_000),
+            }),
+        );
+
+        let mut bridge = McpBridge::new(McpConfig { servers });
+        let (resp, should_exit) = bridge
+            .handle_request(RpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(1)),
+                method: "initialize".to_owned(),
+                params: json!({}),
+            })
+            .await;
+        assert!(!should_exit);
+        let err = resp.expect("response").error.expect("error");
+        assert_eq!(err.code, RPC_INTERNAL_ERROR);
+        assert!(err.message.contains("b_bad"));
+        assert!(!bridge.initialized);
+        assert!(bridge.clients.is_empty());
+    }
 }

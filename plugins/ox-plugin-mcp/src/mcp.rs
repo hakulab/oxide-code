@@ -903,4 +903,81 @@ mod tests {
         assert_eq!(tools.len(), 2);
         client.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn stdio_client_handles_eof_notifications_blank_lines_and_timeout() {
+        use crate::config::CommandSpec;
+
+        // Server exits immediately (EOF) -> McpError::Closed.
+        let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+        });
+        let err = McpClient::connect(&eof_cfg)
+            .await
+            .err()
+            .expect("eof should fail");
+        assert!(matches!(err, McpError::Closed));
+
+        // Server emits blank lines and notifications before the matching response id.
+        let noisy_script = indoc! {r#"
+            while IFS= read -r line; do
+              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+              case "$line" in
+                *'"method":"initialize"'*)
+                  printf '\n'
+                  printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n'
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
+                  ;;
+              esac
+            done
+        "#};
+        let noisy_cfg = McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec!["sh".into(), "-c".into(), noisy_script.into()]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+        });
+        let client = McpClient::connect(&noisy_cfg)
+            .await
+            .expect("noisy server handshake should succeed");
+        client.shutdown().await;
+
+        // Server stalls past timeout -> McpError::Timeout.
+        let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: Some(50),
+        });
+        let err = McpClient::connect(&timeout_cfg)
+            .await
+            .err()
+            .expect("stalled server should time out");
+        assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
+    }
+
+    #[tokio::test]
+    async fn http_client_rejects_invalid_headers() {
+        let cases = [("bad header", "ok"), ("x-valid", "line1\nline2")];
+        for (name, value) in cases {
+            let mut headers = BTreeMap::new();
+            headers.insert(name.to_owned(), value.to_owned());
+            let config = McpServerConfig::Http(HttpServerConfig {
+                url: "http://127.0.0.1:1/mcp".to_owned(),
+                headers,
+                timeout_ms: Some(1_000),
+            });
+            let err = McpClient::connect(&config)
+                .await
+                .err()
+                .expect("invalid header should fail");
+            assert!(
+                matches!(err, McpError::InvalidHeader { name: ref n, .. } if n == name),
+                "unexpected error for header `{name}`: {err:?}"
+            );
+        }
+    }
 }
