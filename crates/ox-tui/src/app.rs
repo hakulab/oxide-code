@@ -10,19 +10,17 @@ use ox_core::client::Usage;
 use ox_core::message::Message;
 use ox_core::skills::SkillRegistry;
 
-use crate::command::{CommandEffect, CommandRegistry};
-use crate::config::TuiConfig;
-use crate::keymap::{CommandId, Keymap};
-use crate::markdown::MarkdownCache;
-use crate::overlay::{Overlay, OverlayOutcome};
-use crate::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
-use crate::text_input::TextInput;
-use crate::theme::{RenderCtx, Theme};
+use crate::input::command::{CommandEffect, CommandRegistry};
+use crate::input::keymap::{CommandId, Keymap};
+use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::input::text_input::TextInput;
+use crate::render::markdown::MarkdownCache;
+use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
+use crate::style::config::TuiConfig;
+use crate::style::theme::{RenderCtx, Theme};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
-/// Number of lines scrolled by a single mouse wheel tick.
-const MOUSE_SCROLL_STEP: u16 = 3;
 /// Default number of recent turns kept visible when clearing the screen.
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
@@ -107,12 +105,6 @@ pub enum AppAction {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MouseCaptureMode {
-    Enabled,
-    Disabled,
-}
-
 /// State of the interactive terminal UI.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -144,7 +136,6 @@ pub struct App {
     overlay: Option<Overlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
-    mouse_capture: MouseCaptureMode,
     markdown_caches: RefCell<Vec<MarkdownCache>>,
     should_quit: bool,
 }
@@ -181,7 +172,6 @@ impl App {
             overlay: None,
             last_overlay_outcome: None,
             subagents: Vec::new(),
-            mouse_capture: MouseCaptureMode::Enabled,
             markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
@@ -246,17 +236,13 @@ impl App {
     /// Configures whether the terminal runner enables mouse capture for wheel scrolling.
     #[must_use]
     pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
-        self.mouse_capture = if enabled {
-            MouseCaptureMode::Enabled
-        } else {
-            MouseCaptureMode::Disabled
-        };
+        self.tui_config.input.mouse_capture = enabled;
         self
     }
 
     /// Returns `true` when terminal mouse capture is enabled for wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
-        matches!(self.mouse_capture, MouseCaptureMode::Enabled)
+        self.tui_config.input.mouse_capture
     }
 
     /// Returns the active model identifier.
@@ -632,13 +618,14 @@ impl App {
         if self.overlay.is_some() {
             return;
         }
+        let step = self.tui_config.input.mouse_scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                self.scroll = self.scroll.saturating_add(MOUSE_SCROLL_STEP);
+                self.scroll = self.scroll.saturating_add(step);
             }
 
             MouseEventKind::ScrollDown => {
-                self.scroll = self.scroll.saturating_sub(MOUSE_SCROLL_STEP);
+                self.scroll = self.scroll.saturating_sub(step);
             }
 
             _ => {}
@@ -675,7 +662,7 @@ impl App {
         if let KeyCode::Char(ch) = key.code
             && !key
                 .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             self.input.insert_char(ch);
             self.reset_history_browsing();
@@ -920,10 +907,10 @@ mod tests {
     use ox_core::client::{StopReason, Usage};
     use ox_core::message::Message;
 
-    use crate::command::CommandEffect;
-    use crate::keymap::{CommandId, KeyChord};
-    use crate::overlay::{Overlay, OverlayOutcome};
-    use crate::theme::Theme;
+    use crate::input::command::CommandEffect;
+    use crate::input::keymap::{CommandId, KeyChord};
+    use crate::input::overlay::{Overlay, OverlayOutcome};
+    use crate::style::theme::Theme;
 
     use super::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
 
@@ -1378,7 +1365,7 @@ mod tests {
         type_text(&mut app, "ab");
 
         // Move cursor onto `'b'` and press Ctrl+D.
-        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Left));
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
             None
@@ -1387,7 +1374,7 @@ mod tests {
         assert!(!app.should_quit());
 
         // Move cursor onto `'a'` and press Ctrl+D to empty the buffer without quitting.
-        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Left));
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
             None
@@ -1404,22 +1391,26 @@ mod tests {
     }
 
     #[test]
-    fn unbound_alt_chord_does_not_insert_character() {
+    fn unbound_alt_and_super_chords_do_not_insert_character() {
         let mut app = App::new("gemini-4-hydrogen");
         assert_eq!(
             app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
+            None
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::SUPER)),
             None
         );
         assert_eq!(app.input(), "");
     }
 
     #[test]
-    fn readline_chords_edit_input_buffer() {
+    fn modern_editing_chords_edit_input_buffer() {
         let mut app = App::new("gemini-4-hydrogen");
         type_text(&mut app, "one two three");
 
         app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
-        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
         app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
         assert_eq!(app.input(), "one");
 
@@ -1430,8 +1421,8 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(app.input(), "one two ");
 
-        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT));
         assert_eq!(app.input(), "one  ");
 
         app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -1576,6 +1567,44 @@ mod tests {
         app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
         app.handle_mouse(scroll_up);
         assert_eq!(app.scroll(), 0);
+    }
+
+    #[test]
+    fn tui_config_overrides_mouse_capture_and_scroll_lines() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        use crate::style::config::{TuiConfigPatch, TuiInputPatch, resolve_tui_config};
+
+        let patch = TuiConfigPatch {
+            input: Some(TuiInputPatch {
+                mouse_capture: Some(false),
+                mouse_scroll_lines: Some(5),
+                ..TuiInputPatch::default()
+            }),
+            ..TuiConfigPatch::default()
+        };
+        let tui_config = resolve_tui_config(None, None, &patch);
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(tui_config);
+
+        assert!(!app.mouse_capture());
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(app.scroll(), 5);
+
+        // Zero mouse_scroll_lines is clamped to 1.
+        let clamped_patch = TuiConfigPatch {
+            input: Some(TuiInputPatch {
+                mouse_scroll_lines: Some(0),
+                ..TuiInputPatch::default()
+            }),
+            ..TuiConfigPatch::default()
+        };
+        let clamped = resolve_tui_config(None, None, &clamped_patch);
+        assert_eq!(clamped.input.mouse_scroll_lines, 1);
     }
 
     #[test]

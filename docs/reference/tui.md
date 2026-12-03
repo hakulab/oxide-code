@@ -49,14 +49,16 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.input]`
 
-| Field         | Type      | Default                     | Description                                                                 |
-| ------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
-| `border`      | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
-| `prompt`      | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
-| `placeholder` | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
-| `padding_x`   | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
-| `min_height`  | `integer` | `1`                         | Minimum visible content rows in the input box                               |
-| `max_height`  | `integer` | `6`                         | Maximum visible content rows in the input box                               |
+| Field                | Type      | Default                     | Description                                                                  |
+| -------------------- | --------- | --------------------------- | ---------------------------------------------------------------------------- |
+| `border`             | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"`  |
+| `prompt`             | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                           |
+| `placeholder`        | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                       |
+| `padding_x`          | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                  |
+| `min_height`         | `integer` | `1`                         | Minimum visible content rows in the input box                                |
+| `max_height`         | `integer` | `6`                         | Maximum visible content rows in the input box                                |
+| `mouse_capture`      | `boolean` | `true`                      | Enable terminal mouse capture for scroll-wheel transcript navigation         |
+| `mouse_scroll_lines` | `integer` | `3`                         | Number of transcript lines scrolled per mouse wheel tick (clamped to `>= 1`) |
 
 ### `[tui.chrome]`
 
@@ -82,7 +84,7 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ## Mouse Interaction
 
-`ox-tui` enables terminal mouse capture by default so the scroll wheel scrolls the transcript (3 lines per tick). Mouse wheel events are ignored while an inline overlay is open.
+`ox-tui` enables terminal mouse capture by default (`tui.input.mouse_capture = true`) so the scroll wheel scrolls the transcript (`tui.input.mouse_scroll_lines`, default `3` lines per tick). Set `tui.input.mouse_capture = false` to disable mouse capture completely. Mouse wheel events are ignored while an inline overlay is open.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 

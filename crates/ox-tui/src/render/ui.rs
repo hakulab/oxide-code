@@ -9,14 +9,14 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::app::{App, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry};
-use crate::config::{
+use crate::input::overlay::Overlay;
+use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
+use crate::render::statusline::render_statusline;
+use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, TuiGlyphsConfig,
     TuiInputConfig,
 };
-use crate::markdown::{MarkdownCache, render_markdown_incremental_with_options};
-use crate::overlay::Overlay;
-use crate::statusline::render_statusline;
-use crate::theme::RenderCtx;
+use crate::style::theme::RenderCtx;
 
 /// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
@@ -1131,10 +1131,10 @@ mod tests {
     use ratatui::layout::Position;
 
     use crate::app::App;
-    use crate::config::{
+    use crate::input::overlay::Overlay;
+    use crate::style::config::{
         Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
     };
-    use crate::overlay::Overlay;
 
     use super::render;
 
@@ -1938,7 +1938,7 @@ mod tests {
     #[test]
     fn ascii_preset_renders_only_seven_bit_ascii_characters() {
         let mut cfg = TuiConfig::default();
-        let patch = crate::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+        let patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
         cfg.apply(&patch);
         cfg.chrome.show_dividers = true;
         cfg.chrome.tool_style = ToolStyle::Card;
@@ -1946,8 +1946,24 @@ mod tests {
 
         app.submit_user_message("hello".into());
         app.apply_agent_event(AgentEvent::TextDelta(
-            "# Heading\n\n- item one\n> quote\n\n---\n\n```rust\nlet x = 1;\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |"
-                .into(),
+            indoc::indoc! {"
+                # Heading
+
+                - item one
+                > quote
+
+                ---
+
+                ```rust
+                let x = 1;
+                ```
+
+                | A | B |
+                | - | - |
+                | 1 | 2 |
+            "}
+            .trim_end()
+            .into(),
         ));
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "call_1".into(),

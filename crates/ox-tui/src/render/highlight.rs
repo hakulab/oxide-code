@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-use crate::theme::Theme;
+use crate::style::theme::Theme;
 
 /// Maximum line length in bytes passed to `syntect`.
 ///
@@ -193,7 +193,7 @@ fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
 
 #[cfg(test)]
 mod tests {
-    use crate::theme::Theme;
+    use crate::style::theme::Theme;
 
     use super::{HighlightState, MAX_HIGHLIGHT_LINE_BYTES, highlight_code_line};
 

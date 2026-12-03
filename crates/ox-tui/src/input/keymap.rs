@@ -118,11 +118,93 @@ pub struct Keymap {
 impl Default for Keymap {
     fn default() -> Self {
         let mut bindings = HashMap::new();
-        bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
-        bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
-        bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
-        bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
-        bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
+
+        // Cursor: character
+        bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
+        bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
+
+        // Cursor: word
+        bindings.insert(
+            KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
+            CommandId::MoveWordLeft,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+            CommandId::MoveWordLeft,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
+            CommandId::MoveWordRight,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+            CommandId::MoveWordRight,
+        );
+
+        // Cursor: line and buffer
+        bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart);
+        bindings.insert(
+            KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
+            CommandId::MoveLineStart,
+        );
+        bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
+        bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd);
+        bindings.insert(
+            KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
+            CommandId::MoveLineEnd,
+        );
+        bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
+        bindings.insert(
+            KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
+            CommandId::MoveCursorHome,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
+            CommandId::MoveCursorHome,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
+            CommandId::MoveCursorEnd,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
+            CommandId::MoveCursorEnd,
+        );
+
+        // Deletion and yank
+        bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
+        bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
+        bindings.insert(
+            KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+            CommandId::KillWordLeft,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+            CommandId::KillWordLeft,
+        );
+        bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
+        bindings.insert(
+            KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
+            CommandId::KillWordRight,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+            CommandId::KillWordRight,
+        );
+        bindings.insert(
+            KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
+            CommandId::KillToLineStart,
+        );
+        bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
+        bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
+        bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
+
+        // History and search
+        bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
+        bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
+        bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
+
+        // Submit and newline
         bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
         bindings.insert(
             KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
@@ -133,52 +215,21 @@ impl Default for Keymap {
             CommandId::InsertNewline,
         );
         bindings.insert(KeyChord::ctrl('j'), CommandId::InsertNewline);
-        bindings.insert(KeyChord::plain(KeyCode::Backspace), CommandId::Backspace);
-        bindings.insert(KeyChord::ctrl('h'), CommandId::Backspace);
-        bindings.insert(KeyChord::plain(KeyCode::Delete), CommandId::Delete);
-        bindings.insert(KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft);
-        bindings.insert(KeyChord::ctrl('b'), CommandId::MoveCursorLeft);
-        bindings.insert(KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight);
-        bindings.insert(KeyChord::ctrl('f'), CommandId::MoveCursorRight);
-        bindings.insert(KeyChord::plain(KeyCode::Home), CommandId::MoveCursorHome);
-        bindings.insert(KeyChord::plain(KeyCode::End), CommandId::MoveCursorEnd);
-        bindings.insert(KeyChord::ctrl('a'), CommandId::MoveLineStart);
-        bindings.insert(KeyChord::ctrl('e'), CommandId::MoveLineEnd);
-        bindings.insert(KeyChord::alt('b'), CommandId::MoveWordLeft);
-        bindings.insert(
-            KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
-            CommandId::MoveWordLeft,
-        );
-        bindings.insert(KeyChord::alt('f'), CommandId::MoveWordRight);
-        bindings.insert(
-            KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
-            CommandId::MoveWordRight,
-        );
-        bindings.insert(KeyChord::ctrl('u'), CommandId::KillToLineStart);
-        bindings.insert(KeyChord::ctrl('k'), CommandId::KillToLineEnd);
-        bindings.insert(KeyChord::ctrl('w'), CommandId::KillWordLeft);
-        bindings.insert(
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
-            CommandId::KillWordLeft,
-        );
-        bindings.insert(
-            KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
-            CommandId::KillWordLeft,
-        );
-        bindings.insert(KeyChord::alt('d'), CommandId::KillWordRight);
-        bindings.insert(
-            KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
-            CommandId::KillWordRight,
-        );
-        bindings.insert(KeyChord::ctrl('y'), CommandId::Yank);
-        bindings.insert(KeyChord::ctrl('p'), CommandId::HistoryPrev);
-        bindings.insert(KeyChord::ctrl('n'), CommandId::HistoryNext);
-        bindings.insert(KeyChord::ctrl('r'), CommandId::ReverseSearch);
-        bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
+
+        // Transcript scroll
         bindings.insert(KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
         bindings.insert(KeyChord::plain(KeyCode::Down), CommandId::ScrollDown);
         bindings.insert(KeyChord::plain(KeyCode::PageUp), CommandId::PageUp);
         bindings.insert(KeyChord::plain(KeyCode::PageDown), CommandId::PageDown);
+
+        // Session and app
+        bindings.insert(KeyChord::ctrl('g'), CommandId::OpenEditor);
+        bindings.insert(KeyChord::ctrl('l'), CommandId::ClearScreen);
+        bindings.insert(KeyChord::ctrl('o'), CommandId::ToggleExpand);
+        bindings.insert(KeyChord::plain(KeyCode::Esc), CommandId::DismissOverlay);
+        bindings.insert(KeyChord::ctrl('c'), CommandId::Quit);
+        bindings.insert(KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
+
         Self { bindings }
     }
 }
@@ -250,46 +301,84 @@ mod tests {
     }
 
     #[test]
-    fn default_keymap_maps_all_readline_history_and_editor_chords() {
+    fn default_keymap_maps_modern_editing_history_and_editor_chords() {
         let keymap = Keymap::default();
         let expected = [
-            (KeyChord::ctrl('a'), CommandId::MoveLineStart),
-            (KeyChord::ctrl('e'), CommandId::MoveLineEnd),
-            (KeyChord::ctrl('b'), CommandId::MoveCursorLeft),
-            (KeyChord::ctrl('f'), CommandId::MoveCursorRight),
-            (KeyChord::ctrl('u'), CommandId::KillToLineStart),
-            (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
-            (KeyChord::ctrl('w'), CommandId::KillWordLeft),
-            (KeyChord::ctrl('h'), CommandId::Backspace),
-            (KeyChord::ctrl('j'), CommandId::InsertNewline),
-            (KeyChord::ctrl('y'), CommandId::Yank),
-            (KeyChord::ctrl('p'), CommandId::HistoryPrev),
-            (KeyChord::ctrl('n'), CommandId::HistoryNext),
-            (KeyChord::ctrl('r'), CommandId::ReverseSearch),
-            (KeyChord::ctrl('g'), CommandId::OpenEditor),
-            (KeyChord::alt('b'), CommandId::MoveWordLeft),
-            (KeyChord::alt('f'), CommandId::MoveWordRight),
-            (KeyChord::alt('d'), CommandId::KillWordRight),
+            (KeyChord::plain(KeyCode::Left), CommandId::MoveCursorLeft),
+            (KeyChord::plain(KeyCode::Right), CommandId::MoveCursorRight),
             (
-                KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
-                CommandId::KillWordLeft,
+                KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
+                CommandId::MoveWordLeft,
             ),
             (
                 KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
                 CommandId::MoveWordLeft,
             ),
             (
+                KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
+                CommandId::MoveWordRight,
+            ),
+            (
                 KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
                 CommandId::MoveWordRight,
+            ),
+            (KeyChord::plain(KeyCode::Home), CommandId::MoveLineStart),
+            (
+                KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
+                CommandId::MoveLineStart,
+            ),
+            (KeyChord::ctrl('a'), CommandId::MoveLineStart),
+            (KeyChord::plain(KeyCode::End), CommandId::MoveLineEnd),
+            (
+                KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
+                CommandId::MoveLineEnd,
+            ),
+            (KeyChord::ctrl('e'), CommandId::MoveLineEnd),
+            (
+                KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
+                CommandId::MoveCursorHome,
+            ),
+            (
+                KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
+                CommandId::MoveCursorHome,
+            ),
+            (
+                KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
+                CommandId::MoveCursorEnd,
+            ),
+            (
+                KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
+                CommandId::MoveCursorEnd,
+            ),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+                CommandId::KillWordLeft,
             ),
             (
                 KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
                 CommandId::KillWordLeft,
             ),
+            (KeyChord::ctrl('w'), CommandId::KillWordLeft),
+            (
+                KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
+                CommandId::KillWordRight,
+            ),
             (
                 KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
                 CommandId::KillWordRight,
             ),
+            (
+                KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
+                CommandId::KillToLineStart,
+            ),
+            (KeyChord::ctrl('u'), CommandId::KillToLineStart),
+            (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
+            (KeyChord::ctrl('y'), CommandId::Yank),
+            (KeyChord::ctrl('p'), CommandId::HistoryPrev),
+            (KeyChord::ctrl('n'), CommandId::HistoryNext),
+            (KeyChord::ctrl('r'), CommandId::ReverseSearch),
+            (KeyChord::ctrl('j'), CommandId::InsertNewline),
+            (KeyChord::ctrl('g'), CommandId::OpenEditor),
         ];
 
         for (chord, command) in expected {
@@ -297,6 +386,21 @@ mod tests {
                 keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
                 Some(command),
                 "expected {chord:?} -> {command:?}"
+            );
+        }
+
+        for removed in [
+            KeyChord::ctrl('b'),
+            KeyChord::ctrl('f'),
+            KeyChord::ctrl('h'),
+            KeyChord::alt('b'),
+            KeyChord::alt('f'),
+            KeyChord::alt('d'),
+        ] {
+            assert_eq!(
+                keymap.resolve(&KeyEvent::new(removed.code, removed.modifiers)),
+                None,
+                "expected {removed:?} to be unbound"
             );
         }
     }
