@@ -23,6 +23,24 @@ theme = "catppuccin-mocha"
 | `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`](../../../crates/ox-tui/themes/material-dark.toml)       |
 | `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`](../../../crates/ox-tui/themes/ansi.toml)                         |
 
+### Previews
+
+#### `catppuccin-mocha`
+
+![Catppuccin Mocha theme preview](../../assets/themes/catppuccin-mocha.svg)
+
+#### `catppuccin-latte`
+
+![Catppuccin Latte theme preview](../../assets/themes/catppuccin-latte.svg)
+
+#### `material-dark`
+
+![Material Dark theme preview](../../assets/themes/material-dark.svg)
+
+#### `ansi`
+
+![ANSI theme preview](../../assets/themes/ansi.svg)
+
 ## Writing a Custom Theme
 
 Start from an optional `inherits` (or `base`) parent theme, which defaults to `catppuccin-mocha`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
