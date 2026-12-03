@@ -85,7 +85,10 @@ impl Tool for EditTool {
 
         let updated = content.replace(&args.old_text, &args.new_text);
 
-        tokio::fs::write(&resolved, &updated).await?;
+        let write_path = resolved.clone();
+        tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, updated))
+            .await
+            .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
         ctx.file_tracker.record_read(&resolved)?;
 
         Ok(ToolOutput::ok(format!(

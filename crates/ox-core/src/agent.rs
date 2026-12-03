@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use futures_util::Stream;
 use serde_json::Value;
 use tokio::sync::mpsc;
+pub use tokio_util::sync::CancellationToken;
 
 use steering::inject_steering;
 pub use steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
@@ -380,7 +381,7 @@ impl Agent {
 
     /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
     pub fn run(&self, messages: Vec<Message>) -> AgentEventStream {
-        self.run_internal(messages, None)
+        self.run_internal(messages, None, None)
     }
 
     /// Starts the multi-turn agent loop with `messages` and a mid-stream [`SteeringReceiver`],
@@ -390,13 +391,24 @@ impl Agent {
         messages: Vec<Message>,
         steering: SteeringReceiver,
     ) -> AgentEventStream {
-        self.run_internal(messages, Some(steering))
+        self.run_internal(messages, Some(steering), None)
+    }
+
+    /// Starts the multi-turn agent loop with `messages` and an external [`CancellationToken`],
+    /// returning a stream of [`AgentEvent`]s.
+    pub fn run_with_cancel(
+        &self,
+        messages: Vec<Message>,
+        cancel: CancellationToken,
+    ) -> AgentEventStream {
+        self.run_internal(messages, None, Some(cancel))
     }
 
     fn run_internal(
         &self,
         messages: Vec<Message>,
         steering: Option<SteeringReceiver>,
+        external_cancel: Option<CancellationToken>,
     ) -> AgentEventStream {
         let (tx, rx) = mpsc::unbounded_channel();
         let ctx = RunContext {
@@ -413,7 +425,7 @@ impl Agent {
         let config = self.config.clone();
 
         tokio::spawn(async move {
-            run_loop(ctx, config, messages, steering).await;
+            run_loop(ctx, config, messages, steering, external_cancel).await;
         });
 
         Box::pin(ReceiverStream(rx))
@@ -447,6 +459,7 @@ async fn run_loop(
     mut config: AgentConfig,
     mut messages: Vec<Message>,
     mut steering: Option<SteeringReceiver>,
+    external_cancel: Option<CancellationToken>,
 ) {
     let specs = ctx.tools.specs();
     let mut turns = 0;
@@ -461,17 +474,9 @@ async fn run_loop(
     while turns < config.max_turns {
         turns += 1;
 
-        let wire_messages = if let Some(resolver) = &ctx.attachment_resolver {
-            match resolver.resolve_messages(&messages).await {
-                Ok(resolved) => resolved,
-                Err(err) => {
-                    _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
-                    run_session_end_hook(&ctx).await;
-                    return;
-                }
-            }
-        } else {
-            messages.clone()
+        let Some(wire_messages) = resolve_wire_messages(&ctx, &messages).await else {
+            run_session_end_hook(&ctx).await;
+            return;
         };
 
         let req = Request {
@@ -483,12 +488,22 @@ async fn run_loop(
             reasoning_effort: config.reasoning_effort,
         };
 
-        let cancel = steering.as_ref().map(SteeringReceiver::active_token);
+        let cancel = external_cancel
+            .clone()
+            .or_else(|| steering.as_ref().map(SteeringReceiver::active_token));
 
         let Some(turn) = run_turn(&*ctx.wire, req, &ctx.tx, cancel.as_ref()).await else {
             run_session_end_hook(&ctx).await;
             return;
         };
+
+        if external_cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            run_session_end_hook(&ctx).await;
+            return;
+        }
 
         if !turn.assistant_blocks.is_empty() {
             messages.push(Message {
@@ -532,6 +547,14 @@ async fn run_loop(
             return;
         };
 
+        if external_cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            run_session_end_hook(&ctx).await;
+            return;
+        }
+
         messages.push(Message {
             role: Role::User,
             content: tool_results,
@@ -550,6 +573,19 @@ async fn run_loop(
         turns,
         messages,
     });
+}
+
+async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option<Vec<Message>> {
+    let Some(resolver) = &ctx.attachment_resolver else {
+        return Some(messages.to_vec());
+    };
+    match resolver.resolve_messages(messages).await {
+        Ok(wire_messages) => Some(wire_messages),
+        Err(err) => {
+            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+            None
+        }
+    }
 }
 
 async fn run_session_end_hook(ctx: &RunContext) {
