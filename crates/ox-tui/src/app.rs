@@ -2229,6 +2229,8 @@ mod tests {
 
     #[test]
     fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() {
+        use indoc::indoc;
+
         let mut app = App::new("test-model");
         app.set_input("/copy code".into());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -2238,7 +2240,13 @@ mod tests {
         );
 
         app.apply_agent_event(AgentEvent::TextDelta(
-            "Here is code:\n```rust\nlet x = 42;\n```\n".into(),
+            indoc! {"
+                Here is code:
+                ```rust
+                let x = 42;
+                ```
+            "}
+            .into(),
         ));
         app.submit_user_message("thanks".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("You're welcome!".into()));
@@ -2252,10 +2260,22 @@ mod tests {
 
     #[test]
     fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
+        use indoc::indoc;
+
         let mut app = App::new("test-model");
         app.apply_agent_event(AgentEvent::TextDelta(
-            "First:\n```rust\nfn one() {}\n```\nSecond:\n```python\nprint(2)\nprint(3)\n```\n"
-                .into(),
+            indoc! {"
+                First:
+                ```rust
+                fn one() {}
+                ```
+                Second:
+                ```python
+                print(2)
+                print(3)
+                ```
+            "}
+            .into(),
         ));
 
         app.set_input("/copy code 2".into());

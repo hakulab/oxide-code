@@ -16,6 +16,8 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
 | `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`)                                        |
 
+`/copy` uses OSC 52, which works out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, requires enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and is unsupported in Apple Terminal.app.
+
 ## Input Triggers and Local Shell
 
 Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` (see [TUI](tui.md#tuiinputtriggers)):

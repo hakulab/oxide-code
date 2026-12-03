@@ -16,7 +16,7 @@ pub enum TerminalMultiplexer {
     None,
     /// Running inside `tmux` (`$TMUX` is set).
     Tmux,
-    /// Running inside GNU `screen` (`$TERM` starts with `screen`).
+    /// Running inside GNU `screen` (`$STY` is set).
     Screen,
 }
 
@@ -35,17 +35,17 @@ pub struct CopySummary {
 #[must_use]
 pub fn detect_multiplexer() -> TerminalMultiplexer {
     let tmux = env::var("TMUX").ok();
-    let term = env::var("TERM").ok();
-    detect_multiplexer_from(tmux.as_deref(), term.as_deref())
+    let sty = env::var("STY").ok();
+    detect_multiplexer_from(tmux.as_deref(), sty.as_deref())
 }
 
-/// Detects the active terminal multiplexer from explicit `TMUX` and `TERM` values.
+/// Detects the active terminal multiplexer from explicit `TMUX` and `STY` values.
 #[must_use]
-pub fn detect_multiplexer_from(tmux: Option<&str>, term: Option<&str>) -> TerminalMultiplexer {
+pub fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMultiplexer {
     if tmux.is_some_and(|val| !val.is_empty()) {
         return TerminalMultiplexer::Tmux;
     }
-    if term.is_some_and(|val| val.starts_with("screen")) {
+    if sty.is_some_and(|val| !val.is_empty()) {
         return TerminalMultiplexer::Screen;
     }
     TerminalMultiplexer::None
@@ -93,22 +93,26 @@ mod tests {
     #[test]
     fn detect_multiplexer_handles_plain_tmux_and_screen() {
         assert_eq!(
-            detect_multiplexer_from(None, Some("xterm-256color")),
+            detect_multiplexer_from(None, None),
+            TerminalMultiplexer::None
+        );
+        assert_eq!(
+            detect_multiplexer_from(Some(""), Some("")),
             TerminalMultiplexer::None
         );
         assert_eq!(
             detect_multiplexer_from(
                 Some("/tmp/tmux-1000/default,123,0"),
-                Some("screen-256color")
+                Some("1234.pts-0.host")
             ),
             TerminalMultiplexer::Tmux
         );
         assert_eq!(
-            detect_multiplexer_from(Some(""), Some("screen-256color")),
+            detect_multiplexer_from(Some(""), Some("1234.pts-0.host")),
             TerminalMultiplexer::Screen
         );
         assert_eq!(
-            detect_multiplexer_from(None, Some("screen")),
+            detect_multiplexer_from(None, Some("1234.pts-0.host")),
             TerminalMultiplexer::Screen
         );
     }
