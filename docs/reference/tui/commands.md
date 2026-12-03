@@ -8,6 +8,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | -------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
 | `/clear`                         | None          | Clear transcript and conversation history                                                                  |
 | `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
+| `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52                  |
 | `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                     |
 | `/help`                          | None          | Show available slash commands and keybindings                                                              |
 | `/palette`                       | None          | Open searchable command palette                                                                            |

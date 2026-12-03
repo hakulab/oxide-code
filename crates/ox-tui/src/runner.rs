@@ -311,6 +311,10 @@ where
                                 handle_show_stats(app, range);
                             }
 
+                            Some(AppAction::CopyToClipboard(text)) => {
+                                copy_and_report(app, &text);
+                            }
+
                             Some(AppAction::Quit) => break,
 
                             None => {}
@@ -359,6 +363,45 @@ where
     }
 
     Ok(())
+}
+
+fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
+    match result {
+        Ok(Some((new_id, synced_messages))) => {
+            if let Some(messages) = synced_messages {
+                app.replace_messages(messages);
+            }
+            app.push_system_message(format!("Forked session -> {new_id}"));
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot fork.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("fork failed: {err}"));
+        }
+    }
+}
+
+fn copy_and_report(app: &mut App, text: &str) {
+    match crate::clipboard::copy_to_clipboard(&mut io::stdout(), text) {
+        Ok(summary) => {
+            let line_word = if summary.lines == 1 { "line" } else { "lines" };
+            let mut msg = format!(
+                "Copied {} {line_word} ({} bytes) to clipboard",
+                summary.lines, summary.bytes
+            );
+            if summary.exceeds_limit {
+                msg.push_str(" (large payload may be truncated by terminal)");
+            }
+            app.push_system_message(msg);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to copy to clipboard: {err}"));
+        }
+    }
 }
 
 async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {

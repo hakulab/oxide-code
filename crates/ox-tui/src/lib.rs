@@ -1,6 +1,7 @@
 //! Terminal user interface for `oxide-code`.
 
 mod app;
+mod clipboard;
 mod input;
 mod render;
 mod runner;
@@ -10,6 +11,10 @@ pub use app::{
     App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, SubagentState, SubagentStatus,
     ToolCallStatus, TranscriptEntry,
 };
+pub use clipboard::{
+    CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer, copy_to_clipboard,
+    detect_multiplexer, detect_multiplexer_from, format_osc52, format_osc52_for,
+};
 pub use input::command::{CommandEffect, CommandRegistry, CommandSpec};
 pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
 pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
@@ -18,8 +23,8 @@ pub use input::trigger::{
     TriggerSource, expand_inline_skills,
 };
 pub use render::markdown::{
-    Hyperlink, MarkdownCache, extract_links, format_osc8, render_markdown,
-    render_markdown_incremental,
+    CodeBlockSnippet, Hyperlink, MarkdownCache, extract_code_blocks, extract_links, format_osc8,
+    render_markdown, render_markdown_incremental,
 };
 pub use render::statusline::{
     CommandStatusLine, ContextInput, ContextThresholds, ModelInput, SegmentStatusLine,

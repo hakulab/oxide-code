@@ -12,13 +12,16 @@ use crate::input::keymap::CommandId;
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::PasteResult;
 use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
+use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
 
-use super::{App, AppAction, message_text};
+use super::{App, AppAction, TranscriptEntry, message_text};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
 /// Maximum character length of a user prompt preview in the `/rewind` picker.
 const REWIND_PREVIEW_MAX_CHARS: usize = 60;
+/// Maximum character length of a code preview line in the `/copy code` picker.
+const CODE_PREVIEW_MAX_CHARS: usize = 50;
 
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
@@ -75,12 +78,20 @@ impl App {
                 self.overlay = None;
                 let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
                 let rewind_prefill = self.rewind_picker_prefill.take();
+                let copy_blocks = self.copy_code_blocks.take();
                 if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
                     self.set_input(selected.clone());
                 }
                 let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
                     OverlayOutcome::Selected(label) => {
                         parse_rewind_turn_index(label).map(|turn_index| (turn_index, prefill))
+                    }
+                    _ => None,
+                });
+                let copy_selection = copy_blocks.and_then(|blocks| match &outcome {
+                    OverlayOutcome::Selected(label) => {
+                        let idx = parse_rewind_turn_index(label)?;
+                        blocks.get(idx).map(|block| block.code.clone())
                     }
                     _ => None,
                 });
@@ -95,6 +106,9 @@ impl App {
                         turn_index,
                         prefill,
                     });
+                }
+                if let Some(code) = copy_selection {
+                    return Some(AppAction::CopyToClipboard(code));
                 }
                 if let Some(target) = palette_target {
                     return self.execute_palette_target(target);
@@ -206,6 +220,7 @@ impl App {
                 if self.overlay.take().is_some() {
                     self.reverse_search_active = false;
                     self.rewind_picker_prefill = None;
+                    self.copy_code_blocks = None;
                     self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
                 }
                 None
@@ -560,19 +575,103 @@ impl App {
                     Some(AppAction::Fork(turn))
                 }
             }
+
+            CommandEffect::CopyLastAssistant => self.copy_last_assistant(),
+
+            CommandEffect::CopyCodeBlock(index) => self.copy_code_block(index),
         }
+    }
+
+    fn copy_last_assistant(&mut self) -> Option<AppAction> {
+        let last = self.entries.iter().rev().find_map(|entry| match entry {
+            TranscriptEntry::Assistant(text) => Some(text.clone()),
+            _ => None,
+        });
+        if let Some(text) = last {
+            Some(AppAction::CopyToClipboard(text))
+        } else {
+            self.push_system_message("Nothing to copy yet");
+            None
+        }
+    }
+
+    fn copy_code_block(&mut self, index: Option<usize>) -> Option<AppAction> {
+        let blocks = self.entries.iter().rev().find_map(|entry| {
+            let TranscriptEntry::Assistant(text) = entry else {
+                return None;
+            };
+            let extracted = extract_code_blocks(text);
+            (!extracted.is_empty()).then_some(extracted)
+        });
+        let Some(blocks) = blocks else {
+            self.push_system_message("No code blocks found");
+            return None;
+        };
+
+        if let Some(one_based) = index {
+            return if let Some(block) = one_based.checked_sub(1).and_then(|idx| blocks.get(idx)) {
+                Some(AppAction::CopyToClipboard(block.code.clone()))
+            } else {
+                self.push_system_message(format!(
+                    "Code block #{one_based} not found (available: 1..={})",
+                    blocks.len()
+                ));
+                None
+            };
+        }
+
+        if blocks.len() == 1 {
+            return Some(AppAction::CopyToClipboard(blocks[0].code.clone()));
+        }
+
+        let items: Vec<String> = blocks
+            .iter()
+            .enumerate()
+            .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
+            .collect();
+        self.open_overlay(Overlay::select("Copy code block", items));
+        self.copy_code_blocks = Some(blocks);
+        None
     }
 }
 
-fn truncate_rewind_preview(text: &str) -> String {
+fn format_code_block_picker_item(one_based: usize, block: &CodeBlockSnippet) -> String {
+    let lang = if block.lang.is_empty() {
+        "text"
+    } else {
+        block.lang.as_str()
+    };
+    let preview = block
+        .code
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || "<empty>".to_owned(),
+            |line| truncate_preview(line, CODE_PREVIEW_MAX_CHARS),
+        );
+    let line_count = if block.code.is_empty() {
+        0
+    } else {
+        block.code.lines().count()
+    };
+    let line_word = if line_count == 1 { "line" } else { "lines" };
+    format!("#{one_based}: [{lang}] {preview} ({line_count} {line_word})")
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = collapsed.chars();
-    let prefix: String = chars.by_ref().take(REWIND_PREVIEW_MAX_CHARS).collect();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
         format!("{prefix}…")
     } else {
         prefix
     }
+}
+
+fn truncate_rewind_preview(text: &str) -> String {
+    truncate_preview(text, REWIND_PREVIEW_MAX_CHARS)
 }
 
 fn parse_rewind_turn_index(label: &str) -> Option<usize> {

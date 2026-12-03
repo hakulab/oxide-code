@@ -28,6 +28,57 @@ const fn parser_options() -> Options {
         .union(Options::ENABLE_TASKLISTS)
 }
 
+/// A fenced or indented code block extracted from Markdown text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlockSnippet {
+    /// Language tag from the code fence info string, or empty if unspecified.
+    pub lang: String,
+    /// Raw code contents inside the block.
+    pub code: String,
+}
+
+/// Extracts all code blocks from `markdown` in document order.
+#[must_use]
+pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
+    let mut blocks = Vec::new();
+    let mut in_code_block = false;
+    let mut current_lang = String::new();
+    let mut current_code = String::new();
+
+    for event in Parser::new_ext(markdown, parser_options()) {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                in_code_block = true;
+                current_lang = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                current_code.clear();
+            }
+
+            Event::Text(text) if in_code_block => {
+                current_code.push_str(&text);
+            }
+
+            Event::End(TagEnd::CodeBlock) => {
+                blocks.push(CodeBlockSnippet {
+                    lang: std::mem::take(&mut current_lang),
+                    code: std::mem::take(&mut current_code),
+                });
+                in_code_block = false;
+            }
+
+            _ => {}
+        }
+    }
+
+    blocks
+}
+
 /// Incremental Markdown block cache for streaming assistant responses.
 ///
 /// Caches rendered lines for closed top-level blocks (blank-line boundaries outside open fenced
@@ -820,8 +871,8 @@ mod tests {
     use crate::style::theme::Theme;
 
     use super::{
-        MarkdownCache, THEMATIC_BREAK_RULE, complete_blocks_len, render_markdown,
-        render_markdown_incremental,
+        CodeBlockSnippet, MarkdownCache, THEMATIC_BREAK_RULE, complete_blocks_len,
+        extract_code_blocks, render_markdown, render_markdown_incremental,
     };
 
     #[test]
@@ -1512,5 +1563,47 @@ mod tests {
         assert_eq!(rendered[7], THEMATIC_BREAK_RULE);
         assert_eq!(rendered[8], "");
         assert_eq!(rendered[9], "Done…");
+    }
+
+    #[test]
+    fn extract_code_blocks_handles_fenced_unlabeled_and_multiple_blocks() {
+        let md = indoc! {"
+            Intro text with `inline code`.
+
+            ```rust title=main.rs
+            fn main() {
+                println!(\"hi\");
+            }
+            ```
+
+            Some explanation.
+
+            ```
+            plain text block
+            ```
+        "};
+
+        let blocks = extract_code_blocks(md);
+        assert_eq!(
+            blocks,
+            vec![
+                CodeBlockSnippet {
+                    lang: "rust".into(),
+                    code: "fn main() {\n    println!(\"hi\");\n}\n".into(),
+                },
+                CodeBlockSnippet {
+                    lang: String::new(),
+                    code: "plain text block\n".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_code_blocks_returns_empty_when_none_present() {
+        assert_eq!(
+            extract_code_blocks("Just a paragraph with `inline` code."),
+            Vec::new()
+        );
     }
 }

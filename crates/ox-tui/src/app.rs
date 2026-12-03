@@ -19,7 +19,7 @@ use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
-use crate::render::markdown::MarkdownCache;
+use crate::render::markdown::{CodeBlockSnippet, MarkdownCache};
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme};
@@ -142,6 +142,8 @@ pub enum AppAction {
     },
     /// Query and display usage statistics for the selected time window.
     ShowStats(StatsRange),
+    /// Copy text to the system clipboard via OSC 52.
+    CopyToClipboard(String),
     /// Exit the TUI cleanly.
     Quit,
 }
@@ -166,6 +168,7 @@ pub struct App {
     history_draft: Option<String>,
     reverse_search_active: bool,
     rewind_picker_prefill: Option<bool>,
+    copy_code_blocks: Option<Vec<CodeBlockSnippet>>,
     scroll: u16,
     status: AppStatus,
     usage: Usage,
@@ -209,6 +212,7 @@ impl App {
             history_draft: None,
             reverse_search_active: false,
             rewind_picker_prefill: None,
+            copy_code_blocks: None,
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
@@ -2061,5 +2065,96 @@ mod tests {
             popup_app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit("x".into()))
         );
+    }
+
+    #[test]
+    fn copy_command_copies_last_assistant_message_or_reports_empty() {
+        let mut app = App::new("test-model");
+        app.set_input("/copy".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System("Nothing to copy yet".into()))
+        );
+
+        app.apply_agent_event(AgentEvent::TextDelta("First answer".into()));
+        app.submit_user_message("follow up".into());
+        app.apply_agent_event(AgentEvent::TextDelta("Second **answer**".into()));
+
+        app.set_input("/copy".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::CopyToClipboard("Second **answer**".into()))
+        );
+    }
+
+    #[test]
+    fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() {
+        let mut app = App::new("test-model");
+        app.set_input("/copy code".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System("No code blocks found".into()))
+        );
+
+        app.apply_agent_event(AgentEvent::TextDelta(
+            "Here is code:\n```rust\nlet x = 42;\n```\n".into(),
+        ));
+        app.submit_user_message("thanks".into());
+        app.apply_agent_event(AgentEvent::TextDelta("You're welcome!".into()));
+
+        app.set_input("/copy code".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::CopyToClipboard("let x = 42;\n".into()))
+        );
+    }
+
+    #[test]
+    fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
+        let mut app = App::new("test-model");
+        app.apply_agent_event(AgentEvent::TextDelta(
+            "First:\n```rust\nfn one() {}\n```\nSecond:\n```python\nprint(2)\nprint(3)\n```\n"
+                .into(),
+        ));
+
+        app.set_input("/copy code 2".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::CopyToClipboard("print(2)\nprint(3)\n".into()))
+        );
+
+        app.set_input("/copy code 9".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Code block #9 not found (available: 1..=2)".into()
+            ))
+        );
+
+        app.set_input("/copy code".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(
+            app.overlay(),
+            Some(Overlay::Select { title, items, .. })
+                if title == "Copy code block"
+                    && items.len() == 2
+                    && items[0].contains("[rust]")
+                    && items[0].contains("fn one() {}")
+                    && items[0].contains("(1 line)")
+                    && items[1].contains("[python]")
+                    && items[1].contains("print(2)")
+                    && items[1].contains("(2 lines)")
+        ));
+
+        // Move selection to second block and confirm.
+        assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::CopyToClipboard("print(2)\nprint(3)\n".into()))
+        );
+        assert!(app.overlay().is_none());
     }
 }

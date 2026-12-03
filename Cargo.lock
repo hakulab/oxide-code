@@ -1681,6 +1681,7 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.23.1",
  "crossterm",
  "futures-util",
  "indoc",
