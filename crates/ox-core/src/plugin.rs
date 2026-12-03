@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,8 +13,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::hooks::{
@@ -413,9 +414,9 @@ impl HostCallback for NoopHostCallback {
 }
 
 struct PluginTransport {
-    _child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    _child: Option<Child>,
+    stdin: Pin<Box<dyn AsyncWrite + Send>>,
+    stdout: BufReader<Pin<Box<dyn AsyncRead + Send>>>,
     poisoned: bool,
 }
 
@@ -470,18 +471,46 @@ impl PluginClient {
             .take()
             .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdout".into()))?;
 
-        let mut transport = PluginTransport {
-            _child: child,
-            stdin,
-            stdout: BufReader::new(stdout),
+        let transport = PluginTransport {
+            _child: Some(child),
+            stdin: Box::pin(stdin),
+            stdout: BufReader::new(Box::pin(stdout)),
             poisoned: false,
         };
-        let timeout = config.timeout();
+        Self::from_transport(transport, config.config.clone(), config.timeout(), callback).await
+    }
 
-        let plugin_config = if config.config.is_null() {
+    /// Connects a plugin client over arbitrary async streams and completes `initialize`.
+    pub async fn from_io<R, W>(
+        reader: R,
+        writer: W,
+        plugin_config: Value,
+        timeout: Duration,
+        callback: Arc<dyn HostCallback>,
+    ) -> Result<Self, PluginError>
+    where
+        R: AsyncRead + Send + 'static,
+        W: AsyncWrite + Send + 'static,
+    {
+        let transport = PluginTransport {
+            _child: None,
+            stdin: Box::pin(writer),
+            stdout: BufReader::new(Box::pin(reader)),
+            poisoned: false,
+        };
+        Self::from_transport(transport, plugin_config, timeout, callback).await
+    }
+
+    async fn from_transport(
+        mut transport: PluginTransport,
+        plugin_config: Value,
+        timeout: Duration,
+        callback: Arc<dyn HostCallback>,
+    ) -> Result<Self, PluginError> {
+        let plugin_config = if plugin_config.is_null() {
             json!({})
         } else {
-            config.config.clone()
+            plugin_config
         };
 
         let init_result = send_request_locked(
@@ -691,7 +720,10 @@ struct PromptSectionsResult {
     sections: Vec<PromptSection>,
 }
 
-async fn write_ndjson(stdin: &mut ChildStdin, payload: &Value) -> Result<(), PluginError> {
+async fn write_ndjson(
+    stdin: &mut (impl AsyncWrite + Unpin),
+    payload: &Value,
+) -> Result<(), PluginError> {
     let mut bytes = serde_json::to_vec(payload)?;
     bytes.push(b'\n');
     stdin.write_all(&bytes).await?;
@@ -798,20 +830,23 @@ async fn send_request_locked(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Mutex as StdMutex;
 
-    use indoc::{formatdoc, indoc};
     use tempfile::tempdir;
+
+    use crate::test_support::{ScriptedPlugin, ScriptedReply};
 
     use super::*;
 
-    fn shell_plugin_config(name: &str, script: &str, timeout_ms: Option<u64>) -> PluginConfig {
-        PluginConfig {
+    fn test_manifest(name: &str) -> PluginManifest {
+        PluginManifest {
             name: name.into(),
-            command: vec!["sh".into(), "-c".into(), script.into()],
-            timeout_ms,
-            env: BTreeMap::new(),
-            config: Value::Null,
+            version: "0.1.0".into(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
         }
     }
 
@@ -844,13 +879,25 @@ mod tests {
 
     #[test]
     fn plugin_config_timeout_uses_default_and_override() {
-        let default_cfg = shell_plugin_config("default", "exit 0", None);
+        let default_cfg = PluginConfig {
+            name: "default".into(),
+            command: vec!["sh".into()],
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
         assert_eq!(
             default_cfg.timeout(),
             Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
         );
 
-        let custom_cfg = shell_plugin_config("custom", "exit 0", Some(250));
+        let custom_cfg = PluginConfig {
+            name: "custom".into(),
+            command: vec!["sh".into()],
+            timeout_ms: Some(250),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
         assert_eq!(custom_cfg.timeout(), Duration::from_millis(250));
     }
 
@@ -866,26 +913,15 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_initialize_call_tool_execute_command_and_shutdown() {
-        let script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"demo","version":"0.1.0","tools":[{"name":"echo_tool","description":"Echo input","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello","default_keybinding":"ctrl+h"}]}}\n'
-                  ;;
-                *'"method":"tool/call"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"result":{"content":"tool ok","is_error":false}}\n'
-                  ;;
-                *'"method":"command/execute"'*)
-                  printf '{"jsonrpc":"2.0","id":3,"result":{"status":"ran","env":"%s"}}\n' "$PLUGIN_TEST_ENV"
-                  ;;
-                *'"method":"shutdown"'*)
-                  printf '{"jsonrpc":"2.0","id":4,"result":{}}\n'
-                  exit 0
-                  ;;
-              esac
-            done
-        "#};
-        let mut cfg = shell_plugin_config("demo", script, Some(5_000));
+        let fixture_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
+        let mut cfg = PluginConfig {
+            name: "demo".into(),
+            command: vec!["sh".into(), fixture_path.to_string_lossy().into_owned()],
+            timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
         cfg.env.insert("PLUGIN_TEST_ENV".into(), "from-env".into());
 
         let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
@@ -914,23 +950,34 @@ mod tests {
 
     #[tokio::test]
     async fn list_commands_and_invoke_command_with_fallback() {
-        let dynamic_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"prompts","version":"0.1.0","commands":[{"name":"srv:old","description":"Old"}]}}\n'
-                  ;;
-                *'"method":"command/list"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"result":{"commands":[{"name":"srv:review","description":"Review PR","arguments":[{"name":"pr","description":"PR number","required":true}]}]}}\n'
-                  ;;
-                *'"method":"command/invoke"'*)
-                  printf '{"jsonrpc":"2.0","id":3,"result":{"content":"Review PR #42","description":"Review PR"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let cfg = shell_plugin_config("prompts", dynamic_script, Some(5_000));
-        let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        let mut dynamic_manifest = test_manifest("prompts");
+        dynamic_manifest.commands.push(PluginCommand {
+            name: "srv:old".into(),
+            description: "Old".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let client = ScriptedPlugin::new(dynamic_manifest)
+            .on_request("command/list", |_| {
+                ScriptedReply::Result(json!({
+                    "commands": [{
+                        "name": "srv:review",
+                        "description": "Review PR",
+                        "arguments": [{
+                            "name": "pr",
+                            "description": "PR number",
+                            "required": true,
+                        }],
+                    }],
+                }))
+            })
+            .on_request("command/invoke", |_| {
+                ScriptedReply::Result(json!({
+                    "content": "Review PR #42",
+                    "description": "Review PR",
+                }))
+            })
+            .connect()
             .await
             .unwrap();
 
@@ -952,20 +999,15 @@ mod tests {
         );
 
         // Fallback to manifest commands when plugin does not implement command/list (-32601).
-        let static_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"static","version":"0.1.0","commands":[{"name":"hello","description":"Say hello"}]}}\n'
-                  ;;
-                *'"method":"command/list"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let static_cfg = shell_plugin_config("static", static_script, Some(5_000));
-        let static_client = PluginClient::spawn(&static_cfg, Arc::new(NoopHostCallback))
+        let mut static_manifest = test_manifest("static");
+        static_manifest.commands.push(PluginCommand {
+            name: "hello".into(),
+            description: "Say hello".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let static_client = ScriptedPlugin::new(static_manifest)
+            .connect()
             .await
             .unwrap();
         let fallback_cmds = static_client.list_commands().await.unwrap();
@@ -973,20 +1015,18 @@ mod tests {
         assert_eq!(fallback_cmds[0].name, "hello");
 
         // Non--32601 RPC errors from command/list propagate instead of falling back.
-        let error_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"broken","version":"0.1.0","commands":[{"name":"hello","description":"Say hello"}]}}\n'
-                  ;;
-                *'"method":"command/list"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal failure"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let error_cfg = shell_plugin_config("broken", error_script, Some(5_000));
-        let error_client = PluginClient::spawn(&error_cfg, Arc::new(NoopHostCallback))
+        let mut error_manifest = test_manifest("broken");
+        error_manifest.commands.push(PluginCommand {
+            name: "hello".into(),
+            description: "Say hello".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let error_client = ScriptedPlugin::new(error_manifest)
+            .on_request("command/list", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "internal failure"))
+            })
+            .connect()
             .await
             .unwrap();
         let err = error_client.list_commands().await.unwrap_err();
@@ -995,33 +1035,44 @@ mod tests {
 
     #[tokio::test]
     async fn bidirectional_host_callback_during_tool_call() {
-        let script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"cb","version":"0.1.0"}}\n'
-                  ;;
-                *'"method":"tool/call"'*)
-                  printf '{"jsonrpc":"2.0","id":"cb-1","method":"ui/confirm","params":{"prompt":"proceed?"}}\n'
-                  IFS= read -r cb_reply
-                  printf '{"jsonrpc":"2.0","id":"cb-2","method":"ui/unknown","params":{}}\n'
-                  IFS= read -r err_reply
-                  printf '{"jsonrpc":"2.0","method":"log/notify","params":{"msg":"ignored"}}\n'
-                  case "$cb_reply:$err_reply" in
-                    *'"confirmed":true'*'-32601'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"confirmed","is_error":false}}\n'
-                      ;;
-                    *)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"unexpected","is_error":true}}\n'
-                      ;;
-                  esac
-                  ;;
-              esac
-            done
-        "#};
-        let cfg = shell_plugin_config("cb", script, Some(5_000));
         let callback = Arc::new(RecordingCallback::new());
-        let client = PluginClient::spawn(&cfg, callback.clone()).await.unwrap();
+        let client = ScriptedPlugin::from_peer(
+            Value::Null,
+            Duration::from_secs(5),
+            callback.clone(),
+            |mut peer| async move {
+                let init = peer.read_message().await.unwrap();
+                peer.respond_ok(
+                    &init["id"],
+                    serde_json::to_value(test_manifest("cb")).unwrap(),
+                )
+                .await;
+
+                let call = peer.read_message().await.unwrap();
+                let cb_reply = peer
+                    .call_host("cb-1", "ui/confirm", json!({ "prompt": "proceed?" }))
+                    .await;
+                let err_reply = peer.call_host("cb-2", "ui/unknown", json!({})).await;
+                peer.notify_host("log/notify", json!({ "msg": "ignored" }))
+                    .await;
+
+                if cb_reply["result"]["confirmed"] == true && err_reply["error"]["code"] == -32601 {
+                    peer.respond_ok(
+                        &call["id"],
+                        json!({ "content": "confirmed", "is_error": false }),
+                    )
+                    .await;
+                } else {
+                    peer.respond_ok(
+                        &call["id"],
+                        json!({ "content": "unexpected", "is_error": true }),
+                    )
+                    .await;
+                }
+            },
+        )
+        .await
+        .unwrap();
 
         let out = client.call_tool("ask", json!({})).await.unwrap();
         assert_eq!(out, ToolOutput::ok("confirmed"));
@@ -1035,21 +1086,18 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_tool_registers_and_executes_via_tool_registry() {
-        let script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"tools","version":"0.1.0","tools":[{"name":"greet","description":"Greet user","input_schema":{"type":"object"}}]}}\n'
-                  ;;
-                *'"method":"tool/call"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"result":{"content":"hello from plugin"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let cfg = shell_plugin_config("tools", script, Some(5_000));
+        let mut manifest = test_manifest("tools");
+        manifest.tools.push(ToolDefinition {
+            name: "greet".into(),
+            description: "Greet user".into(),
+            input_schema: json!({ "type": "object" }),
+        });
         let client = Arc::new(
-            PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+            ScriptedPlugin::new(manifest)
+                .on_request("tool/call", |_| {
+                    ScriptedReply::Result(json!({ "content": "hello from plugin" }))
+                })
+                .connect()
                 .await
                 .unwrap(),
         );
@@ -1096,72 +1144,64 @@ mod tests {
         ));
 
         // RPC error response
-        let rpc_err_cfg = shell_plugin_config(
-            "rpc-err",
-            r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}\n'"#,
-            Some(5_000),
-        );
         assert!(matches!(
-            PluginClient::spawn(&rpc_err_cfg, Arc::new(NoopHostCallback)).await,
+            ScriptedPlugin::new(test_manifest("rpc-err"))
+                .on_request("initialize", |_| {
+                    ScriptedReply::Error(RpcError::new(-32000, "boom"))
+                })
+                .connect()
+                .await,
             Err(PluginError::Rpc { code: -32000, ref message }) if message == "boom"
         ));
 
         // Invalid JSON response
-        let bad_json_cfg = shell_plugin_config(
-            "bad-json",
-            r"IFS= read -r _; printf 'not-json\n'",
-            Some(5_000),
-        );
         assert!(matches!(
-            PluginClient::spawn(&bad_json_cfg, Arc::new(NoopHostCallback)).await,
+            ScriptedPlugin::new(test_manifest("bad-json"))
+                .on_request("initialize", |_| ScriptedReply::Raw("not-json".into()))
+                .connect()
+                .await,
             Err(PluginError::Serialize(_))
         ));
 
         // Unexpected EOF
-        let eof_cfg = shell_plugin_config("eof", "IFS= read -r _; exit 0", Some(5_000));
         assert!(matches!(
-            PluginClient::spawn(&eof_cfg, Arc::new(NoopHostCallback)).await,
+            ScriptedPlugin::new(test_manifest("eof"))
+                .on_request("initialize", |_| ScriptedReply::Close)
+                .connect()
+                .await,
             Err(PluginError::Closed)
         ));
 
         // Protocol error: mismatched response id
-        let bad_id_cfg = shell_plugin_config(
-            "bad-id",
-            r#"IFS= read -r _; printf '{"jsonrpc":"2.0","id":99,"result":{}}\n'"#,
-            Some(5_000),
-        );
         assert!(matches!(
-            PluginClient::spawn(&bad_id_cfg, Arc::new(NoopHostCallback)).await,
+            ScriptedPlugin::new(test_manifest("bad-id"))
+                .on_request("initialize", |_| {
+                    ScriptedReply::Raw(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#.into())
+                })
+                .connect()
+                .await,
             Err(PluginError::Protocol(_))
         ));
 
         // Timeout
-        let timeout_cfg = shell_plugin_config("timeout", "sleep 5", Some(100));
         assert!(matches!(
-            PluginClient::spawn(&timeout_cfg, Arc::new(NoopHostCallback)).await,
+            ScriptedPlugin::new(test_manifest("timeout"))
+                .with_timeout(Duration::from_millis(100))
+                .on_request("initialize", |_| ScriptedReply::Hang)
+                .connect()
+                .await,
             Err(PluginError::Timeout(100))
         ));
     }
 
     #[tokio::test]
     async fn timeout_poisons_transport_for_subsequent_requests() {
-        let script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"slow","version":"0.1.0"}}\n'
-                  ;;
-                *'"method":"tool/call"'*)
-                  sleep 5
-                  ;;
-              esac
-            done
-        "#};
-        let cfg = shell_plugin_config("slow", script, Some(5_000));
-        let mut client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
+        let client = ScriptedPlugin::new(test_manifest("slow"))
+            .with_timeout(Duration::from_millis(100))
+            .on_request("tool/call", |_| ScriptedReply::Hang)
+            .connect()
             .await
             .unwrap();
-        client.timeout = Duration::from_millis(100);
 
         assert!(matches!(
             client.call_tool("hang", json!({})).await,
@@ -1175,52 +1215,53 @@ mod tests {
 
     #[tokio::test]
     async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
-        fn capture_init_script(path: &std::path::Path, name: &str) -> String {
-            let path_str = path.display();
-            formatdoc! {r#"
-                IFS= read -r line
-                printf '%s\n' "$line" > '{path_str}'
-                printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"{name}","version":"0.1.0"}}}}\n'
-            "#}
-            .trim_end()
-            .to_owned()
-        }
-
-        let dir = tempdir().unwrap();
-
-        let bare = shell_plugin_config("bare", "exit 0", None);
+        let bare = PluginConfig {
+            name: "bare".into(),
+            command: vec!["sh".into()],
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
         assert_eq!(bare.config, Value::Null);
         let serialized_bare = serde_json::to_value(&bare).unwrap();
         assert!(serialized_bare.get("config").is_none());
 
-        let empty_path = dir.path().join("init-empty.json");
-        let empty_script = capture_init_script(&empty_path, "bare");
-        let empty_cfg = shell_plugin_config("bare", &empty_script, Some(5_000));
-        let empty_client = PluginClient::spawn(&empty_cfg, Arc::new(NoopHostCallback))
+        let captured_empty = Arc::new(StdMutex::new(None));
+        let captured_empty_ref = Arc::clone(&captured_empty);
+        let empty_client = ScriptedPlugin::new(test_manifest("bare"))
+            .on_request("initialize", move |params| {
+                *captured_empty_ref.lock().unwrap() = Some(params);
+                ScriptedReply::Result(serde_json::to_value(test_manifest("bare")).unwrap())
+            })
+            .connect()
             .await
             .unwrap();
         assert!(format!("{empty_client:?}").contains("PluginClient"));
+        assert_eq!(
+            captured_empty.lock().unwrap().as_ref().unwrap()["config"],
+            json!({})
+        );
 
-        let captured_empty: Value =
-            serde_json::from_str(&std::fs::read_to_string(&empty_path).unwrap()).unwrap();
-        assert_eq!(captured_empty["params"]["config"], json!({}));
-
-        let custom_path = dir.path().join("init-custom.json");
-        let custom_script = capture_init_script(&custom_path, "cfg");
-        let mut custom_cfg = shell_plugin_config("cfg", &custom_script, Some(5_000));
-        custom_cfg.config = json!({
+        let custom_config = json!({
             "endpoint": "https://example.com",
             "retries": 2,
             "nested": { "flag": true },
         });
-
-        let _client = PluginClient::spawn(&custom_cfg, Arc::new(NoopHostCallback))
+        let captured_custom = Arc::new(StdMutex::new(None));
+        let captured_custom_ref = Arc::clone(&captured_custom);
+        let _client = ScriptedPlugin::new(test_manifest("cfg"))
+            .with_config(custom_config.clone())
+            .on_request("initialize", move |params| {
+                *captured_custom_ref.lock().unwrap() = Some(params);
+                ScriptedReply::Result(serde_json::to_value(test_manifest("cfg")).unwrap())
+            })
+            .connect()
             .await
             .unwrap();
-
-        let captured_custom: Value =
-            serde_json::from_str(&std::fs::read_to_string(&custom_path).unwrap()).unwrap();
-        assert_eq!(captured_custom["params"]["config"], custom_cfg.config);
+        assert_eq!(
+            captured_custom.lock().unwrap().as_ref().unwrap()["config"],
+            custom_config
+        );
     }
 
     #[test]
@@ -1264,27 +1305,21 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_sections_dynamic_fallback_and_error_propagation() {
-        let dynamic_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"dyn","version":"0.1.0","prompt_sections":[{"name":"static","content":"ignored"}]}}\n'
-                  ;;
-                *'"method":"prompt/sections"'*)
-                  case "$line" in
-                    *'"cwd":"/workspace/demo"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"sections":[{"name":"plugin_dynamic","content":"Dynamic body."}]}}\n'
-                      ;;
-                    *)
-                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"missing cwd"}}\n'
-                      ;;
-                  esac
-                  ;;
-              esac
-            done
-        "#};
-        let dynamic_cfg = shell_plugin_config("dyn", dynamic_script, Some(5_000));
-        let dynamic_client = PluginClient::spawn(&dynamic_cfg, Arc::new(NoopHostCallback))
+        let mut dynamic_manifest = test_manifest("dyn");
+        dynamic_manifest
+            .prompt_sections
+            .push(PromptSection::new("static", "ignored"));
+        let dynamic_client = ScriptedPlugin::new(dynamic_manifest)
+            .on_request("prompt/sections", |params| {
+                if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo") {
+                    ScriptedReply::Result(json!({
+                        "sections": [{ "name": "plugin_dynamic", "content": "Dynamic body." }],
+                    }))
+                } else {
+                    ScriptedReply::Error(RpcError::invalid_params("missing cwd"))
+                }
+            })
+            .connect()
             .await
             .unwrap();
 
@@ -1297,20 +1332,12 @@ mod tests {
             vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
         );
 
-        let fallback_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"stat","version":"0.1.0","prompt_sections":[{"name":"plugin_static","content":"Static body."}]}}\n'
-                  ;;
-                *'"method":"prompt/sections"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let fallback_cfg = shell_plugin_config("stat", fallback_script, Some(5_000));
-        let fallback_client = PluginClient::spawn(&fallback_cfg, Arc::new(NoopHostCallback))
+        let mut fallback_manifest = test_manifest("stat");
+        fallback_manifest
+            .prompt_sections
+            .push(PromptSection::new("plugin_static", "Static body."));
+        let fallback_client = ScriptedPlugin::new(fallback_manifest)
+            .connect()
             .await
             .unwrap();
         let fallback_sections = fallback_client
@@ -1322,20 +1349,11 @@ mod tests {
             vec![PromptSection::new("plugin_static", "Static body.")]
         );
 
-        let err_script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err","version":"0.1.0"}}\n'
-                  ;;
-                *'"method":"prompt/sections"'*)
-                  printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"internal error"}}\n'
-                  ;;
-              esac
-            done
-        "#};
-        let err_cfg = shell_plugin_config("err", err_script, Some(5_000));
-        let err_client = PluginClient::spawn(&err_cfg, Arc::new(NoopHostCallback))
+        let err_client = ScriptedPlugin::new(test_manifest("err"))
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "internal error"))
+            })
+            .connect()
             .await
             .unwrap();
         let err = err_client
@@ -1449,31 +1467,49 @@ mod tests {
 
     #[tokio::test]
     async fn bidirectional_host_log_notification_and_ask_permission_request() {
-        let script = indoc! {r#"
-            while IFS= read -r line; do
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":1,"result":{"name":"std-cb","version":"0.1.0"}}\n'
-                  ;;
-                *'"method":"tool/call"'*)
-                  printf '{"jsonrpc":"2.0","method":"host/log","params":{"level":"info","message":"starting check"}}\n'
-                  printf '{"jsonrpc":"2.0","id":"perm-1","method":"host/ask_permission","params":{"tool_name":"bash","arguments":{"command":"ls"}}}\n'
-                  IFS= read -r perm_reply
-                  case "$perm_reply" in
-                    *'"decision":"allow"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"allowed","is_error":false}}\n'
-                      ;;
-                    *)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"content":"denied","is_error":true}}\n'
-                      ;;
-                  esac
-                  ;;
-              esac
-            done
-        "#};
-        let cfg = shell_plugin_config("std-cb", script, Some(5_000));
         let callback = Arc::new(StandardizedCallback::new());
-        let client = PluginClient::spawn(&cfg, callback.clone()).await.unwrap();
+        let client = ScriptedPlugin::from_peer(
+            Value::Null,
+            Duration::from_secs(5),
+            callback.clone(),
+            |mut peer| async move {
+                let init = peer.read_message().await.unwrap();
+                peer.respond_ok(
+                    &init["id"],
+                    serde_json::to_value(test_manifest("std-cb")).unwrap(),
+                )
+                .await;
+
+                let call = peer.read_message().await.unwrap();
+                peer.notify_host(
+                    HOST_METHOD_LOG,
+                    json!({ "level": "info", "message": "starting check" }),
+                )
+                .await;
+                let perm_reply = peer
+                    .call_host(
+                        "perm-1",
+                        HOST_METHOD_ASK_PERMISSION,
+                        json!({ "tool_name": "bash", "arguments": { "command": "ls" } }),
+                    )
+                    .await;
+                if perm_reply["result"]["decision"] == "allow" {
+                    peer.respond_ok(
+                        &call["id"],
+                        json!({ "content": "allowed", "is_error": false }),
+                    )
+                    .await;
+                } else {
+                    peer.respond_ok(
+                        &call["id"],
+                        json!({ "content": "denied", "is_error": true }),
+                    )
+                    .await;
+                }
+            },
+        )
+        .await
+        .unwrap();
 
         let out = client.call_tool("check", json!({})).await.unwrap();
         assert_eq!(out, ToolOutput::ok("allowed"));

@@ -11,7 +11,7 @@ use tokio::net::UnixStream;
 /// Resolves the MCP Unix socket path from `--socket` or `OX_MCP_SOCK`.
 pub(crate) fn resolve_socket_path(socket: Option<PathBuf>) -> Result<PathBuf> {
     socket.ok_or_else(|| {
-        anyhow!("MCP socket path is required: pass --socket <path> or set OX_MCP_SOCK")
+        anyhow!("MCP socket path is required. Pass --socket <path> or set OX_MCP_SOCK")
     })
 }
 

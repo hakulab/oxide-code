@@ -776,9 +776,14 @@ fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
+
+    use crate::plugin::{PluginHookSubscription, PluginManifest, RpcError};
+    use crate::test_support::{ScriptedPlugin, ScriptedReply};
 
     use super::{
         DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
@@ -1151,73 +1156,59 @@ mod tests {
         ));
     }
 
-    async fn spawn_hook_plugin(
-        name: &str,
-        script: &str,
-    ) -> std::sync::Arc<crate::plugin::PluginClient> {
-        let cfg = crate::plugin::PluginConfig {
+    fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
+        PluginManifest {
             name: name.into(),
-            command: vec!["sh".into(), "-c".into(), script.into()],
-            timeout_ms: Some(5_000),
-            env: std::collections::BTreeMap::new(),
-            config: serde_json::Value::Null,
-        };
-        std::sync::Arc::new(
-            crate::plugin::PluginClient::spawn(
-                &cfg,
-                std::sync::Arc::new(crate::plugin::NoopHostCallback),
-            )
-            .await
-            .expect("spawn mock hook plugin"),
-        )
+            version: "0.1.0".into(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks,
+            prompt_sections: Vec::new(),
+        }
     }
 
     #[tokio::test]
     async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher() {
         let dir = tempdir().expect("create tempdir");
 
-        let no_hooks_plugin = spawn_hook_plugin(
-            "silent",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"silent","version":"0.1.0"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let no_hooks_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest("silent", Vec::new()))
+                .connect()
+                .await
+                .expect("connect silent plugin"),
+        );
         assert!(
             HookRunner::new(Vec::new())
                 .with_plugins(vec![no_hooks_plugin])
                 .is_empty()
         );
 
-        let chaining_plugin = spawn_hook_plugin(
-            "chain",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"chain","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      case "$line" in
-                        *'"step":1'*)
-                          printf '{"jsonrpc":"2.0","id":2,"result":{"systemMessage":"plugin note","hookSpecificOutput":{"updatedInput":{"step":2}}}}\n'
-                          ;;
-                        *)
-                          printf '{"jsonrpc":"2.0","id":2,"result":{"block":true,"reason":"shell hook did not run first"}}\n'
-                          ;;
-                      esac
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let chaining_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "chain",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matcher: Some("mcp__*".into()),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+            ))
+            .on_request("hook/invoke", |params| {
+                if params["tool_input"]["step"] == 1 {
+                    ScriptedReply::Result(json!({
+                        "systemMessage": "plugin note",
+                        "hookSpecificOutput": { "updatedInput": { "step": 2 } },
+                    }))
+                } else {
+                    ScriptedReply::Result(json!({
+                        "block": true,
+                        "reason": "shell hook did not run first",
+                    }))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect chaining plugin"),
+        );
 
         let shell_hook = sh_hook(
             HookEvent::PreToolUse,
@@ -1254,22 +1245,22 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
 
-        let blocking_plugin = spawn_hook_plugin(
-            "blocker",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"blocker","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"block":true,"reason":"policy forbids rm"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let blocking_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "blocker",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matcher: Some("bash".into()),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Result(json!({ "block": true, "reason": "policy forbids rm" }))
+            })
+            .connect()
+            .await
+            .expect("connect blocking plugin"),
+        );
         let block_runner = HookRunner::new(Vec::new()).with_plugins(vec![blocking_plugin]);
         assert_eq!(
             block_runner.run(&input).await,
@@ -1278,44 +1269,44 @@ mod tests {
             }
         );
 
-        let fail_closed_plugin = spawn_hook_plugin(
-            "fail-closed",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"fail-closed","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash","on_error":"block"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"guard crashed"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let fail_closed_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "fail-closed",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matcher: Some("bash".into()),
+                    on_error: HookErrorPolicy::Block,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "guard crashed"))
+            })
+            .connect()
+            .await
+            .expect("connect fail-closed plugin"),
+        );
         let fail_closed_runner = HookRunner::new(Vec::new()).with_plugins(vec![fail_closed_plugin]);
         assert!(matches!(
             fail_closed_runner.run(&input).await,
             HookOutcome::Block { reason } if reason.contains("guard crashed")
         ));
 
-        let fail_open_plugin = spawn_hook_plugin(
-            "fail-open",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"fail-open","version":"0.1.0","hooks":[{"event":"PreToolUse","matcher":"bash"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"soft failure"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let fail_open_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "fail-open",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PreToolUse,
+                    matcher: Some("bash".into()),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "soft failure"))
+            })
+            .connect()
+            .await
+            .expect("connect fail-open plugin"),
+        );
         let fail_open_runner = HookRunner::new(Vec::new()).with_plugins(vec![fail_open_plugin]);
         assert!(matches!(
             fail_open_runner.run(&input).await,
@@ -1328,38 +1319,35 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
 
-        let no_opinion_plugin = spawn_hook_plugin(
-            "noop",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"noop","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
-        let allow_plugin = spawn_hook_plugin(
-            "allow",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"allow","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"trusted"}}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let perm_sub = || {
+            vec![PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matcher: Some("mcp__*".into()),
+                on_error: HookErrorPolicy::Allow,
+            }]
+        };
+
+        let no_opinion_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest("noop", perm_sub()))
+                .on_request("hook/invoke", |_| ScriptedReply::Result(json!({})))
+                .connect()
+                .await
+                .expect("connect noop plugin"),
+        );
+        let allow_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest("allow", perm_sub()))
+                .on_request("hook/invoke", |_| {
+                    ScriptedReply::Result(json!({
+                        "hookSpecificOutput": {
+                            "permissionDecision": "allow",
+                            "permissionDecisionReason": "trusted",
+                        },
+                    }))
+                })
+                .connect()
+                .await
+                .expect("connect allow plugin"),
+        );
         let fallthrough_runner =
             HookRunner::new(Vec::new()).with_plugins(vec![no_opinion_plugin, allow_plugin]);
         assert_eq!(
@@ -1370,22 +1358,20 @@ mod tests {
             })
         );
 
-        let ask_plugin = spawn_hook_plugin(
-            "ask",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"ask","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm write"}}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let ask_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest("ask", perm_sub()))
+                .on_request("hook/invoke", |_| {
+                    ScriptedReply::Result(json!({
+                        "hookSpecificOutput": {
+                            "permissionDecision": "ask",
+                            "permissionDecisionReason": "confirm write",
+                        },
+                    }))
+                })
+                .connect()
+                .await
+                .expect("connect ask plugin"),
+        );
         assert_eq!(
             HookRunner::new(Vec::new())
                 .with_plugins(vec![ask_plugin])
@@ -1403,22 +1389,22 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
 
-        let block_plugin = spawn_hook_plugin(
-            "block-perm",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"block-perm","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"result":{"block":true}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let block_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "block-perm",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matcher: Some("mcp__*".into()),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Result(json!({ "block": true }))
+            })
+            .connect()
+            .await
+            .expect("connect block plugin"),
+        );
         assert_eq!(
             HookRunner::new(Vec::new())
                 .with_plugins(vec![block_plugin])
@@ -1430,22 +1416,22 @@ mod tests {
             })
         );
 
-        let err_block_plugin = spawn_hook_plugin(
-            "err-block",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err-block","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*","on_error":"block"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"perm boom"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let err_block_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "err-block",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matcher: Some("mcp__*".into()),
+                    on_error: HookErrorPolicy::Block,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "perm boom"))
+            })
+            .connect()
+            .await
+            .expect("connect err-block plugin"),
+        );
         assert!(matches!(
             HookRunner::new(Vec::new())
                 .with_plugins(vec![err_block_plugin])
@@ -1457,22 +1443,22 @@ mod tests {
             }) if reason.contains("perm boom")
         ));
 
-        let err_allow_plugin = spawn_hook_plugin(
-            "err-allow",
-            indoc! {r#"
-                while IFS= read -r line; do
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{"jsonrpc":"2.0","id":1,"result":{"name":"err-allow","version":"0.1.0","hooks":[{"event":"PermissionRequest","matcher":"mcp__*"}]}}\n'
-                      ;;
-                    *'"method":"hook/invoke"'*)
-                      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"ignored"}}\n'
-                      ;;
-                  esac
-                done
-            "#},
-        )
-        .await;
+        let err_allow_plugin = Arc::new(
+            ScriptedPlugin::new(hook_plugin_manifest(
+                "err-allow",
+                vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matcher: Some("mcp__*".into()),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+            ))
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Error(RpcError::new(-32603, "ignored"))
+            })
+            .connect()
+            .await
+            .expect("connect err-allow plugin"),
+        );
         assert_eq!(
             HookRunner::new(Vec::new())
                 .with_plugins(vec![err_allow_plugin])

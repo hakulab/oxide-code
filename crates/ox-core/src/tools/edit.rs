@@ -78,7 +78,7 @@ impl Tool for EditTool {
         }
         if count > 1 && !args.replace_all {
             return Err(ToolError::PreconditionFailed(format!(
-                "old_text matched {count} times in '{}': provide more context or set replace_all to true",
+                "old_text matched {count} times in '{}'. Provide more context or set replace_all to true",
                 args.path
             )));
         }
