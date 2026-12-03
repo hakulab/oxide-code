@@ -22,7 +22,7 @@ Built-in interactive TUI slash commands and default keybindings.
 
 `/export [path]` writes `User`, `Assistant`, collapsible `<details>` `ToolCall`, and `Shell` entries as GitHub Flavored Markdown, skipping `Thinking`, `System`, and `Markdown` entries. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 
-Active plugins can register additional slash commands and override `/stats` (core built-ins such as `/help`, `/copy`, `/export`, `/clear`, `/clear-screen`, `/fork`, `/palette`, `/quit`, and `/rewind` cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
+Active plugins can register additional slash commands and override `/stats` (core built-ins such as `/clear`, `/clear-screen`, `/compact`, `/copy`, `/export`, `/fork`, `/help`, `/palette`, `/quit`, and `/rewind` cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
 
 ## Input Triggers and Local Shell
 

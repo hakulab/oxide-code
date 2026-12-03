@@ -15,17 +15,19 @@ context_window = 131072
 max_output_tokens = 16384
 supports_reasoning = true
 supported_efforts = ["low", "medium", "high"]
+input_modalities = ["text", "image"]
 ```
 
-| Field                | Type       | Default  | Description                                         |
-| -------------------- | ---------- | -------- | --------------------------------------------------- |
-| `id`                 | `string`   | Required | Unique wire model identifier                        |
-| `name`               | `string`   | None     | Optional human-friendly display name for the TUI    |
-| `provider_wire`      | `string`   | Required | Wire protocol (`google`, `openai`, or `anthropic`)  |
-| `context_window`     | `integer`  | Required | Maximum input context window in tokens              |
-| `max_output_tokens`  | `integer`  | Required | Maximum output tokens per response                  |
-| `supports_reasoning` | `boolean`  | `false`  | Whether reasoning effort controls apply             |
-| `supported_efforts`  | `string[]` | `[]`     | Optional list of accepted `reasoning_effort` levels |
+| Field                | Type       | Default    | Description                                                          |
+| -------------------- | ---------- | ---------- | -------------------------------------------------------------------- |
+| `id`                 | `string`   | Required   | Unique wire model identifier                                         |
+| `name`               | `string`   | None       | Optional human-friendly display name for the TUI                     |
+| `provider_wire`      | `string`   | Required   | Wire protocol (`google`, `openai`, or `anthropic`)                   |
+| `context_window`     | `integer`  | Required   | Maximum input context window in tokens                               |
+| `max_output_tokens`  | `integer`  | Required   | Maximum output tokens per response                                   |
+| `supports_reasoning` | `boolean`  | `false`    | Whether reasoning effort controls apply                              |
+| `supported_efforts`  | `string[]` | `[]`       | Optional list of accepted `reasoning_effort` levels                  |
+| `input_modalities`   | `string[]` | `["text"]` | Accepted input modalities (`text`, `image`, `pdf`, `audio`, `video`) |
 
 ## Local Catalog Overrides
 

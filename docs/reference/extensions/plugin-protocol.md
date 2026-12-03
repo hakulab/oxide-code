@@ -130,7 +130,7 @@ Invokes a plugin slash command with a raw argument string and runtime `context` 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"stats","args":"week","context":{"state_db_path":"/home/user/.local/state/ox/state.db","session_id":"session-1","cwd":"/workspace","model":"claude-sonnet-4-6","provider":"anthropic"}}}
+{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"stats","args":"week","context":{"state_db_path":"/home/user/.local/state/ox/state.db","session_id":"session-1","cwd":"/workspace","model":"claude-sonnet-5-5","provider":"anthropic"}}}
 ```
 
 Response:
