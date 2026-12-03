@@ -387,6 +387,7 @@ mod tests {
             padding_x = 2
             min_height = 2
             max_height = 8
+            chord_timeout_ms = 600
 
             [input.mouse]
             capture = true
@@ -422,6 +423,7 @@ mod tests {
             padding_x = 0
             min_height = 1
             max_height = 4
+            chord_timeout_ms = 250
 
             [input.mouse]
             capture = false
@@ -464,27 +466,7 @@ mod tests {
         assert_eq!(layout.padding_x, Some(3));
 
         let input = base.input.expect("input patch should be present");
-        assert_eq!(input.border, Some(InputBorderStyle::Plain));
-        assert_eq!(input.prompt.as_deref(), Some("> "));
-        assert_eq!(input.placeholder.as_deref(), Some("Type..."));
-        assert_eq!(input.padding_x, Some(0));
-        assert_eq!(input.min_height, Some(1));
-        assert_eq!(input.max_height, Some(4));
-
-        let mouse = input.mouse.expect("mouse patch should be present");
-        assert_eq!(mouse.capture, Some(false));
-        assert_eq!(mouse.scroll_lines, Some(2));
-
-        let paste = input.paste.expect("paste patch should be present");
-        assert_eq!(paste.fold_lines, Some(4));
-        assert_eq!(paste.fold_chars, Some(200));
-
-        let triggers = input.triggers.expect("triggers patch should be present");
-        assert_eq!(triggers.command, Some(':'));
-        assert_eq!(triggers.shell, Some('%'));
-        assert_eq!(triggers.file, Some('#'));
-        assert_eq!(triggers.skill, Some('/'));
-        assert_eq!(triggers.shell_inject_default, Some(false));
+        assert_merged_input(&input);
 
         let chrome = base.chrome.expect("chrome patch should be present");
         assert_eq!(chrome.transcript_border, Some(false));
@@ -492,6 +474,34 @@ mod tests {
         assert_eq!(chrome.tool_style, Some(ToolStyle::Compact));
         assert_eq!(chrome.density, Some(Density::Compact));
         assert_eq!(chrome.show_dividers, Some(false));
+    }
+
+    fn assert_merged_input(input: &TuiInputPatch) {
+        assert_eq!(input.border, Some(InputBorderStyle::Plain));
+        assert_eq!(input.prompt.as_deref(), Some("> "));
+        assert_eq!(input.placeholder.as_deref(), Some("Type..."));
+        assert_eq!(input.padding_x, Some(0));
+        assert_eq!(input.min_height, Some(1));
+        assert_eq!(input.max_height, Some(4));
+        assert_eq!(input.chord_timeout_ms, Some(250));
+
+        let mouse = input.mouse.as_ref().expect("mouse patch should be present");
+        assert_eq!(mouse.capture, Some(false));
+        assert_eq!(mouse.scroll_lines, Some(2));
+
+        let paste = input.paste.as_ref().expect("paste patch should be present");
+        assert_eq!(paste.fold_lines, Some(4));
+        assert_eq!(paste.fold_chars, Some(200));
+
+        let triggers = input
+            .triggers
+            .as_ref()
+            .expect("triggers patch should be present");
+        assert_eq!(triggers.command, Some(':'));
+        assert_eq!(triggers.shell, Some('%'));
+        assert_eq!(triggers.file, Some('#'));
+        assert_eq!(triggers.skill, Some('/'));
+        assert_eq!(triggers.shell_inject_default, Some(false));
     }
 
     #[test]
