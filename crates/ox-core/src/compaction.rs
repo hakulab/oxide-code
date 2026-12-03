@@ -572,11 +572,7 @@ fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a s
 }
 
 fn extract_path_arg(arguments: &Value) -> Option<&str> {
-    arguments
-        .get("path")
-        .or_else(|| arguments.get("file_path"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    crate::agent::extract_file_path(arguments)
 }
 
 fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
@@ -750,7 +746,11 @@ mod tests {
                 role: Role::User,
                 content: vec![ContentBlock::ToolResult {
                     call_id: "s2".into(),
-                    content: "<skill name=\"on-demand\">\nOn-demand body.\n</skill>".into(),
+                    content: indoc! {r#"
+                        <skill name="on-demand">
+                        On-demand body.
+                        </skill>"#}
+                    .into(),
                     is_error: false,
                 }],
             },

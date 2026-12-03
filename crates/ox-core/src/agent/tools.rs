@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use indoc::formatdoc;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -189,36 +190,31 @@ async fn check_tool_permission(
     };
 
     match decision {
-        Some(PermissionDecision::Allow) => None,
-
-        Some(PermissionDecision::Deny) => {
-            let msg = match reason {
-                Some(r) => format!("Permission denied: {r}"),
-                None => "Permission denied".to_owned(),
-            };
-            Some(ToolOutput::error(msg))
-        }
-
-        Some(PermissionDecision::Ask) | None => {
-            let Some(handler) = &ctx.permission_handler else {
-                if decision == Some(PermissionDecision::Ask) {
-                    let msg = match reason {
-                        Some(r) => format!("Permission denied: approval required ({r})"),
-                        None => "Permission denied: approval required".to_owned(),
-                    };
-                    return Some(ToolOutput::error(msg));
-                }
-                return None;
-            };
-            match handler.check(tool_name, arguments, reason.as_deref()).await {
-                PermissionDecision::Allow => None,
-                PermissionDecision::Deny => Some(ToolOutput::error("Permission denied")),
-                PermissionDecision::Ask => {
-                    Some(ToolOutput::error("Permission denied: approval required"))
-                }
-            }
-        }
+        Some(PermissionDecision::Allow) => return None,
+        Some(PermissionDecision::Deny) => return Some(denied_output(reason.as_deref(), false)),
+        Some(PermissionDecision::Ask) | None => {}
     }
+
+    let Some(handler) = &ctx.permission_handler else {
+        return (decision == Some(PermissionDecision::Ask))
+            .then(|| denied_output(reason.as_deref(), true));
+    };
+
+    match handler.check(tool_name, arguments, reason.as_deref()).await {
+        PermissionDecision::Allow => None,
+        PermissionDecision::Deny => Some(denied_output(None, false)),
+        PermissionDecision::Ask => Some(denied_output(None, true)),
+    }
+}
+
+fn denied_output(reason: Option<&str>, approval_required: bool) -> ToolOutput {
+    let msg = match (approval_required, reason) {
+        (false, Some(r)) => format!("Permission denied: {r}"),
+        (false, None) => "Permission denied".to_owned(),
+        (true, Some(r)) => format!("Permission denied: approval required ({r})"),
+        (true, None) => "Permission denied: approval required".to_owned(),
+    };
+    ToolOutput::error(msg)
 }
 
 pub(super) fn inject_always_active_skills(
@@ -277,15 +273,20 @@ fn record_explicit_skill_load(
     }
 }
 
-fn extract_file_path(arguments: &Value) -> Option<&str> {
+pub(crate) fn extract_file_path(arguments: &Value) -> Option<&str> {
     arguments
         .get("path")
+        .or_else(|| arguments.get("file_path"))
         .and_then(Value::as_str)
-        .or_else(|| arguments.get("file_path").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
 }
 
 fn format_loaded_skill(name: &str, body: &str) -> String {
-    format!("<skill name=\"{name}\">\n{}\n</skill>", body.trim_end())
+    let body = body.trim_end();
+    formatdoc! {r#"
+        <skill name="{name}">
+        {body}
+        </skill>"#}
 }
 
 fn append_tool_context(content: &mut String, ctx: &str) {

@@ -160,35 +160,7 @@ impl GoogleSseParser {
         for candidate in chunk.candidates.unwrap_or_default() {
             if let Some(content) = candidate.content {
                 for part in content.parts.unwrap_or_default() {
-                    if let Some(call) = part.function_call {
-                        self.saw_tool_call = true;
-                        let id = call.id.unwrap_or_else(|| {
-                            self.call_counter += 1;
-                            format!("call_{}", self.call_counter)
-                        });
-                        pending.push_back(Ok(ResponseEvent::ToolCall {
-                            id,
-                            name: call.name,
-                            arguments: call
-                                .args
-                                .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
-                            thought_signature: part.thought_signature,
-                        }));
-                    } else if part.thought.unwrap_or(false)
-                        || (part.text.is_none() && part.thought_signature.is_some())
-                    {
-                        let text = part.text.unwrap_or_default();
-                        if !text.is_empty() || part.thought_signature.is_some() {
-                            pending.push_back(Ok(ResponseEvent::ReasoningDelta {
-                                text,
-                                signature: part.thought_signature,
-                            }));
-                        }
-                    } else if let Some(text) = part.text
-                        && !text.is_empty()
-                    {
-                        pending.push_back(Ok(ResponseEvent::TextDelta(text)));
-                    }
+                    self.emit_part(part, pending);
                 }
             }
 
@@ -216,6 +188,48 @@ impl GoogleSseParser {
                 other => StopReason::Other(other.to_owned()),
             };
             pending.push_back(Ok(ResponseEvent::Done(stop)));
+        }
+    }
+
+    fn emit_part(
+        &mut self,
+        part: GeminiResponsePart,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(call) = part.function_call {
+            self.saw_tool_call = true;
+            let id = call.id.unwrap_or_else(|| {
+                self.call_counter += 1;
+                format!("call_{}", self.call_counter)
+            });
+            pending.push_back(Ok(ResponseEvent::ToolCall {
+                id,
+                name: call.name,
+                arguments: call
+                    .args
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+                thought_signature: part.thought_signature,
+            }));
+            return;
+        }
+
+        if part.thought.unwrap_or(false)
+            || (part.text.is_none() && part.thought_signature.is_some())
+        {
+            let text = part.text.unwrap_or_default();
+            if !text.is_empty() || part.thought_signature.is_some() {
+                pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                    text,
+                    signature: part.thought_signature,
+                }));
+            }
+            return;
+        }
+
+        if let Some(text) = part.text
+            && !text.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::TextDelta(text)));
         }
     }
 }

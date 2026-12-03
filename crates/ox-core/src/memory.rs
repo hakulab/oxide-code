@@ -5,6 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use indoc::formatdoc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -373,10 +374,13 @@ impl MemoryStore {
         }
 
         let (snippet, truncated) = truncate_snippet(trimmed, max_lines, max_bytes);
-        let mut rendered = format!(
-            "# Project Memory\n\nMemory directory: `{}`\n\n{snippet}",
-            self.dir.display()
-        );
+        let dir = self.dir.display();
+        let mut rendered = formatdoc! {"
+            # Project Memory
+
+            Memory directory: `{dir}`
+
+            {snippet}"};
 
         if truncated {
             _ = write!(
