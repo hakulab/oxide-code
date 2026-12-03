@@ -15,7 +15,7 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::{PluginConfig, PluginManager};
+use ox_core::plugin::PluginConfig;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::ToolContext;
@@ -24,12 +24,12 @@ use ox_core::trust::TrustDecision;
 use crate::RunArgs;
 use crate::runtime::{build_wire, resolve_provider, resolve_workdir};
 use crate::sessions::{
-    SessionMode, persist_new_messages, prepare_session, resolve_session_db_path,
+    SessionMode, open_session_store as open_store, persist_new_messages, prepare_session,
 };
 use crate::workspace::{
-    build_attachment_resolver, build_system_prompt, build_tools_and_plugins,
-    collect_plugin_prompt_sections, discover_skills, make_system_refresher,
-    resolve_workspace_trust, shutdown_plugins,
+    attach_optional_plugins, build_attachment_resolver, build_system_prompt,
+    build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
+    make_system_refresher, resolve_workspace_trust, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -201,15 +201,13 @@ async fn run_agent_with_io(
         trust,
     );
     let tool_ctx = ToolContext::new(workdir);
-    let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
-        .with_hooks(hook_runner)
-        .with_skills(skills)
-        .with_system_refresher(system_refresher);
-    if !plugin_clients.is_empty() {
-        agent = agent.with_plugins(Arc::new(PluginManager::from_clients(
-            plugin_clients.clone(),
-        )));
-    }
+    let mut agent = attach_optional_plugins(
+        Agent::new(wire, tools, tool_ctx, agent_cfg)
+            .with_hooks(hook_runner)
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+        &plugin_clients,
+    );
     if let (Some(store), Some(id)) = (&store, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
@@ -370,10 +368,7 @@ fn open_session_store(
         return Ok(None);
     }
 
-    let db_path = resolve_session_db_path(session_db)?;
-    let store = SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
-    Ok(Some(store))
+    open_store(session_db).map(Some)
 }
 
 #[cfg(test)]

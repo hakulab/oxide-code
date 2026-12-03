@@ -39,7 +39,6 @@ fn spawn_acp_child(config: &std::path::Path, cwd: &std::path::Path) -> tokio::pr
         .arg(config)
         .arg("-C")
         .arg(cwd)
-        .arg("--no-session")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

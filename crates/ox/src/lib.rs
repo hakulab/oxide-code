@@ -9,19 +9,18 @@ mod workspace;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 
 use ox_core::agent::DEFAULT_MAX_TURNS;
 use ox_core::client::ReasoningEffort;
-use ox_core::session::SessionStore;
 use ox_core::trust::TrustDecision;
 
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
-use crate::sessions::{resolve_session_db_path, run_sessions_delete, run_sessions_list};
+use crate::sessions::{open_session_store, run_sessions_delete, run_sessions_list};
 use crate::workspace::resolve_workspace_trust;
 
 /// Terminal-based AI coding assistant.
@@ -129,9 +128,9 @@ impl SessionArgs {
     }
 }
 
-/// Interactive chat TUI flags.
+/// Shared interactive workspace flags for chat TUI and ACP server.
 #[derive(Debug, Args)]
-pub(crate) struct ChatArgs {
+pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.
     #[command(flatten)]
     pub(crate) provider: ProviderArgs,
@@ -141,12 +140,20 @@ pub(crate) struct ChatArgs {
     /// Maximum number of model turns per prompt.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     pub(crate) max_turns: usize,
-    /// Session persistence flags.
-    #[command(flatten)]
-    pub(crate) session: SessionArgs,
     /// Trust the working directory (enables project-local skills, memory, models, and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
+}
+
+/// Interactive chat TUI flags.
+#[derive(Debug, Args)]
+pub(crate) struct ChatArgs {
+    /// Workspace, provider, and model flags.
+    #[command(flatten)]
+    pub(crate) workspace: WorkspaceArgs,
+    /// Session persistence flags.
+    #[command(flatten)]
+    pub(crate) session: SessionArgs,
 }
 
 /// Headless agent execution flags.
@@ -175,7 +182,7 @@ pub(crate) struct RunArgs {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve Agent Client Protocol (ACP) clients over stdio.
-    Acp(ChatArgs),
+    Acp(WorkspaceArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
@@ -299,9 +306,7 @@ fn run_sessions_command(
     session_db: Option<PathBuf>,
     stdout: impl std::io::Write,
 ) -> Result<()> {
-    let db_path = resolve_session_db_path(session_db)?;
-    let store = SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))?;
+    let store = open_session_store(session_db)?;
     match action {
         SessionsCommand::List => run_sessions_list(&store, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
@@ -347,6 +352,12 @@ mod tests {
     }
 
     #[test]
+    fn cli_acp_rejects_session_flags() {
+        assert!(Cli::try_parse_from(["ox", "acp", "--fork"]).is_err());
+        assert!(Cli::try_parse_from(["ox", "acp", "--session", "abc"]).is_err());
+    }
+
+    #[test]
     fn cli_parses_chat_subcommand() {
         let cli = Cli::try_parse_from([
             "ox",
@@ -361,9 +372,12 @@ mod tests {
         .expect("parse ox chat");
         match cli.command {
             Some(Command::Chat(chat)) => {
-                assert_eq!(chat.provider.model.as_deref(), Some("gemini-4-hydrogen"));
-                assert_eq!(chat.cwd, Some(PathBuf::from("/tmp")));
-                assert_eq!(chat.max_turns, 8);
+                assert_eq!(
+                    chat.workspace.provider.model.as_deref(),
+                    Some("gemini-4-hydrogen")
+                );
+                assert_eq!(chat.workspace.cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(chat.workspace.max_turns, 8);
             }
 
             other => panic!("expected Chat command, got {other:?}"),
@@ -371,8 +385,11 @@ mod tests {
 
         let cli = Cli::try_parse_from(["ox", "-m", "gpt-6.2"]).expect("parse default interactive");
         assert!(cli.command.is_none());
-        assert_eq!(cli.chat.provider.model.as_deref(), Some("gpt-6.2"));
-        assert_eq!(cli.chat.max_turns, DEFAULT_MAX_TURNS);
+        assert_eq!(
+            cli.chat.workspace.provider.model.as_deref(),
+            Some("gpt-6.2")
+        );
+        assert_eq!(cli.chat.workspace.max_turns, DEFAULT_MAX_TURNS);
     }
 
     #[test]
