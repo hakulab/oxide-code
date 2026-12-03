@@ -412,30 +412,13 @@ impl AttachmentResolver {
                         media_type: media_type.clone(),
                     });
                 }
-                if !within_limit {
-                    return Err(AttachmentError::TooLarge {
-                        media_type: media_type.clone(),
-                        size_bytes,
-                        max_bytes,
-                    });
-                }
+                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
                 Ok(vec![block.clone()])
             }
 
             AttachmentPolicy::NativeOnly => {
-                if !native_supported {
-                    return Err(AttachmentError::Unsupported {
-                        media_type: media_type.clone(),
-                        model: self.model.id.clone(),
-                    });
-                }
-                if !within_limit {
-                    return Err(AttachmentError::TooLarge {
-                        media_type: media_type.clone(),
-                        size_bytes,
-                        max_bytes,
-                    });
-                }
+                self.ensure_supported(media_type)?;
+                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
                 Ok(vec![block.clone()])
             }
 
@@ -449,17 +432,9 @@ impl AttachmentResolver {
                 {
                     return Ok(converted);
                 }
-                if !native_supported {
-                    return Err(AttachmentError::Unsupported {
-                        media_type: media_type.clone(),
-                        model: self.model.id.clone(),
-                    });
-                }
-                Err(AttachmentError::TooLarge {
-                    media_type: media_type.clone(),
-                    size_bytes,
-                    max_bytes,
-                })
+                self.ensure_supported(media_type)?;
+                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
+                Ok(vec![block.clone()])
             }
 
             AttachmentPolicy::PluginFirst => {
@@ -469,22 +444,36 @@ impl AttachmentResolver {
                 {
                     return Ok(converted);
                 }
-                if !native_supported {
-                    return Err(AttachmentError::Unsupported {
-                        media_type: media_type.clone(),
-                        model: self.model.id.clone(),
-                    });
-                }
-                if !within_limit {
-                    return Err(AttachmentError::TooLarge {
-                        media_type: media_type.clone(),
-                        size_bytes,
-                        max_bytes,
-                    });
-                }
+                self.ensure_supported(media_type)?;
+                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
                 Ok(vec![block.clone()])
             }
         }
+    }
+
+    fn ensure_supported(&self, media_type: &str) -> Result<(), AttachmentError> {
+        if !self.model.supports_media_type(media_type) {
+            return Err(AttachmentError::Unsupported {
+                media_type: media_type.to_owned(),
+                model: self.model.id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn ensure_within_limit(
+        media_type: &str,
+        size_bytes: usize,
+        max_bytes: usize,
+    ) -> Result<(), AttachmentError> {
+        if size_bytes > max_bytes {
+            return Err(AttachmentError::TooLarge {
+                media_type: media_type.to_owned(),
+                size_bytes,
+                max_bytes,
+            });
+        }
+        Ok(())
     }
 
     async fn try_convert_with_plugin(
@@ -535,27 +524,17 @@ impl AttachmentResolver {
 
         let max_bytes = self.effective_max_bytes();
         for block in &blocks {
-            if let ContentBlock::Attachment {
+            let ContentBlock::Attachment {
                 media_type: out_media_type,
                 source: out_source,
                 ..
             } = block
-            {
-                if !self.model.supports_media_type(out_media_type) {
-                    return Err(AttachmentError::Unsupported {
-                        media_type: out_media_type.clone(),
-                        model: self.model.id.clone(),
-                    });
-                }
-                let out_size = attachment_size_bytes(out_source);
-                if out_size > max_bytes {
-                    return Err(AttachmentError::TooLarge {
-                        media_type: out_media_type.clone(),
-                        size_bytes: out_size,
-                        max_bytes,
-                    });
-                }
-            }
+            else {
+                continue;
+            };
+            self.ensure_supported(out_media_type)?;
+            let out_size = attachment_size_bytes(out_source);
+            Self::ensure_within_limit(out_media_type, out_size, max_bytes)?;
         }
 
         Ok(Some(blocks))

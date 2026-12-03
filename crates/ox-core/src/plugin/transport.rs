@@ -107,17 +107,8 @@ impl PluginTransport {
 
                 // Plugin-initiated request or notification
                 if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
-                    let req_params = msg.get("params").cloned().unwrap_or(Value::Null);
-                    if let Some(req_id) = msg.get("id").cloned() {
-                        let reply = match callback.handle_request(req_method, req_params).await {
-                            Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
-
-                            Err(error) => ox_jsonrpc::Response::err(req_id, error),
-                        };
-                        ox_jsonrpc::write_message(&mut self.stdin, &reply).await?;
-                    } else {
-                        callback.handle_notification(req_method, req_params).await;
-                    }
+                    self.dispatch_host_message(callback, req_method, &msg)
+                        .await?;
                     continue;
                 }
 
@@ -152,5 +143,25 @@ impl PluginTransport {
             self.poisoned = true;
             Err(PluginError::Timeout(timeout_ms))
         }
+    }
+
+    async fn dispatch_host_message(
+        &mut self,
+        callback: &dyn HostCallback,
+        method: &str,
+        msg: &Value,
+    ) -> Result<(), PluginError> {
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let Some(req_id) = msg.get("id").cloned() else {
+            callback.handle_notification(method, params).await;
+            return Ok(());
+        };
+
+        let reply = match callback.handle_request(method, params).await {
+            Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
+            Err(error) => ox_jsonrpc::Response::err(req_id, error),
+        };
+        ox_jsonrpc::write_message(&mut self.stdin, &reply).await?;
+        Ok(())
     }
 }

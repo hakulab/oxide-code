@@ -127,19 +127,7 @@ impl OpenAiSseParser {
 
             "response.output_item.done" => {
                 if let Some(item) = event.item {
-                    match item.kind.as_str() {
-                        "function_call" => self.emit_function_call(item, pending),
-
-                        "reasoning" => {
-                            if let Some(data) = item.encrypted_content
-                                && !data.is_empty()
-                            {
-                                pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
-                            }
-                        }
-
-                        _ => {}
-                    }
+                    self.handle_output_item_done(item, pending);
                 }
             }
 
@@ -198,6 +186,26 @@ impl OpenAiSseParser {
                     .or(event.message)
                     .unwrap_or_else(|| "OpenAI stream error".into());
                 pending.push_back(Err(ClientError::StreamParse(msg)));
+            }
+
+            _ => {}
+        }
+    }
+
+    fn handle_output_item_done(
+        &mut self,
+        item: ResponsesOutputItem,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        match item.kind.as_str() {
+            "function_call" => self.emit_function_call(item, pending),
+
+            "reasoning" => {
+                if let Some(data) = item.encrypted_content
+                    && !data.is_empty()
+                {
+                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+                }
             }
 
             _ => {}

@@ -2,6 +2,8 @@
 
 mod steering;
 mod tools;
+
+pub(crate) use tools::extract_file_path;
 mod turn;
 
 use std::collections::HashSet;
@@ -290,49 +292,23 @@ impl Agent {
     }
 
     /// Rewinds the conversation to the zero-based `user_turn_index`. When a [`SessionStore`] is
-    /// attached, SQLite is rewound before truncating in-memory history so a storage failure leaves
-    /// [`Agent::history`] unchanged. Returns the number of removed messages.
+    /// attached, SQLite is rewound and [`Agent::history`] is reloaded from the active session view
+    /// so post-compaction rewinds stay in sync and a storage failure leaves [`Agent::history`]
+    /// unchanged. Returns the number of removed messages.
     pub fn rewind_to_user_message(
         &mut self,
         user_turn_index: usize,
     ) -> Result<usize, SessionError> {
-        let user_turn_indices: Vec<usize> = self
-            .history
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, message)| is_user_turn(message).then_some(idx))
-            .collect();
-
-        if let Some((store, session_id)) = &self.session {
-            let deleted = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .rewind_to_user_turn(session_id, user_turn_index)?;
-            if let Some(&target_idx) = user_turn_indices.get(user_turn_index) {
-                self.history.truncate(target_idx + 1);
-            }
-            return Ok(deleted);
-        }
-
-        let Some(&target_idx) = user_turn_indices.get(user_turn_index) else {
-            return Err(SessionError::InvalidRewindTarget {
-                session_id: String::new(),
-                user_turn_index,
-                available_turns: user_turn_indices.len(),
-            });
-        };
-
-        let keep_len = target_idx + 1;
-        let removed = self.history.len() - keep_len;
-        self.history.truncate(keep_len);
-        Ok(removed)
+        self.rewind_user_message_inner(user_turn_index, false)
     }
 
     /// Forks the attached session into a new session and switches the active session ID to the
     /// fork.
     ///
     /// When `user_turn_index` is `Some(idx)`, the fork includes messages up to and including that
-    /// zero-based human user turn. Returns `Ok(None)` when no [`SessionStore`] is attached.
+    /// zero-based human user turn. Reloads [`Agent::history`] from SQLite's active view of the
+    /// forked session so post-compaction forks stay in sync. Returns `Ok(None)` when no
+    /// [`SessionStore`] is attached.
     pub fn fork_session(
         &mut self,
         user_turn_index: Option<usize>,
@@ -341,57 +317,59 @@ impl Agent {
             return Ok(None);
         };
 
-        let new_id = {
+        let (new_id, active_messages) = {
             let guard = store
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match user_turn_index {
+            let new_id = match user_turn_index {
                 Some(idx) => guard.fork_session_at_user_turn(session_id, idx)?,
                 None => guard.fork_session(session_id, None)?,
-            }
+            };
+            let active_messages = guard.load_active_messages(&new_id)?;
+            (new_id, active_messages)
         };
 
-        if let Some(idx) = user_turn_index {
-            let target_idx = self
-                .history
-                .iter()
-                .enumerate()
-                .filter_map(|(i, message)| is_user_turn(message).then_some(i))
-                .nth(idx);
-            if let Some(target_idx) = target_idx {
-                self.history.truncate(target_idx + 1);
-            }
-        }
-
+        self.history = active_messages;
         self.session = Some((Arc::clone(store), new_id.clone()));
         Ok(Some(new_id))
     }
 
     /// Rewinds the conversation to before the zero-based `user_turn_index`, deleting that user
     /// turn and all subsequent messages. When a [`SessionStore`] is attached, SQLite is rewound
-    /// before truncating in-memory history so a storage failure leaves [`Agent::history`]
-    /// unchanged. Returns the number of removed messages.
+    /// and [`Agent::history`] is reloaded from the active session view so post-compaction rewinds
+    /// stay in sync and a storage failure leaves [`Agent::history`] unchanged. Returns the number
+    /// of removed messages.
     pub fn rewind_before_user_message(
         &mut self,
         user_turn_index: usize,
     ) -> Result<usize, SessionError> {
+        self.rewind_user_message_inner(user_turn_index, true)
+    }
+
+    fn rewind_user_message_inner(
+        &mut self,
+        user_turn_index: usize,
+        delete_target: bool,
+    ) -> Result<usize, SessionError> {
+        if let Some((store, session_id)) = &self.session {
+            let guard = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let deleted = if delete_target {
+                guard.rewind_before_user_turn(session_id, user_turn_index)?
+            } else {
+                guard.rewind_to_user_turn(session_id, user_turn_index)?
+            };
+            self.history = guard.load_active_messages(session_id)?;
+            return Ok(deleted);
+        }
+
         let user_turn_indices: Vec<usize> = self
             .history
             .iter()
             .enumerate()
             .filter_map(|(idx, message)| is_user_turn(message).then_some(idx))
             .collect();
-
-        if let Some((store, session_id)) = &self.session {
-            let deleted = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .rewind_before_user_turn(session_id, user_turn_index)?;
-            if let Some(&target_idx) = user_turn_indices.get(user_turn_index) {
-                self.history.truncate(target_idx);
-            }
-            return Ok(deleted);
-        }
 
         let Some(&target_idx) = user_turn_indices.get(user_turn_index) else {
             return Err(SessionError::InvalidRewindTarget {
@@ -401,8 +379,13 @@ impl Agent {
             });
         };
 
-        let removed = self.history.len() - target_idx;
-        self.history.truncate(target_idx);
+        let keep_len = if delete_target {
+            target_idx
+        } else {
+            target_idx + 1
+        };
+        let removed = self.history.len() - keep_len;
+        self.history.truncate(keep_len);
         Ok(removed)
     }
 
@@ -3365,5 +3348,116 @@ mod tests {
             .unwrap();
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded[1], Message::user("u1"));
+    }
+
+    #[test]
+    fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+        let messages = [
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+            Message::user("u2"),
+            Message::assistant("a2"),
+        ];
+        {
+            let guard = store.lock().unwrap();
+            guard
+                .create_session("session-post-compact", "PostCompact", "mock-model", "/work")
+                .unwrap();
+            for message in &messages {
+                guard
+                    .append_message("session-post-compact", message)
+                    .unwrap();
+            }
+            guard
+                .record_compaction(
+                    "session-post-compact",
+                    3,
+                    "<compaction-summary>\nCompacted u0..a1\n</compaction-summary>",
+                    "manual",
+                )
+                .unwrap();
+        }
+
+        let wire = Arc::new(ScriptedWire::new(Vec::new()));
+        let initial_active = store
+            .lock()
+            .unwrap()
+            .load_active_messages("session-post-compact")
+            .unwrap();
+        assert_eq!(initial_active.len(), 3);
+
+        let mut agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("mock-model"),
+        )
+        .with_session(Arc::clone(&store), "session-post-compact")
+        .with_history(initial_active);
+
+        // Fork at user turn 1 (u1), which predates the compaction boundary.
+        let fork_id = agent
+            .fork_session(Some(1))
+            .expect("fork after compaction")
+            .expect("fork id");
+        let expected_fork = store
+            .lock()
+            .unwrap()
+            .load_active_messages(&fork_id)
+            .unwrap();
+        assert_eq!(agent.history, expected_fork);
+        assert_eq!(
+            agent.history,
+            vec![
+                Message::user("u0"),
+                Message::assistant("a0"),
+                Message::user("u1"),
+            ]
+        );
+
+        // Rewind the forked session before user turn 1 -> leaves [u0, a0].
+        agent
+            .rewind_before_user_message(1)
+            .expect("rewind before u1");
+        let expected_before = store
+            .lock()
+            .unwrap()
+            .load_active_messages(&fork_id)
+            .unwrap();
+        assert_eq!(agent.history, expected_before);
+        assert_eq!(
+            agent.history,
+            vec![Message::user("u0"), Message::assistant("a0")]
+        );
+
+        // Rewind the original compacted session to user turn 0 (u0), invalidating the compaction.
+        let orig_active = store
+            .lock()
+            .unwrap()
+            .load_active_messages("session-post-compact")
+            .unwrap();
+        let mut orig_agent = Agent::new(
+            wire as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("mock-model"),
+        )
+        .with_session(Arc::clone(&store), "session-post-compact")
+        .with_history(orig_active);
+
+        orig_agent
+            .rewind_to_user_message(0)
+            .expect("rewind to u0 after compaction");
+        let expected_orig = store
+            .lock()
+            .unwrap()
+            .load_active_messages("session-post-compact")
+            .unwrap();
+        assert_eq!(orig_agent.history, expected_orig);
+        assert_eq!(orig_agent.history, vec![Message::user("u0")]);
     }
 }

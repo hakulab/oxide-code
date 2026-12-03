@@ -91,28 +91,7 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, String> {
         let Some(inner) = inner.strip_suffix('"') else {
             return Err("unclosed double-quoted string".into());
         };
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-
-                    None => return Err("trailing escape in double-quoted string".into()),
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        return Ok(out);
+        return unescape_double_quoted(inner);
     }
 
     if let Some(inner) = raw.strip_prefix('\'') {
@@ -123,6 +102,31 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, String> {
     }
 
     Ok(raw.to_owned())
+}
+
+fn unescape_double_quoted(inner: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+
+            None => return Err("trailing escape in double-quoted string".into()),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
