@@ -19,7 +19,7 @@ use crate::plugin::PluginConfig;
 pub use keybindings::{KeyBindingValue, KeybindingsConfig};
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
-pub use statusline::{ContextThresholds, StatusLineConfig, StatusSegment};
+pub use statusline::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 pub use tui::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
     TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch, TuiTriggerPatch,

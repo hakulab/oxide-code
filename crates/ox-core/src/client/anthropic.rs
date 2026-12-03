@@ -895,29 +895,28 @@ mod tests {
         assert!(off_encoded.get("output_config").is_none());
     }
 
-    #[test]
-    fn sse_buffer_handles_split_utf8_across_chunks() {
+    #[tokio::test]
+    async fn sse_buffer_handles_split_utf8_across_chunks() {
         let line = indoc! {r#"
             data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}
+
         "#};
         let bytes = line.as_bytes();
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser {
-            active_block: Some(ActiveBlock::Text),
-            ..AnthropicSseParser::default()
-        });
+        let events = crate::client::collect_sse_chunks(
+            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
+            AnthropicSseParser {
+                active_block: Some(ActiveBlock::Text),
+                ..AnthropicSseParser::default()
+            },
+        )
+        .await;
 
-        state.buffer.extend_from_slice(&bytes[..split_at]);
-        state.drain_complete_lines();
-        assert!(state.pending.is_empty());
-
-        state.buffer.extend_from_slice(&bytes[split_at..]);
-        state.drain_complete_lines();
         assert_eq!(
-            state.pending.pop_front().unwrap().unwrap(),
-            ResponseEvent::TextDelta("你好".into())
+            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            vec![ResponseEvent::TextDelta("你好".into())]
         );
     }
 
@@ -1028,19 +1027,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tool_use_uses_initial_input_when_no_deltas_arrive() {
+    #[tokio::test]
+    async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
         let chunk = indoc! {r#"
             data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"get_weather","input":{"city":"Tokyo"}}}
+
             data: {"type":"content_block_stop","index":0}
+
         "#};
 
-        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser::default());
-
-        state.buffer.extend_from_slice(chunk.as_bytes());
-        state.drain_complete_lines();
-
-        let events: Vec<ResponseEvent> = state.pending.into_iter().map(Result::unwrap).collect();
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            AnthropicSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
         assert_eq!(
             events,
             vec![ResponseEvent::ToolCall {
@@ -1052,21 +1055,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unclosed_tool_use_on_eof_emits_stream_parse_error() {
+    #[tokio::test]
+    async fn unclosed_tool_use_on_eof_emits_stream_parse_error() {
         let chunk = indoc! {r#"
             data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"read_file","input":{}}}
+
             data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
         "#};
 
-        let mut state = crate::client::SseStreamState::for_test(AnthropicSseParser::default());
-
-        state.buffer.extend_from_slice(chunk.as_bytes());
-        state.drain_complete_lines();
-        assert!(state.pending.is_empty());
-
-        state.flush_remaining();
-        let err = state.pending.pop_front().unwrap().unwrap_err();
+        let mut events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            AnthropicSseParser::default(),
+        )
+        .await;
+        let err = events.remove(0).unwrap_err();
         assert!(matches!(err, ClientError::StreamParse(ref msg) if msg.contains("read_file")));
     }
 

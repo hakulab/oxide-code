@@ -25,6 +25,19 @@ impl Default for ContextThresholds {
     }
 }
 
+/// Visual layout style for the built-in statusline.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusLineStyle {
+    /// Spaced segments with a leading margin and theme separator.
+    #[default]
+    Default,
+    /// Condensed single-space layout with shorter context labels.
+    Compact,
+    /// Alternating pill backgrounds joined by powerline chevron transitions.
+    Powerline,
+}
+
 /// Built-in or command-backed segment rendered in segment mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +62,9 @@ pub enum StatusSegment {
 pub struct StatusLineConfig {
     /// Full external command replacement (`statusline.command`).
     pub command: Option<Vec<String>>,
+    /// Visual layout style for built-in segment mode (`default`, `compact`, or `powerline`).
+    #[serde(default)]
+    pub style: StatusLineStyle,
     /// Left-aligned segments in built-in segment mode.
     #[serde(default = "default_left_segments")]
     pub left: Vec<StatusSegment>,
@@ -64,6 +80,7 @@ impl Default for StatusLineConfig {
     fn default() -> Self {
         Self {
             command: None,
+            style: StatusLineStyle::Default,
             left: default_left_segments(),
             right: default_right_segments(),
             context_thresholds: ContextThresholds::default(),
@@ -86,6 +103,7 @@ impl StatusLineConfig {
     pub const fn with_segments(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
         Self {
             command: None,
+            style: StatusLineStyle::Default,
             left,
             right,
             context_thresholds: ContextThresholds {
@@ -93,6 +111,13 @@ impl StatusLineConfig {
                 error_pct: DEFAULT_CONTEXT_ERROR_PCT,
             },
         }
+    }
+
+    /// Overrides the built-in statusline visual layout style.
+    #[must_use]
+    pub const fn with_style(mut self, style: StatusLineStyle) -> Self {
+        self.style = style;
+        self
     }
 
     /// Overrides the context usage color thresholds.

@@ -9,7 +9,17 @@ By default, the statusline displays a clean, icon-free layout split into left an
 - **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `Ctx: <pct>%` when the context window size is known, or `Ctx: <used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`), plus the active agent state (`thinking`, `streaming`, or the running tool name) only while busy.
 
-`StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `left` and `right` vectors of `StatusSegment` values so callers can reorder or customize the bar:
+`StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `style`, `left`, and `right` fields so callers can choose a layout style and reorder or customize the bar.
+
+### Layout Styles (`statusline.style`)
+
+| Style       | Description                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------- |
+| `default`   | Spaced segments with a leading margin, configured `status_separator`, and `Ctx: <pct>%` labels  |
+| `compact`   | Condensed layout with no leading margin, single-space separators, and short `<pct>%` labels     |
+| `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII) |
+
+### Built-in Segments
 
 | Segment                 | Description                                                |
 | ----------------------- | ---------------------------------------------------------- |
@@ -21,6 +31,7 @@ By default, the statusline displays a clean, icon-free layout split into left an
 
 ```toml
 [statusline]
+style = "default"
 left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
 right = ["expanded", "status"]
 
