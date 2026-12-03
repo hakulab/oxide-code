@@ -47,7 +47,7 @@ impl OpenAiWire {
 impl Wire for OpenAiWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint();
-        let body = ResponsesRequest::from_request(&req);
+        let body = ResponsesRequest::from_request(&req)?;
 
         let has_auth_header = has_extra_header(&self.config, "authorization");
 
@@ -297,10 +297,10 @@ struct ResponsesReasoning {
 }
 
 impl ResponsesRequest {
-    fn from_request(req: &Request) -> Self {
+    fn from_request(req: &Request) -> Result<Self, ClientError> {
         let mut input = Vec::new();
         for msg in &req.messages {
-            push_message_items(msg, &mut input);
+            push_message_items(msg, &mut input)?;
         }
 
         let tools = req.tools.iter().map(ResponsesTool::from_spec).collect();
@@ -332,7 +332,7 @@ impl ResponsesRequest {
             _ => Vec::new(),
         };
 
-        Self {
+        Ok(Self {
             model: req.model.clone(),
             instructions: req.system.clone(),
             input,
@@ -342,11 +342,11 @@ impl ResponsesRequest {
             include,
             store: false,
             stream: true,
-        }
+        })
     }
 }
 
-fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
+fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Result<(), ClientError> {
     let role = match msg.role {
         Role::User => "user",
         Role::Assistant => "assistant",
@@ -359,6 +359,12 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
                     role,
                     content: text.clone(),
                 });
+            }
+
+            ContentBlock::Attachment { media_type, .. } => {
+                return Err(ClientError::UnsupportedContent(format!(
+                    "attachments ({media_type}) are not yet supported on the OpenAI wire"
+                )));
             }
 
             ContentBlock::Reasoning { .. } => {}
@@ -396,6 +402,8 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) {
             }
         }
     }
+
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -645,7 +653,7 @@ mod tests {
             reasoning_effort: Some(ReasoningEffort::Max),
         };
 
-        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req)).unwrap();
+        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(encoded["model"], "gpt-6.2");
         assert_eq!(encoded["instructions"], "Use tools when needed.");
         assert_eq!(encoded["max_output_tokens"], 512);
@@ -677,7 +685,8 @@ mod tests {
 
         let mut off_req = req;
         off_req.reasoning_effort = Some(ReasoningEffort::Off);
-        let off_encoded = serde_json::to_value(ResponsesRequest::from_request(&off_req)).unwrap();
+        let off_encoded =
+            serde_json::to_value(ResponsesRequest::from_request(&off_req).unwrap()).unwrap();
         assert_eq!(off_encoded["reasoning"]["effort"], "none");
         assert!(off_encoded["reasoning"].get("summary").is_none());
         assert!(off_encoded.get("include").is_none());

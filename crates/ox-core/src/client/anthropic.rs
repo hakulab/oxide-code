@@ -57,7 +57,7 @@ impl AnthropicWire {
 impl Wire for AnthropicWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint();
-        let body = AnthropicRequest::from_request(&req);
+        let body = AnthropicRequest::from_request(&req)?;
 
         let add_version = !has_extra_header(&self.config, "anthropic-version");
         let has_auth_header = has_extra_header(&self.config, "authorization")
@@ -363,7 +363,7 @@ struct AnthropicCacheControl {
 }
 
 impl AnthropicRequest {
-    fn from_request(req: &Request) -> Self {
+    fn from_request(req: &Request) -> Result<Self, ClientError> {
         let thinking = req.reasoning_effort.map(|effort| match effort {
             ReasoningEffort::Off => AnthropicThinking {
                 kind: "disabled",
@@ -387,21 +387,23 @@ impl AnthropicRequest {
             Some(AnthropicOutputConfig { effort })
         });
 
-        Self {
+        let messages = req
+            .messages
+            .iter()
+            .map(AnthropicMessage::from_message)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self {
             model: req.model.clone(),
             max_tokens: req.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             system: req.system.clone(),
-            messages: req
-                .messages
-                .iter()
-                .map(AnthropicMessage::from_message)
-                .collect(),
+            messages,
             tools: req.tools.iter().map(AnthropicTool::from_spec).collect(),
             thinking,
             output_config,
             cache_control: AnthropicCacheControl { kind: "ephemeral" },
             stream: true,
-        }
+        })
     }
 }
 
@@ -412,7 +414,7 @@ struct AnthropicMessage {
 }
 
 impl AnthropicMessage {
-    fn from_message(msg: &Message) -> Self {
+    fn from_message(msg: &Message) -> Result<Self, ClientError> {
         let role = match msg.role {
             Role::User => "user",
             Role::Assistant => "assistant",
@@ -421,8 +423,8 @@ impl AnthropicMessage {
             .content
             .iter()
             .map(AnthropicContentBlock::from_block)
-            .collect();
-        Self { role, content }
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { role, content })
     }
 }
 
@@ -454,17 +456,21 @@ enum AnthropicContentBlock {
 }
 
 impl AnthropicContentBlock {
-    fn from_block(block: &ContentBlock) -> Self {
+    fn from_block(block: &ContentBlock) -> Result<Self, ClientError> {
         match block {
-            ContentBlock::Text { text } => Self::Text { text: text.clone() },
+            ContentBlock::Text { text } => Ok(Self::Text { text: text.clone() }),
 
-            ContentBlock::Reasoning { text, signature } => Self::Thinking {
+            ContentBlock::Attachment { media_type, .. } => Err(ClientError::UnsupportedContent(
+                format!("attachments ({media_type}) are not yet supported on the Anthropic wire"),
+            )),
+
+            ContentBlock::Reasoning { text, signature } => Ok(Self::Thinking {
                 thinking: text.clone(),
                 signature: signature.clone(),
-            },
+            }),
 
             ContentBlock::RedactedReasoning { data } => {
-                Self::RedactedThinking { data: data.clone() }
+                Ok(Self::RedactedThinking { data: data.clone() })
             }
 
             ContentBlock::ToolCall {
@@ -472,21 +478,21 @@ impl AnthropicContentBlock {
                 name,
                 arguments,
                 thought_signature: _,
-            } => Self::ToolUse {
+            } => Ok(Self::ToolUse {
                 id: id.clone(),
                 name: name.clone(),
                 input: arguments.clone(),
-            },
+            }),
 
             ContentBlock::ToolResult {
                 call_id,
                 content,
                 is_error,
-            } => Self::ToolResult {
+            } => Ok(Self::ToolResult {
                 tool_use_id: call_id.clone(),
                 content: content.clone(),
                 is_error: *is_error,
-            },
+            }),
         }
     }
 }
@@ -793,7 +799,7 @@ mod tests {
             reasoning_effort: Some(ReasoningEffort::Max),
         };
 
-        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req)).unwrap();
+        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(encoded["model"], "claude-sonnet-5-5");
         assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(encoded["system"], "You are helpful.");
@@ -830,12 +836,13 @@ mod tests {
         let mut xhigh_req = req.clone();
         xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
         let xhigh_encoded =
-            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req)).unwrap();
+            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req).unwrap()).unwrap();
         assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
 
         let mut off_req = req;
         off_req.reasoning_effort = Some(ReasoningEffort::Off);
-        let off_encoded = serde_json::to_value(AnthropicRequest::from_request(&off_req)).unwrap();
+        let off_encoded =
+            serde_json::to_value(AnthropicRequest::from_request(&off_req).unwrap()).unwrap();
         assert_eq!(off_encoded["thinking"]["type"], "disabled");
         assert!(off_encoded["thinking"].get("display").is_none());
         assert!(off_encoded.get("output_config").is_none());

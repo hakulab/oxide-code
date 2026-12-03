@@ -81,7 +81,7 @@ impl GoogleWire {
 impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint(&req.model);
-        let body = GeminiRequest::from_request(&req);
+        let body = GeminiRequest::from_request(&req)?;
 
         let has_auth_header = has_extra_header(&self.config, "authorization")
             || has_extra_header(&self.config, "x-goog-api-key");
@@ -233,7 +233,7 @@ struct GeminiRequest {
 }
 
 impl GeminiRequest {
-    fn from_request(req: &Request) -> Self {
+    fn from_request(req: &Request) -> Result<Self, ClientError> {
         let mut call_names: HashMap<&str, &str> = HashMap::new();
         for msg in &req.messages {
             for block in &msg.content {
@@ -252,6 +252,8 @@ impl GeminiRequest {
             .messages
             .iter()
             .map(|msg| GeminiContent::from_message(msg, &call_names))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
             .filter(|content| !content.parts.is_empty())
             .collect();
 
@@ -297,12 +299,12 @@ impl GeminiRequest {
             None
         };
 
-        Self {
+        Ok(Self {
             system_instruction,
             contents,
             tools,
             generation_config,
-        }
+        })
     }
 }
 
@@ -315,20 +317,21 @@ struct GeminiContent {
 }
 
 impl GeminiContent {
-    fn from_message(msg: &Message, call_names: &HashMap<&str, &str>) -> Self {
+    fn from_message(msg: &Message, call_names: &HashMap<&str, &str>) -> Result<Self, ClientError> {
         let role = match msg.role {
             Role::User => "user",
             Role::Assistant => "model",
         };
-        let parts = msg
-            .content
-            .iter()
-            .filter_map(|block| GeminiPart::from_block(block, call_names))
-            .collect();
-        Self {
+        let mut parts = Vec::new();
+        for block in &msg.content {
+            if let Some(part) = GeminiPart::from_block(block, call_names)? {
+                parts.push(part);
+            }
+        }
+        Ok(Self {
             role: Some(role),
             parts,
-        }
+        })
     }
 }
 
@@ -358,26 +361,33 @@ impl GeminiPart {
         }
     }
 
-    fn from_block(block: &ContentBlock, call_names: &HashMap<&str, &str>) -> Option<Self> {
+    fn from_block(
+        block: &ContentBlock,
+        call_names: &HashMap<&str, &str>,
+    ) -> Result<Option<Self>, ClientError> {
         match block {
-            ContentBlock::Text { text } => Some(Self::text(text.clone())),
+            ContentBlock::Text { text } => Ok(Some(Self::text(text.clone()))),
 
-            ContentBlock::Reasoning { text, signature } => Some(Self {
+            ContentBlock::Attachment { media_type, .. } => Err(ClientError::UnsupportedContent(
+                format!("attachments ({media_type}) are not yet supported on the Google wire"),
+            )),
+
+            ContentBlock::Reasoning { text, signature } => Ok(Some(Self {
                 text: Some(text.clone()),
                 thought: Some(true),
                 thought_signature: signature.clone(),
                 function_call: None,
                 function_response: None,
-            }),
+            })),
 
-            ContentBlock::RedactedReasoning { .. } => None,
+            ContentBlock::RedactedReasoning { .. } => Ok(None),
 
             ContentBlock::ToolCall {
                 id,
                 name,
                 arguments,
                 thought_signature,
-            } => Some(Self {
+            } => Ok(Some(Self {
                 text: None,
                 thought: None,
                 thought_signature: thought_signature.clone(),
@@ -387,7 +397,7 @@ impl GeminiPart {
                     args: arguments.clone(),
                 }),
                 function_response: None,
-            }),
+            })),
 
             ContentBlock::ToolResult {
                 call_id,
@@ -404,7 +414,7 @@ impl GeminiPart {
                 } else {
                     serde_json::json!({ "output": content })
                 };
-                Some(Self {
+                Ok(Some(Self {
                     text: None,
                     thought: None,
                     thought_signature: None,
@@ -414,7 +424,7 @@ impl GeminiPart {
                         name,
                         response,
                     }),
-                })
+                }))
             }
         }
     }
@@ -727,7 +737,7 @@ mod tests {
             reasoning_effort: Some(ReasoningEffort::High),
         };
 
-        let encoded = serde_json::to_value(GeminiRequest::from_request(&req)).unwrap();
+        let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(
             encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "HIGH"
@@ -748,7 +758,8 @@ mod tests {
 
         let mut xhigh_req = req.clone();
         xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
-        let xhigh_encoded = serde_json::to_value(GeminiRequest::from_request(&xhigh_req)).unwrap();
+        let xhigh_encoded =
+            serde_json::to_value(GeminiRequest::from_request(&xhigh_req).unwrap()).unwrap();
         assert_eq!(
             xhigh_encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "XHIGH"
@@ -756,7 +767,8 @@ mod tests {
 
         let mut off_req = req;
         off_req.reasoning_effort = Some(ReasoningEffort::Off);
-        let off_encoded = serde_json::to_value(GeminiRequest::from_request(&off_req)).unwrap();
+        let off_encoded =
+            serde_json::to_value(GeminiRequest::from_request(&off_req).unwrap()).unwrap();
         assert_eq!(
             off_encoded["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             0
