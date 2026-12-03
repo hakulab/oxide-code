@@ -52,7 +52,7 @@ Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`,
 └── AGENTS.md              # Package-level instructions
 ```
 
-Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Setting `default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` inside a package root fails with an error naming the package and file. Named entries, list items (including `[[attachments.converters]]`), and top-level defaults under `[compaction]`, `[tui]`, and `[statusline]` are allowed and can be overridden by user configuration.
+Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Setting `default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` inside a package root fails with an error naming the package and file. Named entries, list items (including `[attachments.converters]`), and top-level defaults under `[compaction]`, `[tui]`, and `[statusline]` are allowed and can be overridden by user configuration.
 
 ## Example
 

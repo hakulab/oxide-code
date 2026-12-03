@@ -84,7 +84,7 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 
 ## Session Database Path
 
-By default, `ox run` and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
