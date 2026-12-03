@@ -407,6 +407,26 @@ impl SessionStore {
         session_id: &str,
         user_turn_index: usize,
     ) -> Result<usize, SessionError> {
+        self.rewind_user_turn_inner(session_id, user_turn_index, false)
+    }
+
+    /// Rewinds `session_id` to before the zero-based `user_turn_index`, deleting that user turn
+    /// and all subsequent messages and bumping the session's `updated_at` timestamp. Tool-result-
+    /// only user messages are excluded from the turn count. Returns the number of deleted rows.
+    pub fn rewind_before_user_turn(
+        &self,
+        session_id: &str,
+        user_turn_index: usize,
+    ) -> Result<usize, SessionError> {
+        self.rewind_user_turn_inner(session_id, user_turn_index, true)
+    }
+
+    fn rewind_user_turn_inner(
+        &self,
+        session_id: &str,
+        user_turn_index: usize,
+        delete_target: bool,
+    ) -> Result<usize, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
@@ -414,10 +434,12 @@ impl SessionStore {
 
         let target_seq = resolve_user_turn_seq(&tx, session_id, user_turn_index)?;
 
-        let deleted = tx.execute(
-            "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2",
-            params![session_id, target_seq],
-        )?;
+        let sql = if delete_target {
+            "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2"
+        } else {
+            "DELETE FROM messages WHERE session_id = ?1 AND seq > ?2"
+        };
+        let deleted = tx.execute(sql, params![session_id, target_seq])?;
 
         tx.commit()?;
         Ok(deleted)
@@ -1239,6 +1261,54 @@ mod tests {
         let loaded = store.load_messages("session-1").expect("load messages");
         let sequences: Vec<i64> = loaded.iter().map(|msg| msg.seq).collect();
         assert_eq!(sequences, vec![0, 1]);
+    }
+
+    #[test]
+    fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "Chat", "model-a", "/work")
+            .expect("create session-1");
+
+        store
+            .append_message("session-1", &Message::user("turn 0"))
+            .expect("append turn 0");
+        store
+            .append_message("session-1", &Message::assistant("reply 0"))
+            .expect("append reply 0");
+        store
+            .append_message("session-1", &Message::user("turn 1"))
+            .expect("append turn 1");
+        store
+            .append_message("session-1", &Message::assistant("reply 1"))
+            .expect("append reply 1");
+
+        let deleted = store
+            .rewind_before_user_turn("session-1", 1)
+            .expect("rewind before turn 1");
+        assert_eq!(deleted, 2);
+        let remaining: Vec<Message> = store
+            .load_messages("session-1")
+            .expect("load after turn 1 rewind")
+            .into_iter()
+            .map(|msg| msg.message)
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![Message::user("turn 0"), Message::assistant("reply 0")]
+        );
+
+        let cleared = store
+            .rewind_before_user_turn("session-1", 0)
+            .expect("rewind before turn 0");
+        assert_eq!(cleared, 2);
+        assert_eq!(
+            store
+                .load_messages("session-1")
+                .expect("load after turn 0 rewind")
+                .len(),
+            0
+        );
     }
 
     #[test]
