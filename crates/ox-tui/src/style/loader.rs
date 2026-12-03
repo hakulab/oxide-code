@@ -7,16 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::de::DeserializeOwned;
 
-/// Parent reference resolved from a deserialized TOML spec.
-pub(crate) enum ParentRef<'a> {
-    /// Inherit from a built-in name or a relative / absolute file path.
-    Inherits(&'a str),
-    /// Inherit only from a built-in name.
-    BuiltinOnly(&'a str),
-    /// Use the loader's default base without an explicit parent.
-    None,
-}
-
 /// Strategy trait for TOML documents that support single-parent inheritance.
 pub(crate) trait InheritedToml {
     /// Raw TOML specification type.
@@ -26,8 +16,8 @@ pub(crate) trait InheritedToml {
     /// Human-readable kind name used in error messages (for example `"theme"` or `"TUI preset"`).
     const KIND: &'static str;
 
-    /// Extracts and validates the optional parent reference from `spec`.
-    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>>;
+    /// Extracts the optional parent reference from `spec`.
+    fn parent_ref(spec: &Self::Spec) -> Option<&str>;
 
     /// Looks up a built-in value by name.
     fn load_builtin(name: &str) -> Option<Self::Output>;
@@ -79,8 +69,8 @@ fn load_inherited_toml_with_context<L: InheritedToml>(
 ) -> Result<L::Output> {
     let spec: L::Spec =
         toml::from_str(input).with_context(|| format!("failed to parse {} TOML", L::KIND))?;
-    let base = match L::parent_ref(&spec)? {
-        ParentRef::Inherits(parent) => {
+    let base = match L::parent_ref(&spec) {
+        Some(parent) => {
             if let Some(builtin) = L::load_builtin(parent) {
                 builtin
             } else {
@@ -93,14 +83,7 @@ fn load_inherited_toml_with_context<L: InheritedToml>(
                 load_inherited_file_inner::<L>(&resolved, visited)?
             }
         }
-        ParentRef::BuiltinOnly(name) => {
-            if let Some(builtin) = L::load_builtin(name) {
-                builtin
-            } else {
-                bail!("unknown base {} `{name}`", L::KIND);
-            }
-        }
-        ParentRef::None => L::default_base(),
+        None => L::default_base(),
     };
     L::apply(base, spec)
 }

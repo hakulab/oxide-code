@@ -10,7 +10,7 @@ pub use ox_core::config::{
     TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
 
-use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
+use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
@@ -299,11 +299,8 @@ impl InheritedToml for TuiPresetLoader {
     type Output = TuiConfigPatch;
     const KIND: &'static str = "TUI preset";
 
-    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>> {
-        Ok(match spec.inherits.as_deref() {
-            Some(parent) => ParentRef::Inherits(parent),
-            None => ParentRef::None,
-        })
+    fn parent_ref(spec: &Self::Spec) -> Option<&str> {
+        spec.inherits.as_deref()
     }
 
     fn load_builtin(name: &str) -> Option<Self::Output> {

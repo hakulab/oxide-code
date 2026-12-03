@@ -43,9 +43,9 @@ theme = "catppuccin-mocha"
 
 ## Writing a Custom Theme
 
-Start from an optional `inherits` (or `base`) parent theme, which defaults to `catppuccin-mocha`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
+Start from an optional `inherits` parent theme, which defaults to `catppuccin-mocha`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
 
-`inherits` accepts a built-in theme name (`catppuccin-mocha`, `catppuccin-latte`, `material-dark`, `ansi`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
+`inherits` accepts a built-in theme name or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
 See [TUI](tui.md#precedence) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
 
@@ -122,7 +122,7 @@ Slots are grouped into 6 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `overlay.selected`         | Highlighted overlay list or confirmation item   |
 | `overlay.item`             | Unselected overlay list or confirmation item    |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 33 slots.
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
 
 ## Bundled `[tui]` Defaults
 

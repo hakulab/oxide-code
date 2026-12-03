@@ -124,7 +124,7 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) plugins: Vec<PluginConfig>,
     pub(super) memory: Option<RawMemoryConfig>,
-    #[serde(default, alias = "packages")]
+    #[serde(default)]
     pub(super) package_roots: Vec<PathBuf>,
 }
 
@@ -680,7 +680,7 @@ mod tests {
         fs::write(pkg.join("config.toml"), "default_model = \"hijack\"\n").unwrap();
         fs::write(
             user_root.join("config.toml"),
-            format!("packages = [\"{}\"]\n", pkg.display()),
+            format!("package_roots = [\"{}\"]\n", pkg.display()),
         )
         .unwrap();
 

@@ -21,7 +21,7 @@ pub enum ProviderWire {
     /// Native Google Gemini HTTP / SSE API.
     Google,
     /// OpenAI-compatible HTTP / SSE API.
-    #[serde(rename = "openai", alias = "open-ai")]
+    #[serde(rename = "openai")]
     OpenAi,
     /// Anthropic Messages HTTP / SSE API.
     Anthropic,
