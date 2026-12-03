@@ -340,7 +340,12 @@ pub fn extract_active_skills_block(
         "};
         let entry_chars = entry.chars().count();
         if total_chars.saturating_add(entry_chars) > MAX_PRESERVED_SKILLS_CHARS {
-            break;
+            let pointer = format!("<!-- omitted over budget: call load_skill(\"{name}\") -->");
+            if !entries.is_empty() {
+                entries.push('\n');
+            }
+            entries.push_str(&pointer);
+            continue;
         }
         if !entries.is_empty() {
             entries.push('\n');
@@ -799,5 +804,176 @@ mod tests {
             resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
             "from project"
         );
+    }
+
+    #[test]
+    fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() {
+        let dir = tempdir().expect("create tempdir");
+        let skills_dir = dir.path().join("skills");
+        std::fs::create_dir_all(skills_dir.join("alpha-small")).unwrap();
+        std::fs::create_dir_all(skills_dir.join("beta-huge")).unwrap();
+        std::fs::write(
+            skills_dir.join("alpha-small/SKILL.md"),
+            indoc! {"
+                ---
+                name: alpha-small
+                description: Small prior skill
+                ---
+                Small body.
+            "},
+        )
+        .unwrap();
+        let huge_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 64);
+        std::fs::write(
+            skills_dir.join("beta-huge/SKILL.md"),
+            formatdoc! {"
+                ---
+                name: beta-huge
+                description: Oversized skill
+                ---
+                {huge_body}
+            "},
+        )
+        .unwrap();
+
+        let registry = SkillRegistry::discover(&[skills_dir]);
+        let prior = indoc! {"
+            ## Goal
+            Continue work.
+
+            <active-skills>
+            <skill name=\"alpha-small\">
+            Small body.
+            </skill>
+            </active-skills>
+        "};
+        let prefix = vec![Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "s1".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "beta-huge" }),
+                thought_signature: None,
+            }],
+        }];
+
+        let block =
+            extract_active_skills_block(&prefix, Some(prior), &registry).expect("skills block");
+        assert!(block.contains("<skill name=\"alpha-small\">"));
+        assert!(block.contains("Small body."));
+        assert!(block.contains("load_skill(\"beta-huge\")"));
+        assert!(!block.contains(&huge_body));
+    }
+
+    #[tokio::test]
+    async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
+        use crate::test_support::ScriptedWire;
+
+        let dir = tempdir().expect("create tempdir");
+        let wire = ScriptedWire::new(Vec::new());
+        let cfg = CompactionConfig {
+            keep_recent_tokens: 0,
+            ..CompactionConfig::default()
+        };
+        let skills = SkillRegistry::new();
+        let req = CompactRequest {
+            wire: &wire,
+            model: "mock-model",
+            cwd: dir.path(),
+            config: &cfg,
+            skills: &skills,
+            plugins: None,
+            trigger: CompactionTrigger::Manual,
+            focus: None,
+            hook_guidance: None,
+        };
+
+        let err = compact_messages(&req, &[Message::user("only one")]).await;
+        assert!(matches!(err, Err(CompactionError::NothingToCompact)));
+    }
+
+    #[tokio::test]
+    async fn incremental_compaction_preserves_prior_files_and_active_skills() {
+        use crate::client::StopReason;
+        use crate::test_support::ScriptedWire;
+
+        let dir = tempdir().expect("create tempdir");
+        let skills_dir = dir.path().join("skills");
+        std::fs::create_dir_all(skills_dir.join("rust-style")).unwrap();
+        std::fs::write(
+            skills_dir.join("rust-style/SKILL.md"),
+            indoc! {"
+                ---
+                name: rust-style
+                description: Rust style guide
+                ---
+                Use indoc for multiline strings.
+            "},
+        )
+        .unwrap();
+        let skills = SkillRegistry::discover(&[skills_dir]);
+
+        let wire = ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("## Goal\nMerged summary".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]);
+
+        let cfg = CompactionConfig {
+            keep_recent_tokens: 0,
+            ..CompactionConfig::default()
+        };
+        let req = CompactRequest {
+            wire: &wire,
+            model: "mock-model",
+            cwd: dir.path(),
+            config: &cfg,
+            skills: &skills,
+            plugins: None,
+            trigger: CompactionTrigger::Auto,
+            focus: None,
+            hook_guidance: None,
+        };
+
+        let prior_msg = Message::user(indoc! {"
+            <compaction-summary>
+            ## Goal
+            Initial summary
+
+            <modified-files>
+            src/lib.rs
+            </modified-files>
+
+            <active-skills>
+            <skill name=\"rust-style\">
+            Use indoc for multiline strings.
+            </skill>
+            </active-skills>
+            </compaction-summary>
+        "});
+        let messages = vec![
+            prior_msg,
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    arguments: json!({ "path": "src/main.rs" }),
+                    thought_signature: None,
+                }],
+            },
+            Message::user("latest user turn"),
+        ];
+
+        let (next, outcome) = compact_messages(&req, &messages)
+            .await
+            .expect("incremental compaction");
+        assert_eq!(next.len(), 2);
+        assert_eq!(outcome.before_messages, 3);
+        assert_eq!(outcome.after_messages, 2);
+        assert!(outcome.summary.contains("Merged summary"));
+        assert!(outcome.summary.contains("src/lib.rs"));
+        assert!(outcome.summary.contains("src/main.rs"));
+        assert!(outcome.summary.contains("<skill name=\"rust-style\">"));
+        assert!(outcome.summary.contains("Use indoc for multiline strings."));
     }
 }

@@ -779,11 +779,15 @@ fn persist_compaction(
         // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
         // `compacted_prefix_len` includes the leading summary message at index 0.
         let tail_count = outcome.compacted_prefix_len.saturating_sub(1);
-        stored
-            .iter()
-            .filter(|m| m.seq > prev.up_to_seq)
-            .nth(tail_count.saturating_sub(1))
-            .map_or(prev.up_to_seq, |m| m.seq)
+        if tail_count == 0 {
+            prev.up_to_seq
+        } else {
+            stored
+                .iter()
+                .filter(|m| m.seq > prev.up_to_seq)
+                .nth(tail_count - 1)
+                .map_or(prev.up_to_seq, |m| m.seq)
+        }
     } else {
         let idx = outcome.compacted_prefix_len.saturating_sub(1);
         let Some(msg) = stored.get(idx) else {
@@ -3291,5 +3295,75 @@ mod tests {
         let requests = wire.recorded_requests();
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[2].system.as_deref(), Some("fresh-sys"));
+    }
+
+    #[tokio::test]
+    async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
+        use crate::compaction::CompactionTrigger;
+
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+        {
+            let guard = store.lock().unwrap();
+            guard
+                .create_session("session-inc", "Incremental", "mock-model", "/work")
+                .unwrap();
+            guard
+                .append_message("session-inc", &Message::user("u0"))
+                .unwrap();
+            guard
+                .append_message("session-inc", &Message::assistant("a0"))
+                .unwrap();
+            guard
+                .append_message("session-inc", &Message::user("u1"))
+                .unwrap();
+            guard
+                .record_compaction(
+                    "session-inc",
+                    1,
+                    "<compaction-summary>\nFirst summary\n</compaction-summary>",
+                    "manual",
+                )
+                .unwrap();
+        }
+
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("Updated summary".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+
+        let mut cfg = AgentConfig::new("mock-model");
+        cfg.compaction.keep_recent_tokens = 0;
+
+        let initial_active = store
+            .lock()
+            .unwrap()
+            .load_active_messages("session-inc")
+            .unwrap();
+        assert_eq!(initial_active.len(), 2);
+
+        let mut agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_session(Arc::clone(&store), "session-inc")
+        .with_history(initial_active);
+
+        // Active history is [prev_summary, u1], so cut = 1 (compacted_prefix_len == 1).
+        let outcome = agent
+            .compact(CompactionTrigger::Manual, None)
+            .await
+            .expect("incremental compact");
+        assert_eq!(outcome.compacted_prefix_len, 1);
+
+        let reloaded = store
+            .lock()
+            .unwrap()
+            .load_active_messages("session-inc")
+            .unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[1], Message::user("u1"));
     }
 }
