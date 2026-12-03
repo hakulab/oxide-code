@@ -13,6 +13,7 @@ ftyp
 hakula
 hakulattic
 indoc
+isom
 libiconv
 Menlo
 nixfmt

@@ -1,5 +1,7 @@
 //! Multimodal attachment loading, MIME inference, and resolution across models and plugins.
 
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -93,7 +95,12 @@ fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {
         return Some("audio/mpeg");
     }
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        return Some("video/mp4");
+        return match &bytes[8..12] {
+            b"M4A " => Some("audio/mp4"),
+            b"qt  " => Some("video/quicktime"),
+            b"isom" | b"iso2" | b"mp41" | b"mp42" | b"M4V " => Some("video/mp4"),
+            _ => None,
+        };
     }
     None
 }
@@ -127,13 +134,17 @@ fn media_type_from_extension(ext: &str) -> Option<&'static str> {
 
 /// Loads a regular file into a base64 [`ContentBlock::Attachment`], validating type and size first.
 ///
-/// Follows symlinks via [`std::fs::metadata`] and checks both `is_file()` and `len() <= max_bytes`
-/// before reading the payload into memory.
+/// Opens the file once (following symlinks), checks `metadata.is_file()` and `len() <= max_bytes`,
+/// and caps the read at `max_bytes + 1` bytes so a growing file cannot cause an unbounded read.
 pub fn load_attachment_from_path(
     path: &Path,
     max_bytes: usize,
 ) -> Result<ContentBlock, AttachmentLoadError> {
-    let metadata = std::fs::metadata(path).map_err(|source| AttachmentLoadError::Io {
+    let file = File::open(path).map_err(|source| AttachmentLoadError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| AttachmentLoadError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -151,10 +162,14 @@ pub fn load_attachment_from_path(
         });
     }
 
-    let bytes = std::fs::read(path).map_err(|source| AttachmentLoadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let mut bytes = Vec::with_capacity(usize::try_from(size_bytes).unwrap_or(0).min(max_bytes));
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|source| AttachmentLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     if bytes.len() > max_bytes {
         return Err(AttachmentLoadError::TooLarge {
             path: Some(path.to_path_buf()),
@@ -1050,9 +1065,17 @@ mod tests {
             infer_media_type(None, &[0xFF, 0xFB, 0x90, 0x00]),
             "audio/mpeg"
         );
+        let ftyp = |brand: &[u8; 4]| {
+            let mut buf = [0, 0, 0, 0x18, b'f', b't', b'y', b'p', 0, 0, 0, 0];
+            buf[8..12].copy_from_slice(brand);
+            buf
+        };
+        assert_eq!(infer_media_type(None, &ftyp(b"isom")), "video/mp4");
+        assert_eq!(infer_media_type(None, &ftyp(b"M4A ")), "audio/mp4");
+        assert_eq!(infer_media_type(None, &ftyp(b"qt  ")), "video/quicktime");
         assert_eq!(
-            infer_media_type(None, b"\x00\x00\x00\x18ftyp\x00\x00\x00\x00"),
-            "video/mp4"
+            infer_media_type(Some(Path::new("clip.bin")), &ftyp(b"\x80\x81\x82\x83")),
+            "application/octet-stream"
         );
     }
 
