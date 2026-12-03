@@ -2857,4 +2857,51 @@ mod tests {
         ));
         assert_eq!(unused_wire.recorded_requests().len(), 0);
     }
+
+    #[tokio::test]
+    async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
+        let dir = tempdir().expect("create tempdir");
+        let log_file = dir.path().join("hooks.log");
+        let hooks = HookRunner::new(vec![sh_hook(
+            HookEvent::SessionEnd,
+            None,
+            format!("echo SessionEnd >> '{}'", log_file.display()),
+        )]);
+
+        let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+        let wire = Arc::new(GatedStreamWire::new(
+            vec![vec![ResponseEvent::TextDelta("partial".into())]],
+            true,
+            Arc::clone(&first_chunk_sent),
+        ));
+        let agent = Agent::new(
+            wire,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_hooks(hooks);
+
+        let cancel = super::CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            first_chunk_sent.notified().await;
+            cancel_clone.cancel();
+        });
+
+        let events: Vec<AgentEvent> = agent
+            .run_with_cancel(vec![Message::user("hi")], cancel)
+            .collect()
+            .await;
+
+        assert!(events.contains(&AgentEvent::TextDelta("partial".into())));
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Done { .. }))
+        );
+
+        let log = std::fs::read_to_string(&log_file).expect("read hook log");
+        assert_eq!(log.trim(), "SessionEnd");
+    }
 }

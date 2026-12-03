@@ -27,6 +27,11 @@ pub(crate) fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Resul
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(contents.as_ref())?;
     temp.flush()?;
+    match fs::metadata(path) {
+        Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
@@ -113,5 +118,29 @@ mod tests {
             None
         );
         assert!(read_optional(dir.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("script.sh");
+        fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+        atomic_write(&target, "#!/bin/sh\necho new\n").expect("atomic overwrite");
+
+        let mode = fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(
+            fs::read_to_string(&target).expect("read updated"),
+            "#!/bin/sh\necho new\n"
+        );
     }
 }
