@@ -981,5 +981,41 @@ mod tests {
         let parsed_powerline: StatusLineConfig =
             toml::from_str("style = \"powerline\"").expect("parse powerline");
         assert_eq!(parsed_powerline.style, StatusLineStyle::Powerline);
+
+        // Narrow widths (width = 5 and width = 0) never panic and keep at least 1-space gap.
+        for width in [5_u16, 0_u16] {
+            let narrow_compact = build_statusline(&compact_app, render_ctx(&theme, false), width);
+            let narrow_compact_text: String = narrow_compact
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            assert!(narrow_compact_text.contains("gemini-4"));
+            assert!(narrow_compact_text.contains("thinking"));
+
+            let narrow_pl = build_statusline(&pl_app, render_ctx(&theme, false), width);
+            let narrow_pl_text: String =
+                narrow_pl.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(narrow_pl_text.contains("gemini-4"));
+            assert!(narrow_pl_text.contains("thinking"));
+        }
+    }
+
+    #[test]
+    fn parse_ansi_line_handles_empty_and_multiline_inputs() {
+        let empty = parse_ansi_line("");
+        assert_eq!(
+            empty
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>(),
+            ""
+        );
+
+        let multi = parse_ansi_line(concat!("\x1b[32m", "first\nsecond"));
+        assert_eq!(multi.spans.len(), 1);
+        assert_eq!(multi.spans[0].content.as_ref(), "first");
+        assert_eq!(multi.spans[0].style, Style::default().fg(Color::Green));
     }
 }

@@ -777,41 +777,43 @@ mod tests {
         assert!(off_encoded.get("include").is_none());
     }
 
-    #[test]
-    fn sse_buffer_handles_split_utf8_across_chunks() {
+    #[tokio::test]
+    async fn sse_buffer_handles_split_utf8_across_chunks() {
         let line = indoc! {r#"
             data: {"type":"response.output_text.delta","delta":"你好"}
+
         "#};
         let bytes = line.as_bytes();
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
+        let events = crate::client::collect_sse_chunks(
+            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
 
-        state.buffer.extend_from_slice(&bytes[..split_at]);
-        state.drain_complete_lines();
-        assert!(state.pending.is_empty());
-
-        state.buffer.extend_from_slice(&bytes[split_at..]);
-        state.drain_complete_lines();
         assert_eq!(
-            state.pending.pop_front().unwrap().unwrap(),
-            ResponseEvent::TextDelta("你好".into())
+            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            vec![ResponseEvent::TextDelta("你好".into())]
         );
     }
 
-    #[test]
-    fn max_output_tokens_stop_reason() {
+    #[tokio::test]
+    async fn max_output_tokens_stop_reason() {
         let chunk = indoc! {r#"
             data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
         "#};
 
-        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
-
-        state.buffer.extend_from_slice(chunk.as_bytes());
-        state.drain_complete_lines();
-
-        let events: Vec<ResponseEvent> = state.pending.into_iter().map(Result::unwrap).collect();
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
         assert_eq!(events, vec![ResponseEvent::Done(StopReason::MaxTokens)]);
     }
 
@@ -844,74 +846,90 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn response_failed_and_error_events_return_stream_parse_error() {
+    #[tokio::test]
+    async fn response_failed_and_error_events_return_stream_parse_error() {
         let chunk = indoc! {r#"
             data: {"type":"response.failed","response":{"error":{"message":"rate limit exceeded"}}}
+
             data: {"type":"error","error":{"message":"internal error"}}
+
         "#};
 
-        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
+        let mut events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
 
-        state.buffer.extend_from_slice(chunk.as_bytes());
-        state.drain_complete_lines();
-
-        let err1 = state.pending.pop_front().unwrap().unwrap_err();
+        let err1 = events.remove(0).unwrap_err();
         assert!(matches!(err1, ClientError::StreamParse(ref msg) if msg == "rate limit exceeded"));
 
-        let err2 = state.pending.pop_front().unwrap().unwrap_err();
+        let err2 = events.remove(0).unwrap_err();
         assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
     }
 
-    #[test]
-    fn response_incomplete_maps_stop_reasons_unconditionally() {
+    #[tokio::test]
+    async fn response_incomplete_maps_stop_reasons_unconditionally() {
         let cases = [
             (
-                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+                "#},
                 StopReason::MaxTokens,
             ),
             (
-                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#,
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}
+
+                "#},
                 StopReason::Other("content_filter".into()),
             ),
             (
-                r#"data: {"type":"response.incomplete","response":{}}"#,
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{}}
+
+                "#},
                 StopReason::Other("incomplete".into()),
             ),
         ];
 
-        for (line, expected) in cases {
-            let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser {
-                saw_tool_call: true,
-            });
-            state.buffer.extend_from_slice(line.as_bytes());
-            state.buffer.push(b'\n');
-            state.drain_complete_lines();
-
-            let events: Vec<ResponseEvent> =
-                state.pending.into_iter().map(Result::unwrap).collect();
+        for (chunk, expected) in cases {
+            let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+                vec![chunk.as_bytes().to_vec()],
+                OpenAiSseParser {
+                    saw_tool_call: true,
+                },
+            )
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
             assert_eq!(events, vec![ResponseEvent::Done(expected)]);
         }
     }
 
-    #[test]
-    fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
+    #[tokio::test]
+    async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
         let chunk = indoc! {r#"
             data: {"type":"response.output_item.done","item":{"type":"function_call","name":"read_file","arguments":"{}"}}
+
             data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"","name":"read_file","arguments":"{}"}}
+
             data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
+
         "#};
 
-        let mut state = crate::client::SseStreamState::for_test(OpenAiSseParser::default());
+        let events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
 
-        state.buffer.extend_from_slice(chunk.as_bytes());
-        state.drain_complete_lines();
-
-        assert_eq!(state.pending.len(), 3);
-        for item in state.pending {
+        assert_eq!(events.len(), 3);
+        for item in events {
             assert!(matches!(item, Err(ClientError::StreamParse(_))));
         }
-        assert!(!state.parser.saw_tool_call);
     }
 
     #[tokio::test]

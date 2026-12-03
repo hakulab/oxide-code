@@ -422,7 +422,7 @@ where
 
 fn check_sse_line_limit(bytes: &[u8], line_len: &mut usize) -> Result<(), ClientError> {
     for &b in bytes {
-        if b == b'\n' {
+        if b == b'\n' || b == b'\r' {
             *line_len = 0;
         } else {
             *line_len += 1;
@@ -449,56 +449,14 @@ fn map_sse_error(err: EventStreamError<ClientError>) -> ClientError {
 }
 
 #[cfg(test)]
-pub(crate) struct SseStreamState<P> {
-    pub(crate) buffer: Vec<u8>,
-    pub(crate) pending: VecDeque<Result<ResponseEvent, ClientError>>,
-    pub(crate) parser: P,
-}
-
-#[cfg(test)]
-impl<P: SseParser> SseStreamState<P> {
-    pub(crate) fn for_test(parser: P) -> Self {
-        Self {
-            buffer: Vec::new(),
-            pending: VecDeque::new(),
-            parser,
-        }
-    }
-
-    pub(crate) fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-            line_bytes.pop();
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-    }
-
-    pub(crate) fn flush_remaining(&mut self) {
-        if !self.buffer.is_empty() {
-            let mut line_bytes = std::mem::take(&mut self.buffer);
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            self.process_line(&line_bytes);
-        }
-        self.parser.on_eof(&mut self.pending);
-    }
-
-    fn process_line(&mut self, line_bytes: &[u8]) {
-        let Ok(line) = std::str::from_utf8(line_bytes) else {
-            return;
-        };
-        let Some(payload) = line.strip_prefix("data:") else {
-            return;
-        };
-        let payload = payload.trim();
-        if !payload.is_empty() && payload != "[DONE]" {
-            self.parser.on_data(payload, &mut self.pending);
-        }
-    }
+pub(crate) async fn collect_sse_chunks<P: SseParser>(
+    chunks: Vec<Vec<u8>>,
+    parser: P,
+) -> Vec<Result<ResponseEvent, ClientError>> {
+    let byte_stream = stream::iter(chunks.into_iter().map(Ok::<_, ClientError>));
+    sse_event_stream_from_bytes(byte_stream, parser)
+        .collect()
+        .await
 }
 
 /// Returns `true` if `status` is a transient HTTP error that should be retried.
@@ -887,8 +845,20 @@ mod tests {
 
     #[tokio::test]
     async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
-        let raw = b"\r\n: comment\r\ndata:   \r\n\r\ndata: [DONE]\r\n\r\ndata: first\r\n\r\ndata: second\r\n\r\n";
-        let bytes = stream::iter([Ok::<_, ClientError>(raw.as_slice())]);
+        let raw = indoc! {"
+
+            : comment
+            data:
+
+            data: [DONE]
+
+            data: first
+
+            data: second
+
+        "}
+        .replace('\n', "\r\n");
+        let bytes = stream::iter([Ok::<_, ClientError>(raw.into_bytes())]);
         let mut events = sse_event_stream_from_bytes(
             bytes,
             RecordingParser {
@@ -907,6 +877,38 @@ mod tests {
             vec![
                 ResponseEvent::TextDelta("first".into()),
                 ResponseEvent::TextDelta("second".into()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_event_stream_handles_split_utf8_across_chunks() {
+        let payload = indoc! {"
+            data: 你好
+
+        "};
+        let bytes = payload.as_bytes();
+        // Split right in the middle of the multi-byte UTF-8 character '你'.
+        let split_at = payload.find('你').unwrap() + 1;
+        let chunks = vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()];
+
+        let events: Vec<ResponseEvent> = super::collect_sse_chunks(
+            chunks,
+            RecordingParser {
+                payloads: Vec::new(),
+                eof_called: false,
+            },
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::TextDelta("你好".into()),
                 ResponseEvent::Done(StopReason::EndTurn),
             ]
         );
