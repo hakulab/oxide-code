@@ -71,7 +71,8 @@ Response:
         "content": "Follow example plugin conventions."
       }
     ],
-    "attachment_converters": ["application/pdf", "video/*"]
+    "attachment_converters": ["application/pdf", "video/*"],
+    "compaction": true
   }
 }
 ```
@@ -224,6 +225,42 @@ Response:
 }
 ```
 
+### `compaction/compact`
+
+Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. When no plugin handles compaction or a plugin returns an error, the host falls back to its built-in LLM summarizer.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "method": "compaction/compact",
+  "params": {
+    "messages": [
+      { "role": "user", "content": [{ "type": "text", "text": "Fix the failing parser test." }] }
+    ],
+    "previous_summary": "Optional prior summary for incremental compaction",
+    "focus": "Preserve file paths and error messages",
+    "hook_guidance": "Optional guidance from PreCompact hooks",
+    "trigger": "manual",
+    "model": "claude-sonnet-5-5"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "summary": "## Goal\nFix the failing parser test..."
+  }
+}
+```
+
 ### `shutdown`
 
 Requests graceful plugin termination.
@@ -231,13 +268,13 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":9,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":10,"method":"shutdown","params":{}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":9,"result":{}}
+{"jsonrpc":"2.0","id":10,"result":{}}
 ```
 
 ## Plugin-to-Host Callbacks

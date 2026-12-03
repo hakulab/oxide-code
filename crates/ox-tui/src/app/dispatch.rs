@@ -588,6 +588,7 @@ impl App {
                 self.visible_start = 0;
                 self.hidden_turns = 0;
                 self.messages.clear();
+                self.latest_context_tokens = 0;
                 self.scroll = 0;
                 None
             }
@@ -641,6 +642,15 @@ impl App {
                     None
                 } else {
                     Some(AppAction::Fork(turn))
+                }
+            }
+
+            CommandEffect::Compact(focus) => {
+                if self.is_busy() {
+                    self.push_system_message("Cannot compact while agent is running.");
+                    None
+                } else {
+                    Some(AppAction::Compact(focus))
                 }
             }
 

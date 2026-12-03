@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::hooks::HookRunner;
-use ox_core::plugin::{HostCallback, PluginClient};
+use ox_core::plugin::{HostCallback, PluginClient, PluginManager};
 use ox_core::session::SessionStore;
 use ox_core::state::StateStore;
 use ox_core::tools::ToolContext;
@@ -23,7 +23,7 @@ use crate::sessions::{SessionMode, prepare_session, resolve_session_db_path};
 use crate::workspace::{
     WorkspaceHostCallback, build_attachment_resolver, build_system_prompt, build_tool_registry,
     build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    resolve_workspace_trust, shutdown_plugins, spawn_plugins,
+    make_system_refresher, resolve_workspace_trust, shutdown_plugins, spawn_plugins,
 };
 
 pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
@@ -49,6 +49,8 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     let memory_cfg = runtime.memory;
     let wire_model = runtime.wire_model;
     let max_output_tokens = runtime.max_output_tokens;
+    let context_window = runtime.context_window;
+    let compaction = runtime.compaction;
     let cli_reasoning_effort = acp.provider.reasoning_effort;
     let runtime_reasoning_effort = runtime.reasoning_effort;
     let max_turns = acp.max_turns;
@@ -92,16 +94,29 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             max_output_tokens,
             reasoning_effort,
             max_turns,
-            ..AgentConfig::new("")
+            context_window,
+            compaction: compaction.clone(),
         };
-        let mut agent = Agent::new(
-            Arc::clone(&wire),
-            tools,
-            ToolContext::new(workdir),
-            agent_cfg,
-        )
-        .with_hooks(hook_runner.clone())
-        .with_skills(skills);
+        let system_refresher = make_system_refresher(
+            explicit_system.clone(),
+            workdir.clone(),
+            memory_cfg.clone(),
+            Arc::clone(&skills),
+            plugin_sections.clone(),
+            trust_decision,
+        );
+        let mut agent = attach_optional_plugins(
+            Agent::new(
+                Arc::clone(&wire),
+                tools,
+                ToolContext::new(workdir),
+                agent_cfg,
+            )
+            .with_hooks(hook_runner.clone())
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+            &shared_plugins,
+        );
         if let Some(resolver) = &attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
         }
@@ -135,7 +150,6 @@ async fn build_chat_agent_with_default_config(
     let mut lookup = chat.provider.to_lookup(project_root);
     lookup.default_config_path = default_config_path;
     let runtime = resolve_provider_with_default(lookup).await?;
-    let reasoning_effort = runtime.reasoning_effort;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
@@ -178,68 +192,95 @@ async fn build_chat_agent_with_default_config(
         model: runtime.wire_model.clone(),
         system,
         max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort,
+        reasoning_effort: runtime.reasoning_effort,
         max_turns: chat.max_turns,
-        ..AgentConfig::new("")
+        context_window: runtime.context_window,
+        compaction: runtime.compaction,
     };
-    let mut app = App::new(&runtime.wire_model)
-        .with_provider(provider_name)
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_keymap(keymap)
-        .with_cwd(workdir.display().to_string())
-        .with_statusline(runtime.statusline)
-        .with_plugins(plugins.clone())
-        .with_skills(&skills)
-        .with_attachment_max_bytes(runtime.attachments.max_bytes);
-    if let Some(state_store) = state_store {
-        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
-    }
-    if let Some(name) = runtime.model_display_name {
-        app = app.with_model_display_name(name);
-    }
-    if let Some(window) = runtime.context_window {
-        app = app.with_context_window(window);
-    }
-    let tool_ctx = ToolContext::new(workdir.clone());
-    let mut agent = Agent::new(wire, tools, tool_ctx, agent_cfg)
-        .with_hooks(hook_runner)
-        .with_skills(skills);
+    let system_refresher = make_system_refresher(
+        chat.provider.system,
+        workdir.clone(),
+        runtime.memory,
+        Arc::clone(&skills),
+        plugin_sections,
+        trust_decision,
+    );
+    let mut app = apply_optional_app_metadata(
+        App::new(&runtime.wire_model)
+            .with_provider(provider_name)
+            .with_theme(theme)
+            .with_tui_config(tui_config)
+            .with_keymap(keymap)
+            .with_cwd(workdir.display().to_string())
+            .with_statusline(runtime.statusline)
+            .with_plugins(plugins.clone())
+            .with_skills(&skills)
+            .with_attachment_max_bytes(runtime.attachments.max_bytes),
+        state_store,
+        runtime.model_display_name,
+        runtime.context_window,
+    );
+    let mut agent = attach_optional_plugins(
+        Agent::new(wire, tools, ToolContext::new(workdir.clone()), agent_cfg)
+            .with_hooks(hook_runner)
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+        &plugins,
+    );
     if let Some(resolver) =
         build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins)
     {
         agent = agent.with_attachment_resolver(resolver);
     }
 
-    let session_mode = chat.session.to_mode();
-    if session_mode != SessionMode::Ephemeral {
-        (app, agent) = attach_chat_session(
-            app,
-            agent,
-            chat.session.session_db,
-            &session_mode,
-            &runtime.wire_model,
-            &workdir,
-        )?;
-    }
+    (app, agent) = attach_chat_session(app, agent, chat.session, &runtime.wire_model, &workdir)?;
 
     Ok((agent, app, plugins))
+}
+
+fn apply_optional_app_metadata(
+    mut app: App,
+    state_store: Option<StateStore>,
+    model_display_name: Option<String>,
+    context_window: Option<u64>,
+) -> App {
+    if let Some(state_store) = state_store {
+        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
+    }
+    if let Some(name) = model_display_name {
+        app = app.with_model_display_name(name);
+    }
+    if let Some(window) = context_window {
+        app = app.with_context_window(window);
+    }
+    app
+}
+
+fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
+    if plugins.is_empty() {
+        agent
+    } else {
+        agent.with_plugins(Arc::new(PluginManager::from_clients(plugins.to_vec())))
+    }
 }
 
 fn attach_chat_session(
     mut app: App,
     mut agent: Agent,
-    session_db: Option<PathBuf>,
-    session_mode: &SessionMode,
+    session: crate::SessionArgs,
     wire_model: &str,
     workdir: &std::path::Path,
 ) -> Result<(App, Agent)> {
-    let db_path = resolve_session_db_path(session_db)?;
+    let session_mode = session.to_mode();
+    if session_mode == SessionMode::Ephemeral {
+        return Ok((app, agent));
+    }
+    let db_path = resolve_session_db_path(session.session_db)?;
     let store = SessionStore::open(&db_path)
         .with_context(|| format!("failed to open session database {}", db_path.display()))?;
     let active = prepare_session(
         &store,
-        session_mode,
+        &session_mode,
         wire_model,
         workdir,
         "Interactive session",

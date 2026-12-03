@@ -22,6 +22,7 @@ use crate::transcript::{
 const PROTECTED_BUILTINS: &[&str] = &[
     "clear",
     "clear-screen",
+    "compact",
     "copy",
     "export",
     "fork",
@@ -137,6 +138,8 @@ pub enum CommandEffect {
     SubmitPrompt(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Compact conversation history, with an optional focus instruction.
+    Compact(Option<String>),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Open the interactive code-block picker overlay for the given extracted snippets.
@@ -203,6 +206,11 @@ impl CommandRegistry {
                     ))
                 }
             },
+        );
+        registry.register(
+            "compact",
+            "Compact conversation history ([focus])",
+            handle_compact_command,
         );
         registry.register_with_context(
             CommandSpec {
@@ -595,6 +603,11 @@ fn format_count(value: u64) -> String {
     out.chars().rev().collect()
 }
 
+fn handle_compact_command(args: &str) -> CommandEffect {
+    let focus = (!args.is_empty()).then(|| args.to_owned());
+    CommandEffect::Compact(focus)
+}
+
 fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next(), parts.next()) {
@@ -959,6 +972,21 @@ mod tests {
             panic!("expected error system message");
         };
         assert!(err.contains("failed to load skill `review`"));
+    }
+
+    #[test]
+    fn compact_slash_command_parses_optional_focus() {
+        let registry = CommandRegistry::with_builtins();
+        assert_eq!(
+            registry.dispatch_stateless("/compact"),
+            Some(CommandEffect::Compact(None))
+        );
+        assert_eq!(
+            registry.dispatch_stateless("/compact   preserve error handling details  "),
+            Some(CommandEffect::Compact(Some(
+                "preserve error handling details".into()
+            )))
+        );
     }
 
     #[test]

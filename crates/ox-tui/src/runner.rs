@@ -2,8 +2,10 @@
 
 use std::env;
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
@@ -22,6 +24,7 @@ use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
 };
 use ox_core::client::Usage;
+use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
 use ox_core::state::{UsageEvent, now_millis};
@@ -57,14 +60,22 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
-    let agent = std::cell::RefCell::new(agent);
+    let agent = tokio::sync::Mutex::new(agent);
+    let agent_ref = &agent;
     run_loop_with_fork(
         guard.terminal_mut(),
         &mut app,
         &mut events,
-        |messages, steering| agent.borrow().run_with_steering(messages, steering),
+        |messages, steering| {
+            agent_ref
+                .try_lock()
+                .expect("agent is not concurrently locked")
+                .run_with_steering(messages, steering)
+        },
         |turn_index, messages| {
-            let mut agent = agent.borrow_mut();
+            let mut agent = agent_ref
+                .try_lock()
+                .expect("agent is not concurrently locked");
             let result = agent.rewind_before_user_message(turn_index);
             agent.set_history(messages.to_vec());
             result.map(|_| ()).map_err(|err| err.to_string())
@@ -73,10 +84,22 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
             suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
         },
         |turn| {
-            let mut agent = agent.borrow_mut();
+            let mut agent = agent_ref
+                .try_lock()
+                .expect("agent is not concurrently locked");
             let new_id = agent.fork_session(turn)?;
             let synced_messages = turn.map(|_| agent.history().to_vec());
             Ok(new_id.map(|id| (id, synced_messages)))
+        },
+        |focus, messages| {
+            Box::pin(async move {
+                let mut agent = agent_ref.lock().await;
+                agent.set_history(messages);
+                let outcome = agent
+                    .compact(CompactionTrigger::Manual, focus.as_deref())
+                    .await?;
+                Ok((agent.history().to_vec(), outcome))
+            })
         },
     )
     .await
@@ -204,6 +227,9 @@ impl StatuslineRefresher {
     }
 }
 
+type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
+type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
+
 #[cfg(test)]
 async fn run_loop<B, S, F, R, E>(
     terminal: &mut Terminal<B>,
@@ -229,6 +255,7 @@ where
         on_rewind,
         open_editor,
         |_| Ok(None),
+        |_, _| Box::pin(async { Err(CompactionError::NothingToCompact) }),
     )
     .await
 }
@@ -243,14 +270,19 @@ struct ActiveTurn {
     steering: Option<SteeringSender>,
 }
 
-struct LoopHandlers<F, R, E, K> {
+struct LoopHandlers<F, R, E, K, C> {
     start_turn: F,
     on_rewind: R,
     open_editor: E,
     fork_session: K,
+    on_compact: C,
 }
 
-async fn run_loop_with_fork<B, S, F, R, E, K>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal loop driver accepting injected handlers for testability"
+)]
+async fn run_loop_with_fork<'a, B, S, F, R, E, K, C>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
@@ -258,6 +290,7 @@ async fn run_loop_with_fork<B, S, F, R, E, K>(
     on_rewind: R,
     open_editor: E,
     fork_session: K,
+    on_compact: C,
 ) -> Result<()>
 where
     B: Backend,
@@ -267,6 +300,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     let mut active_turn = ActiveTurn {
         stream: None,
@@ -277,6 +311,7 @@ where
         on_rewind,
         open_editor,
         fork_session,
+        on_compact,
     };
     let mut refresher = StatuslineRefresher::new();
     let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
@@ -328,12 +363,12 @@ where
     Ok(())
 }
 
-async fn handle_terminal_event<B, F, R, E, K>(
+async fn handle_terminal_event<'a, B, F, R, E, K, C>(
     maybe_event: Option<io::Result<Event>>,
     terminal: &mut Terminal<B>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K>,
+    handlers: &mut LoopHandlers<F, R, E, K, C>,
     plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
 ) -> Result<LoopControl>
 where
@@ -343,6 +378,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     let Some(event_result) = maybe_event else {
         return Ok(LoopControl::Break);
@@ -369,12 +405,12 @@ where
     }
 }
 
-async fn handle_app_action<B, F, R, E, K>(
+async fn handle_app_action<'a, B, F, R, E, K, C>(
     action: AppAction,
     terminal: &mut Terminal<B>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K>,
+    handlers: &mut LoopHandlers<F, R, E, K, C>,
     plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
 ) -> Result<LoopControl>
 where
@@ -384,6 +420,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     match action {
         AppAction::Submit { text, attachments } => {
@@ -420,6 +457,11 @@ where
 
         AppAction::Fork(turn) => {
             apply_fork_result(app, (handlers.fork_session)(turn));
+        }
+
+        AppAction::Compact(focus) => {
+            let result = (handlers.on_compact)(focus, app.messages().to_vec()).await;
+            apply_compact_result(app, result);
         }
 
         AppAction::RunShell { command, inject } => {
@@ -485,11 +527,11 @@ fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
     }
 }
 
-fn apply_plugin_command_outcome<F, R, E, K>(
+fn apply_plugin_command_outcome<F, R, E, K, C>(
     outcome: PluginCommandOutcome,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K>,
+    handlers: &mut LoopHandlers<F, R, E, K, C>,
 ) where
     F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
 {
@@ -569,6 +611,28 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
     match stream {
         Some(inner) => inner.next().await,
         None => None,
+    }
+}
+
+fn apply_compact_result(app: &mut App, result: CompactResult) {
+    match result {
+        Ok((messages, outcome)) => {
+            app.replace_messages(messages);
+            app.apply_agent_event(AgentEvent::Compacted {
+                before_messages: outcome.before_messages,
+                after_messages: outcome.after_messages,
+                summary_chars: outcome.summary.chars().count(),
+                trigger: outcome.trigger,
+            });
+        }
+
+        Err(CompactionError::NothingToCompact) => {
+            app.push_system_message("Nothing to compact yet.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("compaction failed: {err}"));
+        }
     }
 }
 
@@ -1428,6 +1492,7 @@ mod tests {
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
             },
+            |_, _| Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) }),
         )
         .await
         .expect("run_loop_with_fork should succeed");
@@ -1842,6 +1907,10 @@ mod tests {
             fork_session: |_: Option<usize>| {
                 Ok::<Option<(String, Option<Vec<Message>>)>, anyhow::Error>(None)
             },
+            on_compact: |_: Option<String>, _: Vec<Message>| {
+                Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
+                    as super::CompactFuture<'_>
+            },
         };
 
         super::apply_plugin_command_outcome(
@@ -1913,5 +1982,55 @@ mod tests {
         );
         assert_eq!(started.len(), 1);
         assert!(active_turn.stream.is_some());
+    }
+
+    #[test]
+    fn apply_compact_result_replaces_messages_and_handles_errors() {
+        use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+        use ox_core::message::Message;
+
+        let mut app = App::new("test-model").with_messages(vec![
+            Message::user("first"),
+            Message::assistant("reply"),
+            Message::user("second"),
+        ]);
+        app.apply_agent_event(ox_core::agent::AgentEvent::TurnUsage(Usage {
+            input_tokens: 9_000,
+            ..Usage::default()
+        }));
+        assert_eq!(app.latest_context_tokens(), 9_000);
+
+        let compacted_messages = vec![
+            Message::user("<compaction-summary>\nSummary body\n</compaction-summary>"),
+            Message::user("second"),
+        ];
+        let outcome = CompactionOutcome {
+            before_messages: 3,
+            after_messages: 2,
+            summary: "<compaction-summary>\nSummary body\n</compaction-summary>".into(),
+            trigger: CompactionTrigger::Manual,
+            compacted_prefix_len: 2,
+        };
+        super::apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
+        assert_eq!(app.messages(), compacted_messages.as_slice());
+        assert_eq!(app.latest_context_tokens(), 0);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Compacted context (manual): 3 -> 2 messages (55 chars summary)".into()
+            ))
+        );
+
+        super::apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System("Nothing to compact yet.".into()))
+        );
+
+        super::apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
+        ));
     }
 }

@@ -151,6 +151,8 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Compact conversation history, with an optional focus instruction.
+    Compact(Option<String>),
     /// Execute a local shell command via `sh -c` in the active working directory.
     RunShell {
         /// Shell command string to execute.
@@ -208,6 +210,7 @@ pub struct App {
     scroll: u16,
     status: AppStatus,
     usage: Usage,
+    latest_context_tokens: u64,
     context_window: Option<u64>,
     cwd: Option<String>,
     expanded: bool,
@@ -258,6 +261,7 @@ impl App {
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
+            latest_context_tokens: 0,
             context_window: None,
             cwd: None,
             expanded: false,
@@ -662,6 +666,11 @@ impl App {
         self.usage
     }
 
+    /// Returns the latest turn's context fill in tokens, or `0` before any turn or after reset.
+    pub const fn latest_context_tokens(&self) -> u64 {
+        self.latest_context_tokens
+    }
+
     /// Returns the configured model context window size in tokens, if known.
     pub const fn context_window(&self) -> Option<u64> {
         self.context_window
@@ -910,28 +919,7 @@ impl App {
                 name,
                 content,
                 is_error,
-            } => {
-                let next_status = if is_error {
-                    ToolCallStatus::Error(content)
-                } else {
-                    ToolCallStatus::Ok(content)
-                };
-                if let Some(TranscriptEntry::ToolCall { status, .. }) =
-                    self.entries.iter_mut().rev().find(
-                        |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
-                    )
-                {
-                    *status = next_status;
-                } else {
-                    self.entries.push(TranscriptEntry::ToolCall {
-                        id: call_id,
-                        name,
-                        arguments: String::new(),
-                        status: next_status,
-                    });
-                }
-                self.status = AppStatus::Thinking;
-            }
+            } => self.apply_tool_result(call_id, name, content, is_error),
 
             AgentEvent::TurnUsage(turn) => self.apply_turn_usage(turn),
 
@@ -958,10 +946,13 @@ impl App {
             AgentEvent::Compacted {
                 before_messages,
                 after_messages,
-                ..
+                summary_chars,
+                trigger,
             } => {
+                self.latest_context_tokens = 0;
+                let trigger_label = trigger.as_str();
                 self.entries.push(TranscriptEntry::System(format!(
-                    "Compacted conversation ({before_messages} -> {after_messages} messages)."
+                    "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
                 )));
                 self.scroll = 0;
             }
@@ -975,7 +966,36 @@ impl App {
         }
     }
 
-    const fn apply_turn_usage(&mut self, turn: Usage) {
+    fn apply_tool_result(
+        &mut self,
+        call_id: String,
+        name: String,
+        content: String,
+        is_error: bool,
+    ) {
+        let next_status = if is_error {
+            ToolCallStatus::Error(content)
+        } else {
+            ToolCallStatus::Ok(content)
+        };
+        if let Some(TranscriptEntry::ToolCall { status, .. }) =
+            self.entries.iter_mut().rev().find(
+                |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
+            )
+        {
+            *status = next_status;
+        } else {
+            self.entries.push(TranscriptEntry::ToolCall {
+                id: call_id,
+                name,
+                arguments: String::new(),
+                status: next_status,
+            });
+        }
+        self.status = AppStatus::Thinking;
+    }
+
+    fn apply_turn_usage(&mut self, turn: Usage) {
         self.usage.input_tokens = self.usage.input_tokens.saturating_add(turn.input_tokens);
         self.usage.output_tokens = self.usage.output_tokens.saturating_add(turn.output_tokens);
         self.usage.reasoning_tokens = self
@@ -990,6 +1010,7 @@ impl App {
             .usage
             .cache_write_tokens
             .saturating_add(turn.cache_write_tokens);
+        self.latest_context_tokens = turn.context_fill();
     }
 
     /// Hides earlier turns above a visual divider without mutating session history.
@@ -2469,5 +2490,69 @@ mod tests {
             Some(TranscriptEntry::System(msg))
                 if msg.contains("failed to attach") && msg.contains("exceeds max size")
         ));
+    }
+
+    #[test]
+    fn compact_command_dispatches_when_idle_and_rejects_when_busy() {
+        let mut app = App::new("test-model");
+        app.set_input("/compact".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Compact(None))
+        );
+
+        app.set_input("/compact focus on tests".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Compact(Some("focus on tests".into())))
+        );
+
+        app.submit_user_message("working".into(), Vec::new());
+        app.set_input("/compact".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Cannot compact while agent is running.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
+        use ox_core::compaction::CompactionTrigger;
+
+        let mut app = App::new("test-model");
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 12_000,
+            output_tokens: 500,
+            cache_read_tokens: 3_000,
+            ..Usage::default()
+        }));
+        assert_eq!(app.latest_context_tokens(), 15_500);
+
+        app.apply_agent_event(AgentEvent::Compacted {
+            before_messages: 12,
+            after_messages: 4,
+            summary_chars: 256,
+            trigger: CompactionTrigger::Auto,
+        });
+        assert_eq!(app.latest_context_tokens(), 0);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "Compacted context (auto): 12 -> 4 messages (256 chars summary)".into()
+            ))
+        );
+
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 4_000,
+            ..Usage::default()
+        }));
+        assert_eq!(app.latest_context_tokens(), 4_000);
+
+        app.set_input("/clear".into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(app.latest_context_tokens(), 0);
     }
 }

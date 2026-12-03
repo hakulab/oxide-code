@@ -177,6 +177,19 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 - `plugin_first`: tries a matching converter plugin first, falling back to native pass-through when supported and within `max_bytes`.
 - `error`: rejects all non-text attachments with an error.
 
+## `[compaction]`
+
+Optional conversation compaction settings controlling automatic context window compaction and summarization prompts.
+
+| Field                | Type      | Default | Description                                                                                             |
+| -------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean` | `true`  | Enable automatic compaction when latest-turn context fill reaches the effective threshold               |
+| `auto_compact_pct`   | `integer` | `85`    | Percentage of the model context window (`0..=100`) that triggers automatic compaction                   |
+| `reserve_tokens`     | `integer` | `16384` | Minimum token headroom reserved below the model context window                                          |
+| `keep_recent_tokens` | `integer` | `20000` | Approximate token budget of recent messages preserved verbatim during compaction                        |
+| `prompt`             | `string`  | None    | Optional inline summarization prompt overriding the built-in compaction template                        |
+| `prompt_file`        | `path`    | None    | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template |
+
 ## `[[hooks]]`
 
 Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](../extensions/hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.

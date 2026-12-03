@@ -33,7 +33,7 @@ pub struct ModelInput {
 /// Context window usage passed to external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextInput {
-    /// Cumulative tokens used in the session.
+    /// Latest-turn context tokens used.
     pub used_tokens: u64,
     /// Maximum context window size in tokens, when known.
     pub window_size: Option<u64>,
@@ -105,7 +105,7 @@ pub struct StatusContext<'a> {
     pub model_display: &'a str,
     /// Active working directory path, if configured.
     pub cwd: Option<&'a str>,
-    /// Cumulative tokens used in the session.
+    /// Latest-turn context tokens used.
     pub used_tokens: u64,
     /// Maximum context window size in tokens, when known.
     pub context_window: Option<u64>,
@@ -129,12 +129,11 @@ impl<'a> StatusContext<'a> {
     /// Builds a [`StatusContext`] from `app`, `ctx`, and `width`.
     #[must_use]
     pub fn from_app(app: &'a App, ctx: RenderCtx<'_>, width: u16) -> Self {
-        let usage = app.usage();
         Self {
             model: app.model(),
             model_display: app.model_display_name(),
             cwd: app.cwd(),
-            used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+            used_tokens: app.latest_context_tokens(),
             context_window: app.context_window(),
             status: app.status(),
             expanded: ctx.expanded,
@@ -748,7 +747,7 @@ mod tests {
 
         // >= 50%: warning
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens: 50_000,
+            input_tokens: 51_000,
             output_tokens: 0,
             ..Usage::default()
         }));
@@ -763,7 +762,7 @@ mod tests {
 
         // >= 80%: error
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens: 30_000,
+            input_tokens: 81_000,
             output_tokens: 0,
             ..Usage::default()
         }));
@@ -775,6 +774,61 @@ mod tests {
             .expect("context span");
         assert_eq!(ctx_span.content.as_ref(), "Ctx: 81%");
         assert_eq!(ctx_span.style, theme.tool.error);
+    }
+
+    #[test]
+    fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
+        use ox_core::compaction::CompactionTrigger;
+
+        let theme = Theme::default();
+        let mut app = App::new("m").with_context_window(100_000);
+
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 40_000,
+            output_tokens: 5_000,
+            cache_read_tokens: 10_000,
+            ..Usage::default()
+        }));
+        // Latest context fill is input + output + cache_read + cache_write = 55_000 (55%).
+        let line = build_statusline(&app, render_ctx(&theme, false), 80);
+        let ctx_span = line
+            .spans
+            .iter()
+            .find(|s| s.content.starts_with("Ctx:"))
+            .expect("context span");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 55%");
+
+        // A subsequent smaller turn replaces latest_context_tokens rather than accumulating.
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 19_000,
+            output_tokens: 1_000,
+            ..Usage::default()
+        }));
+        assert_eq!(app.latest_context_tokens(), 20_000);
+        assert_eq!(app.usage().input_tokens, 59_000);
+        let line = build_statusline(&app, render_ctx(&theme, false), 80);
+        let ctx_span = line
+            .spans
+            .iter()
+            .find(|s| s.content.starts_with("Ctx:"))
+            .expect("context span");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 20%");
+
+        // Compaction resets latest_context_tokens to 0.
+        app.apply_agent_event(AgentEvent::Compacted {
+            before_messages: 10,
+            after_messages: 3,
+            summary_chars: 420,
+            trigger: CompactionTrigger::Manual,
+        });
+        assert_eq!(app.latest_context_tokens(), 0);
+        let line = build_statusline(&app, render_ctx(&theme, false), 80);
+        let ctx_span = line
+            .spans
+            .iter()
+            .find(|s| s.content.starts_with("Ctx:"))
+            .expect("context span");
+        assert_eq!(ctx_span.content.as_ref(), "Ctx: 0%");
     }
 
     #[test]
@@ -805,7 +859,7 @@ mod tests {
 
         // 45% triggers error under custom thresholds
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens: 20_000,
+            input_tokens: 45_000,
             output_tokens: 0,
             ..Usage::default()
         }));

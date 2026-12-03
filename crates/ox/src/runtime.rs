@@ -13,8 +13,8 @@ use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    AttachmentsConfig, Config, KeybindingsConfig, LoadedConfig, ProviderConfig, ProviderWire,
-    StatusLineConfig, TuiConfigPatch,
+    AttachmentsConfig, CompactionConfig, Config, KeybindingsConfig, LoadedConfig, ProviderConfig,
+    ProviderWire, StatusLineConfig, TuiConfigPatch,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
@@ -42,6 +42,7 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) keybindings: KeybindingsConfig,
     pub(crate) tui: TuiConfigPatch,
     pub(crate) attachments: AttachmentsConfig,
+    pub(crate) compaction: CompactionConfig,
     pub(crate) catalog_model: Option<CatalogModel>,
 }
 
@@ -260,6 +261,7 @@ pub(crate) async fn resolve_provider_with_default(
         keybindings: KeybindingsConfig::new(),
         tui: TuiConfigPatch::default(),
         attachments: AttachmentsConfig::default(),
+        compaction: CompactionConfig::default(),
         catalog_model: catalog_entry.cloned(),
     })
 }
@@ -358,6 +360,7 @@ fn resolve_runtime_from_config(
         keybindings: cfg.keybindings,
         tui: cfg.tui,
         attachments: cfg.attachments,
+        compaction: cfg.compaction,
         catalog_model: catalog_entry.cloned(),
     })
 }
