@@ -9,11 +9,11 @@ use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
-    sse_event_stream,
+    Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
+    send_with_retry, sse_event_stream,
 };
 use crate::config::ProviderConfig;
-use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Google Gemini API.
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -341,6 +341,8 @@ struct GeminiPart {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    inline_data: Option<GeminiInlineData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     thought: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thought_signature: Option<String>,
@@ -350,10 +352,18 @@ struct GeminiPart {
     function_response: Option<GeminiFunctionResponseOut>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiInlineData {
+    mime_type: String,
+    data: String,
+}
+
 impl GeminiPart {
     fn text(text: String) -> Self {
         Self {
             text: Some(text),
+            inline_data: None,
             thought: None,
             thought_signature: None,
             function_call: None,
@@ -368,12 +378,46 @@ impl GeminiPart {
         match block {
             ContentBlock::Text { text } => Ok(Some(Self::text(text.clone()))),
 
-            ContentBlock::Attachment { media_type, .. } => Err(ClientError::UnsupportedContent(
-                format!("attachments ({media_type}) are not yet supported on the Google wire"),
-            )),
+            ContentBlock::Attachment {
+                media_type, source, ..
+            } => {
+                let AttachmentSource::Base64 { data } = source else {
+                    return Err(ClientError::UnsupportedContent(
+                        "unresolved blob_ref attachment cannot be serialized on the Google wire"
+                            .into(),
+                    ));
+                };
+                let Some(normalized) = normalize_media_type(media_type) else {
+                    return Err(ClientError::UnsupportedContent(format!(
+                        "unsupported attachment media type `{media_type}` on the Google wire"
+                    )));
+                };
+                if normalized.starts_with("image/")
+                    || normalized == "application/pdf"
+                    || normalized.starts_with("audio/")
+                    || normalized.starts_with("video/")
+                {
+                    Ok(Some(Self {
+                        text: None,
+                        inline_data: Some(GeminiInlineData {
+                            mime_type: normalized,
+                            data: data.clone(),
+                        }),
+                        thought: None,
+                        thought_signature: None,
+                        function_call: None,
+                        function_response: None,
+                    }))
+                } else {
+                    Err(ClientError::UnsupportedContent(format!(
+                        "unsupported attachment media type `{media_type}` on the Google wire"
+                    )))
+                }
+            }
 
             ContentBlock::Reasoning { text, signature } => Ok(Some(Self {
                 text: Some(text.clone()),
+                inline_data: None,
                 thought: Some(true),
                 thought_signature: signature.clone(),
                 function_call: None,
@@ -389,6 +433,7 @@ impl GeminiPart {
                 thought_signature,
             } => Ok(Some(Self {
                 text: None,
+                inline_data: None,
                 thought: None,
                 thought_signature: thought_signature.clone(),
                 function_call: Some(GeminiFunctionCallOut {
@@ -416,6 +461,7 @@ impl GeminiPart {
                 };
                 Ok(Some(Self {
                     text: None,
+                    inline_data: None,
                     thought: None,
                     thought_signature: None,
                     function_call: None,
@@ -892,26 +938,106 @@ mod tests {
     }
 
     #[test]
-    fn from_request_rejects_attachment_blocks() {
+    fn serializes_supported_attachments_and_rejects_invalid_ones() {
         let req = Request {
             model: "gemini-4-carbon".into(),
             system: None,
             messages: vec![Message {
                 role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: crate::message::AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
+                content: vec![
+                    ContentBlock::Attachment {
+                        media_type: "Image/PNG".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "aGVsbG8=".into(),
+                        },
                     },
-                }],
+                    ContentBlock::Attachment {
+                        media_type: "application/pdf; name=spec.pdf".into(),
+                        filename: Some("spec.pdf".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "BBBB".into(),
+                        },
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "audio/mp3".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "SUQz".into(),
+                        },
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "video/mp4".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "AAAA".into(),
+                        },
+                    },
+                ],
             }],
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: None,
         };
 
-        let err = GeminiRequest::from_request(&req).unwrap_err();
+        let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+        let parts = &encoded["contents"][0]["parts"];
+        assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[0]["inlineData"]["data"], "aGVsbG8=");
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "application/pdf");
+        assert_eq!(parts[1]["inlineData"]["data"], "BBBB");
+        assert_eq!(parts[2]["inlineData"]["mimeType"], "audio/mp3");
+        assert_eq!(parts[2]["inlineData"]["data"], "SUQz");
+        assert_eq!(parts[3]["inlineData"]["mimeType"], "video/mp4");
+        assert_eq!(parts[3]["inlineData"]["data"], "AAAA");
+
+        let blob_ref_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: AttachmentSource::BlobRef {
+                        sha256: "abc123".into(),
+                        size_bytes: 5,
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = GeminiRequest::from_request(&blob_ref_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let unsupported_mime_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "application/zip".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "UEsDBAo=".into(),
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = GeminiRequest::from_request(&unsupported_mime_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let empty_subtype_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "audio/".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "SUQz".into(),
+                    },
+                }],
+            }],
+            ..req
+        };
+        let err = GeminiRequest::from_request(&empty_subtype_req).unwrap_err();
         assert!(matches!(err, ClientError::UnsupportedContent(_)));
     }
 }

@@ -325,6 +325,25 @@ pub(crate) trait SseParser: Send + 'static {
     fn on_eof(&mut self, _pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {}
 }
 
+/// Normalizes a MIME media type to its lowercase `type/subtype` essence.
+///
+/// Strips optional `;...` parameters, trims whitespace, lowercases ASCII, and returns `None` if
+/// either the type or subtype is empty or contains extra `/` separators.
+pub(crate) fn normalize_media_type(raw: &str) -> Option<String> {
+    let essence = raw.split(';').next()?.trim();
+    let (kind, subtype) = essence.split_once('/')?;
+    let kind = kind.trim();
+    let subtype = subtype.trim();
+    if kind.is_empty() || subtype.is_empty() || subtype.contains('/') {
+        return None;
+    }
+    Some(format!(
+        "{}/{}",
+        kind.to_ascii_lowercase(),
+        subtype.to_ascii_lowercase()
+    ))
+}
+
 /// Wraps a `reqwest` response byte stream in an SSE line framer driven by `parser`.
 pub(crate) fn sse_event_stream<P: SseParser>(
     response: reqwest::Response,
@@ -554,8 +573,8 @@ mod tests {
 
     use super::{
         ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent,
-        SseParser, SseStreamState, StopReason, build_http_client, parse_retry_after,
-        resolve_credential, retry_delay, send_with_retry,
+        SseParser, SseStreamState, StopReason, build_http_client, normalize_media_type,
+        parse_retry_after, resolve_credential, retry_delay, send_with_retry,
     };
     use crate::config::ProviderWire;
     use crate::test_support::test_provider_config;
@@ -913,5 +932,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn normalize_media_type_handles_case_parameters_and_invalid_inputs() {
+        assert_eq!(
+            normalize_media_type("Image/PNG").as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(
+            normalize_media_type(" application/pdf ; name=spec.pdf ").as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(normalize_media_type("image/"), None);
+        assert_eq!(normalize_media_type("audio/"), None);
+        assert_eq!(normalize_media_type("video/"), None);
+        assert_eq!(normalize_media_type("/png"), None);
+        assert_eq!(normalize_media_type("image"), None);
+        assert_eq!(normalize_media_type("image/png/extra"), None);
+        assert_eq!(normalize_media_type(""), None);
     }
 }

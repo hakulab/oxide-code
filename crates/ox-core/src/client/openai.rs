@@ -9,11 +9,11 @@ use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
-    sse_event_stream,
+    Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
+    send_with_retry, sse_event_stream,
 };
 use crate::config::ProviderConfig;
-use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the `OpenAI` API.
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -352,24 +352,41 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Resul
         Role::Assistant => "assistant",
     };
 
+    let has_attachment = msg
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Attachment { .. }));
+    let mut parts: Vec<ResponsesContentPart> = Vec::new();
+
     for block in &msg.content {
         match block {
             ContentBlock::Text { text } => {
-                out.push(ResponsesInputItem::Message {
-                    role,
-                    content: text.clone(),
-                });
+                if has_attachment {
+                    parts.push(ResponsesContentPart::Text { text: text.clone() });
+                } else {
+                    out.push(ResponsesInputItem::Message {
+                        role,
+                        content: ResponsesMessageContent::Text(text.clone()),
+                    });
+                }
             }
 
-            ContentBlock::Attachment { media_type, .. } => {
-                return Err(ClientError::UnsupportedContent(format!(
-                    "attachments ({media_type}) are not yet supported on the OpenAI wire"
-                )));
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                source,
+            } => {
+                parts.push(ResponsesContentPart::from_attachment(
+                    media_type,
+                    filename.as_deref(),
+                    source,
+                )?);
             }
 
             ContentBlock::Reasoning { .. } => {}
 
             ContentBlock::RedactedReasoning { data } => {
+                flush_parts(role, &mut parts, out);
                 out.push(ResponsesInputItem::Reasoning {
                     summary: Vec::new(),
                     encrypted_content: data.clone(),
@@ -382,6 +399,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Resul
                 arguments,
                 thought_signature: _,
             } => {
+                flush_parts(role, &mut parts, out);
                 out.push(ResponsesInputItem::FunctionCall {
                     call_id: id.clone(),
                     name: name.clone(),
@@ -395,6 +413,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Resul
                 content,
                 is_error: _,
             } => {
+                flush_parts(role, &mut parts, out);
                 out.push(ResponsesInputItem::FunctionCallOutput {
                     call_id: call_id.clone(),
                     output: content.clone(),
@@ -403,7 +422,22 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Resul
         }
     }
 
+    flush_parts(role, &mut parts, out);
+
     Ok(())
+}
+
+fn flush_parts(
+    role: &'static str,
+    parts: &mut Vec<ResponsesContentPart>,
+    out: &mut Vec<ResponsesInputItem>,
+) {
+    if !parts.is_empty() {
+        out.push(ResponsesInputItem::Message {
+            role,
+            content: ResponsesMessageContent::Parts(std::mem::take(parts)),
+        });
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -411,7 +445,7 @@ fn push_message_items(msg: &Message, out: &mut Vec<ResponsesInputItem>) -> Resul
 enum ResponsesInputItem {
     Message {
         role: &'static str,
-        content: String,
+        content: ResponsesMessageContent,
     },
     Reasoning {
         summary: Vec<Value>,
@@ -427,6 +461,57 @@ enum ResponsesInputItem {
         call_id: String,
         output: String,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ResponsesMessageContent {
+    Text(String),
+    Parts(Vec<ResponsesContentPart>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+enum ResponsesContentPart {
+    #[serde(rename = "input_text")]
+    Text { text: String },
+    #[serde(rename = "input_image")]
+    Image { image_url: String },
+    #[serde(rename = "input_file")]
+    File { filename: String, file_data: String },
+}
+
+impl ResponsesContentPart {
+    fn from_attachment(
+        media_type: &str,
+        filename: Option<&str>,
+        source: &AttachmentSource,
+    ) -> Result<Self, ClientError> {
+        let AttachmentSource::Base64 { data } = source else {
+            return Err(ClientError::UnsupportedContent(
+                "unresolved blob_ref attachment cannot be serialized on the OpenAI wire".into(),
+            ));
+        };
+        let Some(normalized) = normalize_media_type(media_type) else {
+            return Err(ClientError::UnsupportedContent(format!(
+                "unsupported attachment media type `{media_type}` on the OpenAI wire"
+            )));
+        };
+        if normalized.starts_with("image/") {
+            Ok(Self::Image {
+                image_url: format!("data:{normalized};base64,{data}"),
+            })
+        } else if normalized == "application/pdf" {
+            Ok(Self::File {
+                filename: filename.unwrap_or("attachment.pdf").to_owned(),
+                file_data: format!("data:application/pdf;base64,{data}"),
+            })
+        } else {
+            Err(ClientError::UnsupportedContent(format!(
+                "unsupported attachment media type `{media_type}` on the OpenAI wire"
+            )))
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -871,26 +956,148 @@ mod tests {
     }
 
     #[test]
-    fn from_request_rejects_attachment_blocks() {
+    fn serializes_supported_attachments_and_rejects_invalid_ones() {
         let req = Request {
             model: "gpt-6.2-astra".into(),
             system: None,
             messages: vec![Message {
                 role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: crate::message::AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
+                content: vec![
+                    ContentBlock::Text {
+                        text: "Inspect these".into(),
                     },
-                }],
+                    ContentBlock::Attachment {
+                        media_type: "Image/PNG".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "aGVsbG8=".into(),
+                        },
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "application/pdf; name=spec.pdf".into(),
+                        filename: Some("spec.pdf".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "AAAA".into(),
+                        },
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "application/pdf".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "AAAA".into(),
+                        },
+                    },
+                ],
             }],
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: None,
         };
 
-        let err = ResponsesRequest::from_request(&req).unwrap_err();
+        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(encoded["input"][0]["type"], "message");
+        assert_eq!(encoded["input"][0]["role"], "user");
+        let content = &encoded["input"][0]["content"];
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[0]["text"], "Inspect these");
+        assert_eq!(content[1]["type"], "input_image");
+        assert_eq!(content[1]["image_url"], "data:image/png;base64,aGVsbG8=");
+        assert_eq!(content[2]["type"], "input_file");
+        assert_eq!(content[2]["filename"], "spec.pdf");
+        assert_eq!(content[2]["file_data"], "data:application/pdf;base64,AAAA");
+        assert_eq!(content[3]["type"], "input_file");
+        assert_eq!(content[3]["filename"], "attachment.pdf");
+        assert_eq!(content[3]["file_data"], "data:application/pdf;base64,AAAA");
+
+        let blob_ref_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: AttachmentSource::BlobRef {
+                        sha256: "abc123".into(),
+                        size_bytes: 5,
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = ResponsesRequest::from_request(&blob_ref_req).unwrap_err();
         assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let unsupported_mime_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "audio/mp3".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = ResponsesRequest::from_request(&unsupported_mime_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let empty_subtype_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            ..req
+        };
+        let err = ResponsesRequest::from_request(&empty_subtype_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+    }
+
+    #[test]
+    fn flushes_attachment_parts_around_non_message_blocks() {
+        let req = Request {
+            model: "gpt-6.2-astra".into(),
+            system: None,
+            messages: vec![Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Attachment {
+                        media_type: "image/png".into(),
+                        filename: None,
+                        source: AttachmentSource::Base64 {
+                            data: "aGVsbG8=".into(),
+                        },
+                    },
+                    ContentBlock::RedactedReasoning {
+                        data: "enc-mid".into(),
+                    },
+                    ContentBlock::Text {
+                        text: "After reasoning".into(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call_mid".into(),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({"path": "a.rs"}),
+                        thought_signature: None,
+                    },
+                ],
+            }],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(encoded["input"][0]["type"], "message");
+        assert_eq!(encoded["input"][0]["content"][0]["type"], "input_image");
+        assert_eq!(encoded["input"][1]["type"], "reasoning");
+        assert_eq!(encoded["input"][2]["type"], "message");
+        assert_eq!(encoded["input"][2]["content"][0]["type"], "input_text");
+        assert_eq!(encoded["input"][3]["type"], "function_call");
     }
 }

@@ -9,11 +9,11 @@ use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, has_extra_header, resolve_credential, send_with_retry,
-    sse_event_stream,
+    Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
+    send_with_retry, sse_event_stream,
 };
 use crate::config::ProviderConfig;
-use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
 /// Default base URL for the Anthropic Messages API.
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -434,6 +434,12 @@ enum AnthropicContentBlock {
     Text {
         text: String,
     },
+    Image {
+        source: AnthropicBase64Source,
+    },
+    Document {
+        source: AnthropicBase64Source,
+    },
     Thinking {
         thinking: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -455,14 +461,55 @@ enum AnthropicContentBlock {
     },
 }
 
+#[derive(Debug, Serialize)]
+struct AnthropicBase64Source {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: String,
+    data: String,
+}
+
 impl AnthropicContentBlock {
     fn from_block(block: &ContentBlock) -> Result<Self, ClientError> {
         match block {
             ContentBlock::Text { text } => Ok(Self::Text { text: text.clone() }),
 
-            ContentBlock::Attachment { media_type, .. } => Err(ClientError::UnsupportedContent(
-                format!("attachments ({media_type}) are not yet supported on the Anthropic wire"),
-            )),
+            ContentBlock::Attachment {
+                media_type, source, ..
+            } => {
+                let AttachmentSource::Base64 { data } = source else {
+                    return Err(ClientError::UnsupportedContent(
+                        "unresolved blob_ref attachment cannot be serialized on the Anthropic wire"
+                            .into(),
+                    ));
+                };
+                let Some(normalized) = normalize_media_type(media_type) else {
+                    return Err(ClientError::UnsupportedContent(format!(
+                        "unsupported attachment media type `{media_type}` on the Anthropic wire"
+                    )));
+                };
+                if normalized.starts_with("image/") {
+                    Ok(Self::Image {
+                        source: AnthropicBase64Source {
+                            kind: "base64",
+                            media_type: normalized,
+                            data: data.clone(),
+                        },
+                    })
+                } else if normalized == "application/pdf" {
+                    Ok(Self::Document {
+                        source: AnthropicBase64Source {
+                            kind: "base64",
+                            media_type: normalized,
+                            data: data.clone(),
+                        },
+                    })
+                } else {
+                    Err(ClientError::UnsupportedContent(format!(
+                        "unsupported attachment media type `{media_type}` on the Anthropic wire"
+                    )))
+                }
+            }
 
             ContentBlock::Reasoning { text, signature } => Ok(Self::Thinking {
                 thinking: text.clone(),
@@ -1024,26 +1071,97 @@ mod tests {
     }
 
     #[test]
-    fn from_request_rejects_attachment_blocks() {
+    fn serializes_supported_attachments_and_rejects_invalid_ones() {
         let req = Request {
             model: "claude-sonnet-5-5".into(),
             system: None,
             messages: vec![Message {
                 role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: crate::message::AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
+                content: vec![
+                    ContentBlock::Text {
+                        text: "Inspect these".into(),
                     },
-                }],
+                    ContentBlock::Attachment {
+                        media_type: "Image/PNG".into(),
+                        filename: Some("diagram.png".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "aGVsbG8=".into(),
+                        },
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "application/pdf; name=spec.pdf".into(),
+                        filename: Some("spec.pdf".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "AAAA".into(),
+                        },
+                    },
+                ],
             }],
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: None,
         };
 
-        let err = AnthropicRequest::from_request(&req).unwrap_err();
+        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
+        let content = &encoded["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "Inspect these");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/png");
+        assert_eq!(content[1]["source"]["data"], "aGVsbG8=");
+        assert_eq!(content[2]["type"], "document");
+        assert_eq!(content[2]["source"]["type"], "base64");
+        assert_eq!(content[2]["source"]["media_type"], "application/pdf");
+        assert_eq!(content[2]["source"]["data"], "AAAA");
+
+        let blob_ref_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: AttachmentSource::BlobRef {
+                        sha256: "abc123".into(),
+                        size_bytes: 5,
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = AnthropicRequest::from_request(&blob_ref_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let unsupported_mime_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "audio/mp3".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = AnthropicRequest::from_request(&unsupported_mime_req).unwrap_err();
+        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+
+        let empty_subtype_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: "image/".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                }],
+            }],
+            ..req
+        };
+        let err = AnthropicRequest::from_request(&empty_subtype_req).unwrap_err();
         assert!(matches!(err, ClientError::UnsupportedContent(_)));
     }
 }
