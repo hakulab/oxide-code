@@ -330,38 +330,28 @@ pub fn render_markdown_incremental_with_options(
 }
 
 fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>, ascii: bool) -> String {
-    if ascii {
-        return match (opening, rule_width) {
-            (true, Some(w)) if !lang.is_empty() => {
-                let header = format!("+- {lang} ");
-                let pad = w.saturating_sub(header.width());
-                format!("{header}{}", "-".repeat(pad))
-            }
-
-            (true | false, Some(w)) => format!("+{}", "-".repeat(w.saturating_sub(1))),
-
-            (true, None) if !lang.is_empty() => format!("+- {lang} "),
-
-            (true | false, None) => "+---".to_owned(),
-        };
-    }
+    let (open_wide, close_wide, open_narrow, close_narrow, dash) = if ascii {
+        ('+', '+', '+', '+', "-")
+    } else {
+        ('╭', '╰', '┌', '└', "─")
+    };
 
     match (opening, rule_width) {
         (true, Some(w)) if !lang.is_empty() => {
-            let header = format!("╭─ {lang} ");
+            let header = format!("{open_wide}{dash} {lang} ");
             let pad = w.saturating_sub(header.width());
-            format!("{header}{}", "─".repeat(pad))
+            format!("{header}{}", dash.repeat(pad))
         }
 
-        (true, Some(w)) => format!("╭{}", "─".repeat(w.saturating_sub(1))),
+        (true, Some(w)) => format!("{open_wide}{}", dash.repeat(w.saturating_sub(1))),
 
-        (false, Some(w)) => format!("╰{}", "─".repeat(w.saturating_sub(1))),
+        (false, Some(w)) => format!("{close_wide}{}", dash.repeat(w.saturating_sub(1))),
 
-        (true, None) if !lang.is_empty() => format!("┌─ {lang} "),
+        (true, None) if !lang.is_empty() => format!("{open_narrow}{dash} {lang} "),
 
-        (true, None) => "┌───".to_owned(),
+        (true, None) => format!("{open_narrow}{}", dash.repeat(3)),
 
-        (false, None) => "└───".to_owned(),
+        (false, None) => format!("{close_narrow}{}", dash.repeat(3)),
     }
 }
 

@@ -24,8 +24,8 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](commands.md) for interactive slash commands and keybindings.
 
-| Flag                  | Description                                                 |
-| --------------------- | ----------------------------------------------------------- |
+| Flag                  | Description                                                             |
+| --------------------- | ----------------------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)              |
 | `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)             |
 | `--trust`             | Trust the current workspace for project-local `.ox/` config and plugins |

@@ -701,67 +701,81 @@ fn push_gutter_lines(
     }
 }
 
-fn wrap_single_line(raw_line: &str, max_width: usize) -> Vec<String> {
+fn wrap_single_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usize, usize)> {
     if max_width == 0 || raw_line.is_empty() {
-        return vec![raw_line.to_owned()];
+        return vec![(0, raw_line.len())];
     }
 
     let mut out = Vec::new();
-    let mut current = String::new();
+    let mut line_start = 0usize;
+    let mut line_end = 0usize;
     let mut current_w = 0usize;
-    let mut chars = raw_line.chars().peekable();
+    let mut chars = raw_line.char_indices().peekable();
 
-    while let Some(&ch) = chars.peek() {
+    while let Some(&(tok_start, ch)) = chars.peek() {
         let is_ws = ch.is_whitespace();
-        let mut token = String::new();
+        let mut tok_end = tok_start;
         let mut tok_w = 0usize;
-        while let Some(&c) = chars.peek() {
+        while let Some(&(i, c)) = chars.peek() {
             if c.is_whitespace() != is_ws {
                 break;
             }
             chars.next();
-            token.push(c);
+            tok_end = i + c.len_utf8();
             tok_w += c.width().unwrap_or(0);
         }
 
         if is_ws {
             if current_w + tok_w <= max_width {
-                current.push_str(&token);
+                line_end = tok_end;
                 current_w += tok_w;
             } else {
-                out.push(std::mem::take(&mut current));
+                out.push((line_start, line_end));
+                line_start = tok_end;
+                line_end = tok_end;
                 current_w = 0;
             }
             continue;
         }
 
         if current_w > 0 && current_w + tok_w > max_width {
-            out.push(current.trim_end().to_owned());
-            current.clear();
+            let trimmed_end = line_start + raw_line[line_start..line_end].trim_end().len();
+            out.push((line_start, trimmed_end));
+            line_start = tok_start;
+            line_end = tok_start;
             current_w = 0;
         }
 
         if current_w + tok_w <= max_width {
-            current.push_str(&token);
+            line_end = tok_end;
             current_w += tok_w;
         } else {
-            for c in token.chars() {
+            for (ci, c) in raw_line[tok_start..tok_end].char_indices() {
+                let abs_i = tok_start + ci;
                 let cw = c.width().unwrap_or(0);
                 if current_w > 0 && current_w + cw > max_width {
-                    out.push(std::mem::take(&mut current));
+                    out.push((line_start, line_end));
+                    line_start = abs_i;
                     current_w = 0;
                 }
-                current.push(c);
+                line_end = abs_i + c.len_utf8();
                 current_w += cw;
             }
         }
     }
 
-    if !current.is_empty() || out.is_empty() {
-        out.push(current);
+    if line_end > line_start || out.is_empty() {
+        out.push((line_start, line_end));
     }
 
     out
+}
+
+fn wrap_single_line(raw_line: &str, max_width: usize) -> Vec<String> {
+    wrap_single_line_ranges(raw_line, max_width)
+        .into_iter()
+        .map(|(start, end)| raw_line[start..end].to_owned())
+        .collect()
 }
 
 fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
@@ -958,36 +972,19 @@ fn render_input_border(
     area: Rect,
 ) -> Rect {
     let block = match border {
-        InputBorderStyle::TopBottom => {
-            let block = Block::default()
-                .borders(Borders::TOP | Borders::BOTTOM)
-                .border_style(border_style);
-            if ascii {
-                block.border_set(ASCII_BORDER_SET)
-            } else {
-                block
-            }
-        }
-
-        InputBorderStyle::Rounded => {
-            let block = Block::bordered().border_style(border_style);
-            if ascii {
-                block.border_set(ASCII_BORDER_SET)
-            } else {
-                block.border_type(BorderType::Rounded)
-            }
-        }
-
-        InputBorderStyle::Plain => {
-            let block = Block::bordered().border_style(border_style);
-            if ascii {
-                block.border_set(ASCII_BORDER_SET)
-            } else {
-                block
-            }
-        }
-
+        InputBorderStyle::TopBottom => Block::default()
+            .borders(Borders::TOP | Borders::BOTTOM)
+            .border_style(border_style),
+        InputBorderStyle::Rounded => Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border_style),
+        InputBorderStyle::Plain => Block::bordered().border_style(border_style),
         InputBorderStyle::None => return area,
+    };
+    let block = if ascii {
+        block.border_set(ASCII_BORDER_SET)
+    } else {
+        block
     };
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1052,25 +1049,39 @@ fn render_input(
     frame.render_widget(widget, content_area);
 
     if focused && content_area.width > 0 && content_area.height > 0 {
-        let prefix = &app.input()[..app.cursor().min(app.input().len())];
+        let input = app.input();
+        let cursor = app.cursor().min(input.len());
         let content_width = usize::from(content_area.width);
         let mut cursor_row = 0usize;
         let mut cursor_col = usize::from(prompt_width);
-        let logical_lines: Vec<&str> = prefix.split('\n').collect();
-        for (idx, line) in logical_lines.iter().enumerate() {
+        let mut line_byte_start = 0usize;
+
+        for (idx, full_line) in input.split('\n').enumerate() {
             let line_prefix = if idx == 0 {
                 cfg.prompt.as_str()
             } else {
                 continuation_pad.as_str()
             };
-            let prefixed = format!("{line_prefix}{line}");
-            let wrapped = wrap_single_line(&prefixed, content_width);
-            if idx + 1 < logical_lines.len() {
-                cursor_row += wrapped.len();
-            } else {
-                cursor_row += wrapped.len().saturating_sub(1);
-                cursor_col = wrapped.last().map_or(0, |s| s.width());
+            let prefixed = format!("{line_prefix}{full_line}");
+            let ranges = wrap_single_line_ranges(&prefixed, content_width);
+            let line_byte_end = line_byte_start + full_line.len();
+            if cursor <= line_byte_end {
+                let target = line_prefix.len() + (cursor - line_byte_start);
+                if let Some((row_offset, &(start, _))) = ranges
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &(_, end))| target <= end)
+                {
+                    cursor_row += row_offset;
+                    cursor_col = prefixed[start..target.max(start)].width();
+                } else if let Some(&(start, end)) = ranges.last() {
+                    cursor_row += ranges.len().saturating_sub(1);
+                    cursor_col = prefixed[start..end].width();
+                }
+                break;
             }
+            cursor_row += ranges.len();
+            line_byte_start = line_byte_end + 1;
         }
         let max_x = content_area
             .x
@@ -1894,6 +1905,14 @@ mod tests {
         let (_, cursor) = render_with_cursor(&app, 12, 12);
         // Layout height 12: transcript (7) + input (4, rows 7..11, content rows 8..10) + status (1).
         assert_eq!(cursor, Position::new(9, 9));
+
+        // Move cursor inside "world" ("hello wo|rld foo"): "world" wraps onto row 1 because of the
+        // characters after the cursor, so the cursor must stay on row 1 at col 2.
+        for _ in 0..7 {
+            app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        }
+        let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
+        assert_eq!(mid_cursor, Position::new(2, 9));
     }
 
     #[test]
