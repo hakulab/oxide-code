@@ -51,6 +51,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort: runtime.reasoning_effort,
         max_turns: args.max_turns,
+        ..AgentConfig::new("")
     };
     run_agent(AgentRunParams {
         wire,
@@ -283,7 +284,8 @@ async fn render_agent_stream(
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::TurnUsage(_)
-            | AgentEvent::SteeringInjected { .. } => {}
+            | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::Compacted { .. } => {}
         }
     }
 

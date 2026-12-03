@@ -898,6 +898,17 @@ impl App {
                 self.scroll = 0;
             }
 
+            AgentEvent::Compacted {
+                before_messages,
+                after_messages,
+                ..
+            } => {
+                self.entries.push(TranscriptEntry::System(format!(
+                    "Compacted conversation ({before_messages} -> {after_messages} messages)."
+                )));
+                self.scroll = 0;
+            }
+
             AgentEvent::Error(err) => {
                 self.status = AppStatus::Idle;
                 self.entries

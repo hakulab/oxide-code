@@ -91,6 +91,7 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             max_output_tokens,
             reasoning_effort,
             max_turns,
+            ..AgentConfig::new("")
         };
         let mut agent = Agent::new(
             Arc::clone(&wire),
@@ -173,6 +174,7 @@ async fn build_chat_agent_with_default_config(
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort,
         max_turns: chat.max_turns,
+        ..AgentConfig::new("")
     };
     let mut app = App::new(&runtime.wire_model)
         .with_provider(provider_name)

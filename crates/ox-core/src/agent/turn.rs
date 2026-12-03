@@ -7,13 +7,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::AgentEvent;
 use super::steering::cancelled_or_pending;
-use crate::client::{Request, ResponseEvent, StopReason, Wire};
+use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::message::ContentBlock;
 
 pub(super) struct TurnOutput {
     pub(super) assistant_blocks: Vec<ContentBlock>,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) stop_reason: StopReason,
+    pub(super) usage: Option<Usage>,
 }
 
 struct TurnAccumulator {
@@ -23,6 +24,7 @@ struct TurnAccumulator {
     reasoning_sig: Option<String>,
     tool_calls: Vec<(String, String, Value)>,
     stop_reason: StopReason,
+    usage: Option<Usage>,
 }
 
 impl TurnAccumulator {
@@ -34,6 +36,7 @@ impl TurnAccumulator {
             reasoning_sig: None,
             tool_calls: Vec::new(),
             stop_reason: StopReason::EndTurn,
+            usage: None,
         }
     }
 
@@ -96,7 +99,10 @@ impl TurnAccumulator {
                 true
             }
 
-            ResponseEvent::Usage(usage) => tx.send(AgentEvent::TurnUsage(usage)).is_ok(),
+            ResponseEvent::Usage(usage) => {
+                self.usage = Some(usage);
+                tx.send(AgentEvent::TurnUsage(usage)).is_ok()
+            }
 
             ResponseEvent::Done(reason) => {
                 self.stop_reason = reason;
@@ -123,6 +129,7 @@ impl TurnAccumulator {
             assistant_blocks: self.assistant_blocks,
             tool_calls: self.tool_calls,
             stop_reason: self.stop_reason,
+            usage: self.usage,
         }
     }
 }

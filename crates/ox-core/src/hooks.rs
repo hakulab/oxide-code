@@ -172,6 +172,15 @@ pub struct HookInput {
     /// Optional reason or context attached to [`HookEvent::PermissionRequest`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Active session identifier, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Compaction trigger (`"manual"` or `"auto"`), when firing [`HookEvent::PreCompact`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    /// Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
 }
 
 impl HookInput {
@@ -239,8 +248,18 @@ impl HookInput {
     }
 
     /// Constructs a [`HookEvent::PreCompact`] payload.
-    pub fn pre_compact(cwd: impl Into<PathBuf>) -> Self {
-        Self::bare(HookEvent::PreCompact, cwd)
+    pub fn pre_compact(
+        cwd: impl Into<PathBuf>,
+        session_id: Option<String>,
+        trigger: Option<String>,
+        custom_instructions: Option<String>,
+    ) -> Self {
+        Self {
+            session_id,
+            trigger,
+            custom_instructions,
+            ..Self::bare(HookEvent::PreCompact, cwd)
+        }
     }
 
     /// Constructs a [`HookEvent::SubagentStop`] payload.
@@ -272,6 +291,9 @@ impl HookInput {
             tool_output: None,
             tool_is_error: None,
             reason: None,
+            session_id: None,
+            trigger: None,
+            custom_instructions: None,
         }
     }
 }
@@ -870,7 +892,7 @@ mod tests {
         assert_eq!(perm.tool_name.as_deref(), Some("mcp__github__list_issues"));
         assert_eq!(perm.reason.as_deref(), Some("network tool"));
 
-        let pre_compact = HookInput::pre_compact("/tmp");
+        let pre_compact = HookInput::pre_compact("/tmp", None, None, None);
         assert_eq!(pre_compact.event, HookEvent::PreCompact);
 
         let subagent_stop = HookInput::subagent_stop("/tmp");
@@ -1166,6 +1188,7 @@ mod tests {
             prompt_sections: Vec::new(),
             attachment_converters: Vec::new(),
             hints: Vec::new(),
+            compaction: false,
         }
     }
 
