@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 const COLS: u16 = 88;
 const ROWS: u16 = 28;
-const CELL_W: u32 = 8;
+const CELL_W: f64 = 7.8;
 const CELL_H: u32 = 18;
 const FONT_SIZE: u32 = 13;
 const BASELINE_OFFSET: u32 = 13;
@@ -151,8 +151,8 @@ fn escape_xml(input: &str) -> String {
 }
 
 fn build_preview_app(theme: Theme) -> App {
-    let mut app = App::new("claude-sonnet-4-6")
-        .with_model_display_name("Claude Sonnet 4.6")
+    let mut app = App::new("claude-opus-5-5")
+        .with_model_display_name("Claude Opus 5.5")
         .with_theme(theme)
         .with_context_window(200_000)
         .with_cwd("oxide-code");
@@ -214,10 +214,10 @@ fn build_preview_app(theme: Theme) -> App {
 
 fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette) -> String {
     let area = buffer.area;
-    let width = u32::from(area.width) * CELL_W + PAD_X * 2;
+    let width = f64::from(area.width).mul_add(CELL_W, f64::from(PAD_X * 2));
     let height = TITLE_BAR_H + u32::from(area.height) * CELL_H + PAD_Y * 2;
     let title = escape_xml(&format!("ox - {theme_name}"));
-    let title_x = width / 2;
+    let title_x = width / 2.0;
     let bg_color = canvas.bg;
     let chrome_bg = canvas.chrome_bg;
     let border = canvas.border;
@@ -227,31 +227,31 @@ fn render_buffer_to_svg(buffer: &Buffer, theme_name: &str, canvas: CanvasPalette
     _ = writedoc!(
         svg,
         r##"
-        <svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{title}">
+        <svg xmlns="http://www.w3.org/2000/svg" width="{width:.1}" height="{height}" viewBox="0 0 {width:.1} {height}" role="img" aria-label="{title}">
           <defs>
-            <clipPath id="window-clip"><rect x="0" y="0" width="{width}" height="{height}" rx="10" ry="10"/></clipPath>
+            <clipPath id="window-clip"><rect x="0" y="0" width="{width:.1}" height="{height}" rx="10" ry="10"/></clipPath>
           </defs>
           <g clip-path="url(#window-clip)">
-            <rect x="0" y="0" width="{width}" height="{height}" fill="{bg_color}"/>
-            <rect x="0" y="0" width="{width}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>
-            <line x1="0" y1="{TITLE_BAR_H}" x2="{width}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>
+            <rect x="0" y="0" width="{width:.1}" height="{height}" fill="{bg_color}"/>
+            <rect x="0" y="0" width="{width:.1}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>
+            <line x1="0" y1="{TITLE_BAR_H}" x2="{width:.1}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>
             <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
             <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
             <circle cx="50" cy="17" r="5" fill="#27c93f"/>
-            <text x="{title_x}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>
+            <text x="{title_x:.1}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>
         "##
     );
 
     write_background_fills(&mut svg, buffer, canvas);
     write_text_rows(&mut svg, buffer, canvas);
 
-    let border_w = width - 1;
+    let border_w = width - 1.0;
     let border_h = height - 1;
     _ = writedoc!(
         svg,
         r#"
           </g>
-          <rect x="0.5" y="0.5" width="{border_w}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>
+          <rect x="0.5" y="0.5" width="{border_w:.1}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>
         </svg>
         "#
     );
@@ -280,12 +280,12 @@ fn write_background_fills(svg: &mut String, buffer: &Buffer, canvas: CanvasPalet
                 }
                 col += 1;
             }
-            let x = PAD_X + u32::from(start) * CELL_W;
+            let x = f64::from(start).mul_add(CELL_W, f64::from(PAD_X));
             let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H;
-            let w = u32::from(col - start) * CELL_W;
+            let w = f64::from(col - start) * CELL_W;
             _ = writeln!(
                 svg,
-                r#"      <rect x="{x}" y="{y}" width="{w}" height="{CELL_H}" fill="{bg}"/>"#
+                r#"      <rect x="{x:.1}" y="{y}" width="{w:.1}" height="{CELL_H}" fill="{bg}"/>"#
             );
         }
     }
@@ -342,13 +342,9 @@ fn write_text_rows(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
             if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
                 continue;
             }
-            let run_x = PAD_X + u32::from(run.start_col) * CELL_W;
-            let run_w = u32::from(run.cols) * CELL_W;
+            let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
             let fg = run.style.fg;
-            _ = write!(
-                svg,
-                r#"<tspan x="{run_x}" textLength="{run_w}" lengthAdjust="spacing" fill="{fg}""#
-            );
+            _ = write!(svg, r#"<tspan x="{run_x:.1}" fill="{fg}""#);
             if run.style.modifier.contains(Modifier::BOLD) {
                 _ = write!(svg, r#" font-weight="bold""#);
             }

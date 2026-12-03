@@ -8,7 +8,6 @@ use std::ops::Range;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr as _;
 
 use crate::render::highlight::{HighlightState, highlight_code_line};
 use crate::style::theme::Theme;
@@ -86,7 +85,7 @@ pub fn render_markdown(
 }
 
 /// Renders a Markdown string into styled Ratatui lines using an optional viewport `width` for
-/// horizontal rules, tables, and code fence headers.
+/// horizontal rules and tables.
 pub fn render_markdown_with_width(
     text: &str,
     first_prefix: Option<(&str, Style)>,
@@ -480,10 +479,10 @@ impl<'a> MarkdownRenderer<'a> {
                         .strip_suffix('\n')
                         .unwrap_or(&code_block.buffer);
                     if !body.is_empty() {
-                        let gutter = if self.ascii { "| " } else { "│ " };
+                        let gutter = self.code_block_gutter_span();
                         for raw_line in body.split('\n') {
                             let mut spans = self.blockquote_prefix_spans();
-                            spans.push(Span::styled(gutter, self.theme.markdown.code_fence));
+                            spans.push(gutter.clone());
                             spans.extend(highlight_code_line(
                                 raw_line,
                                 &code_block.lang,
@@ -493,10 +492,6 @@ impl<'a> MarkdownRenderer<'a> {
                             self.push_line(spans);
                         }
                     }
-                    let fence_label = format_code_fence(false, "", self.rule_width, self.ascii);
-                    let mut spans = self.blockquote_prefix_spans();
-                    spans.push(Span::styled(fence_label, self.theme.markdown.code_fence));
-                    self.push_line(spans);
                 }
                 self.finish_block(range.end);
             }
@@ -552,6 +547,16 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
+    fn code_block_gutter_span(&self) -> Span<'static> {
+        let gutter = if self.ascii { "| " } else { "▎ " };
+        let style = self
+            .theme
+            .markdown
+            .code_fence
+            .remove_modifier(Modifier::ITALIC);
+        Span::styled(gutter, style)
+    }
+
     fn start_code_block(&mut self, kind: CodeBlockKind<'_>, start: usize) {
         self.flush_line();
         self.maybe_insert_blank_line(start);
@@ -560,10 +565,12 @@ impl<'a> MarkdownRenderer<'a> {
             CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
             CodeBlockKind::Indented => String::new(),
         };
-        let fence_label = format_code_fence(true, &lang, self.rule_width, self.ascii);
-        let mut spans = self.blockquote_prefix_spans();
-        spans.push(Span::styled(fence_label, self.theme.markdown.code_fence));
-        self.push_line(spans);
+        if !lang.is_empty() {
+            let mut spans = self.blockquote_prefix_spans();
+            spans.push(self.code_block_gutter_span());
+            spans.push(Span::styled(lang.clone(), self.theme.markdown.code_fence));
+            self.push_line(spans);
+        }
         self.code_block = Some(CodeBlockState {
             lang,
             highlight_state: HighlightState::default(),
@@ -718,32 +725,6 @@ fn format_thematic_break(rule_width: Option<usize>, ascii: bool) -> String {
     )
 }
 
-fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>, ascii: bool) -> String {
-    let (open_wide, close_wide, open_narrow, close_narrow, dash) = if ascii {
-        ('+', '+', '+', '+', "-")
-    } else {
-        ('╭', '╰', '┌', '└', "─")
-    };
-
-    match (opening, rule_width) {
-        (true, Some(w)) if !lang.is_empty() => {
-            let header = format!("{open_wide}{dash} {lang} ");
-            let pad = w.saturating_sub(header.width());
-            format!("{header}{}", dash.repeat(pad))
-        }
-
-        (true, Some(w)) => format!("{open_wide}{}", dash.repeat(w.saturating_sub(1))),
-
-        (false, Some(w)) => format!("{close_wide}{}", dash.repeat(w.saturating_sub(1))),
-
-        (true, None) if !lang.is_empty() => format!("{open_narrow}{dash} {lang} "),
-
-        (true, None) => format!("{open_narrow}{}", dash.repeat(3)),
-
-        (false, None) => format!("{close_narrow}{}", dash.repeat(3)),
-    }
-}
-
 fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
     let first = *trimmed.as_bytes().first()?;
     if !matches!(first, b'`' | b'~') {
@@ -849,7 +830,7 @@ mod tests {
         .trim_end();
 
         let lines = render_markdown(md, Some(("ox> ", theme.message.assistant_prefix)), &theme);
-        assert_eq!(lines.len(), 5);
+        assert_eq!(lines.len(), 4);
 
         assert_eq!(lines[0].spans[0].content, "ox> ");
         assert_eq!(lines[0].spans[1].content, "Summary");
@@ -865,12 +846,16 @@ mod tests {
                 .contains(Modifier::BOLD)
         );
 
-        assert_eq!(lines[2].spans[0].content, "┌─ rust ");
-        assert_eq!(lines[3].spans[0].content, "│ ");
+        let gutter_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
+        assert_eq!(lines[2].spans[0].content, "▎ ");
+        assert_eq!(lines[2].spans[0].style, gutter_style);
+        assert_eq!(lines[2].spans[1].content, "rust");
+        assert_eq!(lines[2].spans[1].style, theme.markdown.code_fence);
+        assert_eq!(lines[3].spans[0].content, "▎ ");
+        assert_eq!(lines[3].spans[0].style, gutter_style);
         assert_eq!(lines[3].spans[1].content, "fn");
         assert_eq!(lines[3].spans[1].style, theme.code.keyword);
         assert_eq!(lines[3].spans[2].content, " main() {}");
-        assert_eq!(lines[4].spans[0].content, "└───");
     }
 
     #[test]
@@ -1071,52 +1056,52 @@ mod tests {
     }
 
     #[test]
-    fn render_markdown_with_width_formats_code_fences_and_rules() {
+    fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
         let theme = Theme::default();
         let cases = [
             (
-                "labeled fence with width",
+                "labeled unicode code block",
                 indoc! {"
                     ```rust
                     fn main() {}
                     ```
                 "}
                 .trim_end(),
-                Some(20),
-                "╭─ rust ────────────",
-                "╰───────────────────",
+                false,
+                vec!["▎ rust", "▎ fn main() {}"],
             ),
             (
-                "unlabeled fence with width",
+                "unlabeled unicode code block omits header",
                 indoc! {"
                     ```
                     plain
                     ```
                 "}
                 .trim_end(),
-                Some(16),
-                "╭───────────────",
-                "╰───────────────",
+                false,
+                vec!["▎ plain"],
+            ),
+            (
+                "labeled ascii code block",
+                indoc! {"
+                    ```rust
+                    fn main() {}
+                    ```
+                "}
+                .trim_end(),
+                true,
+                vec!["| rust", "| fn main() {}"],
             ),
         ];
 
-        for (name, md, width, expected_open, expected_close) in cases {
-            let lines = super::render_markdown_with_width(md, None, &theme, width);
+        for (name, md, ascii, expected) in cases {
+            let lines = super::render_markdown_with_options(md, None, &theme, Some(20), ascii);
             let rendered: Vec<String> = lines
                 .iter()
                 .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
                 .collect();
 
-            assert_eq!(
-                rendered.first().map(String::as_str),
-                Some(expected_open),
-                "{name}"
-            );
-            assert_eq!(
-                rendered.last().map(String::as_str),
-                Some(expected_close),
-                "{name}"
-            );
+            assert_eq!(rendered, expected, "{name}");
         }
     }
 
@@ -1457,10 +1442,7 @@ mod tests {
             .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
 
-        assert_eq!(
-            rendered,
-            vec!["│ outer", "│ │ inner", "", "┌───", "│ let x = 1;", "└───"]
-        );
+        assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "▎ let x = 1;"]);
     }
 
     #[test]
