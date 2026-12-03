@@ -1664,6 +1664,7 @@ dependencies = [
  "anyhow",
  "clap",
  "indoc",
+ "ox-core",
  "ox-jsonrpc",
  "reqwest",
  "serde",
