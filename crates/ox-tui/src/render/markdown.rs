@@ -479,15 +479,10 @@ impl<'a> MarkdownRenderer<'a> {
                         .strip_suffix('\n')
                         .unwrap_or(&code_block.buffer);
                     if !body.is_empty() {
-                        let gutter = code_block_gutter(self.ascii);
-                        let gutter_style = self
-                            .theme
-                            .markdown
-                            .code_fence
-                            .remove_modifier(Modifier::ITALIC);
+                        let gutter = self.code_block_gutter_span();
                         for raw_line in body.split('\n') {
                             let mut spans = self.blockquote_prefix_spans();
-                            spans.push(Span::styled(gutter, gutter_style));
+                            spans.push(gutter.clone());
                             spans.extend(highlight_code_line(
                                 raw_line,
                                 &code_block.lang,
@@ -552,6 +547,16 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
+    fn code_block_gutter_span(&self) -> Span<'static> {
+        let gutter = if self.ascii { "| " } else { "▎ " };
+        let style = self
+            .theme
+            .markdown
+            .code_fence
+            .remove_modifier(Modifier::ITALIC);
+        Span::styled(gutter, style)
+    }
+
     fn start_code_block(&mut self, kind: CodeBlockKind<'_>, start: usize) {
         self.flush_line();
         self.maybe_insert_blank_line(start);
@@ -561,14 +566,8 @@ impl<'a> MarkdownRenderer<'a> {
             CodeBlockKind::Indented => String::new(),
         };
         if !lang.is_empty() {
-            let gutter = code_block_gutter(self.ascii);
-            let gutter_style = self
-                .theme
-                .markdown
-                .code_fence
-                .remove_modifier(Modifier::ITALIC);
             let mut spans = self.blockquote_prefix_spans();
-            spans.push(Span::styled(gutter, gutter_style));
+            spans.push(self.code_block_gutter_span());
             spans.push(Span::styled(lang.clone(), self.theme.markdown.code_fence));
             self.push_line(spans);
         }
@@ -724,10 +723,6 @@ fn format_thematic_break(rule_width: Option<usize>, ascii: bool) -> String {
         },
         |w| if ascii { "-" } else { "─" }.repeat(w),
     )
-}
-
-const fn code_block_gutter(ascii: bool) -> &'static str {
-    if ascii { "| " } else { "▎ " }
 }
 
 fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
