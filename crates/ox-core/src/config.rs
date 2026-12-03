@@ -122,10 +122,10 @@ const fn default_max_attachment_bytes() -> usize {
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentPolicy {
     /// Pass through natively when the model supports the media type and the payload fits within
-    /// `max_bytes`; otherwise route to a matching converter plugin.
+    /// `max_bytes`, otherwise route to a matching converter plugin.
     #[default]
     Auto,
-    /// Only pass through natively when supported by the model; never invoke converter plugins.
+    /// Only pass through natively when supported by the model, without invoking converter plugins.
     NativeOnly,
     /// Prefer a matching converter plugin first, falling back to native pass-through when
     /// supported.

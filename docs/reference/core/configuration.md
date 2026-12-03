@@ -169,10 +169,10 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 | Field        | Type                  | Default    | Description                                                                                            |
 | ------------ | --------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
 | `policy`     | `string`              | `"auto"`   | Resolution policy: `"auto"`, `"native_only"`, `"plugin_first"`, or `"error"`                           |
-| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB); oversized inputs may convert   |
+| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB). Oversized inputs may convert.  |
 | `converters` | `map<string, string>` | `{}`       | Optional MIME media type or wildcard pattern (`"video/*"`) mapped to a configured plugin name override |
 
-- `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`; otherwise routes to a matching converter plugin, or errors if none is available.
+- `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`, otherwise routes to a matching converter plugin or errors if none is available.
 - `native_only`: passes through natively when supported and within `max_bytes`, never invoking converter plugins.
 - `plugin_first`: tries a matching converter plugin first, falling back to native pass-through when supported and within `max_bytes`.
 - `error`: rejects all non-text attachments with an error.

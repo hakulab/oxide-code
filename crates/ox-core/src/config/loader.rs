@@ -396,6 +396,22 @@ fn reject_package_scalars(package: &str, path: &Path, cfg: &RawConfig) -> Result
             path: path.to_path_buf(),
         });
     }
+    if let Some(attachments) = &cfg.attachments {
+        if attachments.policy.is_some() {
+            return Err(ConfigError::PackageScalarOverride {
+                package: package.to_owned(),
+                field: "attachments.policy",
+                path: path.to_path_buf(),
+            });
+        }
+        if attachments.max_bytes.is_some() {
+            return Err(ConfigError::PackageScalarOverride {
+                package: package.to_owned(),
+                field: "attachments.max_bytes",
+                path: path.to_path_buf(),
+            });
+        }
+    }
     if !cfg.package_roots.is_empty() {
         return Err(ConfigError::PackageScalarOverride {
             package: package.to_owned(),

@@ -746,28 +746,34 @@ impl PluginManager {
     /// Finds the best converter plugin for `media_type`.
     ///
     /// Explicit `overrides` (mapping a media type or wildcard pattern to a plugin name) take
-    /// precedence over manifest declarations, preferring exact matches over wildcards. Otherwise,
-    /// returns the first registered plugin whose [`PluginManifest::attachment_converters`] matches
-    /// `media_type`.
+    /// precedence over manifest declarations with strict specificity `exact > type/* > */* or *`.
+    /// Otherwise, returns the first registered plugin whose
+    /// [`PluginManifest::attachment_converters`] matches `media_type`.
     #[must_use]
     pub fn find_attachment_converter(
         &self,
         media_type: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Option<&Arc<PluginClient>> {
-        let mut wildcard_match: Option<&str> = None;
+        let mut type_wildcard_match: Option<&str> = None;
+        let mut catchall_match: Option<&str> = None;
         for (pattern, plugin_name) in overrides {
             if !crate::attachments::media_type_matches(pattern, media_type) {
                 continue;
             }
-            if !pattern.contains('*') {
+            let trimmed = pattern.split(';').next().unwrap_or("").trim();
+            if !trimmed.contains('*') {
                 return self.get(plugin_name);
             }
-            if wildcard_match.is_none() {
-                wildcard_match = Some(plugin_name.as_str());
+            if trimmed == "*" || trimmed == "*/*" {
+                if catchall_match.is_none() {
+                    catchall_match = Some(plugin_name.as_str());
+                }
+            } else if type_wildcard_match.is_none() {
+                type_wildcard_match = Some(plugin_name.as_str());
             }
         }
-        if let Some(plugin_name) = wildcard_match {
+        if let Some(plugin_name) = type_wildcard_match.or(catchall_match) {
             return self.get(plugin_name);
         }
 
