@@ -195,9 +195,12 @@ impl CommandRegistry {
             ("Ctrl+W / Alt+D", "Kill word left / right"),
             ("Ctrl+Y", "Yank killed text"),
             ("Ctrl+P / Ctrl+N", "Previous / next prompt in history"),
+            ("Up / Down", "Scroll transcript up / down"),
+            ("PageUp / PageDown", "Scroll transcript by page"),
+            ("Home / End", "Scroll to top / bottom of transcript"),
             ("Ctrl+R", "Reverse search prompt history"),
             ("Ctrl+G", "Edit prompt in $VISUAL / $EDITOR"),
-            ("Ctrl+J", "Insert newline"),
+            ("Ctrl+J / Shift+Enter / Alt+Enter", "Insert newline"),
             ("Ctrl+L", "Clear screen (keep recent turns)"),
             ("Ctrl+O", "Toggle tool output"),
             ("Esc", "Dismiss overlay"),
@@ -307,27 +310,30 @@ mod tests {
             help,
             indoc::indoc! {"
                 Commands:
-                  /clear             Clear transcript and conversation history
-                  /clear-screen      Redraw screen and hide earlier turns (keeps history)
-                  /help              Show available slash commands and keybindings
-                  /quit (/exit, /q)  Exit the TUI
+                  /clear                            Clear transcript and conversation history
+                  /clear-screen                     Redraw screen and hide earlier turns (keeps history)
+                  /help                             Show available slash commands and keybindings
+                  /quit (/exit, /q)                 Exit the TUI
 
                 Keybindings:
-                  Ctrl+A / Ctrl+E    Move cursor to start / end of line
-                  Ctrl+B / Ctrl+F    Move cursor left / right
-                  Alt+B / Alt+F      Move cursor one word left / right
-                  Ctrl+U / Ctrl+K    Kill to start / end of line
-                  Ctrl+W / Alt+D     Kill word left / right
-                  Ctrl+Y             Yank killed text
-                  Ctrl+P / Ctrl+N    Previous / next prompt in history
-                  Ctrl+R             Reverse search prompt history
-                  Ctrl+G             Edit prompt in $VISUAL / $EDITOR
-                  Ctrl+J             Insert newline
-                  Ctrl+L             Clear screen (keep recent turns)
-                  Ctrl+O             Toggle tool output
-                  Esc                Dismiss overlay
-                  Ctrl+C             Quit
-                  Ctrl+D             Delete char or quit when empty
+                  Ctrl+A / Ctrl+E                   Move cursor to start / end of line
+                  Ctrl+B / Ctrl+F                   Move cursor left / right
+                  Alt+B / Alt+F                     Move cursor one word left / right
+                  Ctrl+U / Ctrl+K                   Kill to start / end of line
+                  Ctrl+W / Alt+D                    Kill word left / right
+                  Ctrl+Y                            Yank killed text
+                  Ctrl+P / Ctrl+N                   Previous / next prompt in history
+                  Up / Down                         Scroll transcript up / down
+                  PageUp / PageDown                 Scroll transcript by page
+                  Home / End                        Scroll to top / bottom of transcript
+                  Ctrl+R                            Reverse search prompt history
+                  Ctrl+G                            Edit prompt in $VISUAL / $EDITOR
+                  Ctrl+J / Shift+Enter / Alt+Enter  Insert newline
+                  Ctrl+L                            Clear screen (keep recent turns)
+                  Ctrl+O                            Toggle tool output
+                  Esc                               Dismiss overlay
+                  Ctrl+C                            Quit
+                  Ctrl+D                            Delete char or quit when empty
             "}
             .trim_end()
         );

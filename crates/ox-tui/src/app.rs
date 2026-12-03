@@ -17,7 +17,7 @@ use crate::markdown::MarkdownCache;
 use crate::overlay::{Overlay, OverlayOutcome};
 use crate::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::text_input::TextInput;
-use crate::theme::Theme;
+use crate::theme::{RenderCtx, Theme};
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
 const PAGE_SCROLL_STEP: u16 = 5;
@@ -387,22 +387,15 @@ impl App {
 
     /// Builds a [`StatusLineInput`] JSON payload describing the current UI state.
     pub fn statusline_input(&self) -> StatusLineInput {
-        StatusContext {
-            model: &self.model,
-            model_display: self.model_display_name(),
-            cwd: self.cwd.as_deref(),
-            used_tokens: self
-                .usage
-                .input_tokens
-                .saturating_add(self.usage.output_tokens),
-            context_window: self.context_window,
-            status: &self.status,
-            expanded: self.expanded,
-            width: 0,
-            separator: self.tui_config.glyphs.status_separator.as_str(),
-            external_output: self.external_statusline.as_deref(),
-            command_outputs: &self.command_segment_outputs,
-        }
+        StatusContext::from_app(
+            self,
+            RenderCtx {
+                width: 0,
+                theme: &self.theme,
+                expanded: self.expanded,
+            },
+            0,
+        )
         .to_input()
     }
 

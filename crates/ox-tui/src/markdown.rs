@@ -10,6 +10,8 @@ use crate::theme::Theme;
 
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
+/// ASCII fallback for Markdown thematic breaks.
+const ASCII_THEMATIC_BREAK_RULE: &str = "--------------------";
 
 /// A parsed hyperlink extracted from Markdown text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,7 @@ pub struct MarkdownCache {
     theme: Option<Theme>,
     first_prefix: Option<(String, Style)>,
     width: Option<u16>,
+    ascii: bool,
 }
 
 impl MarkdownCache {
@@ -72,6 +75,7 @@ impl MarkdownCache {
             theme: None,
             first_prefix: None,
             width: None,
+            ascii: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl MarkdownCache {
         self.theme = None;
         self.first_prefix = None;
         self.width = None;
+        self.ascii = false;
     }
 
     /// Returns the byte length of the cached closed-block prefix.
@@ -110,6 +115,18 @@ pub fn render_markdown_with_width(
     theme: &Theme,
     width: Option<u16>,
 ) -> Vec<Line<'static>> {
+    render_markdown_with_options(text, first_prefix, theme, width, false)
+}
+
+/// Renders a Markdown string into styled Ratatui lines using an optional viewport `width` and
+/// optional 7-bit ASCII chrome fallback.
+pub fn render_markdown_with_options(
+    text: &str,
+    first_prefix: Option<(&str, Style)>,
+    theme: &Theme,
+    width: Option<u16>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut in_code_block = false;
     let mut code_lang = String::new();
@@ -131,7 +148,7 @@ pub fn render_markdown_with_width(
                 code_lang.clear();
             }
             highlight_state = HighlightState::default();
-            let fence_label = format_code_fence(in_code_block, lang.trim(), rule_width);
+            let fence_label = format_code_fence(in_code_block, lang.trim(), rule_width, ascii);
             push_with_prefix(
                 &mut out,
                 &mut is_first,
@@ -143,7 +160,8 @@ pub fn render_markdown_with_width(
         }
 
         if in_code_block {
-            let mut spans = vec![Span::styled("│ ", theme.md_code_fence)];
+            let gutter = if ascii { "| " } else { "│ " };
+            let mut spans = vec![Span::styled(gutter, theme.md_code_fence)];
             spans.extend(highlight_code_line(
                 raw_line,
                 &code_lang,
@@ -156,7 +174,7 @@ pub fn render_markdown_with_width(
         }
 
         if let Some((table, next_idx)) = try_parse_table_at(&lines, idx, theme) {
-            for table_line in render_table(&table, theme, width) {
+            for table_line in render_table(&table, theme, width, ascii) {
                 push_with_prefix(&mut out, &mut is_first, first_prefix, table_line.spans);
             }
             idx = next_idx;
@@ -164,7 +182,16 @@ pub fn render_markdown_with_width(
         }
 
         if is_thematic_break(trimmed) {
-            let rule = rule_width.map_or_else(|| THEMATIC_BREAK_RULE.to_owned(), |w| "─".repeat(w));
+            let rule = rule_width.map_or_else(
+                || {
+                    if ascii {
+                        ASCII_THEMATIC_BREAK_RULE.to_owned()
+                    } else {
+                        THEMATIC_BREAK_RULE.to_owned()
+                    }
+                },
+                |w| if ascii { "-" } else { "─" }.repeat(w),
+            );
             push_with_prefix(
                 &mut out,
                 &mut is_first,
@@ -187,7 +214,8 @@ pub fn render_markdown_with_width(
         }
 
         if let Some(quote) = strip_blockquote(trimmed) {
-            let mut spans = vec![Span::styled("│ ", theme.md_blockquote)];
+            let gutter = if ascii { "| " } else { "│ " };
+            let mut spans = vec![Span::styled(gutter, theme.md_blockquote)];
             spans.extend(parse_inline(quote, theme.md_blockquote, theme));
             push_with_prefix(&mut out, &mut is_first, first_prefix, spans);
             idx += 1;
@@ -195,7 +223,8 @@ pub fn render_markdown_with_width(
         }
 
         if let Some((indent, item)) = strip_bullet(raw_line) {
-            let mut spans = vec![Span::styled(format!("{indent}• "), theme.md_bullet)];
+            let bullet = if ascii { "* " } else { "• " };
+            let mut spans = vec![Span::styled(format!("{indent}{bullet}"), theme.md_bullet)];
             spans.extend(parse_inline(item, theme.assistant_body, theme));
             push_with_prefix(&mut out, &mut is_first, first_prefix, spans);
             idx += 1;
@@ -231,6 +260,19 @@ pub fn render_markdown_incremental_with_width(
     theme: &Theme,
     width: Option<u16>,
 ) -> Vec<Line<'static>> {
+    render_markdown_incremental_with_options(cache, text, first_prefix, theme, width, false)
+}
+
+/// Incrementally renders a Markdown string using `cache`, an optional viewport `width`, and
+/// optional 7-bit ASCII chrome fallback.
+pub fn render_markdown_incremental_with_options(
+    cache: &mut MarkdownCache,
+    text: &str,
+    first_prefix: Option<(&str, Style)>,
+    theme: &Theme,
+    width: Option<u16>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
     let prefix_changed = match (&cache.first_prefix, first_prefix) {
         (Some((cached_text, cached_style)), Some((prefix, style))) => {
             cached_text != prefix || *cached_style != style
@@ -243,6 +285,7 @@ pub fn render_markdown_incremental_with_width(
 
     if cache.theme.as_ref() != Some(theme)
         || cache.width != width
+        || cache.ascii != ascii
         || prefix_changed
         || !text.starts_with(&cache.cached_prefix)
     {
@@ -250,6 +293,7 @@ pub fn render_markdown_incremental_with_width(
         cache.theme = Some(theme.clone());
         cache.first_prefix = first_prefix.map(|(prefix, style)| (prefix.to_owned(), style));
         cache.width = width;
+        cache.ascii = ascii;
     }
 
     let remaining = &text[cache.cached_prefix.len()..];
@@ -260,8 +304,13 @@ pub fn render_markdown_incremental_with_width(
         } else {
             None
         };
-        let closed_lines =
-            render_markdown_with_width(&remaining[..newly_closed - 1], block_prefix, theme, width);
+        let closed_lines = render_markdown_with_options(
+            &remaining[..newly_closed - 1],
+            block_prefix,
+            theme,
+            width,
+            ascii,
+        );
         cache.cached_lines.extend(closed_lines);
         cache.cached_prefix.push_str(&remaining[..newly_closed]);
     }
@@ -272,7 +321,7 @@ pub fn render_markdown_incremental_with_width(
     } else {
         None
     };
-    let tail_lines = render_markdown_with_width(tail, tail_prefix, theme, width);
+    let tail_lines = render_markdown_with_options(tail, tail_prefix, theme, width, ascii);
 
     let mut out = Vec::with_capacity(cache.cached_lines.len() + tail_lines.len());
     out.extend(cache.cached_lines.iter().cloned());
@@ -280,23 +329,29 @@ pub fn render_markdown_incremental_with_width(
     out
 }
 
-fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>) -> String {
+fn format_code_fence(opening: bool, lang: &str, rule_width: Option<usize>, ascii: bool) -> String {
+    let (open_wide, close_wide, open_narrow, close_narrow, dash) = if ascii {
+        ('+', '+', '+', '+', "-")
+    } else {
+        ('╭', '╰', '┌', '└', "─")
+    };
+
     match (opening, rule_width) {
         (true, Some(w)) if !lang.is_empty() => {
-            let header = format!("╭─ {lang} ");
+            let header = format!("{open_wide}{dash} {lang} ");
             let pad = w.saturating_sub(header.width());
-            format!("{header}{}", "─".repeat(pad))
+            format!("{header}{}", dash.repeat(pad))
         }
 
-        (true, Some(w)) => format!("╭{}", "─".repeat(w.saturating_sub(1))),
+        (true, Some(w)) => format!("{open_wide}{}", dash.repeat(w.saturating_sub(1))),
 
-        (false, Some(w)) => format!("╰{}", "─".repeat(w.saturating_sub(1))),
+        (false, Some(w)) => format!("{close_wide}{}", dash.repeat(w.saturating_sub(1))),
 
-        (true, None) if !lang.is_empty() => format!("┌─ {lang} "),
+        (true, None) if !lang.is_empty() => format!("{open_narrow}{dash} {lang} "),
 
-        (true, None) => "┌───".to_owned(),
+        (true, None) => format!("{open_narrow}{}", dash.repeat(3)),
 
-        (false, None) => "└───".to_owned(),
+        (false, None) => format!("{close_narrow}{}", dash.repeat(3)),
     }
 }
 
@@ -529,10 +584,16 @@ fn compute_column_widths(table: &ParsedTable, max_width: Option<u16>) -> Vec<usi
     widths
 }
 
-fn truncate_spans(spans: &[Span<'static>], max_width: usize, base: Style) -> Vec<Span<'static>> {
+fn truncate_spans(
+    spans: &[Span<'static>],
+    max_width: usize,
+    base: Style,
+    ascii: bool,
+) -> Vec<Span<'static>> {
     if max_width == 0 {
         return Vec::new();
     }
+    let ellipsis = if ascii { "." } else { "…" };
     let content_limit = max_width.saturating_sub(1);
     let mut out = Vec::new();
     let mut used = 0usize;
@@ -545,7 +606,7 @@ fn truncate_spans(spans: &[Span<'static>], max_width: usize, base: Style) -> Vec
                 if !buf.is_empty() {
                     out.push(Span::styled(buf, span.style));
                 }
-                out.push(Span::styled("…".to_owned(), base));
+                out.push(Span::styled(ellipsis.to_owned(), base));
                 return out;
             }
             buf.push(ch);
@@ -556,7 +617,7 @@ fn truncate_spans(spans: &[Span<'static>], max_width: usize, base: Style) -> Vec
         }
     }
 
-    out.push(Span::styled("…".to_owned(), base));
+    out.push(Span::styled(ellipsis.to_owned(), base));
     out
 }
 
@@ -565,10 +626,11 @@ fn format_table_cell(
     target_width: usize,
     alignment: Alignment,
     base: Style,
+    ascii: bool,
 ) -> Vec<Span<'static>> {
     let raw_width = spans_display_width(cell);
     let fitted = if raw_width > target_width {
-        truncate_spans(cell, target_width, base)
+        truncate_spans(cell, target_width, base, ascii)
     } else {
         cell.to_vec()
     };
@@ -596,6 +658,7 @@ fn build_table_border(
     left: char,
     mid: char,
     right: char,
+    fill: char,
     style: Style,
 ) -> Line<'static> {
     let mut line = String::new();
@@ -605,7 +668,7 @@ fn build_table_border(
             line.push(mid);
         }
         for _ in 0..(w + 2) {
-            line.push('─');
+            line.push(fill);
         }
     }
     line.push(right);
@@ -618,32 +681,46 @@ fn build_table_row(
     alignments: &[Alignment],
     base: Style,
     border_style: Style,
+    ascii: bool,
 ) -> Line<'static> {
+    let sep = if ascii { "|" } else { "│" };
     let mut spans = Vec::new();
-    spans.push(Span::styled("│", border_style));
+    spans.push(Span::styled(sep, border_style));
     for (col, &w) in widths.iter().enumerate() {
         let cell = cells.get(col).map_or(&[][..], Vec::as_slice);
         let align = alignments.get(col).copied().unwrap_or(Alignment::None);
         spans.push(Span::styled(" ", base));
-        spans.extend(format_table_cell(cell, w, align, base));
+        spans.extend(format_table_cell(cell, w, align, base, ascii));
         spans.push(Span::styled(" ", base));
-        spans.push(Span::styled("│", border_style));
+        spans.push(Span::styled(sep, border_style));
     }
     Line::from(spans)
 }
 
-fn render_table(table: &ParsedTable, theme: &Theme, width: Option<u16>) -> Vec<Line<'static>> {
+fn render_table(
+    table: &ParsedTable,
+    theme: &Theme,
+    width: Option<u16>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
     let widths = compute_column_widths(table, width);
     if widths.is_empty() {
         return Vec::new();
     }
 
+    let (fill, top, mid, bot) = if ascii {
+        ('-', ('+', '+', '+'), ('+', '+', '+'), ('+', '+', '+'))
+    } else {
+        ('─', ('┌', '┬', '┐'), ('├', '┼', '┤'), ('└', '┴', '┘'))
+    };
+
     let mut lines = Vec::with_capacity(table.rows.len() + 4);
     lines.push(build_table_border(
         &widths,
-        '┌',
-        '┬',
-        '┐',
+        top.0,
+        top.1,
+        top.2,
+        fill,
         theme.md_table_border,
     ));
     lines.push(build_table_row(
@@ -652,12 +729,14 @@ fn render_table(table: &ParsedTable, theme: &Theme, width: Option<u16>) -> Vec<L
         &table.alignments,
         theme.md_table_header,
         theme.md_table_border,
+        ascii,
     ));
     lines.push(build_table_border(
         &widths,
-        '├',
-        '┼',
-        '┤',
+        mid.0,
+        mid.1,
+        mid.2,
+        fill,
         theme.md_table_border,
     ));
     for row in &table.rows {
@@ -667,13 +746,15 @@ fn render_table(table: &ParsedTable, theme: &Theme, width: Option<u16>) -> Vec<L
             &table.alignments,
             theme.assistant_body,
             theme.md_table_border,
+            ascii,
         ));
     }
     lines.push(build_table_border(
         &widths,
-        '└',
-        '┴',
-        '┘',
+        bot.0,
+        bot.1,
+        bot.2,
+        fill,
         theme.md_table_border,
     ));
     lines
@@ -945,7 +1026,12 @@ fn extract_inline_links(text: &str, out: &mut Vec<Hyperlink>) {
     let mut rest = text;
     while !rest.is_empty() {
         match next_inline_token(rest) {
-            Some(InlineToken::Code { end, .. } | InlineToken::Bold { end, .. }) => {
+            Some(InlineToken::Code { end, .. }) => {
+                rest = &rest[end..];
+            }
+
+            Some(InlineToken::Bold { text, end, .. }) => {
+                extract_inline_links(text, out);
                 rest = &rest[end..];
             }
 
@@ -1610,5 +1696,17 @@ mod tests {
             assert_eq!(incremental, expected, "mismatch at byte offset {end}");
         }
         assert_eq!(cache.cached_len(), full.len());
+    }
+
+    #[test]
+    fn extract_links_finds_links_inside_bold_spans() {
+        let extracted = super::extract_links("See **[docs](https://example.com)** for details.");
+        assert_eq!(
+            extracted,
+            vec![super::Hyperlink {
+                label: "docs".into(),
+                url: "https://example.com".into(),
+            }]
+        );
     }
 }

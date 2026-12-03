@@ -4,7 +4,7 @@
 
 ## `SpawnSpec`
 
-`SpawnSpec` configures how `AgentSpawner::spawn` (or `spawn_agent`) runs a child `Agent`:
+`SpawnSpec` configures how `AgentSpawner::spawn` runs a child `Agent`:
 
 | Field           | Type                  | Default                   | Description                                                        |
 | --------------- | --------------------- | ------------------------- | ------------------------------------------------------------------ |

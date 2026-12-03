@@ -106,6 +106,20 @@ impl Default for TuiGlyphsConfig {
     }
 }
 
+impl TuiGlyphsConfig {
+    /// Returns `true` when every configured glyph uses only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        self.accent_bar.is_ascii()
+            && self.tool_collapsed.is_ascii()
+            && self.tool_expanded.is_ascii()
+            && self.tool_ok.is_ascii()
+            && self.tool_error.is_ascii()
+            && self.tool_running.is_ascii()
+            && self.status_separator.is_ascii()
+    }
+}
+
 /// Resolved declarative TUI layout, input, chrome, and glyph configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

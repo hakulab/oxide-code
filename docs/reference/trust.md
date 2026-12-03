@@ -31,3 +31,4 @@ trusted_roots = [
 - **Canonicalization**: `TrustStore::is_trusted`, `trust`, and `revoke` resolve symlinks and relative segments with `std::fs::canonicalize`. Revoking a directory that has already been deleted falls back to matching the provided path verbatim so stale entries can still be removed.
 - **Atomic writes**: `TrustStore::save` creates missing parent directories, writes the serialized TOML to a sibling temporary file, and atomically renames it into place.
 - **Extension gating**: `TrustStore::gate_project` returns `TrustDecision::Allowed` or `TrustDecision::Untrusted`, and `TrustStore::guard_project` runs a closure only when the project root is trusted.
+- **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, or `ox run` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI](cli.md).

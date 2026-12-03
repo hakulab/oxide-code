@@ -20,10 +20,11 @@ By default, the statusline displays a clean, icon-free layout split into left an
 | `{ command = ["..."] }` | First stdout line from an external command as one segment  |
 
 ```toml
+[statusline]
 left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
 right = ["expanded", "status"]
 
-[context_thresholds]
+[statusline.context_thresholds]
 warn_pct = 50
 error_pct = 80
 ```
@@ -33,6 +34,7 @@ error_pct = 80
 Setting `command` on `StatusLineConfig` replaces the built-in layout with the first line of stdout from an external command:
 
 ```toml
+[statusline]
 command = ["my-statusline", "--compact"]
 ```
 

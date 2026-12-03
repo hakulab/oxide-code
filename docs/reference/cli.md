@@ -10,6 +10,7 @@ Model-backed commands (`acp`, `chat`, `run`, and `complete`) accept these flags:
 | -------------------------- | ------------------------------------------------------------------------------ |
 | `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
 | `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
+| `--profile <name>`         | Named profile from `[profiles]` in config (falls back to `default_model`)      |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 | `--base-url <url>`         | Override the provider base URL                                                 |
 | `--api-key <key>`          | Override the API key when no credential is set in config                       |
@@ -23,28 +24,30 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](commands.md) for interactive slash commands and keybindings.
 
-| Flag                  | Description                                                 |
-| --------------------- | ----------------------------------------------------------- |
-| `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)  |
-| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`) |
+| Flag                  | Description                                                             |
+| --------------------- | ----------------------------------------------------------------------- |
+| `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)              |
+| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)             |
+| `--trust`             | Trust the current workspace for project-local `.ox/` config and plugins |
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd` and `--max-turns` flags as `ox chat`. See the [ACP](acp.md) reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd`, `--max-turns`, and `--trust` flags as `ox chat`. See the [ACP](acp.md) reference for supported methods and streaming notifications.
 
 ### `ox run`
 
 Runs the multi-turn agent loop non-interactively with built-in tools and streams output to stdout.
 
-| Flag                    | Description                                                |
-| ----------------------- | ---------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                |
-| `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current) |
-| `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)           |
-| `--session <id>`        | Resume an existing session by identifier                   |
-| `--continue`            | Resume the most recently updated session                   |
-| `--no-session`          | Run without reading or persisting session state            |
-| `--session-db <path>`   | Override the SQLite session database path                  |
+| Flag                    | Description                                                             |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                             |
+| `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current)              |
+| `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)                        |
+| `--trust`               | Trust the current workspace for project-local `.ox/` config and plugins |
+| `--session <id>`        | Resume an existing session by identifier                                |
+| `--continue`            | Resume the most recently updated session                                |
+| `--no-session`          | Run without reading or persisting session state                         |
+| `--session-db <path>`   | Override the SQLite session database path                               |
 
 `--session`, `--continue`, and `--no-session` are mutually exclusive.
 
