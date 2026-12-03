@@ -8,6 +8,11 @@ targets = [
   "x86_64-unknown-linux-musl",
 ]
 
+[advisories]
+ignore = [
+  { id = "RUSTSEC-2025-0141", reason = "transitive dependency of syntect 5.x for syntax dump loading" },
+]
+
 [licenses]
 allow = ["Apache-2.0", "BSD-3-Clause", "BSL-1.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 

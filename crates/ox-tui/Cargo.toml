@@ -20,9 +20,11 @@ pulldown-cmark.workspace = true
 ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+syntect.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
+two-face.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
