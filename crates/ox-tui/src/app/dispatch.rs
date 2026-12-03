@@ -1,6 +1,6 @@
 //! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
@@ -39,28 +39,7 @@ impl App {
         }
         let media_paths = parse_pasted_file_paths(&text);
         if !media_paths.is_empty() {
-            for path in media_paths {
-                match load_attachment_from_path(&path, self.attachment_max_bytes) {
-                    Ok(block) => {
-                        let label = match &block {
-                            ContentBlock::Attachment {
-                                media_type,
-                                filename,
-                                ..
-                            } => format_attachment_label(media_type, filename.as_deref()),
-                            _ => format!("[{}]", path.display()),
-                        };
-                        self.pending_attachments
-                            .push(PendingAttachment { label, block });
-                    }
-                    Err(err) => {
-                        self.push_system_message(format!(
-                            "failed to attach {}: {err}",
-                            path.display()
-                        ));
-                    }
-                }
-            }
+            self.attach_pasted_paths(media_paths);
             return;
         }
         let max_lines = self.tui_config.input.paste.fold_lines;
@@ -72,6 +51,29 @@ impl App {
         self.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
+    }
+
+    fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            match load_attachment_from_path(&path, self.attachment_max_bytes) {
+                Ok(block) => {
+                    let label = match &block {
+                        ContentBlock::Attachment {
+                            media_type,
+                            filename,
+                            ..
+                        } => format_attachment_label(media_type, filename.as_deref()),
+                        _ => format!("[{}]", path.display()),
+                    };
+                    self.pending_attachments
+                        .push(PendingAttachment { label, block });
+                }
+
+                Err(err) => {
+                    self.push_system_message(format!("failed to attach {}: {err}", path.display()));
+                }
+            }
+        }
     }
 
     /// Handles a terminal mouse event for transcript wheel scrolling.
@@ -602,7 +604,7 @@ impl App {
             return;
         }
         let items: Vec<String> = self.history.iter().rev().cloned().collect();
-        self.overlay = Some(Overlay::select("Reverse search", items));
+        self.open_overlay(Overlay::select("Reverse search", items));
         self.reverse_search_active = true;
     }
 
@@ -643,12 +645,16 @@ impl App {
             }
 
             CommandEffect::ClearTranscript => {
-                self.entries.clear();
-                self.visible_start = 0;
-                self.hidden_turns = 0;
-                self.messages.clear();
-                self.latest_context_tokens = 0;
-                self.scroll = 0;
+                if self.is_busy() {
+                    self.push_system_message("Cannot clear transcript while agent is running.");
+                } else {
+                    self.entries.clear();
+                    self.visible_start = 0;
+                    self.hidden_turns = 0;
+                    self.messages.clear();
+                    self.latest_context_tokens = 0;
+                    self.scroll = 0;
+                }
                 None
             }
 
