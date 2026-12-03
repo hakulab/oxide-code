@@ -96,6 +96,7 @@ pub struct PluginCommand {
     /// Short description shown in command palettes or help output.
     pub description: String,
     /// Optional default keybinding hint.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_keybinding: Option<String>,
     /// Optional argument declarations accepted by `command/invoke`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -612,7 +613,7 @@ impl PluginClient {
 
     /// Sends a graceful `shutdown` request to the plugin.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        let _: Value = self.request("shutdown", json!({})).await?;
+        _ = self.request("shutdown", json!({})).await?;
         Ok(())
     }
 

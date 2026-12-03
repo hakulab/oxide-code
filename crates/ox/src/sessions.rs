@@ -150,17 +150,7 @@ pub(crate) fn prepare_session(
                 .get_session(id)
                 .with_context(|| format!("failed to load session {id}"))?
                 .with_context(|| format!("session not found: {id}"))?;
-            let prior_messages = store
-                .load_messages(&session.id)
-                .with_context(|| format!("failed to load messages for session {}", session.id))?
-                .into_iter()
-                .map(|stored| stored.message)
-                .collect();
-            writeln!(stderr, "[session] resumed {}", session.id)?;
-            Ok(ActiveSession {
-                id: session.id,
-                prior_messages,
-            })
+            resume_session(store, session.id, &mut stderr)
         }
 
         SessionMode::Continue => {
@@ -170,19 +160,24 @@ pub(crate) fn prepare_session(
                 .into_iter()
                 .next()
                 .context("no sessions found to continue")?;
-            let prior_messages = store
-                .load_messages(&latest.id)
-                .with_context(|| format!("failed to load messages for session {}", latest.id))?
-                .into_iter()
-                .map(|stored| stored.message)
-                .collect();
-            writeln!(stderr, "[session] resumed {}", latest.id)?;
-            Ok(ActiveSession {
-                id: latest.id,
-                prior_messages,
-            })
+            resume_session(store, latest.id, &mut stderr)
         }
     }
+}
+
+fn resume_session(
+    store: &SessionStore,
+    id: String,
+    stderr: &mut dyn Write,
+) -> Result<ActiveSession> {
+    let prior_messages = store
+        .load_messages(&id)
+        .with_context(|| format!("failed to load messages for session {id}"))?
+        .into_iter()
+        .map(|stored| stored.message)
+        .collect();
+    writeln!(stderr, "[session] resumed {id}")?;
+    Ok(ActiveSession { id, prior_messages })
 }
 
 /// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.

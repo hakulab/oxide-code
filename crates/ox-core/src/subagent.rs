@@ -300,14 +300,6 @@ impl AgentSpawner {
     }
 }
 
-/// Spawns an [`Agent`] via `spawner` using `spec`.
-pub async fn spawn_agent(
-    spawner: &AgentSpawner,
-    spec: SpawnSpec,
-) -> Result<SpawnResult, SpawnError> {
-    spawner.spawn(spec).await
-}
-
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
@@ -395,7 +387,7 @@ impl Tool for InvokeSubagentTool {
         spec.allowed_tools = parsed.allowed_tools;
         spec.max_turns = parsed.max_turns;
 
-        match spawn_agent(&self.spawner, spec).await {
+        match self.spawner.spawn(spec).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
@@ -445,7 +437,7 @@ mod tests {
         let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5");
 
         let spec = SpawnSpec::new("summarize repo", dir.path());
-        let result = spawn_agent(&spawner, spec).await.unwrap();
+        let result = spawner.spawn(spec).await.unwrap();
 
         assert_eq!(result.text, "done!");
         assert_eq!(result.turns, 1);

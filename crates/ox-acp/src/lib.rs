@@ -274,19 +274,16 @@ where
                         break;
                     };
 
-                    if let Ok(req) = serde_json::from_str::<RpcRequest>(&line) {
-                        if req.method == "session/cancel"
-                            && is_cancel_for(req.params.as_ref(), &parsed.session_id)
-                        {
-                            if let Some(cancel_id) = req.id {
-                                self.write_result(cancel_id, json!({})).await?;
-                            }
+                    match self.handle_in_flight_line(&line, &parsed.session_id).await? {
+                        InFlightAction::Continue => {}
+
+                        InFlightAction::Cancel => {
                             stop_reason = "cancelled";
                             break;
                         }
 
-                        if req.method == "shutdown" {
-                            shutdown_id = req.id;
+                        InFlightAction::Shutdown(sid) => {
+                            shutdown_id = sid;
                             should_exit = true;
                             stop_reason = "cancelled";
                             break;
@@ -310,6 +307,58 @@ where
             self.write_result(sid, json!({})).await?;
         }
         Ok(should_exit)
+    }
+
+    async fn handle_in_flight_line(
+        &mut self,
+        line: &str,
+        session_id: &str,
+    ) -> Result<InFlightAction> {
+        if line.trim().is_empty() {
+            return Ok(InFlightAction::Continue);
+        }
+
+        let req: RpcRequest = match serde_json::from_str(line) {
+            Ok(req) => req,
+
+            Err(err) => {
+                self.write_error(None, ERR_PARSE, format!("invalid JSON-RPC request: {err}"))
+                    .await?;
+                return Ok(InFlightAction::Continue);
+            }
+        };
+
+        if req.jsonrpc != JSONRPC_VERSION {
+            self.write_error(
+                req.id,
+                ERR_INVALID_REQUEST,
+                format!("unsupported jsonrpc version `{}`", req.jsonrpc),
+            )
+            .await?;
+            return Ok(InFlightAction::Continue);
+        }
+
+        if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
+            if let Some(cancel_id) = req.id {
+                self.write_result(cancel_id, json!({})).await?;
+            }
+            return Ok(InFlightAction::Cancel);
+        }
+
+        if req.method == "shutdown" {
+            return Ok(InFlightAction::Shutdown(req.id));
+        }
+
+        if req.id.is_some() {
+            self.write_error(
+                req.id,
+                ERR_INVALID_REQUEST,
+                format!("cannot handle `{}` while a prompt is in flight", req.method),
+            )
+            .await?;
+        }
+
+        Ok(InFlightAction::Continue)
     }
 
     async fn handle_session_cancel(
@@ -499,6 +548,12 @@ where
         self.writer.flush().await?;
         Ok(())
     }
+}
+
+enum InFlightAction {
+    Continue,
+    Cancel,
+    Shutdown(Option<Value>),
 }
 
 enum EventOutcome {
@@ -1132,6 +1187,95 @@ mod tests {
         let shutdown_resp = read_json_line(&mut lines).await?;
         assert_eq!(shutdown_resp["id"], 3);
         assert_eq!(shutdown_resp["result"], json!({}));
+
+        server_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn in_flight_prompt_rejects_invalid_version_and_unsupported_concurrent_requests()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let default_cwd = dir.path().to_path_buf();
+
+        let (mut client_tx, server_rx) = tokio::io::duplex(16 * 1024);
+        let (server_tx, client_rx) = tokio::io::duplex(16 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            serve_stdio(server_rx, server_tx, move |cwd| {
+                Ok(make_agent(
+                    Arc::new(BlockingWire),
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+            .await
+        });
+
+        let mut lines = BufReader::new(client_rx).lines();
+
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        let new_resp = read_json_line(&mut lines).await?;
+        let session_id = new_resp["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        send_json_line(
+            &mut client_tx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": session_id, "prompt": "hang" },
+            }),
+        )
+        .await?;
+
+        // Invalid jsonrpc version while a prompt is in flight.
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "1.0", "id": 3, "method": "session/cancel", "params": { "sessionId": session_id } }),
+        )
+        .await?;
+        let version_err = read_json_line(&mut lines).await?;
+        assert_eq!(version_err["id"], 3);
+        assert_eq!(version_err["error"]["code"], ERR_INVALID_REQUEST);
+
+        // Unsupported concurrent request while a prompt is in flight.
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 4, "method": "session/new", "params": {} }),
+        )
+        .await?;
+        let concurrent_err = read_json_line(&mut lines).await?;
+        assert_eq!(concurrent_err["id"], 4);
+        assert_eq!(concurrent_err["error"]["code"], ERR_INVALID_REQUEST);
+
+        // Cancel the in-flight prompt and shut down cleanly.
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 5, "method": "session/cancel", "params": { "sessionId": session_id } }),
+        )
+        .await?;
+        let cancel_resp = read_json_line(&mut lines).await?;
+        assert_eq!(cancel_resp["id"], 5);
+        assert_eq!(cancel_resp["result"], json!({}));
+
+        let prompt_resp = read_json_line(&mut lines).await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        send_json_line(
+            &mut client_tx,
+            &json!({ "jsonrpc": "2.0", "id": 6, "method": "shutdown" }),
+        )
+        .await?;
+        let shutdown_resp = read_json_line(&mut lines).await?;
+        assert_eq!(shutdown_resp["id"], 6);
 
         server_task.await??;
         Ok(())

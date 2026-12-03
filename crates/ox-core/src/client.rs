@@ -389,14 +389,18 @@ impl<P: SseParser> SseStreamState<(), P> {
 }
 
 impl<S, P: SseParser> SseStreamState<S, P> {
+    fn fail_line_too_long(&mut self) {
+        self.buffer.clear();
+        self.finished = true;
+        self.pending.push_back(Err(ClientError::StreamParse(format!(
+            "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
+        ))));
+    }
+
     pub(crate) fn drain_complete_lines(&mut self) {
         while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
             if pos > MAX_SSE_LINE_BYTES {
-                self.buffer.clear();
-                self.finished = true;
-                self.pending.push_back(Err(ClientError::StreamParse(format!(
-                    "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-                ))));
+                self.fail_line_too_long();
                 return;
             }
             let mut line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
@@ -407,11 +411,7 @@ impl<S, P: SseParser> SseStreamState<S, P> {
             self.process_line(&line_bytes);
         }
         if self.buffer.len() > MAX_SSE_LINE_BYTES {
-            self.buffer.clear();
-            self.finished = true;
-            self.pending.push_back(Err(ClientError::StreamParse(format!(
-                "SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit"
-            ))));
+            self.fail_line_too_long();
         }
     }
 

@@ -12,6 +12,7 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 pub struct WriteTool;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WriteArgs {
     path: String,
     content: String,
@@ -132,6 +133,22 @@ mod tests {
 
         let err = tool
             .execute(&ctx, json!({ "path": "   ", "content": "new" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+
+    #[tokio::test]
+    async fn write_rejects_unknown_fields() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = WriteTool;
+
+        let err = tool
+            .execute(
+                &ctx,
+                json!({ "path": "a.txt", "content": "new", "extra": true }),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(_)));

@@ -223,15 +223,7 @@ impl SessionStore {
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
-        let updated = tx.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![now, session_id],
-        )?;
-        if updated == 0 {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
+        touch_session(&tx, session_id, now)?;
 
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -304,15 +296,7 @@ impl SessionStore {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
-        let updated = tx.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![now, session_id],
-        )?;
-        if updated == 0 {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
+        touch_session(&tx, session_id, now)?;
 
         let target_seq: Option<i64> = tx
             .query_row(
@@ -348,15 +332,7 @@ impl SessionStore {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
-        let updated = tx.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![now, session_id],
-        )?;
-        if updated == 0 {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
+        touch_session(&tx, session_id, now)?;
 
         let user_turn_sequences = {
             let mut stmt = tx.prepare(
@@ -457,6 +433,19 @@ fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     }
 
     tx.commit()?;
+    Ok(())
+}
+
+fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {
+    let updated = tx.execute(
+        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )?;
+    if updated == 0 {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        });
+    }
     Ok(())
 }
 

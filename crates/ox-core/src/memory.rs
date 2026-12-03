@@ -379,7 +379,7 @@ impl MemoryStore {
         );
 
         if truncated {
-            let _ = write!(
+            _ = write!(
                 rendered,
                 "\n\n[Truncated: read `{}` for remaining entries.]",
                 self.index_path().display()

@@ -14,9 +14,8 @@ use ox_tui::{App, resolve_tui_config};
 
 use crate::ChatArgs;
 use crate::runtime::{
-    ProviderLookup, build_wire, resolve_default_config_path, resolve_provider,
-    resolve_provider_with_default, resolve_reasoning_effort, resolve_theme, resolve_tui_preset,
-    resolve_workdir,
+    build_wire, resolve_default_config_path, resolve_provider, resolve_provider_with_default,
+    resolve_reasoning_effort, resolve_theme, resolve_tui_preset, resolve_workdir,
 };
 use crate::workspace::{
     WorkspaceHostCallback, build_system_prompt, build_tool_registry, build_tools_and_plugins,
@@ -29,17 +28,9 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
     let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
     let default_project_root =
         (default_trust == TrustDecision::Allowed).then_some(default_workdir.as_path());
-    let runtime = resolve_provider(ProviderLookup {
-        config_path: acp.provider.config,
-        default_config_path: None,
-        project_root: default_project_root,
-        model_arg: acp.provider.model.as_deref(),
-        profile_arg: acp.provider.profile.as_deref(),
-        base_url: acp.provider.base_url,
-        api_key: acp.provider.api_key,
-        reasoning_effort_arg: None,
-    })
-    .await?;
+    let mut lookup = acp.provider.to_lookup(default_project_root);
+    lookup.reasoning_effort_arg = None;
+    let runtime = resolve_provider(lookup).await?;
     let wire = build_wire(runtime.provider)?;
     let callback = Arc::new(WorkspaceHostCallback::new(default_workdir.clone()));
     let host_callback: Arc<dyn HostCallback> = callback.clone();
@@ -73,6 +64,7 @@ pub(crate) async fn run_acp(acp: ChatArgs) -> Result<()> {
             max_turns,
             &hook_runner,
         );
+        callback.set_workdir(workdir.clone());
         callback.set_tools(Arc::clone(&tools));
         let system = build_system_prompt(
             explicit_system.as_deref(),
@@ -129,17 +121,9 @@ async fn build_chat_agent_with_default_config(
     let workdir = resolve_workdir(chat.cwd)?;
     let trust_decision = resolve_workspace_trust(&workdir, chat.trust, interactive);
     let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-    let runtime = resolve_provider_with_default(ProviderLookup {
-        config_path: chat.provider.config,
-        default_config_path,
-        project_root,
-        model_arg: chat.provider.model.as_deref(),
-        profile_arg: chat.provider.profile.as_deref(),
-        base_url: chat.provider.base_url,
-        api_key: chat.provider.api_key,
-        reasoning_effort_arg: chat.provider.reasoning_effort,
-    })
-    .await?;
+    let mut lookup = chat.provider.to_lookup(project_root);
+    lookup.default_config_path = default_config_path;
+    let runtime = resolve_provider_with_default(lookup).await?;
     let reasoning_effort = runtime.reasoning_effort;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;

@@ -5,6 +5,7 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixListener;
@@ -47,17 +48,7 @@ impl McpBridge {
 
         match req.method.as_str() {
             "initialize" => match self.initialize().await {
-                Ok(manifest) => match serde_json::to_value(manifest) {
-                    Ok(val) => (Some(RpcResponse::ok(id, val)), false),
-
-                    Err(err) => (
-                        Some(RpcResponse::err(
-                            id,
-                            RpcError::new(RPC_INTERNAL_ERROR, err.to_string()),
-                        )),
-                        false,
-                    ),
-                },
+                Ok(manifest) => (Some(json_response(id, manifest)), false),
 
                 Err(err) => (
                     Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
@@ -66,35 +57,18 @@ impl McpBridge {
             },
 
             "tools/list" => {
-                if !self.initialized
-                    && let Err(err) = self.initialize().await
-                {
-                    return (
-                        Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
-                        false,
-                    );
+                if let Err(err) = self.ensure_initialized().await {
+                    return (Some(RpcResponse::err(id, err)), false);
                 }
-                match serde_json::to_value(&self.tools) {
-                    Ok(tools) => (Some(RpcResponse::ok(id, json!({ "tools": tools }))), false),
-
-                    Err(err) => (
-                        Some(RpcResponse::err(
-                            id,
-                            RpcError::new(RPC_INTERNAL_ERROR, err.to_string()),
-                        )),
-                        false,
-                    ),
-                }
+                (
+                    Some(json_response(id, json!({ "tools": &self.tools }))),
+                    false,
+                )
             }
 
             "tool/call" => {
-                if !self.initialized
-                    && let Err(err) = self.initialize().await
-                {
-                    return (
-                        Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
-                        false,
-                    );
+                if let Err(err) = self.ensure_initialized().await {
+                    return (Some(RpcResponse::err(id, err)), false);
                 }
                 let params: ToolCallParams = match serde_json::from_value(req.params) {
                     Ok(parsed) => parsed,
@@ -113,17 +87,7 @@ impl McpBridge {
                     }
                 };
                 match self.call_tool(params).await {
-                    Ok(result) => match serde_json::to_value(result) {
-                        Ok(val) => (Some(RpcResponse::ok(id, val)), false),
-
-                        Err(err) => (
-                            Some(RpcResponse::err(
-                                id,
-                                RpcError::new(RPC_INTERNAL_ERROR, err.to_string()),
-                            )),
-                            false,
-                        ),
-                    },
+                    Ok(result) => (Some(json_response(id, result)), false),
 
                     Err(err) => (Some(RpcResponse::err(id, err)), false),
                 }
@@ -148,28 +112,62 @@ impl McpBridge {
         }
     }
 
+    async fn ensure_initialized(&mut self) -> Result<(), RpcError> {
+        if !self.initialized {
+            self.initialize()
+                .await
+                .map_err(|err| RpcError::new(RPC_INTERNAL_ERROR, err))?;
+        }
+        Ok(())
+    }
+
     async fn initialize(&mut self) -> Result<PluginManifest, String> {
         self.shutdown().await;
+        let mut clients = BTreeMap::new();
         let mut tools = Vec::new();
         let mut commands = Vec::new();
 
-        for (name, server_config) in &self.config.servers {
-            let client = McpClient::connect(server_config)
-                .await
-                .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
-            let server_tools = client
-                .list_tools(name)
-                .await
-                .map_err(|err| format!("failed to list tools from MCP server `{name}`: {err}"))?;
-            let server_commands = client
-                .list_prompts(name)
-                .await
-                .map_err(|err| format!("failed to list prompts from MCP server `{name}`: {err}"))?;
-            tools.extend(server_tools);
-            commands.extend(server_commands);
-            self.clients.insert(name.clone(), client);
+        let init_result: Result<(), String> = async {
+            for (name, server_config) in &self.config.servers {
+                let client = McpClient::connect(server_config)
+                    .await
+                    .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
+                let server_tools = match client.list_tools(name).await {
+                    Ok(server_tools) => server_tools,
+
+                    Err(err) => {
+                        client.shutdown().await;
+                        return Err(format!(
+                            "failed to list tools from MCP server `{name}`: {err}"
+                        ));
+                    }
+                };
+                let server_commands = match client.list_prompts(name).await {
+                    Ok(server_commands) => server_commands,
+
+                    Err(err) => {
+                        client.shutdown().await;
+                        return Err(format!(
+                            "failed to list prompts from MCP server `{name}`: {err}"
+                        ));
+                    }
+                };
+                tools.extend(server_tools);
+                commands.extend(server_commands);
+                clients.insert(name.clone(), client);
+            }
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = init_result {
+            for (_, client) in clients {
+                client.shutdown().await;
+            }
+            return Err(err);
         }
 
+        self.clients = clients;
         self.tools.clone_from(&tools);
         self.commands.clone_from(&commands);
         self.initialized = true;
@@ -183,26 +181,18 @@ impl McpBridge {
     }
 
     async fn handle_command_list(&mut self, id: Value) -> RpcResponse {
-        if !self.initialized
-            && let Err(err) = self.initialize().await
-        {
-            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+        if let Err(err) = self.ensure_initialized().await {
+            return RpcResponse::err(id, err);
         }
         if let Err(err) = self.refresh_commands().await {
             return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
         }
-        match serde_json::to_value(&self.commands) {
-            Ok(commands) => RpcResponse::ok(id, json!({ "commands": commands })),
-
-            Err(err) => RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string())),
-        }
+        json_response(id, json!({ "commands": &self.commands }))
     }
 
     async fn handle_command_invoke(&mut self, id: Value, raw_params: Value) -> RpcResponse {
-        if !self.initialized
-            && let Err(err) = self.initialize().await
-        {
-            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+        if let Err(err) = self.ensure_initialized().await {
+            return RpcResponse::err(id, err);
         }
         let params: CommandInvokeParams = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
@@ -218,13 +208,7 @@ impl McpBridge {
             }
         };
         match self.invoke_command(params).await {
-            Ok(result) => match serde_json::to_value(result) {
-                Ok(val) => RpcResponse::ok(id, val),
-
-                Err(err) => {
-                    RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string()))
-                }
-            },
+            Ok(result) => json_response(id, result),
 
             Err(err) => RpcResponse::err(id, err),
         }
@@ -334,12 +318,19 @@ impl McpBridge {
     }
 }
 
+fn json_response(id: Value, value: impl Serialize) -> RpcResponse {
+    match serde_json::to_value(value) {
+        Ok(val) => RpcResponse::ok(id, val),
+        Err(err) => RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string())),
+    }
+}
+
 /// Removes a Unix domain socket file when dropped.
 struct SocketGuard(PathBuf);
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        let _: std::io::Result<()> = std::fs::remove_file(&self.0);
+        _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -399,10 +390,10 @@ where
             Err(err) => return Err(err),
         }
         let listener = UnixListener::bind(&path)?;
+        socket_guard = Some(SocketGuard(path.clone()));
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        socket_guard = Some(SocketGuard(path));
         if let Some(tx) = ready {
-            let _: Result<(), ()> = tx.send(());
+            _ = tx.send(());
         }
         let socket_bridge = Arc::clone(&bridge);
         accept_task = Some(tokio::spawn(async move {
@@ -413,8 +404,7 @@ where
                 let conn_bridge = Arc::clone(&socket_bridge);
                 tokio::spawn(async move {
                     let (read_half, write_half) = stream.into_split();
-                    let _: std::io::Result<()> =
-                        serve_connection(read_half, write_half, conn_bridge, false).await;
+                    _ = serve_connection(read_half, write_half, conn_bridge, false).await;
                 });
             }
         }));

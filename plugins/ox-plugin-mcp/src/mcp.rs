@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -133,29 +134,39 @@ impl McpClient {
         Ok(())
     }
 
-    /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
-    pub async fn list_tools(&self, server_name: &str) -> Result<Vec<ToolDefinition>, McpError> {
+    async fn paginate_list<P, T, F>(
+        &self,
+        method: &str,
+        ignore_method_not_found: bool,
+        mut extract: F,
+    ) -> Result<Vec<T>, McpError>
+    where
+        P: DeserializeOwned,
+        F: FnMut(P) -> (Vec<T>, Option<String>),
+    {
         let mut cursor: Option<String> = None;
         let mut seen_cursors = HashSet::new();
-        let mut tools = Vec::new();
+        let mut items = Vec::new();
 
         for _ in 0..MAX_TOOLS_PAGES {
             let params = match &cursor {
                 Some(next) => json!({ "cursor": next }),
                 None => json!({}),
             };
-            let result = self.request("tools/list", params).await?;
-            let page: ToolsListResult = serde_json::from_value(result)?;
-            for tool in page.tools {
-                tools.push(ToolDefinition {
-                    name: qualify_tool_name(server_name, &tool.name),
-                    description: tool.description.unwrap_or_default(),
-                    input_schema: tool
-                        .input_schema
-                        .unwrap_or_else(|| json!({"type": "object"})),
-                });
-            }
-            match page.next_cursor {
+            let result = match self.request(method, params).await {
+                Ok(val) => val,
+
+                Err(McpError::Rpc {
+                    code: RPC_METHOD_NOT_FOUND,
+                    ..
+                }) if ignore_method_not_found => return Ok(Vec::new()),
+
+                Err(err) => return Err(err),
+            };
+            let page: P = serde_json::from_value(result)?;
+            let (page_items, next_cursor) = extract(page);
+            items.extend(page_items);
+            match next_cursor {
                 Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
                     cursor = Some(next);
                 }
@@ -164,7 +175,26 @@ impl McpClient {
             }
         }
 
-        Ok(tools)
+        Ok(items)
+    }
+
+    /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
+    pub async fn list_tools(&self, server_name: &str) -> Result<Vec<ToolDefinition>, McpError> {
+        self.paginate_list("tools/list", false, |page: ToolsListResult| {
+            let tools = page
+                .tools
+                .into_iter()
+                .map(|tool| ToolDefinition {
+                    name: qualify_tool_name(server_name, &tool.name),
+                    description: tool.description.unwrap_or_default(),
+                    input_schema: tool
+                        .input_schema
+                        .unwrap_or_else(|| json!({"type": "object"})),
+                })
+                .collect();
+            (tools, page.next_cursor)
+        })
+        .await
     }
 
     /// Invokes a tool on the server via `tools/call` and maps its result to `ToolCallResult`.
@@ -200,28 +230,11 @@ impl McpClient {
         if !self.supports_prompts {
             return Ok(Vec::new());
         }
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors = HashSet::new();
-        let mut commands = Vec::new();
-
-        for _ in 0..MAX_TOOLS_PAGES {
-            let params = match &cursor {
-                Some(next) => json!({ "cursor": next }),
-                None => json!({}),
-            };
-            let result = match self.request("prompts/list", params).await {
-                Ok(val) => val,
-
-                Err(McpError::Rpc {
-                    code: RPC_METHOD_NOT_FOUND,
-                    ..
-                }) => return Ok(Vec::new()),
-
-                Err(err) => return Err(err),
-            };
-            let page: PromptsListResult = serde_json::from_value(result)?;
-            for prompt in page.prompts {
-                commands.push(PluginCommand {
+        self.paginate_list("prompts/list", true, |page: PromptsListResult| {
+            let commands = page
+                .prompts
+                .into_iter()
+                .map(|prompt| PluginCommand {
                     name: qualify_command_name(server_name, &prompt.name),
                     description: prompt.description.unwrap_or_default(),
                     default_keybinding: None,
@@ -234,18 +247,11 @@ impl McpClient {
                             required: arg.required,
                         })
                         .collect(),
-                });
-            }
-            match page.next_cursor {
-                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
-                    cursor = Some(next);
-                }
-
-                _ => break,
-            }
-        }
-
-        Ok(commands)
+                })
+                .collect();
+            (commands, page.next_cursor)
+        })
+        .await
     }
 
     /// Renders a prompt on the server via `prompts/get` and flattens its messages into text.
@@ -396,8 +402,8 @@ impl StdioMcpClient {
     async fn shutdown(self) {
         let mut io = self.io.into_inner();
         drop(io.stdin);
-        drop(tokio::time::timeout(Duration::from_secs(2), io.child.wait()).await);
-        drop(io.child.kill().await);
+        _ = tokio::time::timeout(Duration::from_secs(2), io.child.wait()).await;
+        _ = io.child.kill().await;
     }
 }
 

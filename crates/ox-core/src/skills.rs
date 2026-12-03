@@ -279,6 +279,7 @@ impl LoadSkillTool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LoadSkillArgs {
     name: String,
 }
@@ -960,5 +961,19 @@ mod tests {
         assert!(skill.matches_tool_call("bash", Some("src/lib.rs")));
         assert!(skill.matches_tool_call("write", None));
         assert!(!skill.matches_tool_call("bash", Some("README.md")));
+    }
+
+    #[tokio::test]
+    async fn load_skill_tool_rejects_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(SkillRegistry::new());
+        let tool = LoadSkillTool::new(registry);
+        let ctx = ToolContext::new(dir.path());
+
+        let err = tool
+            .execute(&ctx, json!({ "name": "rust", "extra": true }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }
