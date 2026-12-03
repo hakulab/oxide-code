@@ -1,110 +1,115 @@
-# Default dark / light-safe ANSI palette for oxide-code.
-# Uses terminal default foreground / background with semantic ANSI accents and modifiers.
+# Material 3 Dark palette for oxide-code.
+# Copy this file and customize any section to create your own theme.
 
 [chrome.border]
-dim = true
+fg = "#49454f"
 
 [chrome.border_focused]
-fg = "cyan"
+fg = "#d0bcff"
 
 [chrome.muted]
-dim = true
+fg = "#938f99"
 
 [chrome.status_bar]
-fg = "reset"
+fg = "#e6e0e9"
+bg = "#36343b"
 
 [message.user_prefix]
-fg = "cyan"
+fg = "#ccc2dc"
 bold = true
 
 [message.user_body]
-fg = "reset"
+fg = "#e6e0e9"
 
 [message.thinking_prefix]
-dim = true
+fg = "#938f99"
 italic = true
 
 [message.thinking_body]
-dim = true
+fg = "#938f99"
 italic = true
 
 [message.assistant_prefix]
-fg = "green"
+fg = "#81c995"
 bold = true
 
 [message.assistant_body]
-fg = "reset"
+fg = "#e6e0e9"
 
 [message.system]
-fg = "magenta"
+fg = "#efb8c8"
 
 [tool.running]
-fg = "yellow"
+fg = "#fdd663"
 
 [tool.ok]
-fg = "green"
+fg = "#81c995"
 
 [tool.error]
-fg = "red"
+fg = "#f2b8b5"
 
 [tool.body]
-dim = true
+fg = "#cac4d0"
 
 [markdown.heading]
-fg = "cyan"
+fg = "#d0bcff"
 bold = true
 
 [markdown.bullet]
-fg = "cyan"
+fg = "#d0bcff"
 
 [markdown.inline_code]
-fg = "yellow"
+fg = "#fdd663"
+bg = "#36343b"
+
+[markdown.link]
+fg = "#a8c7fa"
+underlined = true
 
 [markdown.code_block]
-dim = true
+fg = "#cac4d0"
 
 [markdown.code_fence]
-dim = true
+fg = "#938f99"
 
 [markdown.blockquote]
-dim = true
+fg = "#cac4d0"
 italic = true
 
 [markdown.rule]
-dim = true
+fg = "#938f99"
 
 [markdown.table_border]
-dim = true
+fg = "#938f99"
 
 [markdown.table_header]
-fg = "cyan"
+fg = "#d0bcff"
 bold = true
 
 [code.keyword]
-fg = "magenta"
-bold = true
+fg = "#d0bcff"
 
 [code.string]
-fg = "green"
+fg = "#81c995"
 
 [code.comment]
-dim = true
+fg = "#938f99"
 italic = true
 
 [code.number]
-fg = "yellow"
+fg = "#fdd663"
 
 [code.type]
-fg = "cyan"
+fg = "#a8c7fa"
 
 [overlay.title]
-fg = "cyan"
+fg = "#d0bcff"
 bold = true
 
 [overlay.selected]
-fg = "black"
-bg = "cyan"
+fg = "#141218"
+bg = "#d0bcff"
 bold = true
 
 [overlay.item]
-fg = "reset"
+fg = "#e6e0e9"

@@ -60,6 +60,11 @@ fg = "#1e66f5"
 
 [markdown.inline_code]
 fg = "#df8e1d"
+bg = "#ccd0da"
+
+[markdown.link]
+fg = "#1e66f5"
+underlined = true
 
 [markdown.code_block]
 fg = "#6c6f85"
