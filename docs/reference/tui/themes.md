@@ -1,6 +1,6 @@
 # Themes
 
-`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../crates/ox-tui/themes/).
+`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../../crates/ox-tui/themes/).
 
 ## Selecting a Theme
 
@@ -16,11 +16,11 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                                     | Source                                                                      |
-| ------------------ | ----------------------------------------------- | --------------------------------------------------------------------------- |
-| `default`          | Dark / light-safe ANSI terminal default palette | [`default.toml`](../../crates/ox-tui/themes/default.toml)                   |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette        | [`catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette       | [`catppuccin-latte.toml`](../../crates/ox-tui/themes/catppuccin-latte.toml) |
+| Name               | Description                                     | Source                                                                         |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------ |
+| `default`          | Dark / light-safe ANSI terminal default palette | [`default.toml`](../../../crates/ox-tui/themes/default.toml)                   |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette        | [`catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette       | [`catppuccin-latte.toml`](../../../crates/ox-tui/themes/catppuccin-latte.toml) |
 
 ## Writing a Custom Theme
 
@@ -102,7 +102,7 @@ Slots are grouped into 6 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `overlay.selected`         | Highlighted overlay list or confirmation item   |
 | `overlay.item`             | Unselected overlay list or confirmation item    |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 32 slots.
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 32 slots.
 
 ## Bundled `[tui]` Defaults
 

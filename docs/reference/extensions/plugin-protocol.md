@@ -123,7 +123,7 @@ Response:
 
 ### `command/invoke`
 
-Invokes a plugin slash command with named string arguments and returns rendered text content.
+Invokes a plugin slash command with named string arguments and returns rendered text content. Use `command/invoke` for prompt-template expansion (such as MCP prompts) where the plugin renders text to submit to the model.
 
 Request:
 
@@ -139,7 +139,7 @@ Response:
 
 ### `command/execute`
 
-Invokes a slash command declared in the plugin manifest.
+Invokes a slash command declared in the plugin manifest. Use `command/execute` for imperative plugin commands that accept a raw argument string and perform an action directly.
 
 Request:
 

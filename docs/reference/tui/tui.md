@@ -1,12 +1,12 @@
 # TUI
 
-`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../crates/ox-tui/tui/).
+`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../../crates/ox-tui/tui/).
 
 ## Precedence
 
 Effective TUI settings resolve across four layers from lowest to highest precedence:
 
-1. Built-in [`tui/default.toml`](../../crates/ox-tui/tui/default.toml)
+1. Built-in [`tui/default.toml`](../../../crates/ox-tui/tui/default.toml)
 2. Active theme `[tui]` defaults (see [Themes](themes.md#bundled-tui-defaults))
 3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
 4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
@@ -29,12 +29,12 @@ density = "compact"
 
 ### Built-in Presets
 
-| Name      | Description                                                        | Source                                                 |
-| --------- | ------------------------------------------------------------------ | ------------------------------------------------------ |
-| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](../../crates/ox-tui/tui/default.toml) |
-| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](../../crates/ox-tui/tui/ascii.toml)     |
-| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../crates/ox-tui/tui/nerd.toml)       |
-| `compact` | Zero horizontal padding and dense transcript spacing               | [`compact.toml`](../../crates/ox-tui/tui/compact.toml) |
+| Name      | Description                                                        | Source                                                    |
+| --------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
+| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](../../../crates/ox-tui/tui/default.toml) |
+| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](../../../crates/ox-tui/tui/ascii.toml)     |
+| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../../crates/ox-tui/tui/nerd.toml)       |
+| `compact` | Zero horizontal padding and dense transcript spacing               | [`compact.toml`](../../../crates/ox-tui/tui/compact.toml) |
 
 Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, and `[glyphs]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
@@ -49,16 +49,16 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.input]`
 
-| Field                | Type      | Default                     | Description                                                                  |
-| -------------------- | --------- | --------------------------- | ---------------------------------------------------------------------------- |
-| `border`             | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"`  |
-| `prompt`             | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                           |
-| `placeholder`        | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                       |
-| `padding_x`          | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                  |
-| `min_height`         | `integer` | `1`                         | Minimum visible content rows in the input box                                |
-| `max_height`         | `integer` | `6`                         | Maximum visible content rows in the input box                                |
-| `mouse_capture`      | `boolean` | `true`                      | Enable terminal mouse capture for scroll-wheel transcript navigation         |
-| `mouse_scroll_lines` | `integer` | `3`                         | Number of transcript lines scrolled per mouse wheel tick (clamped to `>= 1`) |
+| Field                | Type      | Default                     | Description                                                                 |
+| -------------------- | --------- | --------------------------- | --------------------------------------------------------------------------- |
+| `border`             | `string`  | `"top_bottom"`              | Input box border style: `"top_bottom"`, `"rounded"`, `"plain"`, or `"none"` |
+| `prompt`             | `string`  | `"❯ "`                      | Prompt prefix rendered before the first input line                          |
+| `placeholder`        | `string`  | `"Ask anything... (/help)"` | Muted placeholder shown when the input buffer is empty                      |
+| `padding_x`          | `integer` | `1`                         | Horizontal padding in terminal columns inside the input box                 |
+| `min_height`         | `integer` | `1`                         | Minimum visible content rows in the input box                               |
+| `max_height`         | `integer` | `6`                         | Maximum visible content rows in the input box                               |
+| `mouse_capture`      | `boolean` | `true`                      | Enable terminal mouse capture for scroll-wheel transcript navigation        |
+| `mouse_scroll_lines` | `integer` | `3`                         | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`) |
 
 ### `[tui.chrome]`
 

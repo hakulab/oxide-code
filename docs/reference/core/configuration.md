@@ -160,20 +160,20 @@ An optional table mapping user-defined profile names to keys in `[models.<name>]
 
 ## `[memory]`
 
-Optional per-project memory directory settings (`mode` and `dir`) controlling where `ox` stores and reads project memory files. See [Project Memory](memory.md#configuration) for the full field schema, storage layout, and prompt injection behavior.
+Optional per-project memory directory settings (`mode` and `dir`) controlling where `ox` stores and reads project memory files. See [Project Memory](../extensions/memory.md#configuration) for the full field schema, storage layout, and prompt injection behavior.
 
 ## `[[hooks]]`
 
-Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.
+Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](../extensions/hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.
 
 ## `[[plugins]]`
 
-Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. See [Plugin Protocol](plugin-protocol.md#configuration) for the full field schema and wire protocol.
+Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. See [Plugin Protocol](../extensions/plugin-protocol.md#configuration) for the full field schema and wire protocol.
 
 ## `[tui]`
 
-Optional declarative TUI preset, layout, input box, transcript chrome, and glyph settings. See [TUI](tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
+Optional declarative TUI preset, layout, input box, transcript chrome, and glyph settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
 
 ## `[statusline]`
 
-Optional TUI statusline segment layout, context usage thresholds, or external command replacement. See [Statusline](statusline.md) for the full field schema and JSON payload format.
+Optional TUI statusline segment layout, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
