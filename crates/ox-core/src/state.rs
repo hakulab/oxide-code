@@ -125,6 +125,7 @@ pub fn now_millis() -> i64 {
 #[derive(Debug)]
 pub struct StateStore {
     conn: Connection,
+    path: Option<PathBuf>,
 }
 
 impl StateStore {
@@ -140,7 +141,7 @@ impl StateStore {
         let conn = Connection::open(path)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        Self::initialize(conn)
+        Self::initialize(conn, Some(path.to_path_buf()))
     }
 
     /// Opens or creates the default state store at `$XDG_STATE_HOME/ox/state.db`.
@@ -153,7 +154,13 @@ impl StateStore {
     pub fn open_in_memory() -> Result<Self, StateError> {
         let conn = Connection::open_in_memory()?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        Self::initialize(conn)
+        Self::initialize(conn, None)
+    }
+
+    /// Returns the filesystem path backing this store, or `None` for an in-memory store.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Records a single usage event and returns its inserted row identifier.
@@ -310,7 +317,7 @@ impl StateStore {
         Ok(next)
     }
 
-    fn initialize(conn: Connection) -> Result<Self, StateError> {
+    fn initialize(conn: Connection, path: Option<PathBuf>) -> Result<Self, StateError> {
         let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > CURRENT_SCHEMA_VERSION {
             return Err(StateError::UnsupportedSchemaVersion {
@@ -347,7 +354,7 @@ impl StateStore {
             )?;
         }
 
-        Ok(Self { conn })
+        Ok(Self { conn, path })
     }
 }
 

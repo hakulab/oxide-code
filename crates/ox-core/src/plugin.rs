@@ -4,7 +4,7 @@ mod transport;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -32,6 +32,9 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Plugin protocol version negotiated during `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Environment variable injected into plugin subprocesses with the active SQLite state DB path.
+pub const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
 
 /// Default RPC request timeout for a plugin process (30 seconds).
 pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
@@ -106,6 +109,39 @@ pub struct PluginCommand {
     pub arguments: Vec<PluginCommandArg>,
 }
 
+/// How the host should present or handle output returned by `command/invoke`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCommandOutputMode {
+    /// Render the output as a Markdown message in the transcript.
+    #[default]
+    Markdown,
+    /// Render the output as a plain system notice in the transcript.
+    System,
+    /// Submit the output as a user prompt to the agent.
+    Prompt,
+}
+
+/// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandContext {
+    /// Path to the host's SQLite state database, when backed by a file on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_db_path: Option<PathBuf>,
+    /// Active session identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Active workspace directory, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Active wire model identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Active provider name, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
 /// Rendered output returned by a plugin in response to `command/invoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommandOutput {
@@ -114,6 +150,9 @@ pub struct PluginCommandOutput {
     /// Optional short description of the rendered command output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Presentation or dispatch mode for [`Self::content`] (defaults to `markdown`).
+    #[serde(default)]
+    pub mode: PluginCommandOutputMode,
 }
 
 /// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
@@ -500,8 +539,25 @@ impl PluginClient {
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
-        let transport = PluginTransport::spawn(config)?;
-        Self::from_transport(transport, config.config.clone(), config.timeout(), callback).await
+        Self::spawn_with_state_db(config, callback, None).await
+    }
+
+    /// Spawns a plugin subprocess with an optional state database path, injecting `OX_STATE_DB`
+    /// unless already configured in `config.env`, and forwarding `state_db_path` in `initialize`.
+    pub async fn spawn_with_state_db(
+        config: &PluginConfig,
+        callback: Arc<dyn HostCallback>,
+        state_db_path: Option<&Path>,
+    ) -> Result<Self, PluginError> {
+        let transport = PluginTransport::spawn(config, state_db_path)?;
+        Self::from_transport(
+            transport,
+            config.config.clone(),
+            state_db_path,
+            config.timeout(),
+            callback,
+        )
+        .await
     }
 
     /// Connects a plugin client over arbitrary async streams and completes `initialize`.
@@ -517,12 +573,13 @@ impl PluginClient {
         W: AsyncWrite + Send + 'static,
     {
         let transport = PluginTransport::from_io(reader, writer);
-        Self::from_transport(transport, plugin_config, timeout, callback).await
+        Self::from_transport(transport, plugin_config, None, timeout, callback).await
     }
 
     async fn from_transport(
         mut transport: PluginTransport,
         plugin_config: Value,
+        state_db_path: Option<&Path>,
         timeout: Duration,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
@@ -532,17 +589,18 @@ impl PluginClient {
             plugin_config
         };
 
+        let mut init_params = json!({
+            "protocol_version": PROTOCOL_VERSION,
+            "config": plugin_config,
+        });
+        if let Some(path) = state_db_path
+            && let Some(obj) = init_params.as_object_mut()
+        {
+            obj.insert("state_db_path".into(), json!(path));
+        }
+
         let init_result = transport
-            .send_request_locked(
-                callback.as_ref(),
-                1,
-                "initialize",
-                json!({
-                    "protocol_version": PROTOCOL_VERSION,
-                    "config": plugin_config,
-                }),
-                timeout,
-            )
+            .send_request_locked(callback.as_ref(), 1, "initialize", init_params, timeout)
             .await?;
         let manifest: PluginManifest = serde_json::from_value(init_result)?;
 
@@ -610,18 +668,20 @@ impl PluginClient {
         }
     }
 
-    /// Invokes a plugin slash command with named arguments via `command/invoke`.
+    /// Invokes a plugin slash command with raw arguments and runtime context via `command/invoke`.
     pub async fn invoke_command(
         &self,
         name: &str,
-        arguments: BTreeMap<String, String>,
+        args: &str,
+        context: &PluginCommandContext,
     ) -> Result<PluginCommandOutput, PluginError> {
         let result = self
             .request(
                 "command/invoke",
                 json!({
                     "name": name,
-                    "arguments": arguments,
+                    "args": args,
+                    "context": context,
                 }),
             )
             .await?;
@@ -1005,10 +1065,18 @@ mod tests {
                     }],
                 }))
             })
-            .on_request("command/invoke", |_| {
+            .on_request("command/invoke", |params| {
+                assert_eq!(params["name"], json!("srv:review"));
+                assert_eq!(params["args"], json!("42"));
+                assert_eq!(params["context"]["model"], json!("claude-sonnet"));
+                assert_eq!(
+                    params["context"]["state_db_path"],
+                    json!("/tmp/ox-state.db")
+                );
                 ScriptedReply::Result(json!({
                     "content": "Review PR #42",
                     "description": "Review PR",
+                    "mode": "prompt",
                 }))
             })
             .connect()
@@ -1021,14 +1089,23 @@ mod tests {
         assert_eq!(cmds[0].arguments.len(), 1);
         assert!(cmds[0].arguments[0].required);
 
-        let mut args = BTreeMap::new();
-        args.insert("pr".into(), "42".into());
-        let output = client.invoke_command("srv:review", args).await.unwrap();
+        let ctx = PluginCommandContext {
+            state_db_path: Some(PathBuf::from("/tmp/ox-state.db")),
+            session_id: Some("session-1".into()),
+            cwd: None,
+            model: Some("claude-sonnet".into()),
+            provider: Some("anthropic".into()),
+        };
+        let output = client
+            .invoke_command("srv:review", "42", &ctx)
+            .await
+            .unwrap();
         assert_eq!(
             output,
             PluginCommandOutput {
                 content: "Review PR #42".into(),
                 description: Some("Review PR".into()),
+                mode: PluginCommandOutputMode::Prompt,
             }
         );
 

@@ -1,5 +1,6 @@
 //! Low-level NDJSON JSON-RPC 2.0 transport for plugin subprocesses and async streams.
 
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use tokio::process::{Child, Command};
 
 use ox_jsonrpc::RpcError;
 
-use super::{HostCallback, PluginConfig, PluginError};
+use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
 
 pub(super) struct PluginTransport {
     _child: Option<Child>,
@@ -20,15 +21,24 @@ pub(super) struct PluginTransport {
 }
 
 impl PluginTransport {
-    pub(super) fn spawn(config: &PluginConfig) -> Result<Self, PluginError> {
+    pub(super) fn spawn(
+        config: &PluginConfig,
+        state_db_path: Option<&Path>,
+    ) -> Result<Self, PluginError> {
         let (program, args) = config
             .command
             .split_first()
             .ok_or(PluginError::EmptyCommand)?;
 
-        let mut child = Command::new(program)
-            .args(args)
-            .envs(&config.env)
+        let mut command = Command::new(program);
+        command.args(args).envs(&config.env);
+        if let Some(path) = state_db_path
+            && !config.env.contains_key(OX_STATE_DB_ENV)
+        {
+            command.env(OX_STATE_DB_ENV, path);
+        }
+
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

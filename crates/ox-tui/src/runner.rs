@@ -3,6 +3,7 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
@@ -22,6 +23,7 @@ use ox_core::agent::{
 };
 use ox_core::client::Usage;
 use ox_core::message::Message;
+use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
 use ox_core::state::{UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -32,6 +34,7 @@ use crate::input::command::{StatsRange, format_usage_summary_markdown};
 use crate::render::statusline::{StatusLineInput, StatusSegment, run_statusline_command};
 use crate::render::ui::render;
 use crate::style::theme::Theme;
+use crate::transcript::text_line_and_byte_counts;
 
 /// Runs the interactive terminal UI until the user quits.
 pub async fn run_tui(agent: Agent, model: impl Into<String>) -> Result<()> {
@@ -82,6 +85,12 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
 enum EditorOutcome {
     Updated(String),
     Failed(anyhow::Error),
+}
+
+struct PluginCommandOutcome {
+    plugin: String,
+    command: String,
+    result: Result<PluginCommandOutput, PluginError>,
 }
 
 fn record_turn_usage(app: &App, usage: Usage) {
@@ -270,6 +279,7 @@ where
         fork_session,
     };
     let mut refresher = StatuslineRefresher::new();
+    let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
 
     loop {
         refresher.poll_refresh(app);
@@ -287,6 +297,7 @@ where
                     app,
                     &mut active_turn,
                     &mut handlers,
+                    &plugin_cmd_tx,
                 )
                 .await?;
                 if matches!(control, LoopControl::Break) {
@@ -296,6 +307,10 @@ where
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
                 handle_agent_event(maybe_agent, app, &mut active_turn);
+            }
+
+            Some(outcome) = plugin_cmd_rx.recv() => {
+                apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
             }
 
             Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
@@ -319,6 +334,7 @@ async fn handle_terminal_event<B, F, R, E, K>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     handlers: &mut LoopHandlers<F, R, E, K>,
+    plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -336,7 +352,7 @@ where
             let Some(action) = app.handle_key(key) else {
                 return Ok(LoopControl::Continue);
             };
-            handle_app_action(action, terminal, app, active_turn, handlers).await
+            handle_app_action(action, terminal, app, active_turn, handlers, plugin_cmd_tx).await
         }
 
         Event::Mouse(mouse) => {
@@ -359,6 +375,7 @@ async fn handle_app_action<B, F, R, E, K>(
     app: &mut App,
     active_turn: &mut ActiveTurn,
     handlers: &mut LoopHandlers<F, R, E, K>,
+    plugin_cmd_tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -414,10 +431,95 @@ where
 
         AppAction::CopyToClipboard(text) => copy_and_report(app, &text),
 
+        AppAction::WriteFile { path, content } => write_file_and_report(app, &path, &content),
+
+        AppAction::InvokePluginCommand {
+            plugin,
+            command,
+            args,
+        } => {
+            let Some(client) = app.plugin_by_name(&plugin) else {
+                app.push_system_message(format!("plugin `{plugin}` is not available"));
+                return Ok(LoopControl::Continue);
+            };
+            let ctx = app.plugin_command_context();
+            let tx = plugin_cmd_tx.clone();
+            tokio::spawn(async move {
+                let result = client.invoke_command(&command, &args, &ctx).await;
+                _ = tx.send(PluginCommandOutcome {
+                    plugin,
+                    command,
+                    result,
+                });
+            });
+        }
+
         AppAction::Quit => return Ok(LoopControl::Break),
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        return;
+    }
+
+    match fs::write(path, content) {
+        Ok(()) => {
+            let (lines, bytes) = text_line_and_byte_counts(content);
+            let line_word = if lines == 1 { "line" } else { "lines" };
+            app.push_system_message(format!(
+                "Exported {lines} {line_word} ({bytes} bytes) to {}",
+                path.display()
+            ));
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        }
+    }
+}
+
+fn apply_plugin_command_outcome<F, R, E, K>(
+    outcome: PluginCommandOutcome,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    handlers: &mut LoopHandlers<F, R, E, K>,
+) where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    match outcome.result {
+        Ok(output) => match output.mode {
+            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+
+            PluginCommandOutputMode::System => app.push_system_message(output.content),
+
+            PluginCommandOutputMode::Prompt => {
+                if app.is_busy() {
+                    app.push_system_message(
+                        "cannot submit plugin prompt while a turn is in progress",
+                    );
+                } else {
+                    let messages = app.submit_user_message(output.content, Vec::new());
+                    let (tx, rx) = steering_channel();
+                    active_turn.steering = Some(tx);
+                    active_turn.stream = Some((handlers.start_turn)(messages, rx));
+                }
+            }
+        },
+
+        Err(err) => {
+            app.push_system_message(format!(
+                "plugin `{}` command `/{}` failed: {err}",
+                outcome.plugin, outcome.command
+            ));
+        }
+    }
 }
 
 fn handle_agent_event(
@@ -1692,5 +1794,124 @@ mod tests {
                 "failed to copy to clipboard: broken pipe".into()
             ))
         );
+    }
+
+    #[test]
+    fn write_file_and_report_creates_parents_and_reports_counts() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("nested").join("export.md");
+        let mut app = App::new("test-model");
+
+        super::write_file_and_report(&mut app, &path, "line 1\nline 2\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read exported file"),
+            "line 1\nline 2\n"
+        );
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(format!(
+                "Exported 2 lines (14 bytes) to {}",
+                path.display()
+            )))
+        );
+    }
+
+    #[test]
+    fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
+        use ox_core::agent::{AgentEventStream, SteeringReceiver};
+        use ox_core::message::Message;
+        use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
+
+        use super::{ActiveTurn, LoopHandlers};
+
+        let mut app = App::new("test-model");
+        let mut active_turn = ActiveTurn {
+            stream: None,
+            steering: None,
+        };
+        let mut started = Vec::new();
+        let mut handlers = LoopHandlers {
+            start_turn: |messages: Vec<Message>, _rx: SteeringReceiver| {
+                started.push(messages);
+                Box::pin(futures_util::stream::empty()) as AgentEventStream
+            },
+            on_rewind: |_: usize, _: &[Message]| Ok::<(), String>(()),
+            open_editor: |_: &mut Terminal<TestBackend>, _: &str| {
+                Ok::<_, anyhow::Error>(EditorOutcome::Updated(String::new()))
+            },
+            fork_session: |_: Option<usize>| {
+                Ok::<Option<(String, Option<Vec<Message>>)>, anyhow::Error>(None)
+            },
+        };
+
+        super::apply_plugin_command_outcome(
+            super::PluginCommandOutcome {
+                plugin: "ox-stats".into(),
+                command: "stats".into(),
+                result: Ok(PluginCommandOutput {
+                    content: "## Custom Stats".into(),
+                    description: None,
+                    mode: PluginCommandOutputMode::Markdown,
+                }),
+            },
+            &mut app,
+            &mut active_turn,
+            &mut handlers,
+        );
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::Markdown("## Custom Stats".into()))
+        );
+
+        super::apply_plugin_command_outcome(
+            super::PluginCommandOutcome {
+                plugin: "ox-stats".into(),
+                command: "stats".into(),
+                result: Ok(PluginCommandOutput {
+                    content: "done".into(),
+                    description: None,
+                    mode: PluginCommandOutputMode::System,
+                }),
+            },
+            &mut app,
+            &mut active_turn,
+            &mut handlers,
+        );
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System("done".into()))
+        );
+
+        super::apply_plugin_command_outcome(
+            super::PluginCommandOutcome {
+                plugin: "ox-stats".into(),
+                command: "stats".into(),
+                result: Err(PluginError::Closed),
+            },
+            &mut app,
+            &mut active_turn,
+            &mut handlers,
+        );
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::System(msg)) if msg.contains("plugin `ox-stats` command `/stats` failed")
+        ));
+
+        super::apply_plugin_command_outcome(
+            super::PluginCommandOutcome {
+                plugin: "ox-prompts".into(),
+                command: "review".into(),
+                result: Ok(PluginCommandOutput {
+                    content: "Review this PR".into(),
+                    description: None,
+                    mode: PluginCommandOutputMode::Prompt,
+                }),
+            },
+            &mut app,
+            &mut active_turn,
+            &mut handlers,
+        );
+        assert_eq!(started.len(), 1);
+        assert!(active_turn.stream.is_some());
     }
 }

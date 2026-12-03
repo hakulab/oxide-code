@@ -124,19 +124,21 @@ Response:
 
 ### `command/invoke`
 
-Invokes a plugin slash command with named string arguments and returns rendered text content. Use `command/invoke` for prompt-template expansion (such as MCP prompts) where the plugin renders text to submit to the model.
+Invokes a plugin slash command with a raw argument string and runtime `context` (including `state_db_path`, `session_id`, `cwd`, `model`, and `provider`). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"example:review","arguments":{"pr":"42"}}}
+{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"stats","args":"week","context":{"state_db_path":"/home/user/.local/state/ox/state.db","session_id":"session-1","cwd":"/workspace","model":"claude-sonnet-4-6","provider":"anthropic"}}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":4,"result":{"content":"Review PR #42...","description":"Review a pull request"}}
+{"jsonrpc":"2.0","id":4,"result":{"content":"## Weekly Usage\n...","description":"Weekly usage summary","mode":"markdown"}}
 ```
+
+`mode` is optional and controls how the host handles `content`: `"markdown"` (default) renders a Markdown transcript entry, `"system"` appends a plain system notice, and `"prompt"` submits `content` as a user prompt to the agent.
 
 ### `command/execute`
 

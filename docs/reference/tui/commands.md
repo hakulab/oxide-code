@@ -9,14 +9,19 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/clear`                         | None          | Clear transcript and conversation history                                                                  |
 | `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
 | `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52                  |
+| `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)  |
 | `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                     |
 | `/help`                          | None          | Show available slash commands and keybindings                                                              |
 | `/palette`                       | None          | Open searchable command palette                                                                            |
 | `/quit`                          | `/exit`, `/q` | Exit the TUI                                                                                               |
 | `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
-| `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`)                                        |
+| `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`, overridable by plugins)                |
 
 `/copy` uses OSC 52, which works out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, requires enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and is unsupported in Apple Terminal.app.
+
+`/export [path]` writes `User`, `Assistant`, collapsible `<details>` `ToolCall`, and `Shell` entries as GitHub Flavored Markdown, skipping `Thinking`, `System`, and `Markdown` entries. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
+
+Active plugins can register additional slash commands and override `/stats` (core built-ins such as `/help`, `/copy`, `/export`, `/clear`, `/clear-screen`, `/fork`, `/palette`, `/quit`, and `/rewind` cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
 
 ## Input Triggers and Local Shell
 

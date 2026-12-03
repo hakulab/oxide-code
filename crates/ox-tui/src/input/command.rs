@@ -2,13 +2,45 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::UsageSummary;
 
+use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
+use crate::render::markdown::CodeBlockSnippet;
+use crate::transcript::{
+    ExportMetadata, default_export_filename, format_transcript_markdown, last_assistant_message,
+    latest_assistant_code_blocks,
+};
+
+/// Core built-in commands that plugins and skills cannot shadow.
+const PROTECTED_BUILTINS: &[&str] = &[
+    "clear",
+    "clear-screen",
+    "copy",
+    "export",
+    "fork",
+    "help",
+    "palette",
+    "quit",
+    "rewind",
+];
+
+/// Origin of a registered slash command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandSource {
+    /// Core built-in command shipped with `ox-tui`.
+    BuiltIn,
+    /// User-invocable skill discovered from the workspace or user config.
+    Skill,
+    /// Slash command advertised by an active plugin (carries the plugin name).
+    Plugin(String),
+}
 
 /// Metadata describing a registered slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +49,28 @@ pub struct CommandSpec {
     pub name: String,
     /// Short one-line description shown in `/help`.
     pub description: String,
+    /// Optional argument usage hint shown in `/help`.
+    pub usage: Option<String>,
+    /// Origin of this command.
+    pub source: CommandSource,
+}
+
+/// Read-only application context passed to slash command handlers during dispatch.
+pub struct CommandContext<'a> {
+    /// Current conversation transcript entries.
+    pub entries: &'a [TranscriptEntry],
+    /// Active model identifier or display name.
+    pub model: &'a str,
+    /// Active session identifier, if any.
+    pub session_id: Option<&'a str>,
+    /// Active working directory, if any.
+    pub cwd: Option<&'a Path>,
+    /// Active keymap (used by `/help`).
+    pub keymap: &'a Keymap,
+    /// Command registry itself (used by `/help`).
+    pub registry: &'a CommandRegistry,
+    /// Current Unix timestamp in seconds (used for default export filenames).
+    pub now_secs: u64,
 }
 
 /// Time window for `/stats` usage queries.
@@ -64,8 +118,6 @@ pub enum CommandEffect {
     ClearTranscript,
     /// Redraw the screen and hide earlier turns, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
-    /// Render the dynamic Markdown `/help` reference from active commands and keybindings.
-    ShowHelp,
     /// Query and display usage statistics for the selected time window.
     ShowStats(StatsRange),
     /// Open the searchable command palette overlay.
@@ -77,19 +129,37 @@ pub enum CommandEffect {
     },
     /// Append a system message to the transcript.
     SystemMessage(String),
+    /// Append a rendered Markdown message to the transcript.
+    MarkdownMessage(String),
     /// Open an inline [`Overlay`] primitive.
     OpenOverlay(Overlay),
     /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
     SubmitPrompt(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
-    /// Copy the last assistant message's raw Markdown to the clipboard.
-    CopyLastAssistant,
-    /// Copy a code block from recent assistant output, optionally by 1-based index.
-    CopyCodeBlock(Option<usize>),
+    /// Copy text to the system clipboard via OSC 52.
+    CopyToClipboard(String),
+    /// Open the interactive code-block picker overlay for the given extracted snippets.
+    OpenCodeBlockPicker(Vec<CodeBlockSnippet>),
+    /// Write UTF-8 text content to a file on disk.
+    WriteFile {
+        /// Destination file path.
+        path: PathBuf,
+        /// UTF-8 file content to write.
+        content: String,
+    },
+    /// Invoke a plugin-provided slash command asynchronously via `command/invoke`.
+    InvokePluginCommand {
+        /// Name of the plugin owning the command.
+        plugin: String,
+        /// Command name without the leading `/`.
+        command: String,
+        /// Raw argument string passed after the command name.
+        args: String,
+    },
 }
 
-type CommandHandler = Arc<dyn Fn(&str) -> CommandEffect + Send + Sync>;
+type CommandHandler = Arc<dyn Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync>;
 
 #[derive(Clone)]
 struct RegisteredCommand {
@@ -134,10 +204,23 @@ impl CommandRegistry {
                 }
             },
         );
-        registry.register(
-            "copy",
-            "Copy last assistant message or a code block to clipboard",
-            parse_copy_args,
+        registry.register_with_context(
+            CommandSpec {
+                name: "copy".into(),
+                description: "Copy last assistant message or a code block to clipboard".into(),
+                usage: Some("[code [n]]".into()),
+                source: CommandSource::BuiltIn,
+            },
+            handle_copy_command,
+        );
+        registry.register_with_context(
+            CommandSpec {
+                name: "export".into(),
+                description: "Export conversation transcript to a Markdown file".into(),
+                usage: Some("[path]".into()),
+                source: CommandSource::BuiltIn,
+            },
+            handle_export_command,
         );
         registry.register(
             "fork",
@@ -152,10 +235,14 @@ impl CommandRegistry {
                 }
             },
         );
-        registry.register(
-            "help",
-            "Show available slash commands and keybindings",
-            |_| CommandEffect::ShowHelp,
+        registry.register_with_context(
+            CommandSpec {
+                name: "help".into(),
+                description: "Show available slash commands and keybindings".into(),
+                usage: None,
+                source: CommandSource::BuiltIn,
+            },
+            |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
         );
         registry.register("palette", "Open searchable command palette", |_| {
             CommandEffect::OpenPalette
@@ -171,10 +258,14 @@ impl CommandRegistry {
                 )),
             },
         );
-        registry.register(
-            "stats",
-            "Show token usage statistics ([day|week|month|all])",
-            |args| match args {
+        registry.register_with_context(
+            CommandSpec {
+                name: "stats".into(),
+                description: "Show token usage statistics ([day|week|month|all])".into(),
+                usage: Some("[day|week|month|all]".into()),
+                source: CommandSource::BuiltIn,
+            },
+            |args, _| match args {
                 "" | "all" => CommandEffect::ShowStats(StatsRange::All),
                 "day" => CommandEffect::ShowStats(StatsRange::Day),
                 "week" => CommandEffect::ShowStats(StatsRange::Week),
@@ -190,7 +281,7 @@ impl CommandRegistry {
         registry
     }
 
-    /// Registers or replaces a slash command.
+    /// Registers or replaces a stateless slash command with [`CommandSource::BuiltIn`].
     pub fn register<F>(
         &mut self,
         name: impl Into<String>,
@@ -199,11 +290,21 @@ impl CommandRegistry {
     ) where
         F: Fn(&str) -> CommandEffect + Send + Sync + 'static,
     {
-        let name = name.into();
         let spec = CommandSpec {
-            name: name.clone(),
+            name: name.into(),
             description: description.into(),
+            usage: None,
+            source: CommandSource::BuiltIn,
         };
+        self.register_with_context(spec, move |args, _| handler(args));
+    }
+
+    /// Registers or replaces a context-aware slash command with full [`CommandSpec`] metadata.
+    pub fn register_with_context<F>(&mut self, spec: CommandSpec, handler: F)
+    where
+        F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
+    {
+        let name = spec.name.clone();
         self.commands.insert(
             name,
             RegisteredCommand {
@@ -218,10 +319,68 @@ impl CommandRegistry {
         self.aliases.insert(alias.into(), target.into());
     }
 
+    /// Registers slash commands advertised by active plugins.
+    ///
+    /// Protected core built-ins and aliases cannot be shadowed. Non-protected built-ins such as
+    /// `/stats` and skill commands can be overridden by a plugin, and the first plugin advertising
+    /// a given command name wins. Returns the number of newly registered plugin commands.
+    pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
+        let mut registered = 0;
+        for client in plugins {
+            let manifest = client.manifest();
+            let plugin_name = manifest.name.clone();
+            for cmd in &manifest.commands {
+                if PROTECTED_BUILTINS.contains(&cmd.name.as_str())
+                    || self.aliases.contains_key(&cmd.name)
+                {
+                    continue;
+                }
+                if self.commands.get(&cmd.name).is_some_and(|existing| {
+                    matches!(existing.spec.source, CommandSource::Plugin(_))
+                }) {
+                    continue;
+                }
+
+                let usage = (!cmd.arguments.is_empty()).then(|| {
+                    cmd.arguments
+                        .iter()
+                        .map(|arg| {
+                            if arg.required {
+                                format!("<{}>", arg.name)
+                            } else {
+                                format!("[{}]", arg.name)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+
+                let plugin = plugin_name.clone();
+                let command = cmd.name.clone();
+                self.register_with_context(
+                    CommandSpec {
+                        name: cmd.name.clone(),
+                        description: cmd.description.clone(),
+                        usage,
+                        source: CommandSource::Plugin(plugin_name.clone()),
+                    },
+                    move |args, _| CommandEffect::InvokePluginCommand {
+                        plugin: plugin.clone(),
+                        command: command.clone(),
+                        args: args.to_owned(),
+                    },
+                );
+                registered += 1;
+            }
+        }
+        registered
+    }
+
     /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
     ///
     /// Skills whose name collides with an already-registered command or alias are skipped so
-    /// built-in commands cannot be shadowed. Returns the number of newly registered skill commands.
+    /// built-in and plugin commands cannot be shadowed. Returns the number of newly registered
+    /// skill commands.
     pub fn register_skills(&mut self, skills: &Arc<SkillRegistry>) -> usize {
         let mut registered = 0;
         for skill in skills.user_invocable() {
@@ -231,10 +390,14 @@ impl CommandRegistry {
 
             let skill_name = skill.name.clone();
             let registry = Arc::clone(skills);
-            self.register(
-                skill.name.clone(),
-                skill.description.clone(),
-                move |args| match registry.load_body(&skill_name) {
+            self.register_with_context(
+                CommandSpec {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    usage: None,
+                    source: CommandSource::Skill,
+                },
+                move |args, _| match registry.load_body(&skill_name) {
                     Ok(body) => {
                         CommandEffect::SubmitPrompt(format_skill_prompt(&skill_name, &body, args))
                     }
@@ -265,14 +428,19 @@ impl CommandRegistry {
     /// Dispatches a slash command input if `input` starts with `/`.
     ///
     /// Returns `None` for regular prompts that do not start with `/`.
-    pub fn dispatch(&self, input: &str) -> Option<CommandEffect> {
-        self.dispatch_with_prefix(input, '/')
+    pub fn dispatch(&self, input: &str, ctx: &CommandContext<'_>) -> Option<CommandEffect> {
+        self.dispatch_with_prefix(input, '/', ctx)
     }
 
     /// Dispatches a command input if `input` starts with `prefix`.
     ///
     /// Returns `None` for regular prompts that do not start with `prefix`.
-    pub fn dispatch_with_prefix(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+    pub fn dispatch_with_prefix(
+        &self,
+        input: &str,
+        prefix: char,
+        ctx: &CommandContext<'_>,
+    ) -> Option<CommandEffect> {
         let trimmed = input.trim();
         let rest = trimmed.strip_prefix(prefix)?;
         let (name, args) = rest
@@ -281,12 +449,36 @@ impl CommandRegistry {
         let canonical = self.aliases.get(name).map_or(name, String::as_str);
 
         if let Some(cmd) = self.commands.get(canonical) {
-            Some((cmd.handler)(args))
+            Some((cmd.handler)(args, ctx))
         } else {
             Some(CommandEffect::SystemMessage(format!(
                 "unknown command: {prefix}{name} (try {prefix}help)"
             )))
         }
+    }
+
+    /// Dispatches a slash command with an empty default [`CommandContext`].
+    pub fn dispatch_stateless(&self, input: &str) -> Option<CommandEffect> {
+        self.dispatch_stateless_with_prefix(input, '/')
+    }
+
+    /// Dispatches a command with `prefix` and an empty default [`CommandContext`].
+    pub fn dispatch_stateless_with_prefix(
+        &self,
+        input: &str,
+        prefix: char,
+    ) -> Option<CommandEffect> {
+        let keymap = Keymap::default();
+        let ctx = CommandContext {
+            entries: &[],
+            model: "",
+            session_id: None,
+            cwd: None,
+            keymap: &keymap,
+            registry: self,
+            now_secs: 0,
+        };
+        self.dispatch_with_prefix(input, prefix, &ctx)
     }
 
     /// Formats the registered slash commands and active [`Keymap`] as Markdown tables.
@@ -403,21 +595,72 @@ fn format_count(value: u64) -> String {
     out.chars().rev().collect()
 }
 
-fn parse_copy_args(args: &str) -> CommandEffect {
+fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next(), parts.next()) {
-        (None, _, _) => CommandEffect::CopyLastAssistant,
-        (Some("code"), None, _) => CommandEffect::CopyCodeBlock(None),
+        (None, _, _) => match last_assistant_message(ctx.entries) {
+            Some(text) => CommandEffect::CopyToClipboard(text.to_owned()),
+            None => CommandEffect::SystemMessage("Nothing to copy yet".into()),
+        },
+
+        (Some("code"), None, _) => resolve_copy_code_block(ctx.entries, None),
+
         (Some("code"), Some(num), None) => match num.parse::<usize>() {
-            Ok(index) if index >= 1 => CommandEffect::CopyCodeBlock(Some(index)),
+            Ok(index) if index >= 1 => resolve_copy_code_block(ctx.entries, Some(index)),
             _ => CommandEffect::SystemMessage(format!(
                 "invalid code block index for /copy code: {num} (expected a positive integer)"
             )),
         },
+
         _ => CommandEffect::SystemMessage(format!(
             "invalid arguments for /copy: {args} (usage: /copy [code [n]])"
         )),
     }
+}
+
+fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) -> CommandEffect {
+    let Some(blocks) = latest_assistant_code_blocks(entries) else {
+        return CommandEffect::SystemMessage("No code blocks found".into());
+    };
+
+    if let Some(one_based) = index {
+        return match one_based.checked_sub(1).and_then(|idx| blocks.get(idx)) {
+            Some(block) => CommandEffect::CopyToClipboard(block.code.clone()),
+            None => CommandEffect::SystemMessage(format!(
+                "Code block #{one_based} not found (available: 1..={})",
+                blocks.len()
+            )),
+        };
+    }
+
+    if blocks.len() == 1 {
+        return CommandEffect::CopyToClipboard(blocks[0].code.clone());
+    }
+
+    CommandEffect::OpenCodeBlockPicker(blocks)
+}
+
+fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let meta = ExportMetadata {
+        model: ctx.model,
+        session_id: ctx.session_id,
+    };
+    let Some(content) = format_transcript_markdown(ctx.entries, &meta) else {
+        return CommandEffect::SystemMessage("Nothing to export yet".into());
+    };
+
+    let raw_path = if args.is_empty() {
+        PathBuf::from(default_export_filename(ctx.session_id, ctx.now_secs))
+    } else {
+        PathBuf::from(args)
+    };
+    let path = if raw_path.is_relative() {
+        ctx.cwd.map_or(raw_path.clone(), |cwd| cwd.join(&raw_path))
+    } else {
+        raw_path
+    };
+
+    CommandEffect::WriteFile { path, content }
 }
 
 fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
@@ -454,49 +697,58 @@ mod tests {
     fn with_builtins_dispatches_help_palette_clear_quit_aliases_and_unknown() {
         let registry = CommandRegistry::with_builtins();
 
-        assert_eq!(registry.dispatch("hello"), None);
-        assert_eq!(registry.dispatch("/help"), Some(CommandEffect::ShowHelp));
+        assert_eq!(registry.dispatch_stateless("hello"), None);
+        assert!(matches!(
+            registry.dispatch_stateless("/help"),
+            Some(CommandEffect::MarkdownMessage(md)) if md.contains("## Slash Commands")
+        ));
         assert_eq!(
-            registry.dispatch("/palette"),
+            registry.dispatch_stateless("/palette"),
             Some(CommandEffect::OpenPalette)
         );
         assert_eq!(
-            registry.dispatch("/rewind"),
+            registry.dispatch_stateless("/rewind"),
             Some(CommandEffect::OpenRewind { prefill: true })
         );
         assert_eq!(
-            registry.dispatch("/rewind --no-prefill"),
+            registry.dispatch_stateless("/rewind --no-prefill"),
             Some(CommandEffect::OpenRewind { prefill: false })
         );
         assert_eq!(
-            registry.dispatch("/rewind --bad"),
+            registry.dispatch_stateless("/rewind --bad"),
             Some(CommandEffect::SystemMessage(
                 "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])".into()
             ))
         );
-        assert_eq!(registry.dispatch("/quit"), Some(CommandEffect::Quit));
-        assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
-        assert_eq!(registry.dispatch("/q"), Some(CommandEffect::Quit));
         assert_eq!(
-            registry.dispatch("/clear"),
+            registry.dispatch_stateless("/quit"),
+            Some(CommandEffect::Quit)
+        );
+        assert_eq!(
+            registry.dispatch_stateless("/exit"),
+            Some(CommandEffect::Quit)
+        );
+        assert_eq!(registry.dispatch_stateless("/q"), Some(CommandEffect::Quit));
+        assert_eq!(
+            registry.dispatch_stateless("/clear"),
             Some(CommandEffect::ClearTranscript)
         );
         assert_eq!(
-            registry.dispatch("/clear-screen"),
+            registry.dispatch_stateless("/clear-screen"),
             Some(CommandEffect::ClearScreen(None))
         );
         assert_eq!(
-            registry.dispatch("/clear-screen 3"),
+            registry.dispatch_stateless("/clear-screen 3"),
             Some(CommandEffect::ClearScreen(Some(3)))
         );
         assert_eq!(
-            registry.dispatch("/clear-screen nope"),
+            registry.dispatch_stateless("/clear-screen nope"),
             Some(CommandEffect::SystemMessage(
                 "invalid turn count for /clear-screen: nope".into()
             ))
         );
         assert_eq!(
-            registry.dispatch("/nope"),
+            registry.dispatch_stateless("/nope"),
             Some(CommandEffect::SystemMessage(
                 "unknown command: /nope (try /help)".into()
             ))
@@ -528,7 +780,7 @@ mod tests {
         });
 
         assert_eq!(
-            registry.dispatch("/pick Choose"),
+            registry.dispatch_stateless("/pick Choose"),
             Some(CommandEffect::OpenOverlay(Overlay::select(
                 "Choose",
                 vec!["one".into(), "two".into()]
@@ -553,20 +805,23 @@ mod tests {
         assert_eq!(registry.aliases_for("clear"), [] as [&str; 0]);
 
         assert_eq!(
-            registry.dispatch("/p Choose"),
+            registry.dispatch_stateless("/p Choose"),
             Some(CommandEffect::OpenOverlay(Overlay::select(
                 "Choose",
                 vec!["one".into(), "two".into()]
             )))
         );
 
-        assert_eq!(registry.dispatch("/h"), Some(CommandEffect::ShowHelp));
+        assert!(matches!(
+            registry.dispatch_stateless("/h"),
+            Some(CommandEffect::MarkdownMessage(md)) if md.contains("## Slash Commands")
+        ));
         let help = registry.format_help_markdown(&Keymap::default());
         assert!(help.contains("`/help` (`/h`)"));
         assert!(help.contains("`/pick` (`/choose`, `/p`)"));
 
         assert_eq!(
-            registry.dispatch("/dangling"),
+            registry.dispatch_stateless("/dangling"),
             Some(CommandEffect::SystemMessage(
                 "unknown command: /dangling (try /help)".into()
             ))
@@ -661,7 +916,10 @@ mod tests {
         let mut registry = CommandRegistry::with_builtins();
         assert_eq!(registry.register_skills(&skills), 1);
 
-        assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
+        assert_eq!(
+            registry.dispatch_stateless("/exit"),
+            Some(CommandEffect::Quit)
+        );
         let help = registry.format_help_markdown(&Keymap::default());
         assert!(help.contains("`/review`"));
         assert!(help.contains("Review changes for correctness"));
@@ -669,7 +927,7 @@ mod tests {
         assert!(!help.contains("`/hidden`"));
 
         assert_eq!(
-            registry.dispatch("/review"),
+            registry.dispatch_stateless("/review"),
             Some(CommandEffect::SubmitPrompt(
                 indoc! {"
                     <skill name=\"review\">
@@ -681,7 +939,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            registry.dispatch("/review focus on error handling"),
+            registry.dispatch_stateless("/review focus on error handling"),
             Some(CommandEffect::SubmitPrompt(
                 indoc! {"
                     <skill name=\"review\">
@@ -697,7 +955,7 @@ mod tests {
 
         std::fs::remove_file(temp.path().join("review").join(SKILL_FILENAME))
             .expect("remove skill file");
-        let Some(CommandEffect::SystemMessage(err)) = registry.dispatch("/review") else {
+        let Some(CommandEffect::SystemMessage(err)) = registry.dispatch_stateless("/review") else {
             panic!("expected error system message");
         };
         assert!(err.contains("failed to load skill `review`"));
@@ -706,13 +964,16 @@ mod tests {
     #[test]
     fn fork_slash_command_parses_optional_turn_index() {
         let registry = CommandRegistry::with_builtins();
-        assert_eq!(registry.dispatch("/fork"), Some(CommandEffect::Fork(None)));
         assert_eq!(
-            registry.dispatch("/fork 1"),
+            registry.dispatch_stateless("/fork"),
+            Some(CommandEffect::Fork(None))
+        );
+        assert_eq!(
+            registry.dispatch_stateless("/fork 1"),
             Some(CommandEffect::Fork(Some(1)))
         );
         assert_eq!(
-            registry.dispatch("/fork nope"),
+            registry.dispatch_stateless("/fork nope"),
             Some(CommandEffect::SystemMessage(
                 "invalid turn index for /fork: nope".into()
             ))
@@ -725,27 +986,27 @@ mod tests {
 
         let registry = CommandRegistry::with_builtins();
         assert_eq!(
-            registry.dispatch("/stats"),
+            registry.dispatch_stateless("/stats"),
             Some(CommandEffect::ShowStats(StatsRange::All))
         );
         assert_eq!(
-            registry.dispatch("/stats day"),
+            registry.dispatch_stateless("/stats day"),
             Some(CommandEffect::ShowStats(StatsRange::Day))
         );
         assert_eq!(
-            registry.dispatch("/stats week"),
+            registry.dispatch_stateless("/stats week"),
             Some(CommandEffect::ShowStats(StatsRange::Week))
         );
         assert_eq!(
-            registry.dispatch("/stats month"),
+            registry.dispatch_stateless("/stats month"),
             Some(CommandEffect::ShowStats(StatsRange::Month))
         );
         assert_eq!(
-            registry.dispatch("/stats all"),
+            registry.dispatch_stateless("/stats all"),
             Some(CommandEffect::ShowStats(StatsRange::All))
         );
         assert_eq!(
-            registry.dispatch("/stats year"),
+            registry.dispatch_stateless("/stats year"),
             Some(CommandEffect::SystemMessage(
                 "unknown range for /stats: year (usage: /stats [day|week|month|all])".into()
             ))
@@ -806,26 +1067,230 @@ mod tests {
 
     #[test]
     fn copy_slash_command_parses_message_and_code_block_variants() {
+        use indoc::indoc;
+
+        use crate::app::TranscriptEntry;
+        use crate::input::command::CommandContext;
+
         let registry = CommandRegistry::with_builtins();
+        let keymap = Keymap::default();
+        let entries = vec![TranscriptEntry::Assistant(
+            indoc! {"
+                ```rust
+                fn one() {}
+                ```
+
+                ```python
+                def two(): pass
+                ```
+            "}
+            .into(),
+        )];
+        let ctx = CommandContext {
+            entries: &entries,
+            model: "claude-sonnet",
+            session_id: None,
+            cwd: None,
+            keymap: &keymap,
+            registry: &registry,
+            now_secs: 0,
+        };
+
+        assert!(matches!(
+            registry.dispatch("/copy", &ctx),
+            Some(CommandEffect::CopyToClipboard(text)) if text.contains("fn one()")
+        ));
+        assert!(matches!(
+            registry.dispatch("/copy code", &ctx),
+            Some(CommandEffect::OpenCodeBlockPicker(blocks)) if blocks.len() == 2
+        ));
         assert_eq!(
-            registry.dispatch("/copy"),
-            Some(CommandEffect::CopyLastAssistant)
-        );
-        assert_eq!(
-            registry.dispatch("/copy code"),
-            Some(CommandEffect::CopyCodeBlock(None))
-        );
-        assert_eq!(
-            registry.dispatch("/copy code 2"),
-            Some(CommandEffect::CopyCodeBlock(Some(2)))
+            registry.dispatch("/copy code 2", &ctx),
+            Some(CommandEffect::CopyToClipboard("def two(): pass\n".into()))
         );
         assert!(matches!(
-            registry.dispatch("/copy code 0"),
+            registry.dispatch("/copy code 0", &ctx),
             Some(CommandEffect::SystemMessage(msg)) if msg.contains("invalid code block index")
         ));
         assert!(matches!(
-            registry.dispatch("/copy invalid"),
+            registry.dispatch("/copy invalid", &ctx),
             Some(CommandEffect::SystemMessage(msg)) if msg.contains("usage: /copy [code [n]]")
         ));
+    }
+
+    #[test]
+    fn export_slash_command_handles_empty_default_and_explicit_paths() {
+        use std::path::{Path, PathBuf};
+
+        use crate::app::TranscriptEntry;
+        use crate::input::command::CommandContext;
+
+        let registry = CommandRegistry::with_builtins();
+        let keymap = Keymap::default();
+        let empty_ctx = CommandContext {
+            entries: &[],
+            model: "claude-sonnet",
+            session_id: None,
+            cwd: None,
+            keymap: &keymap,
+            registry: &registry,
+            now_secs: 1_700_000_000,
+        };
+        assert_eq!(
+            registry.dispatch("/export", &empty_ctx),
+            Some(CommandEffect::SystemMessage("Nothing to export yet".into()))
+        );
+
+        let entries = vec![
+            TranscriptEntry::User("hello".into()),
+            TranscriptEntry::Assistant("world".into()),
+        ];
+        let ctx = CommandContext {
+            entries: &entries,
+            model: "claude-sonnet",
+            session_id: Some("session-1234567890"),
+            cwd: Some(Path::new("/work")),
+            keymap: &keymap,
+            registry: &registry,
+            now_secs: 1_700_000_000,
+        };
+
+        let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", &ctx)
+        else {
+            panic!("expected WriteFile effect");
+        };
+        assert_eq!(path, PathBuf::from("/work/ox-export-session-.md"));
+        assert!(content.contains("## User\n\nhello"));
+        assert!(content.contains("## Assistant\n\nworld"));
+
+        let Some(CommandEffect::WriteFile { path, .. }) =
+            registry.dispatch("/export out/chat.md", &ctx)
+        else {
+            panic!("expected WriteFile effect for relative path");
+        };
+        assert_eq!(path, PathBuf::from("/work/out/chat.md"));
+
+        let Some(CommandEffect::WriteFile { path, .. }) =
+            registry.dispatch("/export /tmp/chat.md", &ctx)
+        else {
+            panic!("expected WriteFile effect for absolute path");
+        };
+        assert_eq!(path, PathBuf::from("/tmp/chat.md"));
+    }
+
+    async fn mock_plugin(
+        name: &str,
+        commands: Vec<ox_core::plugin::PluginCommand>,
+    ) -> std::sync::Arc<ox_core::plugin::PluginClient> {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use ox_core::plugin::{NoopHostCallback, PluginClient, PluginManifest};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut server_write) = tokio::io::split(server_io);
+        let manifest = PluginManifest {
+            name: name.into(),
+            version: "0.1.0".into(),
+            tools: Vec::new(),
+            commands,
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
+            hints: Vec::new(),
+            compaction: false,
+        };
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": manifest,
+                });
+                let mut raw = serde_json::to_string(&resp).expect("serialize");
+                raw.push('\n');
+                _ = server_write.write_all(raw.as_bytes()).await;
+                _ = server_write.flush().await;
+            }
+        });
+        Arc::new(
+            PluginClient::from_io(
+                client_read,
+                client_write,
+                serde_json::Value::Null,
+                Duration::from_secs(2),
+                Arc::new(NoopHostCallback),
+            )
+            .await
+            .expect("connect mock plugin"),
+        )
+    }
+
+    #[tokio::test]
+    async fn register_plugin_commands_overrides_stats_but_protects_core_builtins() {
+        use ox_core::plugin::PluginCommand;
+
+        use super::CommandSource;
+
+        let stats_plugin = mock_plugin(
+            "ox-stats",
+            vec![
+                PluginCommand {
+                    name: "stats".into(),
+                    description: "Custom stats report".into(),
+                    default_keybinding: None,
+                    arguments: Vec::new(),
+                },
+                PluginCommand {
+                    name: "help".into(),
+                    description: "Attempted help shadow".into(),
+                    default_keybinding: None,
+                    arguments: Vec::new(),
+                },
+                PluginCommand {
+                    name: "export".into(),
+                    description: "Attempted export shadow".into(),
+                    default_keybinding: None,
+                    arguments: Vec::new(),
+                },
+            ],
+        )
+        .await;
+
+        let mut registry = CommandRegistry::with_builtins();
+        assert_eq!(registry.register_plugin_commands(&[stats_plugin]), 1);
+
+        assert_eq!(
+            registry.dispatch_stateless("/stats week"),
+            Some(CommandEffect::InvokePluginCommand {
+                plugin: "ox-stats".into(),
+                command: "stats".into(),
+                args: "week".into(),
+            })
+        );
+        assert!(matches!(
+            registry.dispatch_stateless("/help"),
+            Some(CommandEffect::MarkdownMessage(_))
+        ));
+        assert_eq!(
+            registry
+                .specs()
+                .into_iter()
+                .find(|spec| spec.name == "stats")
+                .map(|spec| &spec.source),
+            Some(&CommandSource::Plugin("ox-stats".into()))
+        );
+        assert_eq!(
+            registry
+                .specs()
+                .into_iter()
+                .find(|spec| spec.name == "export")
+                .map(|spec| &spec.source),
+            Some(&CommandSource::BuiltIn)
+        );
     }
 }
