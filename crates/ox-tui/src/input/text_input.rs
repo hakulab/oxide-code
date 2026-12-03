@@ -50,9 +50,15 @@ impl TextInput {
         self.cursor_mut().insert_char(ch);
     }
 
-    #[cfg(test)]
     pub(crate) fn insert_str(&mut self, s: &str) {
         self.cursor_mut().insert_str(s);
+    }
+
+    /// Replaces the UTF-8 byte range `start..end` with `replacement` and moves the cursor to the
+    /// end of the inserted text.
+    pub(crate) fn replace_range(&mut self, start: usize, end: usize, replacement: &str) {
+        self.text.replace_range(start..end, replacement);
+        self.cursor = start + replacement.len();
     }
 
     pub(crate) fn move_left(&mut self) {

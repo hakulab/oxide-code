@@ -8,6 +8,7 @@ use ox_core::session::is_user_turn;
 use crate::input::command::CommandEffect;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
+use crate::input::paste::PasteResult;
 
 use super::{App, AppAction, message_text};
 
@@ -17,6 +18,22 @@ const PAGE_SCROLL_STEP: u16 = 5;
 const REWIND_PREVIEW_MAX_CHARS: usize = 60;
 
 impl App {
+    /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
+    ///
+    /// Paste events are ignored while an inline overlay is open.
+    pub fn handle_paste(&mut self, text: String) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let max_lines = self.tui_config.input.paste_fold_lines;
+        let max_chars = self.tui_config.input.paste_fold_chars;
+        let inserted = match self.paste_store.insert(text, max_lines, max_chars) {
+            PasteResult::Inline(s) | PasteResult::Folded(s) => s,
+        };
+        self.input.insert_str(&inserted);
+        self.reset_history_browsing();
+    }
+
     /// Handles a terminal mouse event for transcript wheel scrolling.
     ///
     /// Mouse wheel events are ignored while an inline overlay is open.
@@ -109,7 +126,7 @@ impl App {
                     self.should_quit = true;
                     Some(AppAction::Quit)
                 } else {
-                    self.input.delete();
+                    self.delete_at_cursor();
                     self.reset_history_browsing();
                     None
                 }
@@ -167,11 +184,11 @@ impl App {
                 self.reset_history_browsing();
             }
             CommandId::Backspace => {
-                self.input.backspace();
+                self.backspace_at_cursor();
                 self.reset_history_browsing();
             }
             CommandId::Delete => {
-                self.input.delete();
+                self.delete_at_cursor();
                 self.reset_history_browsing();
             }
             CommandId::MoveCursorLeft => self.input.move_left(),
@@ -209,6 +226,35 @@ impl App {
         }
     }
 
+    fn backspace_at_cursor(&mut self) {
+        if let Some((start, end)) = self
+            .paste_store
+            .span_ending_at(self.input.as_str(), self.input.cursor())
+        {
+            self.input.replace_range(start, end, "");
+        } else {
+            self.input.backspace();
+        }
+    }
+
+    fn delete_at_cursor(&mut self) {
+        if let Some((start, end)) = self
+            .paste_store
+            .span_starting_at(self.input.as_str(), self.input.cursor())
+        {
+            self.input.replace_range(start, end, "");
+        } else {
+            self.input.delete();
+        }
+    }
+
+    fn take_expanded_input(&mut self) -> String {
+        let raw = self.input.take_text();
+        let expanded = self.paste_store.expand_all(&raw);
+        self.paste_store.clear();
+        expanded
+    }
+
     fn reset_history_browsing(&mut self) {
         self.history_index = None;
         self.history_draft = None;
@@ -220,7 +266,7 @@ impl App {
         }
 
         if self.input.as_str().trim_start().starts_with('/') {
-            let text = self.input.take_text();
+            let text = self.take_expanded_input();
             self.record_history(&text);
             if let Some(effect) = self.commands.dispatch(&text) {
                 return self.apply_command_effect(effect);
@@ -229,7 +275,7 @@ impl App {
         }
 
         if self.is_busy() {
-            let text = self.input.take_text();
+            let text = self.take_expanded_input();
             self.record_history(&text);
             return Some(AppAction::Steer {
                 text,
@@ -237,7 +283,7 @@ impl App {
             });
         }
 
-        let text = self.input.take_text();
+        let text = self.take_expanded_input();
         self.record_history(&text);
         Some(AppAction::Submit(text))
     }
@@ -246,7 +292,7 @@ impl App {
         if !self.is_busy() || self.input.as_str().trim().is_empty() {
             return None;
         }
-        let text = self.input.take_text();
+        let text = self.take_expanded_input();
         self.record_history(&text);
         Some(AppAction::Steer {
             text,

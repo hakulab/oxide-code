@@ -112,6 +112,12 @@ pub struct TuiInputPatch {
     /// Override for transcript lines scrolled per mouse wheel tick.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse_scroll_lines: Option<u16>,
+    /// Override for pasted line count threshold above which pastes fold into a chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_fold_lines: Option<usize>,
+    /// Override for pasted character count threshold above which pastes fold into a chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_fold_chars: Option<usize>,
 }
 
 /// Partial override for TUI transcript chrome settings.
@@ -226,6 +232,8 @@ impl TuiConfigPatch {
                 &mut target.mouse_scroll_lines,
                 overlay_input.mouse_scroll_lines,
             );
+            merge_opt(&mut target.paste_fold_lines, overlay_input.paste_fold_lines);
+            merge_opt(&mut target.paste_fold_chars, overlay_input.paste_fold_chars);
         }
 
         if let Some(overlay_chrome) = overlay.chrome {
@@ -278,6 +286,8 @@ mod tests {
             max_height = 8
             mouse_capture = true
             mouse_scroll_lines = 5
+            paste_fold_lines = 12
+            paste_fold_chars = 800
 
             [chrome]
             transcript_border = true
@@ -300,6 +310,8 @@ mod tests {
             max_height = 4
             mouse_capture = false
             mouse_scroll_lines = 2
+            paste_fold_lines = 4
+            paste_fold_chars = 200
 
             [chrome]
             transcript_border = false
@@ -335,6 +347,8 @@ mod tests {
         assert_eq!(input.max_height, Some(4));
         assert_eq!(input.mouse_capture, Some(false));
         assert_eq!(input.mouse_scroll_lines, Some(2));
+        assert_eq!(input.paste_fold_lines, Some(4));
+        assert_eq!(input.paste_fold_chars, Some(200));
 
         let chrome = base.chrome.expect("chrome patch should be present");
         assert_eq!(chrome.transcript_border, Some(false));

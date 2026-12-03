@@ -7,8 +7,9 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -241,9 +242,8 @@ where
                             }
 
                             Some(AppAction::OpenEditor) => {
-                                match open_editor(terminal, app.input())? {
+                                match open_editor(terminal, &app.expanded_input())? {
                                     EditorOutcome::Updated(edited) => app.set_input(edited),
-
                                     EditorOutcome::Failed(err) => {
                                         app.push_system_message(format!("editor failed: {err}"));
                                     }
@@ -280,6 +280,8 @@ where
                     }
 
                     Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
+
+                    Some(Ok(Event::Paste(text))) => app.handle_paste(text),
 
                     Some(Ok(_)) => {}
 
@@ -372,7 +374,7 @@ fn enter_screen(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> io::Result<()> {
-    execute!(writer, EnterAlternateScreen)?;
+    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
     if mouse_capture {
         execute!(writer, EnableMouseCapture)?;
     }
@@ -396,7 +398,7 @@ fn leave_screen(
     if mouse_capture {
         execute!(writer, DisableMouseCapture)?;
     }
-    execute!(writer, LeaveAlternateScreen)
+    execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
 }
 
 fn suspend_and_edit(
@@ -1312,5 +1314,51 @@ mod tests {
                 "failed to rewind session: sqlite locked".into()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        let pasted = (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let expected_expanded = (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut events = Box::pin(stream::iter(vec![
+            Ok(Event::Paste(pasted)),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('g'),
+                KeyModifiers::CONTROL,
+            ))),
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+        ]));
+
+        let mut editor_seen: Option<String> = None;
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
+            |_, initial| {
+                editor_seen = Some(initial.to_owned());
+                Ok(EditorOutcome::Updated("edited".into()))
+            },
+        )
+        .await
+        .expect("run_loop should handle paste and external editor cleanly");
+
+        assert_eq!(editor_seen.as_deref(), Some(expected_expanded.as_str()));
+        assert_eq!(app.input(), "edited");
     }
 }

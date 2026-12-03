@@ -59,6 +59,8 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `max_height`         | `integer` | `6`                         | Maximum visible content rows in the input box                               |
 | `mouse_capture`      | `boolean` | `true`                      | Enable terminal mouse capture for scroll-wheel transcript navigation        |
 | `mouse_scroll_lines` | `integer` | `3`                         | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`) |
+| `paste_fold_lines`   | `integer` | `8`                         | Line count threshold above which bracketed pastes fold into a chip          |
+| `paste_fold_chars`   | `integer` | `500`                       | Character count threshold above which bracketed pastes fold into a chip     |
 
 ### `[tui.chrome]`
 

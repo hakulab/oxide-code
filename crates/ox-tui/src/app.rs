@@ -15,6 +15,7 @@ use ox_core::skills::SkillRegistry;
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
@@ -134,6 +135,7 @@ pub struct App {
     clear_keep_turns: usize,
     messages: Vec<Message>,
     input: TextInput,
+    paste_store: PasteStore,
     history: Vec<String>,
     history_index: Option<usize>,
     history_draft: Option<String>,
@@ -171,6 +173,7 @@ impl App {
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
             messages: Vec::new(),
             input: TextInput::default(),
+            paste_store: PasteStore::default(),
             history: Vec::new(),
             history_index: None,
             history_draft: None,
@@ -358,10 +361,17 @@ impl App {
         &self.history
     }
 
+    /// Returns the current input buffer contents with any folded paste chips expanded.
+    #[must_use]
+    pub fn expanded_input(&self) -> String {
+        self.paste_store.expand_all(self.input.as_str())
+    }
+
     /// Replaces the input buffer contents, places the cursor at the end, and clears active history
-    /// browsing state.
+    /// browsing and folded paste state.
     pub fn set_input(&mut self, text: String) {
         self.input.set_text(text);
+        self.paste_store.clear();
         self.history_index = None;
         self.history_draft = None;
     }
@@ -1726,5 +1736,64 @@ mod tests {
                 "cannot rewind while the agent is busy".into()
             ))
         );
+    }
+
+    #[test]
+    fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
+        let mut app = App::new("gemini-4-hydrogen");
+
+        // Short paste inserts inline with normalized line endings.
+        app.handle_paste("hello\r\nworld\r!".into());
+        assert_eq!(app.input(), "hello\nworld\n!");
+        app.set_input(String::new());
+
+        // Long paste folds into a chip and expands on submit.
+        let long_paste = (1..=10)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let expected_expanded = (1..=10)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        type_text(&mut app, "see: ");
+        app.handle_paste(long_paste.clone());
+        assert_eq!(app.input(), "see: [Pasted text #1 +10 lines]");
+        assert_eq!(app.expanded_input(), format!("see: {expected_expanded}"));
+
+        // Atomic Backspace removes the entire folded chip in one keystroke.
+        assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+        assert_eq!(app.input(), "see: ");
+
+        // Atomic Delete removes the entire folded chip when cursor is at its start.
+        app.handle_paste(long_paste.clone());
+        assert_eq!(app.input(), "see: [Pasted text #2 +10 lines]");
+        for _ in 0.."[Pasted text #2 +10 lines]".len() {
+            assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+        }
+        assert_eq!(app.handle_key(key(KeyCode::Delete)), None);
+        assert_eq!(app.input(), "see: ");
+
+        // Paste is ignored while an inline overlay is open.
+        app.open_palette();
+        app.handle_paste("ignored while overlay open".into());
+        assert_eq!(app.input(), "see: ");
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+        // Re-paste and submit -> expands folded chip and clears paste store.
+        app.handle_paste(long_paste.clone());
+        assert_eq!(app.input(), "see: [Pasted text #3 +10 lines]");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Submit(format!("see: {expected_expanded}")))
+        );
+        assert_eq!(app.input(), "");
+
+        // set_input resets paste store and chip counter.
+        app.handle_paste(long_paste);
+        assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
+        app.set_input(String::new());
+        assert_eq!(app.expanded_input(), "");
     }
 }
