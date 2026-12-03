@@ -1,0 +1,80 @@
+//! Declarative TUI keybinding override configuration (`[keybindings]` in `config.toml`).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// One or more key chord strings bound to a single TUI action.
+///
+/// An empty list (`[]`) unbinds the action completely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeyBindingValue {
+    /// A single key chord string (for example `"Ctrl+Q"`).
+    Single(String),
+    /// Zero or more key chord strings (for example `["Ctrl+Shift+P", "Cmd+Shift+P"]`).
+    Multiple(Vec<String>),
+}
+
+impl KeyBindingValue {
+    /// Returns the configured key chord strings in declaration order.
+    #[must_use]
+    pub fn chords(&self) -> Vec<&str> {
+        match self {
+            Self::Single(chord) => vec![chord.as_str()],
+            Self::Multiple(chords) => chords.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+/// Mapping from kebab-case TUI action names to one or more key chord strings.
+pub type KeybindingsConfig = BTreeMap<String, KeyBindingValue>;
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+    use serde::Deserialize;
+
+    use super::{KeyBindingValue, KeybindingsConfig};
+
+    #[derive(Debug, Deserialize)]
+    struct Wrapper {
+        #[serde(default)]
+        keybindings: KeybindingsConfig,
+    }
+
+    #[test]
+    fn parses_single_multiple_and_empty_keybindings() {
+        let raw = indoc! {r#"
+            [keybindings]
+            quit = "Ctrl+Q"
+            open-palette = ["Ctrl+Shift+P", "Cmd+Shift+P"]
+            toggle-expand = []
+        "#};
+
+        let parsed: Wrapper = toml::from_str(raw).expect("parse keybindings");
+        assert_eq!(
+            parsed.keybindings["quit"],
+            KeyBindingValue::Single("Ctrl+Q".into())
+        );
+        assert_eq!(parsed.keybindings["quit"].chords(), vec!["Ctrl+Q"]);
+
+        assert_eq!(
+            parsed.keybindings["open-palette"],
+            KeyBindingValue::Multiple(vec!["Ctrl+Shift+P".into(), "Cmd+Shift+P".into()])
+        );
+        assert_eq!(
+            parsed.keybindings["open-palette"].chords(),
+            vec!["Ctrl+Shift+P", "Cmd+Shift+P"]
+        );
+
+        assert_eq!(
+            parsed.keybindings["toggle-expand"],
+            KeyBindingValue::Multiple(Vec::new())
+        );
+        assert_eq!(
+            parsed.keybindings["toggle-expand"].chords(),
+            [] as [&str; 0]
+        );
+    }
+}

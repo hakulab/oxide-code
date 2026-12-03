@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use ox_core::skills::SkillRegistry;
 
+use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
 
 /// Metadata describing a registered slash command.
@@ -26,6 +27,10 @@ pub enum CommandEffect {
     ClearTranscript,
     /// Redraw the screen and hide earlier turns, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
+    /// Render the dynamic Markdown `/help` reference from active commands and keybindings.
+    ShowHelp,
+    /// Open the searchable command palette overlay.
+    OpenPalette,
     /// Append a system message to the transcript.
     SystemMessage(String),
     /// Open an inline [`Overlay`] primitive.
@@ -82,8 +87,11 @@ impl CommandRegistry {
         registry.register(
             "help",
             "Show available slash commands and keybindings",
-            |_| CommandEffect::SystemMessage(String::new()),
+            |_| CommandEffect::ShowHelp,
         );
+        registry.register("palette", "Open searchable command palette", |_| {
+            CommandEffect::OpenPalette
+        });
         registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
         registry.register_alias("exit", "quit");
         registry.register_alias("q", "quit");
@@ -173,10 +181,6 @@ impl CommandRegistry {
             .map_or((rest, ""), |(cmd, tail)| (cmd, tail.trim()));
         let canonical = self.aliases.get(name).map_or(name, String::as_str);
 
-        if canonical == "help" {
-            return Some(CommandEffect::SystemMessage(self.format_help()));
-        }
-
         if let Some(cmd) = self.commands.get(canonical) {
             Some((cmd.handler)(args))
         } else {
@@ -186,78 +190,55 @@ impl CommandRegistry {
         }
     }
 
-    fn format_help(&self) -> String {
-        const KEYBINDINGS: &[(&str, &str)] = &[
-            ("Left / Right", "Move cursor left / right"),
-            (
-                "Alt+Left / Right, Ctrl+Left / Right",
-                "Move cursor one word left / right",
-            ),
-            (
-                "Home / End, Super+Left / Right, Ctrl+A / E",
-                "Move cursor to start / end of line",
-            ),
-            (
-                "Ctrl+Home / End, Super+Up / Down",
-                "Move cursor to start / end of buffer",
-            ),
-            ("Backspace / Delete", "Delete character before / at cursor"),
-            ("Alt / Ctrl+Backspace, Ctrl+W", "Kill word left"),
-            ("Alt / Ctrl+Delete", "Kill word right"),
-            (
-                "Super+Backspace, Ctrl+U / Ctrl+K",
-                "Kill to start / end of line",
-            ),
-            ("Ctrl+Y", "Yank killed text"),
-            ("Ctrl+P / Ctrl+N", "Previous / next prompt in history"),
-            ("Ctrl+R", "Reverse search prompt history"),
-            ("Enter", "Submit prompt or slash command"),
-            ("Shift+Enter / Alt+Enter / Ctrl+J", "Insert newline"),
-            ("Up / Down", "Scroll transcript up / down"),
-            ("PageUp / PageDown", "Scroll transcript by page"),
-            ("Ctrl+G", "Edit prompt in $VISUAL / $EDITOR"),
-            ("Ctrl+L", "Clear screen (keep recent turns)"),
-            ("Ctrl+O", "Toggle tool output"),
-            ("Esc", "Dismiss overlay"),
-            ("Ctrl+C", "Quit"),
-            ("Ctrl+D", "Delete char or quit when empty"),
+    /// Formats the registered slash commands and active [`Keymap`] as Markdown tables.
+    #[must_use]
+    pub fn format_help_markdown(&self, keymap: &Keymap) -> String {
+        let mut lines = vec![
+            "## Slash Commands".to_owned(),
+            String::new(),
+            "| Command | Description |".to_owned(),
+            "| --- | --- |".to_owned(),
         ];
 
-        let rows: Vec<(String, &str)> = self
-            .commands
-            .values()
-            .map(|cmd| {
-                let aliases = self.aliases_for(&cmd.spec.name);
-                let label = if aliases.is_empty() {
-                    format!("/{}", cmd.spec.name)
-                } else {
-                    let formatted = aliases
-                        .into_iter()
-                        .map(|alias| format!("/{alias}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("/{} ({formatted})", cmd.spec.name)
-                };
-                (label, cmd.spec.description.as_str())
-            })
-            .collect();
-        let width = rows
-            .iter()
-            .map(|(label, _)| label.len())
-            .chain(KEYBINDINGS.iter().map(|(label, _)| label.len()))
-            .max()
-            .unwrap_or(0)
-            .max(8);
+        for cmd in self.commands.values() {
+            let aliases = self.aliases_for(&cmd.spec.name);
+            let label = if aliases.is_empty() {
+                format!("`/{}`", cmd.spec.name)
+            } else {
+                let formatted = aliases
+                    .into_iter()
+                    .map(|alias| format!("`/{alias}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("`/{}` ({formatted})", cmd.spec.name)
+            };
+            lines.push(format!("| {label} | {} |", cmd.spec.description));
+        }
 
-        let mut lines = vec!["Commands:".to_owned()];
-        for (label, description) in rows {
-            lines.push(format!("  {label:<width$}  {description}"));
-        }
         lines.push(String::new());
-        lines.push("Keybindings:".to_owned());
-        for (label, description) in KEYBINDINGS {
-            lines.push(format!("  {label:<width$}  {description}"));
+        lines.push("## Keybindings".to_owned());
+        lines.push(String::new());
+        lines.push("| Action | Keys | Description |".to_owned());
+        lines.push("| --- | --- | --- |".to_owned());
+
+        for &action in CommandId::ALL {
+            let chords = keymap.chords_for(action);
+            let keys = if chords.is_empty() {
+                "*(unbound)*".to_owned()
+            } else {
+                chords
+                    .into_iter()
+                    .map(|chord| format!("`{chord}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            lines.push(format!(
+                "| `{}` | {keys} | {} |",
+                action.name(),
+                action.description()
+            ));
         }
+
         lines.join("\n")
     }
 }
@@ -287,15 +268,21 @@ fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::input::keymap::{CommandId, KeyChord, Keymap};
     use crate::input::overlay::Overlay;
 
     use super::{CommandEffect, CommandRegistry};
 
     #[test]
-    fn with_builtins_dispatches_help_clear_quit_aliases_and_unknown() {
+    fn with_builtins_dispatches_help_palette_clear_quit_aliases_and_unknown() {
         let registry = CommandRegistry::with_builtins();
 
         assert_eq!(registry.dispatch("hello"), None);
+        assert_eq!(registry.dispatch("/help"), Some(CommandEffect::ShowHelp));
+        assert_eq!(
+            registry.dispatch("/palette"),
+            Some(CommandEffect::OpenPalette)
+        );
         assert_eq!(registry.dispatch("/quit"), Some(CommandEffect::Quit));
         assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
         assert_eq!(registry.dispatch("/q"), Some(CommandEffect::Quit));
@@ -317,51 +304,29 @@ mod tests {
                 "invalid turn count for /clear-screen: nope".into()
             ))
         );
-
-        let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/help") else {
-            panic!("expected help system message");
-        };
-        assert_eq!(
-            help,
-            indoc::indoc! {"
-                Commands:
-                  /clear                                      Clear transcript and conversation history
-                  /clear-screen                               Redraw screen and hide earlier turns (keeps history)
-                  /help                                       Show available slash commands and keybindings
-                  /quit (/exit, /q)                           Exit the TUI
-
-                Keybindings:
-                  Left / Right                                Move cursor left / right
-                  Alt+Left / Right, Ctrl+Left / Right         Move cursor one word left / right
-                  Home / End, Super+Left / Right, Ctrl+A / E  Move cursor to start / end of line
-                  Ctrl+Home / End, Super+Up / Down            Move cursor to start / end of buffer
-                  Backspace / Delete                          Delete character before / at cursor
-                  Alt / Ctrl+Backspace, Ctrl+W                Kill word left
-                  Alt / Ctrl+Delete                           Kill word right
-                  Super+Backspace, Ctrl+U / Ctrl+K            Kill to start / end of line
-                  Ctrl+Y                                      Yank killed text
-                  Ctrl+P / Ctrl+N                             Previous / next prompt in history
-                  Ctrl+R                                      Reverse search prompt history
-                  Enter                                       Submit prompt or slash command
-                  Shift+Enter / Alt+Enter / Ctrl+J            Insert newline
-                  Up / Down                                   Scroll transcript up / down
-                  PageUp / PageDown                           Scroll transcript by page
-                  Ctrl+G                                      Edit prompt in $VISUAL / $EDITOR
-                  Ctrl+L                                      Clear screen (keep recent turns)
-                  Ctrl+O                                      Toggle tool output
-                  Esc                                         Dismiss overlay
-                  Ctrl+C                                      Quit
-                  Ctrl+D                                      Delete char or quit when empty
-            "}
-            .trim_end()
-        );
-
         assert_eq!(
             registry.dispatch("/nope"),
             Some(CommandEffect::SystemMessage(
                 "unknown command: /nope (try /help)".into()
             ))
         );
+    }
+
+    #[test]
+    fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
+        let registry = CommandRegistry::with_builtins();
+        let mut keymap = Keymap::default();
+        keymap.unbind_command(CommandId::Quit);
+        keymap.bind(KeyChord::ctrl('q'), CommandId::Quit);
+        keymap.unbind_command(CommandId::ToggleExpand);
+
+        let help = registry.format_help_markdown(&keymap);
+        assert!(help.contains("## Slash Commands"));
+        assert!(help.contains("| `/palette` | Open searchable command palette |"));
+        assert!(help.contains("| `/quit` (`/exit`, `/q`) | Exit the TUI |"));
+        assert!(help.contains("## Keybindings"));
+        assert!(help.contains("| `quit` | `Ctrl+Q` | Quit |"));
+        assert!(help.contains("| `toggle-expand` | *(unbound)* | Toggle tool output |"));
     }
 
     #[test]
@@ -404,11 +369,10 @@ mod tests {
             )))
         );
 
-        let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/h") else {
-            panic!("expected help system message");
-        };
-        assert!(help.contains("/help (/h)"));
-        assert!(help.contains("/pick (/choose, /p)"));
+        assert_eq!(registry.dispatch("/h"), Some(CommandEffect::ShowHelp));
+        let help = registry.format_help_markdown(&Keymap::default());
+        assert!(help.contains("`/help` (`/h`)"));
+        assert!(help.contains("`/pick` (`/choose`, `/p`)"));
 
         assert_eq!(
             registry.dispatch("/dangling"),
@@ -507,13 +471,11 @@ mod tests {
         assert_eq!(registry.register_skills(&skills), 1);
 
         assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));
-        let Some(CommandEffect::SystemMessage(help)) = registry.dispatch("/help") else {
-            panic!("expected help system message");
-        };
-        assert!(help.contains("/review"));
+        let help = registry.format_help_markdown(&Keymap::default());
+        assert!(help.contains("`/review`"));
         assert!(help.contains("Review changes for correctness"));
-        assert!(!help.contains("/always-on"));
-        assert!(!help.contains("/hidden"));
+        assert!(!help.contains("`/always-on`"));
+        assert!(!help.contains("`/hidden`"));
 
         assert_eq!(
             registry.dispatch("/review"),

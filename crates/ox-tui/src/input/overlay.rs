@@ -2,7 +2,30 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::input::keymap::CommandId;
 use crate::input::text_input::TextCursor;
+
+/// Action executed when a command palette entry is selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteTarget {
+    /// Dispatch a registered slash command by canonical name (without leading `/`).
+    SlashCommand(String),
+    /// Execute a keymap [`CommandId`] directly.
+    KeyAction(CommandId),
+}
+
+/// Single searchable entry shown in [`Overlay::Palette`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteEntry {
+    /// Display label (for example `"/help"` or `"toggle-expand"`).
+    pub name: String,
+    /// Concise one-line description.
+    pub description: String,
+    /// Optional formatted keybinding hint (for example `"Ctrl+O"`).
+    pub shortcut: Option<String>,
+    /// Target action executed when the entry is chosen.
+    pub target: PaletteTarget,
+}
 
 /// Interactive overlay primitive shown above the input box without obscuring the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +59,19 @@ pub enum Overlay {
         /// Cursor byte offset within `value`.
         cursor: usize,
     },
+    /// Searchable command palette over slash commands and key actions.
+    Palette {
+        /// Heading shown in the overlay border.
+        title: String,
+        /// Candidate palette entries.
+        entries: Vec<PaletteEntry>,
+        /// Index into the currently filtered entries.
+        selected: usize,
+        /// Case-insensitive filter query typed by the user.
+        query: String,
+        /// Cursor byte offset within `query`.
+        cursor: usize,
+    },
 }
 
 /// Result produced when an [`Overlay`] completes or is dismissed.
@@ -47,6 +83,8 @@ pub enum OverlayOutcome {
     Confirmed(bool),
     /// User submitted text from [`Overlay::Input`].
     Submitted(String),
+    /// User chose an entry from [`Overlay::Palette`].
+    PaletteSelected(PaletteTarget),
     /// User dismissed the overlay with `Esc`.
     Dismissed,
 }
@@ -80,12 +118,31 @@ impl Overlay {
         }
     }
 
+    /// Creates a new [`Overlay::Palette`] with an empty search query.
+    pub fn palette(title: impl Into<String>, entries: Vec<PaletteEntry>) -> Self {
+        Self::Palette {
+            title: title.into(),
+            entries,
+            selected: 0,
+            query: String::new(),
+            cursor: 0,
+        }
+    }
+
     /// Returns the filtered items for [`Overlay::Select`], or an empty slice for other variants.
     pub fn filtered_items(&self) -> Vec<&str> {
         let Self::Select { items, filter, .. } = self else {
             return Vec::new();
         };
         filter_items(items, filter)
+    }
+
+    /// Returns the filtered entries for [`Overlay::Palette`], or an empty slice for other variants.
+    pub fn filtered_palette_entries(&self) -> Vec<&PaletteEntry> {
+        let Self::Palette { entries, query, .. } = self else {
+            return Vec::new();
+        };
+        filter_palette_entries(entries, query)
     }
 
     /// Handles a key event while this overlay is active.
@@ -108,6 +165,14 @@ impl Overlay {
             Self::Confirm { selected, .. } => handle_confirm_key(selected, key),
 
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
+
+            Self::Palette {
+                entries,
+                selected,
+                query,
+                cursor,
+                ..
+            } => handle_palette_key(entries, selected, query, cursor, key),
         }
     }
 }
@@ -199,17 +264,77 @@ fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutco
     }
 }
 
+fn filter_palette_entries<'a>(entries: &'a [PaletteEntry], query: &str) -> Vec<&'a PaletteEntry> {
+    if query.is_empty() {
+        return entries.iter().collect();
+    }
+    let needle = query.to_lowercase();
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.name.to_lowercase().contains(&needle)
+                || entry.description.to_lowercase().contains(&needle)
+                || entry
+                    .shortcut
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+        })
+        .collect()
+}
+
 fn handle_input_key(
     value: &mut String,
     cursor: &mut usize,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    let mut editor = TextCursor::new(value, cursor);
+    if matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Enter, KeyModifiers::NONE)
+    ) {
+        return Some(OverlayOutcome::Submitted(value.clone()));
+    }
+    _ = handle_text_cursor_key(value, cursor, key);
+    None
+}
+
+fn handle_palette_key(
+    entries: &[PaletteEntry],
+    selected: &mut usize,
+    query: &mut String,
+    cursor: &mut usize,
+    key: KeyEvent,
+) -> Option<OverlayOutcome> {
+    let filtered = filter_palette_entries(entries, query);
     match (key.code, key.modifiers) {
-        (KeyCode::Enter, KeyModifiers::NONE) => {
-            return Some(OverlayOutcome::Submitted(value.clone()));
+        (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+            *selected = selected.saturating_sub(1);
+            None
         }
 
+        (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+            if !filtered.is_empty() {
+                *selected = (*selected + 1).min(filtered.len() - 1);
+            }
+            None
+        }
+
+        (KeyCode::Enter, KeyModifiers::NONE) => filtered
+            .get(*selected)
+            .map(|entry| OverlayOutcome::PaletteSelected(entry.target.clone())),
+
+        _ => {
+            if handle_text_cursor_key(query, cursor, key) {
+                *selected = 0;
+            }
+            None
+        }
+    }
+}
+
+fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent) -> bool {
+    let before = value.clone();
+    let mut editor = TextCursor::new(value, cursor);
+    match (key.code, key.modifiers) {
         (KeyCode::Backspace, KeyModifiers::NONE) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
             editor.backspace();
         }
@@ -263,14 +388,16 @@ fn handle_input_key(
 
         _ => {}
     }
-    None
+    *value != before
 }
 
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::{Overlay, OverlayOutcome};
+    use crate::input::keymap::CommandId;
+
+    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -410,6 +537,67 @@ mod tests {
         assert_eq!(
             overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
             None
+        );
+    }
+
+    #[test]
+    fn palette_filters_navigates_and_selects_targets() {
+        let entries = vec![
+            PaletteEntry {
+                name: "/help".into(),
+                description: "Show available slash commands and keybindings".into(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand("help".into()),
+            },
+            PaletteEntry {
+                name: "toggle-expand".into(),
+                description: "Toggle tool output".into(),
+                shortcut: Some("Ctrl+O".into()),
+                target: PaletteTarget::KeyAction(CommandId::ToggleExpand),
+            },
+            PaletteEntry {
+                name: "clear-screen".into(),
+                description: "Clear screen (keep recent turns)".into(),
+                shortcut: Some("Ctrl+L".into()),
+                target: PaletteTarget::KeyAction(CommandId::ClearScreen),
+            },
+        ];
+
+        let mut overlay = Overlay::palette("Command Palette", entries);
+        assert_eq!(overlay.filtered_palette_entries().len(), 3);
+
+        // Navigate with Down / Ctrl+N and Up / Ctrl+P.
+        assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(
+            overlay.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            overlay.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::PaletteSelected(PaletteTarget::KeyAction(
+                CommandId::ToggleExpand
+            )))
+        );
+
+        // Typing resets selection and filters by shortcut, name, or description.
+        for ch in "ctrl+l".chars() {
+            overlay.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(overlay.filtered_palette_entries().len(), 1);
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::PaletteSelected(PaletteTarget::KeyAction(
+                CommandId::ClearScreen
+            )))
+        );
+
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Esc)),
+            Some(OverlayOutcome::Dismissed)
         );
     }
 }

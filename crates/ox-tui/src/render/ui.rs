@@ -407,29 +407,56 @@ fn build_transcript_lines(
                 &config.glyphs,
             ),
 
-            TranscriptEntry::System(text) => {
-                let prefix = match config.chrome.message_style {
-                    MessageStyle::Prefix => "[system] ",
-                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
-                        if ascii {
-                            "* "
-                        } else {
-                            "· "
-                        }
-                    }
-                };
-                push_prefixed_lines(
-                    &mut lines,
-                    prefix,
+            TranscriptEntry::System(text) => render_system_entry(
+                &mut lines,
+                text,
+                ctx,
+                config.chrome.message_style,
+                ascii,
+                inner_width,
+            ),
+
+            TranscriptEntry::Markdown(text) => {
+                lines.extend(render_markdown_incremental_with_options(
+                    &mut markdown_caches[idx],
                     text,
-                    ctx.theme.message.system,
-                    ctx.theme.message.system,
-                    inner_width,
-                );
+                    None,
+                    ctx.theme,
+                    Some(inner_width),
+                    ascii,
+                ));
             }
         }
     }
     lines
+}
+
+fn render_system_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    ctx: RenderCtx<'_>,
+    style: MessageStyle,
+    ascii: bool,
+    inner_width: u16,
+) {
+    let prefix = match style {
+        MessageStyle::Prefix => "[system] ",
+        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
+            if ascii {
+                "* "
+            } else {
+                "· "
+            }
+        }
+    };
+    push_prefixed_lines(
+        out,
+        prefix,
+        text,
+        ctx.theme.message.system,
+        ctx.theme.message.system,
+        inner_width,
+    );
 }
 
 fn push_hidden_turns_banner(
@@ -791,6 +818,14 @@ fn overlay_height(overlay: &Overlay) -> u16 {
         Overlay::Confirm { .. } => 4,
 
         Overlay::Input { .. } => 3,
+
+        Overlay::Palette { .. } => {
+            let count = u16::try_from(overlay.filtered_palette_entries().len())
+                .unwrap_or(MAX_OVERLAY_ITEMS)
+                .clamp(1, MAX_OVERLAY_ITEMS);
+            // Borders (2) + search line (1) + entries
+            count.saturating_add(3)
+        }
     }
 }
 
@@ -898,7 +933,79 @@ fn render_overlay(
             ));
             frame.render_widget(widget, area);
         }
+
+        Overlay::Palette { .. } => render_palette_overlay(overlay, ctx, ascii, frame, area),
     }
+}
+
+fn render_palette_overlay(
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let Overlay::Palette {
+        title,
+        selected,
+        query,
+        ..
+    } = overlay
+    else {
+        return;
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        format!("search: {query}"),
+        ctx.theme.chrome.muted,
+    ))];
+    let entries = overlay.filtered_palette_entries();
+    if entries.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(no matching commands)",
+            ctx.theme.chrome.muted,
+        )));
+    } else {
+        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
+        let clamped_selected = (*selected).min(entries.len().saturating_sub(1));
+        let window_start = if clamped_selected >= max_visible {
+            clamped_selected + 1 - max_visible
+        } else {
+            0
+        };
+        for (idx, entry) in entries
+            .iter()
+            .enumerate()
+            .skip(window_start)
+            .take(max_visible)
+        {
+            let is_selected = idx == clamped_selected;
+            let prefix = if is_selected { "> " } else { "  " };
+            let name_style = if is_selected {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.overlay.item
+            };
+            let detail_style = if is_selected {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.chrome.muted
+            };
+            let mut spans = vec![
+                Span::styled(format!("{prefix}{}", entry.name), name_style),
+                Span::styled(format!("  {}", entry.description), detail_style),
+            ];
+            if let Some(shortcut) = &entry.shortcut {
+                spans.push(Span::styled(format!("  [{shortcut}]"), detail_style));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    let widget = Paragraph::new(lines).block(overlay_block(
+        format!(" {title} (Enter run, Esc cancel) "),
+        ctx.theme.chrome.border_focused,
+        ascii,
+    ));
+    frame.render_widget(widget, area);
 }
 
 fn render_input_border(

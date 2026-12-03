@@ -11,8 +11,8 @@ pub use app::{
     ToolCallStatus, TranscriptEntry,
 };
 pub use input::command::{CommandEffect, CommandRegistry, CommandSpec};
-pub use input::keymap::{CommandId, KeyChord, Keymap};
-pub use input::overlay::{Overlay, OverlayOutcome};
+pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
+pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use render::markdown::{
     Hyperlink, MarkdownCache, extract_links, format_osc8, render_markdown,
     render_markdown_incremental,

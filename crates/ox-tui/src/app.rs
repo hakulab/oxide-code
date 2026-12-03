@@ -12,7 +12,7 @@ use ox_core::skills::SkillRegistry;
 
 use crate::input::command::{CommandEffect, CommandRegistry};
 use crate::input::keymap::{CommandId, Keymap};
-use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
@@ -57,6 +57,8 @@ pub enum TranscriptEntry {
     },
     /// Informational notice or error from the harness.
     System(String),
+    /// Formatted Markdown document produced by the harness (for example `/help`).
+    Markdown(String),
 }
 
 /// High-level activity state shown in the status bar.
@@ -198,6 +200,13 @@ impl App {
         self
     }
 
+    /// Sets the active [`Keymap`] for keyboard shortcut resolution.
+    #[must_use]
+    pub fn with_keymap(mut self, keymap: Keymap) -> Self {
+        self.keymap = keymap;
+        self
+    }
+
     /// Sets the model context window size in tokens for statusline percentage display.
     #[must_use]
     pub const fn with_context_window(mut self, window: u64) -> Self {
@@ -309,6 +318,12 @@ impl App {
         self.scroll = 0;
     }
 
+    /// Appends a Markdown document to the transcript and scrolls to the bottom.
+    pub fn push_markdown_message(&mut self, msg: impl Into<String>) {
+        self.entries.push(TranscriptEntry::Markdown(msg.into()));
+        self.scroll = 0;
+    }
+
     /// Returns the scroll offset in lines from the bottom of the transcript.
     pub const fn scroll(&self) -> u16 {
         self.scroll
@@ -395,6 +410,11 @@ impl App {
         &self.theme
     }
 
+    /// Returns the active [`Keymap`].
+    pub const fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
     /// Returns a mutable reference to the active [`Keymap`] for user overrides.
     pub const fn keymap_mut(&mut self) -> &mut Keymap {
         &mut self.keymap
@@ -414,6 +434,40 @@ impl App {
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.reverse_search_active = false;
         self.overlay = Some(overlay);
+    }
+
+    /// Opens the searchable command palette populated from registered slash commands and keymap
+    /// actions.
+    pub fn open_palette(&mut self) {
+        let mut entries = Vec::new();
+
+        for spec in self.commands.specs() {
+            entries.push(PaletteEntry {
+                name: format!("/{}", spec.name),
+                description: spec.description.clone(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand(spec.name.clone()),
+            });
+        }
+
+        for &action in CommandId::ALL {
+            let chords = self.keymap.chords_for(action);
+            let shortcut = (!chords.is_empty()).then(|| {
+                chords
+                    .into_iter()
+                    .map(|chord| chord.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            entries.push(PaletteEntry {
+                name: action.name().to_owned(),
+                description: action.description().to_owned(),
+                shortcut,
+                target: PaletteTarget::KeyAction(action),
+            });
+        }
+
+        self.open_overlay(Overlay::palette("Command Palette", entries));
     }
 
     /// Returns the most recent [`OverlayOutcome`], if any.
@@ -650,7 +704,14 @@ impl App {
                 if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
                     self.set_input(selected.clone());
                 }
+                let palette_target = match &outcome {
+                    OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
+                    _ => None,
+                };
                 self.last_overlay_outcome = Some(outcome);
+                if let Some(target) = palette_target {
+                    return self.execute_palette_target(target);
+                }
             }
             return None;
         }
@@ -703,6 +764,10 @@ impl App {
                 Some(AppAction::ClearScreen)
             }
             CommandId::Submit => self.handle_submit(),
+            CommandId::OpenPalette => {
+                self.open_palette();
+                None
+            }
             CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
             CommandId::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(1);
@@ -858,6 +923,19 @@ impl App {
         self.reverse_search_active = true;
     }
 
+    fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
+        match target {
+            PaletteTarget::SlashCommand(name) => {
+                let input = format!("/{name}");
+                self.commands
+                    .dispatch(&input)
+                    .and_then(|effect| self.apply_command_effect(effect))
+            }
+
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action),
+        }
+    }
+
     fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
         match effect {
             CommandEffect::Quit => {
@@ -877,6 +955,17 @@ impl App {
             CommandEffect::ClearScreen(keep_turns) => {
                 self.clear_screen(keep_turns);
                 Some(AppAction::ClearScreen)
+            }
+
+            CommandEffect::ShowHelp => {
+                let help = self.commands.format_help_markdown(&self.keymap);
+                self.push_markdown_message(help);
+                None
+            }
+
+            CommandEffect::OpenPalette => {
+                self.open_palette();
+                None
             }
 
             CommandEffect::SystemMessage(msg) => {
@@ -1265,12 +1354,12 @@ mod tests {
             messages: vec![Message::user("hello")],
         });
 
-        // /help adds system message
+        // /help adds Markdown message
         type_text(&mut app, "/help");
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert!(matches!(
             app.entries().last(),
-            Some(TranscriptEntry::System(msg)) if msg.contains("/clear")
+            Some(TranscriptEntry::Markdown(msg)) if msg.contains("`/clear`")
         ));
 
         // /clear resets transcript and messages
