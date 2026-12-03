@@ -233,8 +233,8 @@ impl TuiConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiPresetFile {
-    /// Optional parent preset name (`default`, `ascii`, `nerd`, `compact`) or relative / absolute
-    /// path to another preset TOML file.
+    /// Optional parent built-in preset name (see [`builtin_tui_preset_names`]) or relative /
+    /// absolute path to another preset TOML file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inherits: Option<String>,
     /// Partial layout overrides (`[layout]`).
