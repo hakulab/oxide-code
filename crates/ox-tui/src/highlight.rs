@@ -330,7 +330,7 @@ impl Language {
 
 /// Highlights a single line of a fenced code block using `lang` and cross-line `state`.
 ///
-/// Falls back to a single `theme.md_code_block` span when `lang` is empty or unrecognized.
+/// Falls back to a single `theme.markdown.code_block` span when `lang` is empty or unrecognized.
 pub(crate) fn highlight_code_line(
     line: &str,
     lang: &str,
@@ -338,11 +338,11 @@ pub(crate) fn highlight_code_line(
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     let Some(language) = Language::from_tag(lang) else {
-        return vec![Span::styled(line.to_owned(), theme.md_code_block)];
+        return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
     };
 
     if line.is_empty() {
-        return vec![Span::styled(String::new(), theme.md_code_block)];
+        return vec![Span::styled(String::new(), theme.markdown.code_block)];
     }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -352,11 +352,11 @@ pub(crate) fn highlight_code_line(
         if state.in_block_comment {
             if let Some(end) = rest.find("*/") {
                 let len = end + 2;
-                push_span(&mut spans, &rest[..len], theme.md_code_comment);
+                push_span(&mut spans, &rest[..len], theme.code.comment);
                 rest = &rest[len..];
                 state.in_block_comment = false;
             } else {
-                push_span(&mut spans, rest, theme.md_code_comment);
+                push_span(&mut spans, rest, theme.code.comment);
                 break;
             }
             continue;
@@ -366,11 +366,11 @@ pub(crate) fn highlight_code_line(
             state.in_block_comment = true;
             if let Some(end) = rest[2..].find("*/") {
                 let len = 2 + end + 2;
-                push_span(&mut spans, &rest[..len], theme.md_code_comment);
+                push_span(&mut spans, &rest[..len], theme.code.comment);
                 rest = &rest[len..];
                 state.in_block_comment = false;
             } else {
-                push_span(&mut spans, rest, theme.md_code_comment);
+                push_span(&mut spans, rest, theme.code.comment);
                 break;
             }
             continue;
@@ -379,7 +379,7 @@ pub(crate) fn highlight_code_line(
         if let Some(prefix) = language.line_comment()
             && rest.starts_with(prefix)
         {
-            push_span(&mut spans, rest, theme.md_code_comment);
+            push_span(&mut spans, rest, theme.code.comment);
             break;
         }
 
@@ -388,7 +388,7 @@ pub(crate) fn highlight_code_line(
 
         if first == b'"' || (first == b'`' && language.has_backtick_strings()) {
             let len = scan_quoted(rest, first);
-            push_span(&mut spans, &rest[..len], theme.md_code_string);
+            push_span(&mut spans, &rest[..len], theme.code.string);
             rest = &rest[len..];
             continue;
         }
@@ -396,23 +396,23 @@ pub(crate) fn highlight_code_line(
         if first == b'\'' {
             if language == Language::Rust {
                 if let Some(len) = scan_rust_char_literal(rest) {
-                    push_span(&mut spans, &rest[..len], theme.md_code_string);
+                    push_span(&mut spans, &rest[..len], theme.code.string);
                     rest = &rest[len..];
                     continue;
                 }
-                push_span(&mut spans, "'", theme.md_code_block);
+                push_span(&mut spans, "'", theme.markdown.code_block);
                 rest = &rest[1..];
                 continue;
             }
             let len = scan_quoted(rest, b'\'');
-            push_span(&mut spans, &rest[..len], theme.md_code_string);
+            push_span(&mut spans, &rest[..len], theme.code.string);
             rest = &rest[len..];
             continue;
         }
 
         if first.is_ascii_digit() {
             let len = scan_number(rest);
-            push_span(&mut spans, &rest[..len], theme.md_code_number);
+            push_span(&mut spans, &rest[..len], theme.code.number);
             rest = &rest[len..];
             continue;
         }
@@ -421,11 +421,11 @@ pub(crate) fn highlight_code_line(
             let len = scan_ident(rest);
             let word = &rest[..len];
             let style = if language.is_keyword(word) {
-                theme.md_code_keyword
+                theme.code.keyword
             } else if language.is_primitive_type(word) || is_pascal_case_type(word) {
-                theme.md_code_type
+                theme.code.type_name
             } else {
-                theme.md_code_block
+                theme.markdown.code_block
             };
             push_span(&mut spans, word, style);
             rest = &rest[len..];
@@ -433,7 +433,7 @@ pub(crate) fn highlight_code_line(
         }
 
         let ch_len = rest.chars().next().map_or(1, char::len_utf8);
-        push_span(&mut spans, &rest[..ch_len], theme.md_code_block);
+        push_span(&mut spans, &rest[..ch_len], theme.markdown.code_block);
         rest = &rest[ch_len..];
     }
 
@@ -569,24 +569,24 @@ mod tests {
             &theme,
         );
         assert_eq!(spans[0].content, "fn");
-        assert_eq!(spans[0].style, theme.md_code_keyword);
+        assert_eq!(spans[0].style, theme.code.keyword);
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "usize" && s.style == theme.md_code_type)
+                .any(|s| s.content == "usize" && s.style == theme.code.type_name)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "Result" && s.style == theme.md_code_type)
+                .any(|s| s.content == "Result" && s.style == theme.code.type_name)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "// ok" && s.style == theme.md_code_comment)
+                .any(|s| s.content == "// ok" && s.style == theme.code.comment)
         );
         // Rust lifetime `'a` is not treated as a string literal.
-        assert!(!spans.iter().any(|s| s.style == theme.md_code_string));
+        assert!(!spans.iter().any(|s| s.style == theme.code.string));
 
         let char_spans = highlight_code_line(
             "let c = 'x'; let s = \"hi\"; let n = 42;",
@@ -597,17 +597,17 @@ mod tests {
         assert!(
             char_spans
                 .iter()
-                .any(|s| s.content == "'x'" && s.style == theme.md_code_string)
+                .any(|s| s.content == "'x'" && s.style == theme.code.string)
         );
         assert!(
             char_spans
                 .iter()
-                .any(|s| s.content == "\"hi\"" && s.style == theme.md_code_string)
+                .any(|s| s.content == "\"hi\"" && s.style == theme.code.string)
         );
         assert!(
             char_spans
                 .iter()
-                .any(|s| s.content == "42" && s.style == theme.md_code_number)
+                .any(|s| s.content == "42" && s.style == theme.code.number)
         );
     }
 
@@ -618,21 +618,21 @@ mod tests {
 
         let line1 = highlight_code_line("let x = 1; /* start", "rust", &mut state, &theme);
         assert!(state.in_block_comment);
-        assert_eq!(line1.last().map(|s| s.style), Some(theme.md_code_comment));
+        assert_eq!(line1.last().map(|s| s.style), Some(theme.code.comment));
 
         let line2 = highlight_code_line("still comment", "rust", &mut state, &theme);
         assert!(state.in_block_comment);
         assert_eq!(line2.len(), 1);
-        assert_eq!(line2[0].style, theme.md_code_comment);
+        assert_eq!(line2[0].style, theme.code.comment);
 
         let line3 = highlight_code_line("end */ return x;", "rust", &mut state, &theme);
         assert!(!state.in_block_comment);
         assert_eq!(line3[0].content, "end */");
-        assert_eq!(line3[0].style, theme.md_code_comment);
+        assert_eq!(line3[0].style, theme.code.comment);
         assert!(
             line3
                 .iter()
-                .any(|s| s.content == "return" && s.style == theme.md_code_keyword)
+                .any(|s| s.content == "return" && s.style == theme.code.keyword)
         );
     }
 
@@ -645,7 +645,7 @@ mod tests {
             let spans = highlight_code_line("fn main() {}", lang, &mut state, &theme);
             assert_eq!(spans.len(), 1);
             assert_eq!(spans[0].content, "fn main() {}");
-            assert_eq!(spans[0].style, theme.md_code_block);
+            assert_eq!(spans[0].style, theme.markdown.code_block);
         }
     }
 
@@ -665,32 +665,32 @@ mod tests {
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "static" && s.style == theme.md_code_keyword)
+                .any(|s| s.content == "static" && s.style == theme.code.keyword)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "'a'" && s.style == theme.md_code_string)
+                .any(|s| s.content == "'a'" && s.style == theme.code.string)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "\"str\"" && s.style == theme.md_code_string)
+                .any(|s| s.content == "\"str\"" && s.style == theme.code.string)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "0xff" && s.style == theme.md_code_number)
+                .any(|s| s.content == "0xff" && s.style == theme.code.number)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "String" && s.style == theme.md_code_type)
+                .any(|s| s.content == "String" && s.style == theme.code.type_name)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "/* ok */" && s.style == theme.md_code_comment)
+                .any(|s| s.content == "/* ok */" && s.style == theme.code.comment)
         );
     }
 
@@ -742,14 +742,14 @@ mod tests {
             assert!(
                 spans
                     .iter()
-                    .any(|s| s.content == keyword && s.style == theme.md_code_keyword),
+                    .any(|s| s.content == keyword && s.style == theme.code.keyword),
                 "{lang}: expected keyword `{keyword}`"
             );
             if let Some(comment) = comment {
                 assert!(
                     spans
                         .iter()
-                        .any(|s| s.content == comment && s.style == theme.md_code_comment),
+                        .any(|s| s.content == comment && s.style == theme.code.comment),
                     "{lang}: expected comment `{comment}`"
                 );
             }
@@ -757,7 +757,7 @@ mod tests {
                 assert!(
                     spans
                         .iter()
-                        .any(|s| s.content == string_lit && s.style == theme.md_code_string),
+                        .any(|s| s.content == string_lit && s.style == theme.code.string),
                     "{lang}: expected string `{string_lit}`"
                 );
             }
@@ -773,12 +773,12 @@ mod tests {
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == r"'\''" && s.style == theme.md_code_string)
+                .any(|s| s.content == r"'\''" && s.style == theme.code.string)
         );
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == r"'\\'" && s.style == theme.md_code_string)
+                .any(|s| s.content == r"'\\'" && s.style == theme.code.string)
         );
     }
 }

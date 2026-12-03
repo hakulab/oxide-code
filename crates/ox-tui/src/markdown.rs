@@ -153,7 +153,7 @@ pub fn render_markdown_with_options(
                 &mut out,
                 &mut is_first,
                 first_prefix,
-                vec![Span::styled(fence_label, theme.md_code_fence)],
+                vec![Span::styled(fence_label, theme.markdown.code_fence)],
             );
             idx += 1;
             continue;
@@ -161,7 +161,7 @@ pub fn render_markdown_with_options(
 
         if in_code_block {
             let gutter = if ascii { "| " } else { "│ " };
-            let mut spans = vec![Span::styled(gutter, theme.md_code_fence)];
+            let mut spans = vec![Span::styled(gutter, theme.markdown.code_fence)];
             spans.extend(highlight_code_line(
                 raw_line,
                 &code_lang,
@@ -182,21 +182,12 @@ pub fn render_markdown_with_options(
         }
 
         if is_thematic_break(trimmed) {
-            let rule = rule_width.map_or_else(
-                || {
-                    if ascii {
-                        ASCII_THEMATIC_BREAK_RULE.to_owned()
-                    } else {
-                        THEMATIC_BREAK_RULE.to_owned()
-                    }
-                },
-                |w| if ascii { "-" } else { "─" }.repeat(w),
-            );
+            let rule = format_thematic_break(rule_width, ascii);
             push_with_prefix(
                 &mut out,
                 &mut is_first,
                 first_prefix,
-                vec![Span::styled(rule, theme.md_rule)],
+                vec![Span::styled(rule, theme.markdown.rule)],
             );
             idx += 1;
             continue;
@@ -207,7 +198,7 @@ pub fn render_markdown_with_options(
                 &mut out,
                 &mut is_first,
                 first_prefix,
-                vec![Span::styled(heading.to_owned(), theme.md_heading)],
+                vec![Span::styled(heading.to_owned(), theme.markdown.heading)],
             );
             idx += 1;
             continue;
@@ -215,8 +206,8 @@ pub fn render_markdown_with_options(
 
         if let Some(quote) = strip_blockquote(trimmed) {
             let gutter = if ascii { "| " } else { "│ " };
-            let mut spans = vec![Span::styled(gutter, theme.md_blockquote)];
-            spans.extend(parse_inline(quote, theme.md_blockquote, theme));
+            let mut spans = vec![Span::styled(gutter, theme.markdown.blockquote)];
+            spans.extend(parse_inline(quote, theme.markdown.blockquote, theme));
             push_with_prefix(&mut out, &mut is_first, first_prefix, spans);
             idx += 1;
             continue;
@@ -224,19 +215,35 @@ pub fn render_markdown_with_options(
 
         if let Some((indent, item)) = strip_bullet(raw_line) {
             let bullet = if ascii { "* " } else { "• " };
-            let mut spans = vec![Span::styled(format!("{indent}{bullet}"), theme.md_bullet)];
-            spans.extend(parse_inline(item, theme.assistant_body, theme));
+            let mut spans = vec![Span::styled(
+                format!("{indent}{bullet}"),
+                theme.markdown.bullet,
+            )];
+            spans.extend(parse_inline(item, theme.message.assistant_body, theme));
             push_with_prefix(&mut out, &mut is_first, first_prefix, spans);
             idx += 1;
             continue;
         }
 
-        let spans = parse_inline(raw_line, theme.assistant_body, theme);
+        let spans = parse_inline(raw_line, theme.message.assistant_body, theme);
         push_with_prefix(&mut out, &mut is_first, first_prefix, spans);
         idx += 1;
     }
 
     out
+}
+
+fn format_thematic_break(rule_width: Option<usize>, ascii: bool) -> String {
+    rule_width.map_or_else(
+        || {
+            if ascii {
+                ASCII_THEMATIC_BREAK_RULE.to_owned()
+            } else {
+                THEMATIC_BREAK_RULE.to_owned()
+            }
+        },
+        |w| if ascii { "-" } else { "─" }.repeat(w),
+    )
 }
 
 /// Incrementally renders a Markdown string using `cache`, reusing closed top-level blocks.
@@ -492,13 +499,13 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
             Event::Start(Tag::Link { .. }) if in_table => in_link = true,
             Event::End(TagEnd::Link) if in_table => in_link = false,
             Event::Code(code) if in_table => {
-                current_cell.push(Span::styled(code.into_string(), theme.md_inline_code));
+                current_cell.push(Span::styled(code.into_string(), theme.markdown.inline_code));
             }
             Event::Text(text) if in_table => {
                 let mut style = if in_head {
-                    theme.md_table_header
+                    theme.markdown.table_header
                 } else {
-                    theme.assistant_body
+                    theme.message.assistant_body
                 };
                 if bold {
                     style = style.add_modifier(Modifier::BOLD);
@@ -513,9 +520,9 @@ fn parse_gfm_table(block: &str, theme: &Theme) -> Option<ParsedTable> {
             }
             Event::SoftBreak | Event::HardBreak if in_table => {
                 let style = if in_head {
-                    theme.md_table_header
+                    theme.markdown.table_header
                 } else {
-                    theme.assistant_body
+                    theme.message.assistant_body
                 };
                 current_cell.push(Span::styled(" ".to_owned(), style));
             }
@@ -721,14 +728,14 @@ fn render_table(
         top.1,
         top.2,
         fill,
-        theme.md_table_border,
+        theme.markdown.table_border,
     ));
     lines.push(build_table_row(
         &table.header,
         &widths,
         &table.alignments,
-        theme.md_table_header,
-        theme.md_table_border,
+        theme.markdown.table_header,
+        theme.markdown.table_border,
         ascii,
     ));
     lines.push(build_table_border(
@@ -737,15 +744,15 @@ fn render_table(
         mid.1,
         mid.2,
         fill,
-        theme.md_table_border,
+        theme.markdown.table_border,
     ));
     for row in &table.rows {
         lines.push(build_table_row(
             row,
             &widths,
             &table.alignments,
-            theme.assistant_body,
-            theme.md_table_border,
+            theme.message.assistant_body,
+            theme.markdown.table_border,
             ascii,
         ));
     }
@@ -755,7 +762,7 @@ fn render_table(
         bot.1,
         bot.2,
         fill,
-        theme.md_table_border,
+        theme.markdown.table_border,
     ));
     lines
 }
@@ -1067,7 +1074,7 @@ fn parse_inline(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
 
         match token {
             InlineToken::Code { end, text, .. } => {
-                spans.push(Span::styled(text.to_owned(), theme.md_inline_code));
+                spans.push(Span::styled(text.to_owned(), theme.markdown.inline_code));
                 rest = &rest[end..];
             }
 
@@ -1119,18 +1126,18 @@ mod tests {
         "}
         .trim_end();
 
-        let lines = render_markdown(md, Some(("ox> ", theme.assistant_prefix)), &theme);
+        let lines = render_markdown(md, Some(("ox> ", theme.message.assistant_prefix)), &theme);
         assert_eq!(lines.len(), 5);
 
         // First line has prefix + heading
         assert_eq!(lines[0].spans[0].content, "ox> ");
         assert_eq!(lines[0].spans[1].content, "Summary");
-        assert_eq!(lines[0].spans[1].style, theme.md_heading);
+        assert_eq!(lines[0].spans[1].style, theme.markdown.heading);
 
         // Bullet line has bullet + inline code + bold
         assert_eq!(lines[1].spans[0].content, "• ");
         assert_eq!(lines[1].spans[2].content, "cargo test");
-        assert_eq!(lines[1].spans[2].style, theme.md_inline_code);
+        assert_eq!(lines[1].spans[2].style, theme.markdown.inline_code);
         assert!(
             lines[1].spans[4]
                 .style
@@ -1142,7 +1149,7 @@ mod tests {
         assert_eq!(lines[2].spans[0].content, "┌─ rust ");
         assert_eq!(lines[3].spans[0].content, "│ ");
         assert_eq!(lines[3].spans[1].content, "fn");
-        assert_eq!(lines[3].spans[1].style, theme.md_code_keyword);
+        assert_eq!(lines[3].spans[1].style, theme.code.keyword);
         assert_eq!(lines[3].spans[2].content, " main() {}");
         assert_eq!(lines[4].spans[0].content, "└───");
     }
@@ -1164,10 +1171,10 @@ mod tests {
 
         // Blockquote with inline code
         assert_eq!(lines[0].spans[0].content, "│ ");
-        assert_eq!(lines[0].spans[0].style, theme.md_blockquote);
+        assert_eq!(lines[0].spans[0].style, theme.markdown.blockquote);
         assert_eq!(lines[0].spans[1].content, "Quoted with ");
         assert_eq!(lines[0].spans[2].content, "code");
-        assert_eq!(lines[0].spans[2].style, theme.md_inline_code);
+        assert_eq!(lines[0].spans[2].style, theme.markdown.inline_code);
 
         // Empty blockquote line
         assert_eq!(lines[1].spans[0].content, "│ ");
@@ -1175,14 +1182,14 @@ mod tests {
         // Thematic breaks
         for line in &lines[2..5] {
             assert_eq!(line.spans[0].content, THEMATIC_BREAK_RULE);
-            assert_eq!(line.spans[0].style, theme.md_rule);
+            assert_eq!(line.spans[0].style, theme.markdown.rule);
         }
     }
 
     #[test]
     fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() {
         let theme = Theme::default();
-        let prefix = Some(("ox> ", theme.assistant_prefix));
+        let prefix = Some(("ox> ", theme.message.assistant_prefix));
         let full = indoc! {"
             # Plan
             > Important note
@@ -1229,14 +1236,14 @@ mod tests {
         let prefixed = render_markdown_incremental(
             &mut cache,
             first,
-            Some(("ox> ", mocha_theme.assistant_prefix)),
+            Some(("ox> ", mocha_theme.message.assistant_prefix)),
             &mocha_theme,
         );
         assert_eq!(
             prefixed,
             render_markdown(
                 first,
-                Some(("ox> ", mocha_theme.assistant_prefix)),
+                Some(("ox> ", mocha_theme.message.assistant_prefix)),
                 &mocha_theme
             )
         );
@@ -1365,14 +1372,14 @@ mod tests {
         assert_eq!(rendered[4], "└──────┴────────┴───────┘");
 
         // Borders and header use dedicated table theme styles.
-        assert_eq!(lines[0].spans[0].style, theme.md_table_border);
-        assert_eq!(lines[2].spans[0].style, theme.md_table_border);
-        assert_eq!(lines[4].spans[0].style, theme.md_table_border);
+        assert_eq!(lines[0].spans[0].style, theme.markdown.table_border);
+        assert_eq!(lines[2].spans[0].style, theme.markdown.table_border);
+        assert_eq!(lines[4].spans[0].style, theme.markdown.table_border);
         assert!(
             lines[1]
                 .spans
                 .iter()
-                .any(|s| s.content == "Left" && s.style == theme.md_table_header)
+                .any(|s| s.content == "Left" && s.style == theme.markdown.table_header)
         );
 
         // Inline code and bold inside body cells retain their styles.
@@ -1380,7 +1387,7 @@ mod tests {
             lines[3]
                 .spans
                 .iter()
-                .any(|s| s.content == "ox" && s.style == theme.md_inline_code)
+                .any(|s| s.content == "ox" && s.style == theme.markdown.inline_code)
         );
         assert!(
             lines[3]
@@ -1477,7 +1484,7 @@ mod tests {
     #[test]
     fn render_markdown_incremental_matches_full_for_tables_and_multiline_code() {
         let theme = Theme::default();
-        let prefix = Some(("ox> ", theme.assistant_prefix));
+        let prefix = Some(("ox> ", theme.message.assistant_prefix));
         let full = indoc! {"
             | Key | Value |
             | :--- | ---: |
@@ -1678,7 +1685,7 @@ mod tests {
     #[test]
     fn render_markdown_incremental_matches_full_with_inline_links() {
         let theme = Theme::default();
-        let prefix = Some(("ox> ", theme.assistant_prefix));
+        let prefix = Some(("ox> ", theme.message.assistant_prefix));
         let full = indoc! {"
             See [docs](https://example.com) and http://example.com/path.
             Ref hakula139/oxide-code#1007 and `https://ignored.example.com`.

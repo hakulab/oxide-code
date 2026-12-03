@@ -17,12 +17,49 @@ const CATPPUCCIN_LATTE_TOML: &str = include_str!("../themes/catppuccin-latte.tom
 /// Semantic styles used across the TUI transcript, overlays, input box, and status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
+    /// Window chrome, borders, muted labels, and status bar styles.
+    pub chrome: ChromeTheme,
+    /// User, thinking, assistant, and system message styles.
+    pub message: MessageTheme,
+    /// Tool execution status and body styles.
+    pub tool: ToolTheme,
+    /// Markdown block and inline formatting styles.
+    pub markdown: MarkdownTheme,
+    /// Syntax highlighting token styles for fenced code blocks.
+    pub code: CodeTheme,
+    /// Overlay dialog and selection list styles.
+    pub overlay: OverlayTheme,
+    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
+    pub tui: Option<TuiConfigPatch>,
+}
+
+/// Window chrome, borders, muted labels, and status bar styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChromeTheme {
     /// Border style for panes and cards.
     pub border: Style,
     /// Focused border style for active input or overlay panes.
     pub border_focused: Style,
     /// Muted placeholder or secondary metadata text.
     pub muted: Style,
+    /// Status bar background and foreground.
+    pub status_bar: Style,
+}
+
+impl ChromeTheme {
+    /// Applies a partial chrome patch onto this section.
+    pub fn apply(&mut self, patch: &ChromeThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.border, patch.border.as_ref())?;
+        apply_optional_style(&mut self.border_focused, patch.border_focused.as_ref())?;
+        apply_optional_style(&mut self.muted, patch.muted.as_ref())?;
+        apply_optional_style(&mut self.status_bar, patch.status_bar.as_ref())?;
+        Ok(())
+    }
+}
+
+/// User, thinking, assistant, and system message styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageTheme {
     /// Prefix label for user prompts.
     pub user_prefix: Style,
     /// Body text for user prompts.
@@ -35,54 +72,133 @@ pub struct Theme {
     pub assistant_prefix: Style,
     /// Body text for assistant responses.
     pub assistant_body: Style,
-    /// Running tool status label.
-    pub tool_running: Style,
-    /// Successful tool status label.
-    pub tool_ok: Style,
-    /// Failed tool status label.
-    pub tool_error: Style,
-    /// Indented tool arguments and output body.
-    pub tool_body: Style,
     /// System notice or harness error text.
     pub system: Style,
+}
+
+impl MessageTheme {
+    /// Applies a partial message patch onto this section.
+    pub fn apply(&mut self, patch: &MessageThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.user_prefix, patch.user_prefix.as_ref())?;
+        apply_optional_style(&mut self.user_body, patch.user_body.as_ref())?;
+        apply_optional_style(&mut self.thinking_prefix, patch.thinking_prefix.as_ref())?;
+        apply_optional_style(&mut self.thinking_body, patch.thinking_body.as_ref())?;
+        apply_optional_style(&mut self.assistant_prefix, patch.assistant_prefix.as_ref())?;
+        apply_optional_style(&mut self.assistant_body, patch.assistant_body.as_ref())?;
+        apply_optional_style(&mut self.system, patch.system.as_ref())?;
+        Ok(())
+    }
+}
+
+/// Tool execution status and body styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolTheme {
+    /// Running tool status label.
+    pub running: Style,
+    /// Successful tool status label.
+    pub ok: Style,
+    /// Failed tool status label.
+    pub error: Style,
+    /// Indented tool arguments and output body.
+    pub body: Style,
+}
+
+impl ToolTheme {
+    /// Applies a partial tool patch onto this section.
+    pub fn apply(&mut self, patch: &ToolThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.running, patch.running.as_ref())?;
+        apply_optional_style(&mut self.ok, patch.ok.as_ref())?;
+        apply_optional_style(&mut self.error, patch.error.as_ref())?;
+        apply_optional_style(&mut self.body, patch.body.as_ref())?;
+        Ok(())
+    }
+}
+
+/// Markdown block and inline formatting styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkdownTheme {
     /// Markdown heading lines.
-    pub md_heading: Style,
+    pub heading: Style,
     /// Markdown list bullet markers.
-    pub md_bullet: Style,
+    pub bullet: Style,
     /// Markdown inline code spans.
-    pub md_inline_code: Style,
+    pub inline_code: Style,
     /// Markdown fenced code block body.
-    pub md_code_block: Style,
+    pub code_block: Style,
     /// Markdown fenced code block border and language tag.
-    pub md_code_fence: Style,
+    pub code_fence: Style,
     /// Markdown blockquote prefix and body.
-    pub md_blockquote: Style,
+    pub blockquote: Style,
     /// Markdown thematic break horizontal rule.
-    pub md_rule: Style,
+    pub rule: Style,
     /// Markdown table box-drawing borders.
-    pub md_table_border: Style,
+    pub table_border: Style,
     /// Markdown table header cells.
-    pub md_table_header: Style,
+    pub table_header: Style,
+}
+
+impl MarkdownTheme {
+    /// Applies a partial markdown patch onto this section.
+    pub fn apply(&mut self, patch: &MarkdownThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.heading, patch.heading.as_ref())?;
+        apply_optional_style(&mut self.bullet, patch.bullet.as_ref())?;
+        apply_optional_style(&mut self.inline_code, patch.inline_code.as_ref())?;
+        apply_optional_style(&mut self.code_block, patch.code_block.as_ref())?;
+        apply_optional_style(&mut self.code_fence, patch.code_fence.as_ref())?;
+        apply_optional_style(&mut self.blockquote, patch.blockquote.as_ref())?;
+        apply_optional_style(&mut self.rule, patch.rule.as_ref())?;
+        apply_optional_style(&mut self.table_border, patch.table_border.as_ref())?;
+        apply_optional_style(&mut self.table_header, patch.table_header.as_ref())?;
+        Ok(())
+    }
+}
+
+/// Syntax highlighting token styles for fenced code blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeTheme {
     /// Syntax-highlighted keywords in fenced code blocks.
-    pub md_code_keyword: Style,
+    pub keyword: Style,
     /// Syntax-highlighted strings in fenced code blocks.
-    pub md_code_string: Style,
+    pub string: Style,
     /// Syntax-highlighted comments in fenced code blocks.
-    pub md_code_comment: Style,
+    pub comment: Style,
     /// Syntax-highlighted numbers in fenced code blocks.
-    pub md_code_number: Style,
+    pub number: Style,
     /// Syntax-highlighted types in fenced code blocks.
-    pub md_code_type: Style,
+    pub type_name: Style,
+}
+
+impl CodeTheme {
+    /// Applies a partial code-highlighting patch onto this section.
+    pub fn apply(&mut self, patch: &CodeThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.keyword, patch.keyword.as_ref())?;
+        apply_optional_style(&mut self.string, patch.string.as_ref())?;
+        apply_optional_style(&mut self.comment, patch.comment.as_ref())?;
+        apply_optional_style(&mut self.number, patch.number.as_ref())?;
+        apply_optional_style(&mut self.type_name, patch.type_name.as_ref())?;
+        Ok(())
+    }
+}
+
+/// Overlay dialog and selection list styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverlayTheme {
     /// Overlay title and prompt text.
-    pub overlay_title: Style,
+    pub title: Style,
     /// Highlighted item in an overlay list or confirmation bar.
-    pub overlay_selected: Style,
+    pub selected: Style,
     /// Unselected item in an overlay list or confirmation bar.
-    pub overlay_item: Style,
-    /// Status bar background and foreground.
-    pub status_bar: Style,
-    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
-    pub tui: Option<TuiConfigPatch>,
+    pub item: Style,
+}
+
+impl OverlayTheme {
+    /// Applies a partial overlay patch onto this section.
+    pub fn apply(&mut self, patch: &OverlayThemePatch) -> Result<()> {
+        apply_optional_style(&mut self.title, patch.title.as_ref())?;
+        apply_optional_style(&mut self.selected, patch.selected.as_ref())?;
+        apply_optional_style(&mut self.item, patch.item.as_ref())?;
+        Ok(())
+    }
 }
 
 impl Default for Theme {
@@ -95,38 +211,12 @@ impl Theme {
     /// Returns an empty theme with unstyled slots, used as the root when loading `default.toml`.
     fn empty() -> Self {
         Self {
-            border: Style::default(),
-            border_focused: Style::default(),
-            muted: Style::default(),
-            user_prefix: Style::default(),
-            user_body: Style::default(),
-            thinking_prefix: Style::default(),
-            thinking_body: Style::default(),
-            assistant_prefix: Style::default(),
-            assistant_body: Style::default(),
-            tool_running: Style::default(),
-            tool_ok: Style::default(),
-            tool_error: Style::default(),
-            tool_body: Style::default(),
-            system: Style::default(),
-            md_heading: Style::default(),
-            md_bullet: Style::default(),
-            md_inline_code: Style::default(),
-            md_code_block: Style::default(),
-            md_code_fence: Style::default(),
-            md_blockquote: Style::default(),
-            md_rule: Style::default(),
-            md_table_border: Style::default(),
-            md_table_header: Style::default(),
-            md_code_keyword: Style::default(),
-            md_code_string: Style::default(),
-            md_code_comment: Style::default(),
-            md_code_number: Style::default(),
-            md_code_type: Style::default(),
-            overlay_title: Style::default(),
-            overlay_selected: Style::default(),
-            overlay_item: Style::default(),
-            status_bar: Style::default(),
+            chrome: ChromeTheme::default(),
+            message: MessageTheme::default(),
+            tool: ToolTheme::default(),
+            markdown: MarkdownTheme::default(),
+            code: CodeTheme::default(),
+            overlay: OverlayTheme::default(),
             tui: None,
         }
     }
@@ -153,10 +243,13 @@ impl Theme {
     }
 
     fn load_builtin_root(toml: &str) -> Self {
-        let spec: ThemeFile =
+        let patch: ThemePatch =
             toml::from_str(toml).expect("bundled built-in theme TOML must be valid");
-        Self::apply_file_spec(Self::empty(), &spec)
-            .expect("bundled built-in theme TOML must resolve cleanly")
+        let mut theme = Self::empty();
+        theme
+            .apply(&patch)
+            .expect("bundled built-in theme TOML must resolve cleanly");
+        theme
     }
 
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
@@ -170,55 +263,42 @@ impl Theme {
         load_inherited_file::<ThemeLoader>(path.as_ref())
     }
 
-    fn apply_file_spec(mut theme: Self, spec: &ThemeFile) -> Result<Self> {
-        apply_optional_style(&mut theme.border, spec.border.as_ref())?;
-        apply_optional_style(&mut theme.border_focused, spec.border_focused.as_ref())?;
-        apply_optional_style(&mut theme.muted, spec.muted.as_ref())?;
-        apply_optional_style(&mut theme.user_prefix, spec.user_prefix.as_ref())?;
-        apply_optional_style(&mut theme.user_body, spec.user_body.as_ref())?;
-        apply_optional_style(&mut theme.thinking_prefix, spec.thinking_prefix.as_ref())?;
-        apply_optional_style(&mut theme.thinking_body, spec.thinking_body.as_ref())?;
-        apply_optional_style(&mut theme.assistant_prefix, spec.assistant_prefix.as_ref())?;
-        apply_optional_style(&mut theme.assistant_body, spec.assistant_body.as_ref())?;
-        apply_optional_style(&mut theme.tool_running, spec.tool_running.as_ref())?;
-        apply_optional_style(&mut theme.tool_ok, spec.tool_ok.as_ref())?;
-        apply_optional_style(&mut theme.tool_error, spec.tool_error.as_ref())?;
-        apply_optional_style(&mut theme.tool_body, spec.tool_body.as_ref())?;
-        apply_optional_style(&mut theme.system, spec.system.as_ref())?;
-        apply_optional_style(&mut theme.md_heading, spec.md_heading.as_ref())?;
-        apply_optional_style(&mut theme.md_bullet, spec.md_bullet.as_ref())?;
-        apply_optional_style(&mut theme.md_inline_code, spec.md_inline_code.as_ref())?;
-        apply_optional_style(&mut theme.md_code_block, spec.md_code_block.as_ref())?;
-        apply_optional_style(&mut theme.md_code_fence, spec.md_code_fence.as_ref())?;
-        apply_optional_style(&mut theme.md_blockquote, spec.md_blockquote.as_ref())?;
-        apply_optional_style(&mut theme.md_rule, spec.md_rule.as_ref())?;
-        apply_optional_style(&mut theme.md_table_border, spec.md_table_border.as_ref())?;
-        apply_optional_style(&mut theme.md_table_header, spec.md_table_header.as_ref())?;
-        apply_optional_style(&mut theme.md_code_keyword, spec.md_code_keyword.as_ref())?;
-        apply_optional_style(&mut theme.md_code_string, spec.md_code_string.as_ref())?;
-        apply_optional_style(&mut theme.md_code_comment, spec.md_code_comment.as_ref())?;
-        apply_optional_style(&mut theme.md_code_number, spec.md_code_number.as_ref())?;
-        apply_optional_style(&mut theme.md_code_type, spec.md_code_type.as_ref())?;
-        apply_optional_style(&mut theme.overlay_title, spec.overlay_title.as_ref())?;
-        apply_optional_style(&mut theme.overlay_selected, spec.overlay_selected.as_ref())?;
-        apply_optional_style(&mut theme.overlay_item, spec.overlay_item.as_ref())?;
-        apply_optional_style(&mut theme.status_bar, spec.status_bar.as_ref())?;
+    /// Applies a partial [`ThemePatch`] onto this theme in place.
+    pub fn apply(&mut self, patch: &ThemePatch) -> Result<()> {
+        if let Some(chrome) = &patch.chrome {
+            self.chrome.apply(chrome)?;
+        }
+        if let Some(message) = &patch.message {
+            self.message.apply(message)?;
+        }
+        if let Some(tool) = &patch.tool {
+            self.tool.apply(tool)?;
+        }
+        if let Some(markdown) = &patch.markdown {
+            self.markdown.apply(markdown)?;
+        }
+        if let Some(code) = &patch.code {
+            self.code.apply(code)?;
+        }
+        if let Some(overlay) = &patch.overlay {
+            self.overlay.apply(overlay)?;
+        }
 
-        if let Some(tui_patch) = &spec.tui {
-            match &mut theme.tui {
+        if let Some(tui_patch) = &patch.tui {
+            match &mut self.tui {
                 Some(existing) => existing.merge(tui_patch.clone()),
-                None => theme.tui = Some(tui_patch.clone()),
+                None => self.tui = Some(tui_patch.clone()),
             }
         }
 
-        Ok(theme)
+        Ok(())
     }
 }
 
 struct ThemeLoader;
 
 impl InheritedToml for ThemeLoader {
-    type Spec = ThemeFile;
+    type Spec = ThemePatch;
     type Output = Theme;
     const KIND: &'static str = "theme";
 
@@ -243,8 +323,9 @@ impl InheritedToml for ThemeLoader {
         Theme::default()
     }
 
-    fn apply(base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
-        Theme::apply_file_spec(base, &spec)
+    fn apply(mut base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
+        base.apply(&spec)?;
+        Ok(base)
     }
 }
 
@@ -266,22 +347,24 @@ pub struct StyleSpec {
     pub underlined: Option<bool>,
 }
 
-/// Serializable TOML theme definition supporting partial overrides on top of a built-in palette.
+/// Partial TOML overrides for [`ChromeTheme`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ThemeFile {
-    /// Optional parent theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or file path
-    /// inherited for both colors and `[tui]` defaults.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inherits: Option<String>,
-    /// Optional base built-in palette name (`default`, `catppuccin-mocha`, `catppuccin-latte`).
-    pub base: Option<String>,
+pub struct ChromeThemePatch {
     /// Border style override.
     pub border: Option<StyleSpec>,
     /// Focused border style override.
     pub border_focused: Option<StyleSpec>,
     /// Muted text style override.
     pub muted: Option<StyleSpec>,
+    /// Status bar style override.
+    pub status_bar: Option<StyleSpec>,
+}
+
+/// Partial TOML overrides for [`MessageTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageThemePatch {
     /// User prefix style override.
     pub user_prefix: Option<StyleSpec>,
     /// User body style override.
@@ -294,52 +377,99 @@ pub struct ThemeFile {
     pub assistant_prefix: Option<StyleSpec>,
     /// Assistant body style override.
     pub assistant_body: Option<StyleSpec>,
-    /// Running tool style override.
-    pub tool_running: Option<StyleSpec>,
-    /// Successful tool style override.
-    pub tool_ok: Option<StyleSpec>,
-    /// Failed tool style override.
-    pub tool_error: Option<StyleSpec>,
-    /// Tool body style override.
-    pub tool_body: Option<StyleSpec>,
     /// System notice style override.
     pub system: Option<StyleSpec>,
+}
+
+/// Partial TOML overrides for [`ToolTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolThemePatch {
+    /// Running tool style override.
+    pub running: Option<StyleSpec>,
+    /// Successful tool style override.
+    pub ok: Option<StyleSpec>,
+    /// Failed tool style override.
+    pub error: Option<StyleSpec>,
+    /// Tool body style override.
+    pub body: Option<StyleSpec>,
+}
+
+/// Partial TOML overrides for [`MarkdownTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkdownThemePatch {
     /// Markdown heading style override.
-    pub md_heading: Option<StyleSpec>,
+    pub heading: Option<StyleSpec>,
     /// Markdown bullet style override.
-    pub md_bullet: Option<StyleSpec>,
+    pub bullet: Option<StyleSpec>,
     /// Markdown inline code style override.
-    pub md_inline_code: Option<StyleSpec>,
+    pub inline_code: Option<StyleSpec>,
     /// Markdown fenced code block body style override.
-    pub md_code_block: Option<StyleSpec>,
+    pub code_block: Option<StyleSpec>,
     /// Markdown fenced code block border style override.
-    pub md_code_fence: Option<StyleSpec>,
+    pub code_fence: Option<StyleSpec>,
     /// Markdown blockquote style override.
-    pub md_blockquote: Option<StyleSpec>,
+    pub blockquote: Option<StyleSpec>,
     /// Markdown thematic break style override.
-    pub md_rule: Option<StyleSpec>,
+    pub rule: Option<StyleSpec>,
     /// Markdown table border style override.
-    pub md_table_border: Option<StyleSpec>,
+    pub table_border: Option<StyleSpec>,
     /// Markdown table header style override.
-    pub md_table_header: Option<StyleSpec>,
+    pub table_header: Option<StyleSpec>,
+}
+
+/// Partial TOML overrides for [`CodeTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeThemePatch {
     /// Syntax-highlighted code keyword style override.
-    pub md_code_keyword: Option<StyleSpec>,
+    pub keyword: Option<StyleSpec>,
     /// Syntax-highlighted code string style override.
-    pub md_code_string: Option<StyleSpec>,
+    pub string: Option<StyleSpec>,
     /// Syntax-highlighted code comment style override.
-    pub md_code_comment: Option<StyleSpec>,
+    pub comment: Option<StyleSpec>,
     /// Syntax-highlighted code number style override.
-    pub md_code_number: Option<StyleSpec>,
+    pub number: Option<StyleSpec>,
     /// Syntax-highlighted code type style override.
-    pub md_code_type: Option<StyleSpec>,
+    #[serde(rename = "type")]
+    pub type_name: Option<StyleSpec>,
+}
+
+/// Partial TOML overrides for [`OverlayTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlayThemePatch {
     /// Overlay title style override.
-    pub overlay_title: Option<StyleSpec>,
+    pub title: Option<StyleSpec>,
     /// Highlighted overlay item style override.
-    pub overlay_selected: Option<StyleSpec>,
+    pub selected: Option<StyleSpec>,
     /// Unselected overlay item style override.
-    pub overlay_item: Option<StyleSpec>,
-    /// Status bar style override.
-    pub status_bar: Option<StyleSpec>,
+    pub item: Option<StyleSpec>,
+}
+
+/// Serializable TOML theme definition supporting partial overrides on top of a built-in palette.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemePatch {
+    /// Optional parent theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or file path
+    /// inherited for both colors and `[tui]` defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherits: Option<String>,
+    /// Optional base built-in palette name (`default`, `catppuccin-mocha`, `catppuccin-latte`).
+    pub base: Option<String>,
+    /// Window chrome and status bar overrides.
+    pub chrome: Option<ChromeThemePatch>,
+    /// User, thinking, assistant, and system message overrides.
+    pub message: Option<MessageThemePatch>,
+    /// Tool execution status and body overrides.
+    pub tool: Option<ToolThemePatch>,
+    /// Markdown block and inline formatting overrides.
+    pub markdown: Option<MarkdownThemePatch>,
+    /// Syntax highlighting token overrides.
+    pub code: Option<CodeThemePatch>,
+    /// Overlay dialog and selection list overrides.
+    pub overlay: Option<OverlayThemePatch>,
     /// Optional TUI layout, input, and chrome defaults bundled with the theme.
     pub tui: Option<TuiConfigPatch>,
 }
@@ -426,17 +556,17 @@ mod tests {
     use indoc::indoc;
     use ratatui::style::{Color, Modifier};
 
-    use super::{RenderCtx, StyleSpec, Theme, ThemeFile, parse_color};
+    use super::{MarkdownThemePatch, RenderCtx, StyleSpec, Theme, ThemePatch, parse_color};
 
     #[test]
     fn default_theme_sets_distinct_semantic_styles() {
         let theme = Theme::default();
-        assert_eq!(theme.user_prefix.fg, Some(Color::Cyan));
-        assert_eq!(theme.user_body.fg, Some(Color::Reset));
-        assert_eq!(theme.assistant_prefix.fg, Some(Color::Green));
-        assert_eq!(theme.tool_error.fg, Some(Color::Red));
-        assert_eq!(theme.status_bar.bg, None);
-        assert!(theme.muted.add_modifier.contains(Modifier::DIM));
+        assert_eq!(theme.message.user_prefix.fg, Some(Color::Cyan));
+        assert_eq!(theme.message.user_body.fg, Some(Color::Reset));
+        assert_eq!(theme.message.assistant_prefix.fg, Some(Color::Green));
+        assert_eq!(theme.tool.error.fg, Some(Color::Red));
+        assert_eq!(theme.chrome.status_bar.bg, None);
+        assert!(theme.chrome.muted.add_modifier.contains(Modifier::DIM));
     }
 
     #[test]
@@ -454,10 +584,22 @@ mod tests {
         let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
         let latte = Theme::by_name("Catppuccin-Latte").expect("catppuccin-latte should load");
 
-        assert_eq!(mocha.border_focused.fg, Some(Color::Rgb(0xb4, 0xbe, 0xfe)));
-        assert_eq!(mocha.status_bar.bg, Some(Color::Rgb(0x31, 0x32, 0x44)));
-        assert_eq!(latte.border_focused.fg, Some(Color::Rgb(0x72, 0x87, 0xfd)));
-        assert_eq!(latte.status_bar.bg, Some(Color::Rgb(0xcc, 0xd0, 0xda)));
+        assert_eq!(
+            mocha.chrome.border_focused.fg,
+            Some(Color::Rgb(0xb4, 0xbe, 0xfe))
+        );
+        assert_eq!(
+            mocha.chrome.status_bar.bg,
+            Some(Color::Rgb(0x31, 0x32, 0x44))
+        );
+        assert_eq!(
+            latte.chrome.border_focused.fg,
+            Some(Color::Rgb(0x72, 0x87, 0xfd))
+        );
+        assert_eq!(
+            latte.chrome.status_bar.bg,
+            Some(Color::Rgb(0xcc, 0xd0, 0xda))
+        );
         assert_ne!(mocha, latte);
         assert_eq!(Theme::by_name("unknown-palette"), None);
     }
@@ -467,12 +609,12 @@ mod tests {
         let toml = indoc! {r##"
             base = "catppuccin-mocha"
 
-            [user_prefix]
+            [message.user_prefix]
             fg = "#ff00aa"
             bold = false
             italic = true
 
-            [status_bar]
+            [chrome.status_bar]
             fg = "white"
             bg = "blue"
             underlined = true
@@ -482,16 +624,40 @@ mod tests {
         let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
 
         // Overridden fields
-        assert_eq!(theme.user_prefix.fg, Some(Color::Rgb(0xff, 0x00, 0xaa)));
-        assert!(!theme.user_prefix.add_modifier.contains(Modifier::BOLD));
-        assert!(theme.user_prefix.add_modifier.contains(Modifier::ITALIC));
-        assert_eq!(theme.status_bar.fg, Some(Color::White));
-        assert_eq!(theme.status_bar.bg, Some(Color::Blue));
-        assert!(theme.status_bar.add_modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(
+            theme.message.user_prefix.fg,
+            Some(Color::Rgb(0xff, 0x00, 0xaa))
+        );
+        assert!(
+            !theme
+                .message
+                .user_prefix
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            theme
+                .message
+                .user_prefix
+                .add_modifier
+                .contains(Modifier::ITALIC)
+        );
+        assert_eq!(theme.chrome.status_bar.fg, Some(Color::White));
+        assert_eq!(theme.chrome.status_bar.bg, Some(Color::Blue));
+        assert!(
+            theme
+                .chrome
+                .status_bar
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
 
         // Unspecified fields inherit from base
-        assert_eq!(theme.assistant_prefix, mocha.assistant_prefix);
-        assert_eq!(theme.md_heading, mocha.md_heading);
+        assert_eq!(
+            theme.message.assistant_prefix,
+            mocha.message.assistant_prefix
+        );
+        assert_eq!(theme.markdown.heading, mocha.markdown.heading);
     }
 
     #[test]
@@ -503,21 +669,21 @@ mod tests {
         assert!(err.to_string().contains("unknown base theme"));
 
         let short_hex = indoc! {r##"
-            [md_heading]
+            [markdown.heading]
             fg = "#fff"
         "##};
         let err = Theme::from_toml(short_hex).expect_err("short hex should fail");
         assert!(err.to_string().contains("invalid hex color"));
 
         let non_hex = indoc! {r##"
-            [md_heading]
+            [markdown.heading]
             fg = "#zzzzzz"
         "##};
         let err = Theme::from_toml(non_hex).expect_err("non-hex digits should fail");
         assert!(err.to_string().contains("invalid hex color"));
 
         let unknown_name = indoc! {r#"
-            [md_heading]
+            [markdown.heading]
             fg = "chartreuse"
         "#};
         let err = Theme::from_toml(unknown_name).expect_err("unknown ANSI color should fail");
@@ -531,7 +697,7 @@ mod tests {
         let toml = indoc! {r##"
             base = "catppuccin-latte"
 
-            [md_blockquote]
+            [markdown.blockquote]
             fg = "#123456"
             dim = true
         "##};
@@ -539,25 +705,38 @@ mod tests {
 
         let theme = Theme::load_file(&path).expect("theme file should load");
         let latte = Theme::by_name("catppuccin-latte").expect("catppuccin-latte should load");
-        assert_eq!(theme.md_blockquote.fg, Some(Color::Rgb(0x12, 0x34, 0x56)));
-        assert!(theme.md_blockquote.add_modifier.contains(Modifier::DIM));
-        assert_eq!(theme.border, latte.border);
+        assert_eq!(
+            theme.markdown.blockquote.fg,
+            Some(Color::Rgb(0x12, 0x34, 0x56))
+        );
+        assert!(
+            theme
+                .markdown
+                .blockquote
+                .add_modifier
+                .contains(Modifier::DIM)
+        );
+        assert_eq!(theme.chrome.border, latte.chrome.border);
     }
 
     #[test]
-    fn theme_file_roundtrips_through_toml_serialization() {
-        let file = ThemeFile {
+    fn theme_patch_roundtrips_through_toml_serialization() {
+        let patch = ThemePatch {
             base: Some("catppuccin-mocha".to_owned()),
-            md_rule: Some(StyleSpec {
-                fg: Some("#6c7086".to_owned()),
-                ..StyleSpec::default()
+            markdown: Some(MarkdownThemePatch {
+                rule: Some(StyleSpec {
+                    fg: Some("#6c7086".to_owned()),
+                    ..StyleSpec::default()
+                }),
+                ..MarkdownThemePatch::default()
             }),
-            ..ThemeFile::default()
+            ..ThemePatch::default()
         };
 
-        let serialized = toml::to_string(&file).expect("ThemeFile should serialize");
-        let parsed: ThemeFile = toml::from_str(&serialized).expect("ThemeFile should deserialize");
-        assert_eq!(parsed, file);
+        let serialized = toml::to_string(&patch).expect("ThemePatch should serialize");
+        let parsed: ThemePatch =
+            toml::from_str(&serialized).expect("ThemePatch should deserialize");
+        assert_eq!(parsed, patch);
     }
 
     #[test]
@@ -659,14 +838,17 @@ mod tests {
         let partial = indoc! {r##"
             inherits = "default"
 
-            [user_prefix]
+            [message.user_prefix]
             fg = "#00ffaa"
 
             [tui.input]
             border = "rounded"
         "##};
         let theme = Theme::from_toml(partial).expect("inherits default should parse");
-        assert_eq!(theme.user_prefix.fg, Some(Color::Rgb(0x00, 0xff, 0xaa)));
+        assert_eq!(
+            theme.message.user_prefix.fg,
+            Some(Color::Rgb(0x00, 0xff, 0xaa))
+        );
         let resolved = crate::config::resolve_tui_config(
             None,
             None,
@@ -737,13 +919,13 @@ mod tests {
         for name in Theme::builtin_names() {
             let theme = Theme::by_name(name).expect("built-in palette should load");
             let tokens = [
-                ("md_table_border", theme.md_table_border),
-                ("md_table_header", theme.md_table_header),
-                ("md_code_keyword", theme.md_code_keyword),
-                ("md_code_string", theme.md_code_string),
-                ("md_code_comment", theme.md_code_comment),
-                ("md_code_number", theme.md_code_number),
-                ("md_code_type", theme.md_code_type),
+                ("markdown.table_border", theme.markdown.table_border),
+                ("markdown.table_header", theme.markdown.table_header),
+                ("code.keyword", theme.code.keyword),
+                ("code.string", theme.code.string),
+                ("code.comment", theme.code.comment),
+                ("code.number", theme.code.number),
+                ("code.type", theme.code.type_name),
             ];
 
             for (token, style) in tokens {
@@ -761,26 +943,32 @@ mod tests {
         let toml = indoc! {r##"
             base = "catppuccin-mocha"
 
-            [md_table_border]
+            [markdown.table_border]
             fg = "#112233"
 
-            [md_code_keyword]
+            [code.keyword]
             fg = "#abcdef"
             bold = true
+
+            [code.type]
+            fg = "#fedcba"
         "##};
 
         let theme = Theme::from_toml(toml).expect("partial override TOML should parse");
         let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
 
-        assert_eq!(theme.md_table_border.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
-        assert_eq!(theme.md_code_keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
-        assert!(theme.md_code_keyword.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            theme.markdown.table_border.fg,
+            Some(Color::Rgb(0x11, 0x22, 0x33))
+        );
+        assert_eq!(theme.code.keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+        assert!(theme.code.keyword.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(theme.code.type_name.fg, Some(Color::Rgb(0xfe, 0xdc, 0xba)));
 
-        assert_eq!(theme.md_table_header, base.md_table_header);
-        assert_eq!(theme.md_code_string, base.md_code_string);
-        assert_eq!(theme.md_code_comment, base.md_code_comment);
-        assert_eq!(theme.md_code_number, base.md_code_number);
-        assert_eq!(theme.md_code_type, base.md_code_type);
+        assert_eq!(theme.markdown.table_header, base.markdown.table_header);
+        assert_eq!(theme.code.string, base.code.string);
+        assert_eq!(theme.code.comment, base.code.comment);
+        assert_eq!(theme.code.number, base.code.number);
     }
 
     #[test]
@@ -788,16 +976,16 @@ mod tests {
         for name in ["catppuccin-mocha", "catppuccin-latte"] {
             let theme = Theme::by_name(name).expect("catppuccin palette should load");
             assert!(
-                !theme.border.add_modifier.contains(Modifier::DIM),
-                "{name} border should not inherit DIM from default.toml"
+                !theme.chrome.border.add_modifier.contains(Modifier::DIM),
+                "{name} chrome.border should not inherit DIM from default.toml"
             );
             assert!(
-                !theme.muted.add_modifier.contains(Modifier::DIM),
-                "{name} muted should not inherit DIM from default.toml"
+                !theme.chrome.muted.add_modifier.contains(Modifier::DIM),
+                "{name} chrome.muted should not inherit DIM from default.toml"
             );
             assert!(
-                !theme.md_code_keyword.add_modifier.contains(Modifier::BOLD),
-                "{name} md_code_keyword should not inherit BOLD from default.toml"
+                !theme.code.keyword.add_modifier.contains(Modifier::BOLD),
+                "{name} code.keyword should not inherit BOLD from default.toml"
             );
         }
     }

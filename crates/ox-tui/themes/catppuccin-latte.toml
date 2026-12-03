@@ -1,110 +1,110 @@
 # Catppuccin Latte palette for oxide-code.
 # Copy this file and customize any section to create your own theme.
 
-[border]
+[chrome.border]
 fg = "#bcc0cc"
 
-[border_focused]
+[chrome.border_focused]
 fg = "#7287fd"
 
-[muted]
+[chrome.muted]
 fg = "#9ca0b0"
 
-[user_prefix]
+[chrome.status_bar]
+fg = "#4c4f69"
+bg = "#ccd0da"
+
+[message.user_prefix]
 fg = "#209fb5"
 bold = true
 
-[user_body]
+[message.user_body]
 fg = "#4c4f69"
 
-[thinking_prefix]
+[message.thinking_prefix]
 fg = "#9ca0b0"
 italic = true
 
-[thinking_body]
+[message.thinking_body]
 fg = "#9ca0b0"
 italic = true
 
-[assistant_prefix]
+[message.assistant_prefix]
 fg = "#40a02b"
 bold = true
 
-[assistant_body]
+[message.assistant_body]
 fg = "#4c4f69"
 
-[tool_running]
+[message.system]
+fg = "#8839ef"
+
+[tool.running]
 fg = "#df8e1d"
 
-[tool_ok]
+[tool.ok]
 fg = "#1e66f5"
 
-[tool_error]
+[tool.error]
 fg = "#d20f39"
 
-[tool_body]
+[tool.body]
 fg = "#6c6f85"
 
-[system]
-fg = "#8839ef"
-
-[md_heading]
+[markdown.heading]
 fg = "#1e66f5"
 bold = true
 
-[md_bullet]
+[markdown.bullet]
 fg = "#1e66f5"
 
-[md_inline_code]
+[markdown.inline_code]
 fg = "#df8e1d"
 
-[md_code_block]
+[markdown.code_block]
 fg = "#6c6f85"
 
-[md_code_fence]
+[markdown.code_fence]
 fg = "#9ca0b0"
 
-[md_blockquote]
+[markdown.blockquote]
 fg = "#6c6f85"
 italic = true
 
-[md_rule]
+[markdown.rule]
 fg = "#9ca0b0"
 
-[md_table_border]
+[markdown.table_border]
 fg = "#9ca0b0"
 
-[md_table_header]
+[markdown.table_header]
 fg = "#1e66f5"
 bold = true
 
-[md_code_keyword]
+[code.keyword]
 fg = "#8839ef"
 
-[md_code_string]
+[code.string]
 fg = "#40a02b"
 
-[md_code_comment]
+[code.comment]
 fg = "#9ca0b0"
 italic = true
 
-[md_code_number]
+[code.number]
 fg = "#fe640b"
 
-[md_code_type]
+[code.type]
 fg = "#df8e1d"
 
-[overlay_title]
+[overlay.title]
 fg = "#1e66f5"
 bold = true
 
-[overlay_selected]
+[overlay.selected]
 fg = "#eff1f5"
 bg = "#7287fd"
 bold = true
 
-[overlay_item]
+[overlay.item]
 fg = "#4c4f69"
-
-[status_bar]
-fg = "#4c4f69"
-bg = "#ccd0da"

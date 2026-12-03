@@ -33,11 +33,11 @@ See [TUI](tui.md#precedence) for the full 4-layer precedence order across `tui/d
 ```toml
 inherits = "catppuccin-mocha"
 
-[user_prefix]
+[message.user_prefix]
 fg = "#74c7ec"
 bold = true
 
-[status_bar]
+[chrome.status_bar]
 fg = "white"
 bg = "#313244"
 
@@ -65,40 +65,42 @@ Each slot table accepts any subset of these fields:
 
 ## Semantic Slots
 
-| Slot               | Usage                                           |
-| ------------------ | ----------------------------------------------- |
-| `border`           | Unfocused pane and card borders                 |
-| `border_focused`   | Active input or overlay borders                 |
-| `muted`            | Placeholders and secondary metadata             |
-| `user_prefix`      | Prefix label for user prompts                   |
-| `user_body`        | Body text for user prompts                      |
-| `thinking_prefix`  | Prefix label for model reasoning                |
-| `thinking_body`    | Body text for model reasoning                   |
-| `assistant_prefix` | Prefix label for assistant responses            |
-| `assistant_body`   | Body text for assistant responses               |
-| `tool_running`     | Running tool status label                       |
-| `tool_ok`          | Successful tool status label                    |
-| `tool_error`       | Failed tool status label                        |
-| `tool_body`        | Indented tool arguments and output              |
-| `system`           | System notices and harness errors               |
-| `md_heading`       | Markdown heading lines                          |
-| `md_bullet`        | Markdown list bullet markers                    |
-| `md_inline_code`   | Markdown inline code spans                      |
-| `md_code_block`    | Markdown fenced code block body                 |
-| `md_code_fence`    | Markdown fenced code block borders and language |
-| `md_blockquote`    | Markdown blockquote prefix and text             |
-| `md_rule`          | Markdown thematic break horizontal rule         |
-| `md_table_border`  | Markdown table box-drawing borders              |
-| `md_table_header`  | Markdown table header cells                     |
-| `md_code_keyword`  | Syntax-highlighted keywords in code blocks      |
-| `md_code_string`   | Syntax-highlighted strings in code blocks       |
-| `md_code_comment`  | Syntax-highlighted comments in code blocks      |
-| `md_code_number`   | Syntax-highlighted numbers in code blocks       |
-| `md_code_type`     | Syntax-highlighted types in code blocks         |
-| `overlay_title`    | Overlay title and prompt text                   |
-| `overlay_selected` | Highlighted overlay list or confirmation item   |
-| `overlay_item`     | Unselected overlay list or confirmation item    |
-| `status_bar`       | Status bar foreground and background            |
+Slots are grouped into 6 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, and `[overlay.*]`.
+
+| Slot                       | Usage                                           |
+| -------------------------- | ----------------------------------------------- |
+| `chrome.border`            | Unfocused pane and card borders                 |
+| `chrome.border_focused`    | Active input or overlay borders                 |
+| `chrome.muted`             | Placeholders and secondary metadata             |
+| `chrome.status_bar`        | Status bar foreground and background            |
+| `message.user_prefix`      | Prefix label for user prompts                   |
+| `message.user_body`        | Body text for user prompts                      |
+| `message.thinking_prefix`  | Prefix label for model reasoning                |
+| `message.thinking_body`    | Body text for model reasoning                   |
+| `message.assistant_prefix` | Prefix label for assistant responses            |
+| `message.assistant_body`   | Body text for assistant responses               |
+| `message.system`           | System notices and harness errors               |
+| `tool.running`             | Running tool status label                       |
+| `tool.ok`                  | Successful tool status label                    |
+| `tool.error`               | Failed tool status label                        |
+| `tool.body`                | Indented tool arguments and output              |
+| `markdown.heading`         | Markdown heading lines                          |
+| `markdown.bullet`          | Markdown list bullet markers                    |
+| `markdown.inline_code`     | Markdown inline code spans                      |
+| `markdown.code_block`      | Markdown fenced code block body                 |
+| `markdown.code_fence`      | Markdown fenced code block borders and language |
+| `markdown.blockquote`      | Markdown blockquote prefix and text             |
+| `markdown.rule`            | Markdown thematic break horizontal rule         |
+| `markdown.table_border`    | Markdown table box-drawing borders              |
+| `markdown.table_header`    | Markdown table header cells                     |
+| `code.keyword`             | Syntax-highlighted keywords in code blocks      |
+| `code.string`              | Syntax-highlighted strings in code blocks       |
+| `code.comment`             | Syntax-highlighted comments in code blocks      |
+| `code.number`              | Syntax-highlighted numbers in code blocks       |
+| `code.type`                | Syntax-highlighted types in code blocks         |
+| `overlay.title`            | Overlay title and prompt text                   |
+| `overlay.selected`         | Highlighted overlay list or confirmation item   |
+| `overlay.item`             | Unselected overlay list or confirmation item    |
 
 See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 32 slots.
 

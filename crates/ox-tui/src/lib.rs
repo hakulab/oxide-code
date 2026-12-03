@@ -37,7 +37,11 @@ pub use statusline::{
     StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusSegment,
     WorkspaceInput, build_statusline, parse_ansi_line, render_statusline, run_statusline_command,
 };
-pub use theme::{RenderCtx, StyleSpec, Theme, ThemeFile};
+pub use theme::{
+    ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, MarkdownTheme, MarkdownThemePatch,
+    MessageTheme, MessageThemePatch, OverlayTheme, OverlayThemePatch, RenderCtx, StyleSpec, Theme,
+    ThemePatch, ToolTheme, ToolThemePatch,
+};
 pub use ui::render;
 
 /// Returns the crate version.

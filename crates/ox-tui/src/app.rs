@@ -690,7 +690,6 @@ impl App {
                 self.should_quit = true;
                 Some(AppAction::Quit)
             }
-
             CommandId::QuitIfEmpty => {
                 if self.input.is_empty() {
                     self.should_quit = true;
@@ -701,7 +700,6 @@ impl App {
                     None
                 }
             }
-
             CommandId::DismissOverlay => {
                 if self.overlay.take().is_some() {
                     self.reverse_search_active = false;
@@ -709,41 +707,32 @@ impl App {
                 }
                 None
             }
-
             CommandId::ToggleExpand => {
                 self.expanded = !self.expanded;
                 None
             }
-
             CommandId::ClearScreen => {
                 self.clear_screen(None);
                 Some(AppAction::ClearScreen)
             }
-
             CommandId::Submit => self.handle_submit(),
-
             CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
-
             CommandId::ScrollUp => {
                 self.scroll = self.scroll.saturating_add(1);
                 None
             }
-
             CommandId::ScrollDown => {
                 self.scroll = self.scroll.saturating_sub(1);
                 None
             }
-
             CommandId::PageUp => {
                 self.scroll = self.scroll.saturating_add(PAGE_SCROLL_STEP);
                 None
             }
-
             CommandId::PageDown => {
                 self.scroll = self.scroll.saturating_sub(PAGE_SCROLL_STEP);
                 None
             }
-
             other => {
                 self.execute_input_command(other);
                 None

@@ -203,13 +203,13 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     let inner = inset_horizontal(area, config.layout.padding_x);
     let sep = &config.glyphs.status_separator;
     let mut spans = vec![
-        Span::styled("ox", ctx.theme.overlay_title),
-        Span::styled(sep.clone(), ctx.theme.muted),
-        Span::styled(app.model_display_name().to_owned(), ctx.theme.muted),
+        Span::styled("ox", ctx.theme.overlay.title),
+        Span::styled(sep.clone(), ctx.theme.chrome.muted),
+        Span::styled(app.model_display_name().to_owned(), ctx.theme.chrome.muted),
     ];
     if let Some(cwd) = app.cwd() {
-        spans.push(Span::styled(sep.clone(), ctx.theme.muted));
-        spans.push(Span::styled(cwd.to_owned(), ctx.theme.muted));
+        spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
+        spans.push(Span::styled(cwd.to_owned(), ctx.theme.chrome.muted));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
@@ -217,7 +217,7 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
 fn render_hints(ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
     let hints = HINT_ITEMS.join(&config.glyphs.status_separator);
-    let widget = Paragraph::new(Line::from(Span::styled(hints, ctx.theme.muted)));
+    let widget = Paragraph::new(Line::from(Span::styled(hints, ctx.theme.chrome.muted)));
     frame.render_widget(widget, inner);
 }
 
@@ -235,23 +235,26 @@ fn render_subagent_strip(
 
     for (idx, subagent) in subagents.iter().enumerate() {
         if idx > 0 {
-            spans.push(Span::styled(sep.clone(), ctx.theme.muted));
+            spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
         }
         match &subagent.state {
             SubagentState::Running(task) => {
                 spans.push(Span::styled(
                     format!("{running_glyph} "),
-                    ctx.theme.tool_running,
+                    ctx.theme.tool.running,
                 ));
-                spans.push(Span::styled(subagent.role.clone(), ctx.theme.overlay_title));
+                spans.push(Span::styled(subagent.role.clone(), ctx.theme.overlay.title));
                 if !task.is_empty() {
-                    spans.push(Span::styled(format!(": {task}"), ctx.theme.muted));
+                    spans.push(Span::styled(format!(": {task}"), ctx.theme.chrome.muted));
                 }
             }
 
             SubagentState::Waiting => {
-                spans.push(Span::styled(subagent.role.clone(), ctx.theme.muted));
-                spans.push(Span::styled(" (waiting)".to_owned(), ctx.theme.muted));
+                spans.push(Span::styled(subagent.role.clone(), ctx.theme.chrome.muted));
+                spans.push(Span::styled(
+                    " (waiting)".to_owned(),
+                    ctx.theme.chrome.muted,
+                ));
             }
         }
     }
@@ -268,7 +271,7 @@ fn render_transcript(
 ) {
     let ascii = config.glyphs.is_ascii();
     let (render_area, block) = if config.chrome.transcript_border {
-        let mut block = Block::bordered().border_style(ctx.theme.border);
+        let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
         if ascii {
             block = block.border_set(ASCII_BORDER_SET);
         }
@@ -339,7 +342,7 @@ fn build_transcript_lines(
         markdown_caches.clear();
         return vec![Line::from(Span::styled(
             "Type a prompt below and press Enter to begin (/help for commands).",
-            ctx.theme.muted,
+            ctx.theme.chrome.muted,
         ))];
     }
 
@@ -362,7 +365,7 @@ fn build_transcript_lines(
                 let rule = if ascii { "-" } else { "─" };
                 lines.push(Line::from(Span::styled(
                     rule.repeat(rule_len),
-                    ctx.theme.border,
+                    ctx.theme.chrome.border,
                 )));
             }
             for _ in 0..gap_lines {
@@ -392,7 +395,7 @@ fn build_transcript_lines(
 
             TranscriptEntry::Assistant(text) => {
                 let first_prefix = match config.chrome.message_style {
-                    MessageStyle::Prefix => Some(("ox> ", ctx.theme.assistant_prefix)),
+                    MessageStyle::Prefix => Some(("ox> ", ctx.theme.message.assistant_prefix)),
                     MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
                 };
                 lines.extend(render_markdown_incremental_with_options(
@@ -431,7 +434,13 @@ fn build_transcript_lines(
                         }
                     }
                 };
-                push_prefixed_lines(&mut lines, prefix, text, ctx.theme.system, ctx.theme.system);
+                push_prefixed_lines(
+                    &mut lines,
+                    prefix,
+                    text,
+                    ctx.theme.message.system,
+                    ctx.theme.message.system,
+                );
             }
         }
     }
@@ -454,7 +463,7 @@ fn push_hidden_turns_banner(
     } else {
         format!("{bar} {hidden_turns} earlier turns hidden {bar}")
     };
-    lines.push(Line::from(Span::styled(label, ctx.theme.muted)));
+    lines.push(Line::from(Span::styled(label, ctx.theme.chrome.muted)));
     if has_entries {
         lines.push(Line::default());
     }
@@ -475,8 +484,8 @@ fn render_user_entry(
                 out,
                 &glyphs.accent_bar,
                 text,
-                ctx.theme.user_prefix,
-                ctx.theme.user_body,
+                ctx.theme.message.user_prefix,
+                ctx.theme.message.user_body,
                 inner_width,
             );
         }
@@ -488,8 +497,8 @@ fn render_user_entry(
                 input_prompt,
                 &continuation,
                 text,
-                ctx.theme.user_prefix,
-                ctx.theme.user_body,
+                ctx.theme.message.user_prefix,
+                ctx.theme.message.user_body,
             );
         }
 
@@ -498,8 +507,8 @@ fn render_user_entry(
                 out,
                 "you> ",
                 text,
-                ctx.theme.user_prefix,
-                ctx.theme.user_body,
+                ctx.theme.message.user_prefix,
+                ctx.theme.message.user_body,
             );
         }
 
@@ -509,16 +518,19 @@ fn render_user_entry(
             } else {
                 ("╭───", "│ ", "╰───")
             };
-            out.push(Line::from(Span::styled(top, ctx.theme.user_prefix)));
+            out.push(Line::from(Span::styled(top, ctx.theme.message.user_prefix)));
             push_gutter_lines(
                 out,
                 side,
                 text,
-                ctx.theme.user_prefix,
-                ctx.theme.user_body,
+                ctx.theme.message.user_prefix,
+                ctx.theme.message.user_body,
                 inner_width,
             );
-            out.push(Line::from(Span::styled(bottom, ctx.theme.user_prefix)));
+            out.push(Line::from(Span::styled(
+                bottom,
+                ctx.theme.message.user_prefix,
+            )));
         }
     }
 }
@@ -542,8 +554,8 @@ fn render_thinking_entry(
                 out,
                 "thinking> ",
                 trimmed,
-                ctx.theme.thinking_prefix,
-                ctx.theme.thinking_body,
+                ctx.theme.message.thinking_prefix,
+                ctx.theme.message.thinking_body,
             );
         }
 
@@ -552,8 +564,8 @@ fn render_thinking_entry(
                 out,
                 &glyphs.accent_bar,
                 trimmed,
-                ctx.theme.thinking_prefix,
-                ctx.theme.thinking_body,
+                ctx.theme.message.thinking_prefix,
+                ctx.theme.message.thinking_body,
                 inner_width,
             );
         }
@@ -575,20 +587,25 @@ fn render_tool_call(
         glyphs.tool_collapsed.as_str()
     };
     let (icon, header_style, body) = match status {
-        ToolCallStatus::Running => (glyphs.tool_running.as_str(), ctx.theme.tool_running, None),
+        ToolCallStatus::Running => (glyphs.tool_running.as_str(), ctx.theme.tool.running, None),
         ToolCallStatus::Ok(output) => (
             glyphs.tool_ok.as_str(),
-            ctx.theme.tool_ok,
-            Some(("out", output.as_str(), ctx.theme.tool_body, ctx.theme.muted)),
+            ctx.theme.tool.ok,
+            Some((
+                "out",
+                output.as_str(),
+                ctx.theme.tool.body,
+                ctx.theme.chrome.muted,
+            )),
         ),
         ToolCallStatus::Error(err) => (
             glyphs.tool_error.as_str(),
-            ctx.theme.tool_error,
+            ctx.theme.tool.error,
             Some((
                 "err",
                 err.as_str(),
-                ctx.theme.tool_error,
-                ctx.theme.tool_error,
+                ctx.theme.tool.error,
+                ctx.theme.tool.error,
             )),
         ),
     };
@@ -614,10 +631,10 @@ fn render_tool_call(
                     push_tool_body(
                         out,
                         prefix,
-                        ctx.theme.tool_body,
+                        ctx.theme.tool.body,
                         "args",
                         arguments,
-                        ctx.theme.tool_body,
+                        ctx.theme.tool.body,
                     );
                 }
                 if let Some((label, text, body_style, _)) = body {
@@ -633,7 +650,7 @@ fn render_tool_call(
                 ("╭─ ", "│ ", "╰───")
             };
             out.push(Line::from(vec![
-                Span::styled(top, ctx.theme.border),
+                Span::styled(top, ctx.theme.chrome.border),
                 Span::styled(header, header_style),
             ]));
             if ctx.expanded {
@@ -641,23 +658,23 @@ fn render_tool_call(
                     push_tool_body(
                         out,
                         side,
-                        ctx.theme.border,
+                        ctx.theme.chrome.border,
                         "args",
                         arguments,
-                        ctx.theme.tool_body,
+                        ctx.theme.tool.body,
                     );
                 }
                 if let Some((label, text, body_style, _)) = body {
-                    push_tool_body(out, side, ctx.theme.border, label, text, body_style);
+                    push_tool_body(out, side, ctx.theme.chrome.border, label, text, body_style);
                 }
             } else if let Some((_, text, _, summary_style)) = body {
                 let summary = first_line_preview(text);
                 out.push(Line::from(vec![
-                    Span::styled(side, ctx.theme.border),
+                    Span::styled(side, ctx.theme.chrome.border),
                     Span::styled(summary, summary_style),
                 ]));
             }
-            out.push(Line::from(Span::styled(bottom, ctx.theme.border)));
+            out.push(Line::from(Span::styled(bottom, ctx.theme.chrome.border)));
         }
     }
 }
@@ -885,11 +902,14 @@ fn render_overlay(
         } => {
             let mut lines = vec![Line::from(Span::styled(
                 format!("filter: {filter}"),
-                ctx.theme.muted,
+                ctx.theme.chrome.muted,
             ))];
             let items = overlay.filtered_items();
             if items.is_empty() {
-                lines.push(Line::from(Span::styled("(no matches)", ctx.theme.muted)));
+                lines.push(Line::from(Span::styled(
+                    "(no matches)",
+                    ctx.theme.chrome.muted,
+                )));
             } else {
                 let max_visible = usize::from(MAX_OVERLAY_ITEMS);
                 let clamped_selected = (*selected).min(items.len().saturating_sub(1));
@@ -907,16 +927,16 @@ fn render_overlay(
                     let is_selected = idx == clamped_selected;
                     let prefix = if is_selected { "> " } else { "  " };
                     let style = if is_selected {
-                        ctx.theme.overlay_selected
+                        ctx.theme.overlay.selected
                     } else {
-                        ctx.theme.overlay_item
+                        ctx.theme.overlay.item
                     };
                     lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
                 }
             }
             let widget = Paragraph::new(lines).block(overlay_block(
                 format!(" {title} (Enter select, Esc cancel) "),
-                ctx.theme.border_focused,
+                ctx.theme.chrome.border_focused,
                 ascii,
             ));
             frame.render_widget(widget, area);
@@ -928,17 +948,17 @@ fn render_overlay(
             selected,
         } => {
             let yes_style = if *selected {
-                ctx.theme.overlay_selected
+                ctx.theme.overlay.selected
             } else {
-                ctx.theme.overlay_item
+                ctx.theme.overlay.item
             };
             let no_style = if *selected {
-                ctx.theme.overlay_item
+                ctx.theme.overlay.item
             } else {
-                ctx.theme.overlay_selected
+                ctx.theme.overlay.selected
             };
             let lines = vec![
-                Line::from(Span::styled(message.clone(), ctx.theme.overlay_title)),
+                Line::from(Span::styled(message.clone(), ctx.theme.overlay.title)),
                 Line::from(vec![
                     Span::styled(" [Yes] ", yes_style),
                     Span::raw("  "),
@@ -947,7 +967,7 @@ fn render_overlay(
             ];
             let widget = Paragraph::new(lines).block(overlay_block(
                 format!(" {title} (y/n, Esc cancel) "),
-                ctx.theme.border_focused,
+                ctx.theme.chrome.border_focused,
                 ascii,
             ));
             frame.render_widget(widget, area);
@@ -956,7 +976,7 @@ fn render_overlay(
         Overlay::Input { title, value, .. } => {
             let widget = Paragraph::new(value.as_str()).block(overlay_block(
                 format!(" {title} (Enter confirm, Esc cancel) "),
-                ctx.theme.border_focused,
+                ctx.theme.chrome.border_focused,
                 ascii,
             ));
             frame.render_widget(widget, area);
@@ -1001,18 +1021,18 @@ fn render_input(
 ) {
     let focused = app.overlay().is_none() && !app.is_busy();
     let border_style = if focused {
-        ctx.theme.border_focused
+        ctx.theme.chrome.border_focused
     } else {
-        ctx.theme.border
+        ctx.theme.chrome.border
     };
 
     let inner = render_input_border(cfg.border, border_style, ascii, frame, area);
 
     let content_area = inset_horizontal(inner, cfg.padding_x);
     let prompt_style = if focused {
-        ctx.theme.user_prefix
+        ctx.theme.message.user_prefix
     } else {
-        ctx.theme.muted
+        ctx.theme.chrome.muted
     };
     let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
@@ -1025,7 +1045,7 @@ fn render_input(
         };
         vec![Line::from(vec![
             Span::styled(cfg.prompt.clone(), prompt_style),
-            Span::styled(placeholder.to_owned(), ctx.theme.muted),
+            Span::styled(placeholder.to_owned(), ctx.theme.chrome.muted),
         ])]
     } else {
         app.input()
@@ -1039,7 +1059,7 @@ fn render_input(
                 };
                 Line::from(vec![
                     prefix,
-                    Span::styled(line.to_owned(), ctx.theme.user_body),
+                    Span::styled(line.to_owned(), ctx.theme.message.user_body),
                 ])
             })
             .collect()
