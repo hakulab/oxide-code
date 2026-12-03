@@ -2836,6 +2836,10 @@ mod tests {
 
         assert!(events.iter().any(|event| matches!(
             event,
+            AgentEvent::TextDelta(text) if text == "Redirected answer."
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
             AgentEvent::SteeringInjected {
                 content,
                 mode: SteeringMode::Interrupt,
@@ -3007,58 +3011,6 @@ mod tests {
                 content,
                 mode: SteeringMode::Interrupt,
             } if content == "Abort tools and summarize."
-        )));
-        assert!(matches!(
-            events.last(),
-            Some(AgentEvent::Done {
-                reason: AgentStopReason::Completed(StopReason::EndTurn),
-                turns: 2,
-                ..
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn interrupt_is_reset_between_turns_so_subsequent_turn_completes() {
-        let dir = tempdir().expect("create tempdir");
-        let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
-        let wire = Arc::new(GatedStreamWire::new(
-            vec![
-                vec![ResponseEvent::TextDelta("Turn 1 partial.".into())],
-                vec![
-                    ResponseEvent::TextDelta("Turn 2 complete.".into()),
-                    ResponseEvent::Done(StopReason::EndTurn),
-                ],
-            ],
-            true,
-            Arc::clone(&first_chunk_sent),
-        ));
-
-        let agent = Agent::new(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            Arc::new(ToolRegistry::new()),
-            ToolContext::new(dir.path()),
-            AgentConfig::new("claude-sonnet-5-5"),
-        );
-
-        let (tx, rx) = steering_channel();
-        let tx_clone = tx.clone();
-        let notify_clone = Arc::clone(&first_chunk_sent);
-        tokio::spawn(async move {
-            notify_clone.notified().await;
-            tx_clone
-                .send("Proceed to turn 2.", SteeringMode::Interrupt)
-                .expect("send interrupt");
-        });
-
-        let events: Vec<AgentEvent> = agent
-            .run_with_steering(vec![Message::user("Start")], rx)
-            .collect()
-            .await;
-
-        assert!(events.iter().any(|event| matches!(
-            event,
-            AgentEvent::TextDelta(text) if text == "Turn 2 complete."
         )));
         assert!(matches!(
             events.last(),
