@@ -105,6 +105,8 @@ pub struct TuiInputConfig {
     pub min_height: u16,
     /// Maximum visible content rows in the input box.
     pub max_height: u16,
+    /// Timeout in milliseconds before a pending multi-key chord prefix expires (minimum `50`).
+    pub chord_timeout_ms: u64,
     /// Mouse capture and wheel scroll settings (`[input.mouse]`).
     pub mouse: TuiMouseConfig,
     /// Bracketed-paste folding thresholds (`[input.paste]`).
@@ -317,6 +319,9 @@ fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
     }
     if let Some(max_height) = patch.max_height {
         target.max_height = max_height;
+    }
+    if let Some(chord_timeout_ms) = patch.chord_timeout_ms {
+        target.chord_timeout_ms = chord_timeout_ms.max(50);
     }
     if let Some(mouse) = &patch.mouse {
         if let Some(capture) = mouse.capture {
@@ -756,5 +761,26 @@ mod tests {
         assert_eq!(resolved.hints.max_shows_per_hint, 5);
         assert_eq!(resolved.hints.cooldown_secs, 3600);
         assert_eq!(resolved.hints.min_interval_secs, 60);
+    }
+
+    #[test]
+    fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
+        assert_eq!(TuiConfig::default().input.chord_timeout_ms, 500);
+
+        let custom: TuiConfigPatch = toml::from_str(indoc! {r"
+            [input]
+            chord_timeout_ms = 750
+        "})
+        .expect("custom chord_timeout_ms patch should parse");
+        let resolved = resolve_tui_config(None, None, &custom);
+        assert_eq!(resolved.input.chord_timeout_ms, 750);
+
+        let clamped_patch: TuiConfigPatch = toml::from_str(indoc! {r"
+            [input]
+            chord_timeout_ms = 10
+        "})
+        .expect("small chord_timeout_ms patch should parse");
+        let clamped = resolve_tui_config(None, None, &clamped_patch);
+        assert_eq!(clamped.input.chord_timeout_ms, 50);
     }
 }

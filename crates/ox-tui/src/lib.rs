@@ -23,7 +23,7 @@ pub use hints::{
 pub use input::command::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec,
 };
-pub use input::keymap::{CommandId, KeyChord, Keymap, KeymapError};
+pub use input::keymap::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
 pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerProvider, TriggerRouter, TriggerScope,

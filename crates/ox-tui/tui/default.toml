@@ -11,6 +11,7 @@ placeholder = "Ask anything... (/help)"
 padding_x = 0
 min_height = 1
 max_height = 6
+chord_timeout_ms = 500
 
 [input.mouse]
 capture = true

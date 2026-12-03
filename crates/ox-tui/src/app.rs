@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
@@ -18,7 +19,7 @@ use ox_core::state::StateStore;
 
 use crate::hints::{ActiveHint, HintContext, HintEngine, now_millis};
 use crate::input::command::{CommandRegistry, StatsRange};
-use crate::input::keymap::{CommandId, Keymap};
+use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
@@ -184,6 +185,13 @@ pub enum AppAction {
     Quit,
 }
 
+/// Active prefix of a multi-key chord sequence awaiting the next key event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingChord {
+    chords: Vec<KeyChord>,
+    started_at: Instant,
+}
+
 /// State of the interactive terminal UI.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -220,6 +228,7 @@ pub struct App {
     external_statusline: Option<String>,
     command_segment_outputs: BTreeMap<Vec<String>, String>,
     keymap: Keymap,
+    pending_chord: Option<PendingChord>,
     commands: CommandRegistry,
     plugins: Vec<Arc<PluginClient>>,
     skills: Option<Arc<SkillRegistry>>,
@@ -271,6 +280,7 @@ impl App {
             external_statusline: None,
             command_segment_outputs: BTreeMap::new(),
             keymap: Keymap::default(),
+            pending_chord: None,
             commands: CommandRegistry::with_builtins(),
             plugins: Vec::new(),
             skills: None,
@@ -785,11 +795,11 @@ impl App {
         }
 
         for &action in CommandId::ALL {
-            let chords = self.keymap.chords_for(action);
-            let shortcut = (!chords.is_empty()).then(|| {
-                chords
+            let sequences = self.keymap.sequences_for(action);
+            let shortcut = (!sequences.is_empty()).then(|| {
+                sequences
                     .into_iter()
-                    .map(|chord| chord.to_string())
+                    .map(|seq| seq.to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
             });
@@ -2554,5 +2564,114 @@ mod tests {
         app.set_input("/clear".into());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert_eq!(app.latest_context_tokens(), 0);
+    }
+
+    #[test]
+    fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
+        let mut app = App::new("test-model");
+        app.replace_messages(vec![
+            Message::user("first turn"),
+            Message::assistant("first reply"),
+        ]);
+
+        let t0 = std::time::Instant::now();
+        assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
+        assert!(app.overlay().is_none());
+
+        // Second Esc within timeout opens the rewind picker.
+        assert_eq!(
+            app.handle_key_at(
+                key(KeyCode::Esc),
+                t0 + std::time::Duration::from_millis(200)
+            ),
+            None
+        );
+        assert!(app.overlay().is_some());
+
+        // Single Esc dismisses the overlay immediately with zero delay.
+        assert_eq!(
+            app.handle_key_at(
+                key(KeyCode::Esc),
+                t0 + std::time::Duration::from_millis(210)
+            ),
+            None
+        );
+        assert!(app.overlay().is_none());
+
+        // First Esc followed by another Esc past timeout does not open rewind.
+        let t1 = t0 + std::time::Duration::from_secs(2);
+        assert_eq!(app.handle_key_at(key(KeyCode::Esc), t1), None);
+        assert_eq!(
+            app.handle_key_at(
+                key(KeyCode::Esc),
+                t1 + std::time::Duration::from_millis(600)
+            ),
+            None
+        );
+        assert!(app.overlay().is_none());
+    }
+
+    #[test]
+    fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
+        let mut app = App::new("test-model");
+        let t0 = std::time::Instant::now();
+        let ctrl_key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+
+        // Ctrl+X Ctrl+E opens the external editor.
+        assert_eq!(app.handle_key_at(ctrl_key('x'), t0), None);
+        assert_eq!(
+            app.handle_key_at(ctrl_key('e'), t0 + std::time::Duration::from_millis(100)),
+            Some(AppAction::OpenEditor)
+        );
+
+        // Failed prefix Esc + 'a' replays 'a' into the input buffer.
+        assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
+        assert_eq!(
+            app.handle_key_at(
+                key(KeyCode::Char('a')),
+                t0 + std::time::Duration::from_millis(50)
+            ),
+            None
+        );
+        assert_eq!(app.input(), "a");
+
+        // Failed prefix Ctrl+X + Ctrl+A replays Ctrl+A (MoveLineStart).
+        assert_eq!(app.handle_key_at(ctrl_key('x'), t0), None);
+        assert_eq!(
+            app.handle_key_at(ctrl_key('a'), t0 + std::time::Duration::from_millis(50)),
+            None
+        );
+        assert_eq!(app.cursor(), 0);
+    }
+
+    #[test]
+    fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
+        let mut app = App::new("test-model");
+        let t0 = std::time::Instant::now();
+        let ctrl_key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+
+        // Typing '/' opens the slash-command trigger popup.
+        app.handle_key_at(key(KeyCode::Char('/')), t0);
+        assert!(app.active_trigger().is_some());
+
+        // Single Esc dismisses the trigger immediately with zero delay.
+        app.handle_key_at(key(KeyCode::Esc), t0 + std::time::Duration::from_millis(10));
+        assert!(app.active_trigger().is_none());
+
+        // Pending prefix is cleared by paste and Ctrl+C fast-paths immediately.
+        app.handle_key_at(ctrl_key('x'), t0);
+        app.handle_paste("hi".into());
+        assert_eq!(
+            app.handle_key_at(ctrl_key('e'), t0 + std::time::Duration::from_millis(10)),
+            None,
+            "Ctrl+E after paste should not complete Ctrl+X Ctrl+E"
+        );
+
+        app.handle_key_at(ctrl_key('x'), t0);
+        assert_eq!(
+            app.handle_key_at(ctrl_key('c'), t0 + std::time::Duration::from_millis(10)),
+            Some(AppAction::Quit)
+        );
+        assert!(app.should_quit());
     }
 }
