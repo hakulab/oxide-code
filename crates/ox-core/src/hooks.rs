@@ -1164,6 +1164,7 @@ mod tests {
             commands: Vec::new(),
             hooks,
             prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
         }
     }
 

@@ -21,11 +21,12 @@ pub use ox_jsonrpc::{
     INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
 };
 
+use crate::catalog::InputModality;
 use crate::hooks::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, PermissionDecision,
     matches_tool_matcher,
 };
-use crate::message::ToolSpec;
+use crate::message::{ContentBlock, ToolSpec};
 use crate::prompt::PromptSection;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
@@ -158,6 +159,25 @@ pub struct PromptSectionsParams {
     pub cwd: Option<PathBuf>,
 }
 
+/// Parameters sent to a plugin when converting an attachment via `attachment/convert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentConvertParams {
+    /// MIME media type of the input attachment (for example `application/pdf`).
+    pub media_type: String,
+    /// Optional original filename.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Optional path to a local file on disk (preferred for large files such as videos or PDFs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Optional standard base64-encoded payload for in-memory or inline attachments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// Input modalities accepted by the target model so the plugin can tailor its output blocks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_modalities: Vec<InputModality>,
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -177,6 +197,10 @@ pub struct PluginManifest {
     /// Static system prompt sections contributed by the plugin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_sections: Vec<PromptSection>,
+    /// Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by
+    /// this plugin's `attachment/convert` RPC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_converters: Vec<String>,
 }
 
 /// Log severity for standardized `host/log` callbacks.
@@ -605,6 +629,17 @@ impl PluginClient {
         }
     }
 
+    /// Converts an attachment into one or more [`ContentBlock`]s via `attachment/convert`.
+    pub async fn convert_attachment(
+        &self,
+        params: &AttachmentConvertParams,
+    ) -> Result<Vec<ContentBlock>, PluginError> {
+        let raw_params = serde_json::to_value(params)?;
+        let result = self.request("attachment/convert", raw_params).await?;
+        let parsed: AttachmentConvertResult = serde_json::from_value(result)?;
+        Ok(parsed.blocks)
+    }
+
     /// Sends a graceful `shutdown` request to the plugin.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         _ = self.request("shutdown", json!({})).await?;
@@ -659,6 +694,99 @@ impl Tool for PluginTool {
     }
 }
 
+/// Registry of active [`PluginClient`] instances for capability lookup and dispatch.
+#[derive(Default, Clone)]
+pub struct PluginManager {
+    plugins: Vec<Arc<PluginClient>>,
+}
+
+impl fmt::Debug for PluginManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self
+            .plugins
+            .iter()
+            .map(|p| p.manifest().name.as_str())
+            .collect();
+        f.debug_struct("PluginManager")
+            .field("plugins", &names)
+            .finish()
+    }
+}
+
+impl PluginManager {
+    /// Creates an empty [`PluginManager`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates a [`PluginManager`] populated with `plugins`.
+    #[must_use]
+    pub fn from_clients(plugins: Vec<Arc<PluginClient>>) -> Self {
+        Self { plugins }
+    }
+
+    /// Registers an active [`PluginClient`].
+    pub fn register(&mut self, client: Arc<PluginClient>) {
+        self.plugins.push(client);
+    }
+
+    /// Returns all registered plugins in registration order.
+    #[must_use]
+    pub fn plugins(&self) -> &[Arc<PluginClient>] {
+        &self.plugins
+    }
+
+    /// Looks up a registered plugin by its manifest [`PluginManifest::name`].
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Arc<PluginClient>> {
+        self.plugins.iter().find(|p| p.manifest().name == name)
+    }
+
+    /// Finds the best converter plugin for `media_type`.
+    ///
+    /// Explicit `overrides` (mapping a media type or wildcard pattern to a plugin name) take
+    /// precedence over manifest declarations with strict specificity `exact > type/* > */* or *`.
+    /// Otherwise, returns the first registered plugin whose
+    /// [`PluginManifest::attachment_converters`] matches `media_type`.
+    #[must_use]
+    pub fn find_attachment_converter(
+        &self,
+        media_type: &str,
+        overrides: &BTreeMap<String, String>,
+    ) -> Option<&Arc<PluginClient>> {
+        let mut type_wildcard_match: Option<&str> = None;
+        let mut catchall_match: Option<&str> = None;
+        for (pattern, plugin_name) in overrides {
+            if !crate::attachments::media_type_matches(pattern, media_type) {
+                continue;
+            }
+            let trimmed = pattern.split(';').next().unwrap_or("").trim();
+            if !trimmed.contains('*') {
+                return self.get(plugin_name);
+            }
+            if trimmed == "*" || trimmed == "*/*" {
+                if catchall_match.is_none() {
+                    catchall_match = Some(plugin_name.as_str());
+                }
+            } else if type_wildcard_match.is_none() {
+                type_wildcard_match = Some(plugin_name.as_str());
+            }
+        }
+        if let Some(plugin_name) = type_wildcard_match.or(catchall_match) {
+            return self.get(plugin_name);
+        }
+
+        self.plugins.iter().find(|client| {
+            client
+                .manifest()
+                .attachment_converters
+                .iter()
+                .any(|pattern| crate::attachments::media_type_matches(pattern, media_type))
+        })
+    }
+}
+
 /// Registers every tool declared in `client.manifest().tools` into `registry`.
 pub fn register_plugin_tools(registry: &mut ToolRegistry, client: &Arc<PluginClient>) {
     for spec in &client.manifest().tools {
@@ -683,6 +811,12 @@ struct CommandListResult {
 struct PromptSectionsResult {
     #[serde(default)]
     sections: Vec<PromptSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentConvertResult {
+    #[serde(default)]
+    blocks: Vec<ContentBlock>,
 }
 
 async fn send_request_locked(
@@ -780,6 +914,7 @@ mod tests {
             commands: Vec::new(),
             hooks: Vec::new(),
             prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
         }
     }
 

@@ -821,6 +821,7 @@ mod tests {
                 commands: Vec::new(),
                 hooks: Vec::new(),
                 prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
             })
             .with_callback(Arc::clone(&callback))
             .on_request("prompt/sections", |_| {
@@ -844,6 +845,7 @@ mod tests {
                     "static_sec",
                     "Manifest fallback section",
                 )],
+                attachment_converters: Vec::new(),
             })
             .with_callback(callback)
             .connect()

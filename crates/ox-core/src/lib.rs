@@ -1,6 +1,7 @@
 //! Wire-neutral core types, configuration, and streaming LLM clients for `oxide-code`.
 
 pub mod agent;
+pub mod attachments;
 pub mod catalog;
 pub mod client;
 pub mod config;

@@ -70,7 +70,8 @@ Response:
         "name": "example_guidelines",
         "content": "Follow example plugin conventions."
       }
-    ]
+    ],
+    "attachment_converters": ["application/pdf", "video/*"]
   }
 }
 ```
@@ -185,6 +186,42 @@ Response:
 {"jsonrpc":"2.0","id":7,"result":{"sections":[{"name":"example_guidelines","content":"Dynamic guidance."}]}}
 ```
 
+### `attachment/convert`
+
+Converts a multimodal attachment into one or more wire-neutral `ContentBlock` items (such as extracted text or rendered images) for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns (for example `"application/pdf"`, `"video/*"`) in `PluginManifest.attachment_converters`.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "attachment/convert",
+  "params": {
+    "media_type": "application/pdf",
+    "filename": "report.pdf",
+    "data_base64": "<base64>",
+    "target_modalities": ["text", "image"]
+  }
+}
+```
+
+Large local files may supply `"path"` instead of `"data_base64"`.
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    "blocks": [
+      { "type": "text", "text": "Extracted document summary..." }
+    ]
+  }
+}
+```
+
 ### `shutdown`
 
 Requests graceful plugin termination.
@@ -192,13 +229,13 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":8,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"shutdown","params":{}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":8,"result":{}}
+{"jsonrpc":"2.0","id":9,"result":{}}
 ```
 
 ## Plugin-to-Host Callbacks
