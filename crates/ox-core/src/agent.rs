@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookInput, HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
@@ -217,6 +218,7 @@ pub struct Agent {
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    attachment_resolver: Option<Arc<AttachmentResolver>>,
     history: Vec<Message>,
     session: Option<(Arc<Mutex<SessionStore>>, String)>,
 }
@@ -237,6 +239,7 @@ impl Agent {
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
             permission_handler: None,
+            attachment_resolver: None,
             history: Vec::new(),
             session: None,
         }
@@ -260,6 +263,14 @@ impl Agent {
     #[must_use]
     pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
         self.permission_handler = Some(handler);
+        self
+    }
+
+    /// Attaches an [`AttachmentResolver`] to resolve message attachments before sending requests to
+    /// the provider wire.
+    #[must_use]
+    pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
+        self.attachment_resolver = Some(resolver);
         self
     }
 
@@ -431,6 +442,7 @@ impl Agent {
             hooks: self.hooks.clone(),
             skills: Arc::clone(&self.skills),
             permission_handler: self.permission_handler.clone(),
+            attachment_resolver: self.attachment_resolver.clone(),
             session: self.session.clone(),
             tx,
         };
@@ -451,6 +463,7 @@ struct RunContext {
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    attachment_resolver: Option<Arc<AttachmentResolver>>,
     session: Option<(Arc<Mutex<SessionStore>>, String)>,
     tx: mpsc::UnboundedSender<AgentEvent>,
 }
@@ -490,10 +503,23 @@ async fn run_loop(
     while turns < config.max_turns {
         turns += 1;
 
+        let wire_messages = if let Some(resolver) = &ctx.attachment_resolver {
+            match resolver.resolve_messages(&messages).await {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+                    run_session_end_hook(&ctx).await;
+                    return;
+                }
+            }
+        } else {
+            messages.clone()
+        };
+
         let req = Request {
             model: config.model.clone(),
             system: config.system.clone(),
-            messages: messages.clone(),
+            messages: wire_messages,
             tools: specs.clone(),
             max_output_tokens: config.max_output_tokens,
             reasoning_effort: config.reasoning_effort,
@@ -3169,5 +3195,111 @@ mod tests {
             .load_messages(&turn_fork)
             .expect("load forked messages");
         assert_eq!(stored.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
+        use crate::attachments::AttachmentResolver;
+        use crate::catalog::{CatalogModel, InputModality};
+        use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
+        use crate::message::AttachmentSource;
+        use crate::plugin::{PluginManager, PluginManifest};
+        use crate::test_support::{ScriptedPlugin, ScriptedReply};
+
+        let model = CatalogModel {
+            id: "text-only".into(),
+            name: None,
+            wire: ProviderWire::OpenAi,
+            context_window: 128_000,
+            max_output_tokens: 4_096,
+            supports_reasoning: false,
+            supported_efforts: Vec::new(),
+            input_modalities: vec![InputModality::Text],
+            max_attachment_bytes: None,
+        };
+        let manifest = PluginManifest {
+            name: "pdf-converter".into(),
+            version: "0.1.0".into(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_converters: vec!["application/pdf".into()],
+        };
+        let plugin = Arc::new(
+            ScriptedPlugin::new(manifest)
+                .on_request("attachment/convert", |_| {
+                    ScriptedReply::Result(serde_json::json!({
+                        "blocks": [{ "type": "text", "text": "extracted pdf text" }],
+                    }))
+                })
+                .connect()
+                .await
+                .unwrap(),
+        );
+        let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+        let resolver = Arc::new(
+            AttachmentResolver::new(AttachmentsConfig::default(), model.clone())
+                .with_plugins(plugins),
+        );
+
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta("ok".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+        let dir = tempdir().unwrap();
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("text-only"),
+        )
+        .with_attachment_resolver(resolver);
+
+        let user_msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Attachment {
+                media_type: "application/pdf".into(),
+                filename: Some("report.pdf".into()),
+                source: AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            }],
+        };
+
+        let events: Vec<_> = agent.run(vec![user_msg.clone()]).collect().await;
+        assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            recorded[0].messages[0].content,
+            vec![ContentBlock::Text {
+                text: "extracted pdf text".into(),
+            }]
+        );
+
+        // Policy::Error emits AgentEvent::Error without calling wire.
+        let err_resolver = Arc::new(AttachmentResolver::new(
+            AttachmentsConfig {
+                policy: AttachmentPolicy::Error,
+                ..AttachmentsConfig::default()
+            },
+            model,
+        ));
+        let unused_wire = Arc::new(ScriptedWire::new(Vec::new()));
+        let err_agent = Agent::new(
+            Arc::clone(&unused_wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("text-only"),
+        )
+        .with_attachment_resolver(err_resolver);
+
+        let err_events: Vec<_> = err_agent.run(vec![user_msg]).collect().await;
+        assert!(matches!(
+            err_events.as_slice(),
+            [AgentEvent::Error(msg)] if msg.contains("application/pdf")
+        ));
+        assert_eq!(unused_wire.recorded_requests().len(), 0);
     }
 }

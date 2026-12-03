@@ -11,8 +11,8 @@ use crate::memory::MemoryMode;
 use crate::plugin::PluginConfig;
 
 use super::{
-    Config, ConfigError, KeybindingsConfig, ModelConfig, ProviderConfig, StatusLineConfig,
-    TuiConfigPatch,
+    AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, KeybindingsConfig,
+    ModelConfig, ProviderConfig, StatusLineConfig, TuiConfigPatch,
 };
 
 /// Optional `package.toml` manifest inside a package root directory.
@@ -106,6 +106,15 @@ pub(super) struct RawMemoryConfig {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawAttachmentsConfig {
+    pub(super) policy: Option<AttachmentPolicy>,
+    pub(super) max_bytes: Option<usize>,
+    #[serde(default)]
+    pub(super) converters: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) providers: BTreeMap<String, ProviderConfig>,
@@ -124,6 +133,7 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) plugins: Vec<PluginConfig>,
     pub(super) memory: Option<RawMemoryConfig>,
+    pub(super) attachments: Option<RawAttachmentsConfig>,
     #[serde(default)]
     pub(super) package_roots: Vec<PathBuf>,
 }
@@ -137,6 +147,16 @@ impl From<Config> for RawConfig {
                     dir: cfg.memory.dir,
                 }
             });
+        let attachments = (cfg.attachments.policy != AttachmentPolicy::default()
+            || cfg.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES
+            || !cfg.attachments.converters.is_empty())
+        .then(|| RawAttachmentsConfig {
+            policy: (cfg.attachments.policy != AttachmentPolicy::default())
+                .then_some(cfg.attachments.policy),
+            max_bytes: (cfg.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES)
+                .then_some(cfg.attachments.max_bytes),
+            converters: cfg.attachments.converters,
+        });
         let statusline = (cfg.statusline != StatusLineConfig::default()).then_some(cfg.statusline);
         let tui = (!cfg.tui.is_empty()).then_some(cfg.tui);
 
@@ -152,6 +172,7 @@ impl From<Config> for RawConfig {
             hooks: cfg.hooks,
             plugins: cfg.plugins,
             memory,
+            attachments,
             package_roots: cfg.package_roots,
         }
     }
