@@ -126,4 +126,4 @@ See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes
 
 ## Bundled `[tui]` Defaults
 
-Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, and `[tui.glyphs]`. See [TUI](tui.md) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.
+Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, `[tui.glyphs]`, and `[tui.hints]`. See [TUI](tui.md) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.

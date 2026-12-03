@@ -29,6 +29,13 @@ Launches the interactive terminal UI with built-in tools. Running `ox` with no s
 | `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)              |
 | `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)             |
 | `--trust`             | Trust the current workspace for project-local `.ox/` config and plugins |
+| `--session <id>`      | Resume an existing session by identifier                                |
+| `--continue`          | Resume the most recently updated session                                |
+| `--fork`              | Fork the resumed or most recent session into a new session              |
+| `--no-session`        | Run without reading or persisting session state                         |
+| `--session-db <path>` | Override the SQLite session database path                               |
+
+`--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
 
 ### `ox acp`
 
@@ -47,10 +54,11 @@ Runs the multi-turn agent loop non-interactively with built-in tools and streams
 | `--trust`               | Trust the current workspace for project-local `.ox/` config and plugins |
 | `--session <id>`        | Resume an existing session by identifier                                |
 | `--continue`            | Resume the most recently updated session                                |
+| `--fork`                | Fork the resumed or most recent session into a new session              |
 | `--no-session`          | Run without reading or persisting session state                         |
 | `--session-db <path>`   | Override the SQLite session database path                               |
 
-`--session`, `--continue`, and `--no-session` are mutually exclusive.
+`--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
 
 ### `ox complete`
 
@@ -76,7 +84,7 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 
 ## Session Database Path
 
-By default, `ox run` and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`

@@ -32,6 +32,8 @@ provider = "google"
 model = "gemini-4-hydrogen"
 ```
 
+For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table.
+
 See the [Configuration Reference](../reference/core/configuration.md) for all supported wires (`google`, `openai`, `anthropic`), credential sources, and provider options.
 
 ## First Run
