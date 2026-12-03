@@ -10,6 +10,7 @@ envrc
 esac
 flac
 ftyp
+Ghostty
 hakula
 hakulattic
 indoc

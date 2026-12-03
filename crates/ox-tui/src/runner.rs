@@ -224,14 +224,31 @@ where
     .await
 }
 
+enum LoopControl {
+    Continue,
+    Break,
+}
+
+struct ActiveTurn {
+    stream: Option<AgentEventStream>,
+    steering: Option<SteeringSender>,
+}
+
+struct LoopHandlers<F, R, E, K> {
+    start_turn: F,
+    on_rewind: R,
+    open_editor: E,
+    fork_session: K,
+}
+
 async fn run_loop_with_fork<B, S, F, R, E, K>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    mut start_turn: F,
-    mut on_rewind: R,
-    mut open_editor: E,
-    mut fork_session: K,
+    start_turn: F,
+    on_rewind: R,
+    open_editor: E,
+    fork_session: K,
 ) -> Result<()>
 where
     B: Backend,
@@ -242,8 +259,16 @@ where
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
 {
-    let mut active_stream: Option<AgentEventStream> = None;
-    let mut active_steering: Option<SteeringSender> = None;
+    let mut active_turn = ActiveTurn {
+        stream: None,
+        steering: None,
+    };
+    let mut handlers = LoopHandlers {
+        start_turn,
+        on_rewind,
+        open_editor,
+        fork_session,
+    };
     let mut refresher = StatuslineRefresher::new();
 
     loop {
@@ -256,94 +281,21 @@ where
 
         tokio::select! {
             maybe_event = events.next() => {
-                match maybe_event {
-                    Some(Ok(Event::Key(key))) => {
-                        match app.handle_key(key) {
-                            Some(AppAction::Submit { text, attachments }) => {
-                                let messages = app.submit_user_message(text, attachments);
-                                let (tx, rx) = steering_channel();
-                                active_steering = Some(tx);
-                                active_stream = Some(start_turn(messages, rx));
-                            }
-
-                            Some(AppAction::Steer { text, mode }) => {
-                                if let Some(ref tx) = active_steering
-                                    && let Err(err) = tx.send(text, mode)
-                                {
-                                    app.push_system_message(format!(
-                                        "failed to send steering message: {err}"
-                                    ));
-                                }
-                            }
-
-                            Some(AppAction::Rewind { turn_index, .. }) => {
-                                if let Err(err) = on_rewind(turn_index, app.messages()) {
-                                    app.push_system_message(format!(
-                                        "failed to rewind session: {err}"
-                                    ));
-                                }
-                            }
-
-                            Some(AppAction::OpenEditor) => {
-                                match open_editor(terminal, &app.expanded_input())? {
-                                    EditorOutcome::Updated(edited) => app.set_input(edited),
-                                    EditorOutcome::Failed(err) => {
-                                        app.push_system_message(format!("editor failed: {err}"));
-                                    }
-                                }
-                            }
-
-                            Some(AppAction::ClearScreen) => {
-                                terminal.clear()?;
-                            }
-
-                            Some(AppAction::Fork(turn)) => {
-                                apply_fork_result(app, fork_session(turn));
-                            }
-
-                            Some(AppAction::RunShell { command, inject }) => {
-                                let (output, exit_code) =
-                                    run_local_shell_command(&command, app.cwd()).await;
-                                app.record_shell_result(command, output, exit_code, inject);
-                            }
-
-                            Some(AppAction::ShowStats(range)) => handle_show_stats(app, range),
-
-                            Some(AppAction::CopyToClipboard(text)) => copy_and_report(app, &text),
-
-                            Some(AppAction::Quit) => break,
-
-                            None => {}
-                        }
-                    }
-
-                    Some(Ok(Event::Mouse(mouse))) => app.handle_mouse(mouse),
-
-                    Some(Ok(Event::Paste(text))) => app.handle_paste(text),
-
-                    Some(Ok(_)) => {}
-
-                    Some(Err(err)) => return Err(err.into()),
-
-                    None => break,
+                let control = handle_terminal_event(
+                    maybe_event,
+                    terminal,
+                    app,
+                    &mut active_turn,
+                    &mut handlers,
+                )
+                .await?;
+                if matches!(control, LoopControl::Break) {
+                    break;
                 }
             }
 
-            maybe_agent = next_agent_event(&mut active_stream), if active_stream.is_some() => {
-                if let Some(event) = maybe_agent {
-                    if let AgentEvent::TurnUsage(usage) = &event {
-                        record_turn_usage(app, *usage);
-                    }
-                    app.apply_agent_event(event);
-                } else {
-                    active_stream = None;
-                    active_steering = None;
-                    if app.is_busy() {
-                        app.apply_agent_event(AgentEvent::Error(
-                            "agent stream ended unexpectedly".into(),
-                        ));
-                    }
-                }
+            maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
+                handle_agent_event(maybe_agent, app, &mut active_turn);
             }
 
             Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
@@ -359,6 +311,132 @@ where
     }
 
     Ok(())
+}
+
+async fn handle_terminal_event<B, F, R, E, K>(
+    maybe_event: Option<io::Result<Event>>,
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    handlers: &mut LoopHandlers<F, R, E, K>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+{
+    let Some(event_result) = maybe_event else {
+        return Ok(LoopControl::Break);
+    };
+    match event_result? {
+        Event::Key(key) => {
+            let Some(action) = app.handle_key(key) else {
+                return Ok(LoopControl::Continue);
+            };
+            handle_app_action(action, terminal, app, active_turn, handlers).await
+        }
+
+        Event::Mouse(mouse) => {
+            app.handle_mouse(mouse);
+            Ok(LoopControl::Continue)
+        }
+
+        Event::Paste(text) => {
+            app.handle_paste(text);
+            Ok(LoopControl::Continue)
+        }
+
+        _ => Ok(LoopControl::Continue),
+    }
+}
+
+async fn handle_app_action<B, F, R, E, K>(
+    action: AppAction,
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    handlers: &mut LoopHandlers<F, R, E, K>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+{
+    match action {
+        AppAction::Submit { text, attachments } => {
+            let messages = app.submit_user_message(text, attachments);
+            let (tx, rx) = steering_channel();
+            active_turn.steering = Some(tx);
+            active_turn.stream = Some((handlers.start_turn)(messages, rx));
+        }
+
+        AppAction::Steer { text, mode } => {
+            if let Some(ref tx) = active_turn.steering
+                && let Err(err) = tx.send(text, mode)
+            {
+                app.push_system_message(format!("failed to send steering message: {err}"));
+            }
+        }
+
+        AppAction::Rewind { turn_index, .. } => {
+            if let Err(err) = (handlers.on_rewind)(turn_index, app.messages()) {
+                app.push_system_message(format!("failed to rewind session: {err}"));
+            }
+        }
+
+        AppAction::OpenEditor => match (handlers.open_editor)(terminal, &app.expanded_input())? {
+            EditorOutcome::Updated(edited) => app.set_input(edited),
+            EditorOutcome::Failed(err) => {
+                app.push_system_message(format!("editor failed: {err}"));
+            }
+        },
+
+        AppAction::ClearScreen => {
+            terminal.clear()?;
+        }
+
+        AppAction::Fork(turn) => {
+            apply_fork_result(app, (handlers.fork_session)(turn));
+        }
+
+        AppAction::RunShell { command, inject } => {
+            let (output, exit_code) = run_local_shell_command(&command, app.cwd()).await;
+            app.record_shell_result(command, output, exit_code, inject);
+        }
+
+        AppAction::ShowStats(range) => handle_show_stats(app, range),
+
+        AppAction::CopyToClipboard(text) => copy_and_report(app, &text),
+
+        AppAction::Quit => return Ok(LoopControl::Break),
+    }
+
+    Ok(LoopControl::Continue)
+}
+
+fn handle_agent_event(
+    maybe_agent: Option<AgentEvent>,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+) {
+    let Some(event) = maybe_agent else {
+        active_turn.stream = None;
+        active_turn.steering = None;
+        if app.is_busy() {
+            app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
+        }
+        return;
+    };
+    if let AgentEvent::TurnUsage(usage) = &event {
+        record_turn_usage(app, *usage);
+    }
+    app.apply_agent_event(event);
 }
 
 fn copy_and_report(app: &mut App, text: &str) {

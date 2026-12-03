@@ -1589,7 +1589,12 @@ mod tests {
             vec![
                 CodeBlockSnippet {
                     lang: "rust".into(),
-                    code: "fn main() {\n    println!(\"hi\");\n}\n".into(),
+                    code: indoc! {r#"
+                        fn main() {
+                            println!("hi");
+                        }
+                    "#}
+                    .into(),
                 },
                 CodeBlockSnippet {
                     lang: String::new(),
