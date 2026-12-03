@@ -31,6 +31,11 @@ pub enum CommandEffect {
     ShowHelp,
     /// Open the searchable command palette overlay.
     OpenPalette,
+    /// Open the interactive rewind picker overlay.
+    OpenRewind {
+        /// Whether to prefill the input composer with the rewound turn's prompt.
+        prefill: bool,
+    },
     /// Append a system message to the transcript.
     SystemMessage(String),
     /// Open an inline [`Overlay`] primitive.
@@ -107,6 +112,17 @@ impl CommandRegistry {
         registry.register("palette", "Open searchable command palette", |_| {
             CommandEffect::OpenPalette
         });
+        registry.register(
+            "rewind",
+            "Rewind conversation to an earlier user turn",
+            |args| match args {
+                "" => CommandEffect::OpenRewind { prefill: true },
+                "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
+                other => CommandEffect::SystemMessage(format!(
+                    "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
+                )),
+            },
+        );
         registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
         registry.register_alias("exit", "quit");
         registry.register_alias("q", "quit");
@@ -297,6 +313,20 @@ mod tests {
         assert_eq!(
             registry.dispatch("/palette"),
             Some(CommandEffect::OpenPalette)
+        );
+        assert_eq!(
+            registry.dispatch("/rewind"),
+            Some(CommandEffect::OpenRewind { prefill: true })
+        );
+        assert_eq!(
+            registry.dispatch("/rewind --no-prefill"),
+            Some(CommandEffect::OpenRewind { prefill: false })
+        );
+        assert_eq!(
+            registry.dispatch("/rewind --bad"),
+            Some(CommandEffect::SystemMessage(
+                "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])".into()
+            ))
         );
         assert_eq!(registry.dispatch("/quit"), Some(CommandEffect::Quit));
         assert_eq!(registry.dispatch("/exit"), Some(CommandEffect::Quit));

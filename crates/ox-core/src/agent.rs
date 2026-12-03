@@ -158,6 +158,11 @@ pub struct SteeringReceiver {
 }
 
 impl SteeringReceiver {
+    /// Receives the next queued steering message, waiting until one arrives or the sender drops.
+    pub async fn recv(&mut self) -> Option<(String, SteeringMode)> {
+        self.rx.recv().await
+    }
+
     fn active_token(&self) -> CancellationToken {
         self.cancel
             .lock()
@@ -396,6 +401,45 @@ impl Agent {
 
         self.session = Some((Arc::clone(store), new_id.clone()));
         Ok(Some(new_id))
+    }
+
+    /// Rewinds the conversation to before the zero-based `user_turn_index`, deleting that user
+    /// turn and all subsequent messages. When a [`SessionStore`] is attached, SQLite is rewound
+    /// before truncating in-memory history so a storage failure leaves [`Agent::history`]
+    /// unchanged. Returns the number of removed messages.
+    pub fn rewind_before_user_message(
+        &mut self,
+        user_turn_index: usize,
+    ) -> Result<usize, SessionError> {
+        let user_turn_indices: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, message)| is_user_turn(message).then_some(idx))
+            .collect();
+
+        if let Some((store, session_id)) = &self.session {
+            let deleted = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .rewind_before_user_turn(session_id, user_turn_index)?;
+            if let Some(&target_idx) = user_turn_indices.get(user_turn_index) {
+                self.history.truncate(target_idx);
+            }
+            return Ok(deleted);
+        }
+
+        let Some(&target_idx) = user_turn_indices.get(user_turn_index) else {
+            return Err(SessionError::InvalidRewindTarget {
+                session_id: String::new(),
+                user_turn_index,
+                available_turns: user_turn_indices.len(),
+            });
+        };
+
+        let removed = self.history.len() - target_idx;
+        self.history.truncate(target_idx);
+        Ok(removed)
     }
 
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
@@ -2478,6 +2522,77 @@ mod tests {
         let removed = agent.rewind_to_user_message(0).expect("rewind in memory");
         assert_eq!(removed, 2);
         assert_eq!(agent.history(), &[Message::user("turn 0")]);
+    }
+
+    #[test]
+    fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
+        let dir = tempdir().expect("create tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("session-1", "Chat", "claude-sonnet-5-5", "/work")
+                .expect("create session");
+            for msg in [
+                Message::user("turn 0"),
+                Message::assistant("reply 0"),
+                Message::user("turn 1"),
+                Message::assistant("reply 1"),
+            ] {
+                guard
+                    .append_message("session-1", &msg)
+                    .expect("append message");
+            }
+        }
+
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            AgentConfig::new("claude-sonnet-5-5"),
+        )
+        .with_history(vec![
+            Message::user("turn 0"),
+            Message::assistant("reply 0"),
+            Message::user("turn 1"),
+            Message::assistant("reply 1"),
+        ])
+        .with_session(Arc::clone(&store), "session-1");
+
+        let deleted = agent
+            .rewind_before_user_message(1)
+            .expect("rewind before turn 1");
+        assert_eq!(deleted, 2);
+        assert_eq!(
+            agent.history(),
+            &[Message::user("turn 0"), Message::assistant("reply 0")]
+        );
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("session-1")
+                .expect("load messages")
+                .len(),
+            2
+        );
+
+        let cleared = agent
+            .rewind_before_user_message(0)
+            .expect("rewind before turn 0");
+        assert_eq!(cleared, 2);
+        assert_eq!(agent.history(), []);
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages("session-1")
+                .expect("load messages")
+                .len(),
+            0
+        );
     }
 
     #[tokio::test]

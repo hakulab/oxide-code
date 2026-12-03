@@ -91,15 +91,9 @@ impl FromStr for KeyChord {
             });
         }
 
-        let (modifier_tokens, key_token): (Vec<&str>, &str) = if trimmed == "+" {
-            (Vec::new(), "+")
-        } else if let Some(prefix) = trimmed.strip_suffix("++") {
-            (prefix.split('+').collect(), "+")
-        } else {
-            let mut parts: Vec<&str> = trimmed.split('+').collect();
-            let key = parts.pop().unwrap_or_default();
-            (parts, key)
-        };
+        let mut parts: Vec<&str> = trimmed.split('+').collect();
+        let key_token = parts.pop().unwrap_or_default();
+        let modifier_tokens = parts;
 
         let mut modifiers = KeyModifiers::NONE;
         for token in modifier_tokens {
@@ -161,6 +155,7 @@ fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
         "left" => return Some(KeyCode::Left),
         "right" => return Some(KeyCode::Right),
         "space" => return Some(KeyCode::Char(' ')),
+        "plus" => return Some(KeyCode::Char('+')),
         _ => {}
     }
 
@@ -218,6 +213,7 @@ impl fmt::Display for KeyChord {
             KeyCode::Right => f.write_str("Right"),
             KeyCode::F(n) => write!(f, "F{n}"),
             KeyCode::Char(' ') => f.write_str("Space"),
+            KeyCode::Char('+') => f.write_str("Plus"),
             KeyCode::Char(ch) if !self.modifiers.is_empty() && ch.is_ascii_alphabetic() => {
                 write!(f, "{}", ch.to_ascii_uppercase())
             }
@@ -248,6 +244,8 @@ pub enum CommandId {
     MoveCursorEnd,
     /// Submit the current input buffer or slash command.
     Submit,
+    /// Interrupt the active agent turn and inject the current input as steering.
+    SteerInterrupt,
     /// Insert a literal newline in the input buffer.
     InsertNewline,
     /// Delete the character before the cursor.
@@ -306,6 +304,7 @@ impl CommandId {
         Self::MoveCursorHome,
         Self::MoveCursorEnd,
         Self::Submit,
+        Self::SteerInterrupt,
         Self::InsertNewline,
         Self::Backspace,
         Self::Delete,
@@ -343,6 +342,7 @@ impl CommandId {
             Self::MoveCursorHome => "move-cursor-home",
             Self::MoveCursorEnd => "move-cursor-end",
             Self::Submit => "submit",
+            Self::SteerInterrupt => "steer-interrupt",
             Self::InsertNewline => "insert-newline",
             Self::Backspace => "backspace",
             Self::Delete => "delete",
@@ -387,6 +387,7 @@ impl CommandId {
             Self::MoveCursorHome => "Move cursor to start of buffer",
             Self::MoveCursorEnd => "Move cursor to end of buffer",
             Self::Submit => "Submit prompt or slash command",
+            Self::SteerInterrupt => "Interrupt active turn and steer agent",
             Self::InsertNewline => "Insert newline",
             Self::Backspace => "Delete character before cursor",
             Self::Delete => "Delete character at cursor",
@@ -520,6 +521,10 @@ fn bind_default_editing(bindings: &mut HashMap<KeyChord, CommandId>) {
     // Submit and newline
     bindings.insert(KeyChord::plain(KeyCode::Enter), CommandId::Submit);
     bindings.insert(
+        KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        CommandId::SteerInterrupt,
+    );
+    bindings.insert(
         KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
         CommandId::InsertNewline,
     );
@@ -649,6 +654,10 @@ mod tests {
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT
             )),
             Some(CommandId::OpenPalette)
+        );
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            Some(CommandId::SteerInterrupt)
         );
         assert_eq!(
             keymap.resolve(&KeyEvent::new(
@@ -815,11 +824,16 @@ mod tests {
                 "Alt+PageUp",
             ),
             (
-                "Ctrl++",
+                "Ctrl+Plus",
                 KeyChord::new(KeyCode::Char('+'), KeyModifiers::CONTROL),
-                "Ctrl++",
+                "Ctrl+Plus",
             ),
-            ("+", KeyChord::plain(KeyCode::Char('+')), "+"),
+            (
+                "cmd+plus",
+                KeyChord::new(KeyCode::Char('+'), KeyModifiers::SUPER),
+                "Cmd+Plus",
+            ),
+            ("plus", KeyChord::plain(KeyCode::Char('+')), "Plus"),
             ("space", KeyChord::plain(KeyCode::Char(' ')), "Space"),
             ("f12", KeyChord::plain(KeyCode::F(12)), "F12"),
             ("return", KeyChord::plain(KeyCode::Enter), "Enter"),
@@ -843,6 +857,8 @@ mod tests {
             "",
             "   ",
             "Ctrl+",
+            "Ctrl++",
+            "+",
             "+a",
             "Hyper+a",
             "Ctrl+UnknownKey",

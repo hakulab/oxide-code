@@ -16,7 +16,9 @@ use crossterm::terminal::{
     supports_keyboard_enhancement,
 };
 use futures_util::{Stream, StreamExt as _};
-use ox_core::agent::{Agent, AgentEvent, AgentEventStream};
+use ox_core::agent::{
+    Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
+};
 use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -53,7 +55,13 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
         guard.terminal_mut(),
         &mut app,
         &mut events,
-        |messages| agent.borrow().run(messages),
+        |messages, steering| agent.borrow().run_with_steering(messages, steering),
+        |turn_index, messages| {
+            let mut agent = agent.borrow_mut();
+            let result = agent.rewind_before_user_message(turn_index);
+            agent.set_history(messages.to_vec());
+            result.map(|_| ()).map_err(|err| err.to_string())
+        },
         |terminal, initial| {
             suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
         },
@@ -144,28 +152,40 @@ impl StatuslineRefresher {
 }
 
 #[cfg(test)]
-async fn run_loop<B, S, F, E>(
+async fn run_loop<B, S, F, R, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     start_turn: F,
+    on_rewind: R,
     open_editor: E,
 ) -> Result<()>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
-    run_loop_with_fork(terminal, app, events, start_turn, open_editor, |_| Ok(None)).await
+    run_loop_with_fork(
+        terminal,
+        app,
+        events,
+        start_turn,
+        on_rewind,
+        open_editor,
+        |_| Ok(None),
+    )
+    .await
 }
 
-async fn run_loop_with_fork<B, S, F, E, K>(
+async fn run_loop_with_fork<B, S, F, R, E, K>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     mut start_turn: F,
+    mut on_rewind: R,
     mut open_editor: E,
     mut fork_session: K,
 ) -> Result<()>
@@ -173,11 +193,13 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
 {
     let mut active_stream: Option<AgentEventStream> = None;
+    let mut active_steering: Option<SteeringSender> = None;
     let mut refresher = StatuslineRefresher::new();
 
     loop {
@@ -195,7 +217,27 @@ where
                         match app.handle_key(key) {
                             Some(AppAction::Submit(prompt)) => {
                                 let messages = app.submit_user_message(prompt);
-                                active_stream = Some(start_turn(messages));
+                                let (tx, rx) = steering_channel();
+                                active_steering = Some(tx);
+                                active_stream = Some(start_turn(messages, rx));
+                            }
+
+                            Some(AppAction::Steer { text, mode }) => {
+                                if let Some(ref tx) = active_steering
+                                    && let Err(err) = tx.send(text, mode)
+                                {
+                                    app.push_system_message(format!(
+                                        "failed to send steering message: {err}"
+                                    ));
+                                }
+                            }
+
+                            Some(AppAction::Rewind { turn_index, .. }) => {
+                                if let Err(err) = on_rewind(turn_index, app.messages()) {
+                                    app.push_system_message(format!(
+                                        "failed to rewind session: {err}"
+                                    ));
+                                }
                             }
 
                             Some(AppAction::OpenEditor) => {
@@ -252,6 +294,7 @@ where
                     app.apply_agent_event(event);
                 } else {
                     active_stream = None;
+                    active_steering = None;
                     if app.is_busy() {
                         app.apply_agent_event(AgentEvent::Error(
                             "agent stream ended unexpectedly".into(),
@@ -615,7 +658,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |messages| agent.run(messages),
+                |messages, steering| agent.run_with_steering(messages, steering),
+                |_, _| Ok(()),
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -665,7 +709,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| Ok(()),
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -695,7 +740,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -706,7 +752,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut err_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -744,7 +791,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -775,7 +823,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| Ok(()),
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -809,7 +858,8 @@ mod tests {
                 &mut terminal,
                 &mut app,
                 &mut events,
-                |_| Box::pin(stream::empty()),
+                |_, _| Box::pin(stream::empty()),
+                |_, _| Ok(()),
                 |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
             ),
         )
@@ -880,7 +930,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut ok_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(format!("{initial}from editor"))),
         )
         .await
@@ -903,7 +954,8 @@ mod tests {
             &mut terminal,
             &mut err_app,
             &mut err_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
         )
         .await
@@ -925,7 +977,8 @@ mod tests {
             &mut terminal,
             &mut fatal_app,
             &mut fatal_events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, _| anyhow::bail!("failed to restore terminal"),
         )
         .await
@@ -978,7 +1031,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(stream::empty()),
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         )
         .await
@@ -1047,7 +1101,8 @@ mod tests {
             &mut terminal,
             &mut app,
             &mut events,
-            |_| Box::pin(futures_util::stream::empty()),
+            |_, _| Box::pin(futures_util::stream::empty()),
+            |_, _| Ok(()),
             |_, _| Ok(EditorOutcome::Updated(String::new())),
             |turn| {
                 let current = call_idx;
@@ -1084,6 +1139,178 @@ mod tests {
             system_msgs
                 .iter()
                 .any(|s| s.contains("fork failed: sqlite busy"))
+        );
+    }
+
+    #[tokio::test]
+    async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
+        use ox_core::agent::{AgentEvent, SteeringMode};
+
+        let mut app = App::new("gemini-4-hydrogen");
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<(String, SteeringMode)>();
+
+        let backend =
+            QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("steered ok"));
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+        // Submit initial prompt to start an in-flight turn.
+        for ch in "go".chars() {
+            tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))))
+            .expect("send key");
+        }
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))))
+        .expect("send enter");
+
+        // While busy, send queued steering via Enter and interrupt steering via Ctrl+Enter.
+        for ch in "q".chars() {
+            tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))))
+            .expect("send key");
+        }
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))))
+        .expect("send queue steer");
+
+        for ch in "i".chars() {
+            tx.send(Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))))
+            .expect("send key");
+        }
+        tx.send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+        ))))
+        .expect("send interrupt steer");
+
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                move |_messages, mut steering| {
+                    let steer_tx = steer_tx.clone();
+                    Box::pin(stream::once(async move {
+                        for _ in 0..2 {
+                            if let Some(item) = steering.recv().await {
+                                _ = steer_tx.send(item);
+                            }
+                        }
+                        AgentEvent::TextDelta("steered ok".into())
+                    }))
+                },
+                |_, _| Ok(()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
+        )
+        .await
+        .expect("run_loop should quit once steered response renders")
+        .expect("run_loop should succeed");
+
+        assert_eq!(
+            steer_rx.try_recv().ok(),
+            Some(("q".into(), SteeringMode::Queue))
+        );
+        assert_eq!(
+            steer_rx.try_recv().ok(),
+            Some(("i".into(), SteeringMode::Interrupt))
+        );
+        assert!(steer_rx.try_recv().is_err());
+        assert_eq!(app.history(), &["go", "q", "i"]);
+    }
+
+    #[tokio::test]
+    async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
+        use ox_core::agent::{AgentEvent, AgentStopReason};
+        use ox_core::message::Message;
+
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut app = App::new("gemini-4-hydrogen");
+
+        app.submit_user_message("first".into());
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![Message::user("first"), Message::assistant("reply 1")],
+        });
+        app.submit_user_message("second".into());
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("first"),
+                Message::assistant("reply 1"),
+                Message::user("second"),
+                Message::assistant("reply 2"),
+            ],
+        });
+
+        let mut key_events: Vec<io::Result<Event>> = "/rewind"
+            .chars()
+            .map(|ch| {
+                Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Char(ch),
+                    KeyModifiers::NONE,
+                )))
+            })
+            .collect();
+        key_events.push(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))));
+        key_events.push(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Down,
+            KeyModifiers::NONE,
+        ))));
+        key_events.push(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))));
+        key_events.push(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        ))));
+
+        let mut events = Box::pin(stream::iter(key_events));
+        let mut observed: Option<(usize, usize)> = None;
+
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| Box::pin(stream::empty()),
+            |turn_index, messages| {
+                observed = Some((turn_index, messages.len()));
+                Err("sqlite locked".into())
+            },
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        )
+        .await
+        .expect("run_loop should handle rewind cleanly");
+
+        assert_eq!(observed, Some((1, 2)));
+        assert_eq!(app.input(), "second");
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(
+                "failed to rewind session: sqlite locked".into()
+            ))
         );
     }
 }
