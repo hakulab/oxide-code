@@ -147,7 +147,7 @@ pub struct Config {
     pub memory: MemoryConfig,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
-    #[serde(default, alias = "packages")]
+    #[serde(default)]
     pub package_roots: Vec<PathBuf>,
 }
 

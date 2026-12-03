@@ -33,7 +33,7 @@ Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`,
 
 ## Package Roots
 
-`package_roots` (alias `packages`) lists directories that bundle reusable declarative configuration and resources using the same layout:
+`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout:
 
 ```text
 <package-root>/
@@ -109,29 +109,29 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field           | Type     | Default | Description                                                                                                                                                                 |
-| --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                                                       |
-| `theme`         | `string` | None    | Built-in TUI palette (`"catppuccin-mocha"` default, `"catppuccin-latte"`, `"material-dark"`, `"ansi"`), bare `themes/<name>.toml` stem, or path to a custom TOML theme file |
-| `package_roots` | `path[]` | `[]`    | Declarative package root directories (alias: `packages`) loaded in list order before user configuration                                                                     |
+| Field           | Type     | Default | Description                                                                                                                                           |
+| --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                                 |
+| `theme`         | `string` | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes](../tui/themes.md). |
+| `package_roots` | `path[]` | `[]`    | Declarative package root directories loaded in list order before user configuration                                                                   |
 
 ## `[providers.<name>]`
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
-| Field                 | Type                  | Default  | Description                                                                 |
-| --------------------- | --------------------- | -------- | --------------------------------------------------------------------------- |
-| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"` (alias `"open-ai"`), or `"anthropic"` |
-| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                         |
-| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                                   |
-| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                       |
-| `auth_command`        | `string[]`            | None     | Command whose stdout prints a bearer token or API key                       |
-| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted)           |
-| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                          |
-| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                 |
-| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                    |
-| `max_retries`         | `integer`             | None     | Maximum number of retry attempts for transient HTTP or transport errors     |
-| `retry_base_delay_ms` | `integer`             | None     | Base backoff delay in milliseconds between retry attempts                   |
+| Field                 | Type                  | Default  | Description                                                             |
+| --------------------- | --------------------- | -------- | ----------------------------------------------------------------------- |
+| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                 |
+| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                     |
+| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                               |
+| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                   |
+| `auth_command`        | `string[]`            | None     | Command whose stdout prints a bearer token or API key                   |
+| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted)       |
+| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                      |
+| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                             |
+| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                |
+| `max_retries`         | `integer`             | None     | Maximum number of retry attempts for transient HTTP or transport errors |
+| `retry_base_delay_ms` | `integer`             | None     | Base backoff delay in milliseconds between retry attempts               |
 
 ### Credential Resolution Precedence
 

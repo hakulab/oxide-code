@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 use crate::style::config::TuiConfigPatch;
-use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
+use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_THEME_NAMES: &[&str] = &[
     "catppuccin-mocha",
@@ -312,17 +312,8 @@ impl InheritedToml for ThemeLoader {
     type Output = Theme;
     const KIND: &'static str = "theme";
 
-    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>> {
-        if spec.inherits.is_some() && spec.base.is_some() {
-            bail!("theme file cannot set both `inherits` and `base`");
-        }
-        if let Some(parent) = spec.inherits.as_deref() {
-            Ok(ParentRef::Inherits(parent))
-        } else if let Some(name) = spec.base.as_deref() {
-            Ok(ParentRef::BuiltinOnly(name))
-        } else {
-            Ok(ParentRef::None)
-        }
+    fn parent_ref(spec: &Self::Spec) -> Option<&str> {
+        spec.inherits.as_deref()
     }
 
     fn load_builtin(name: &str) -> Option<Self::Output> {
@@ -464,13 +455,10 @@ pub struct OverlayThemePatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemePatch {
-    /// Optional parent theme name (`catppuccin-mocha`, `catppuccin-latte`, `material-dark`,
-    /// `ansi`) or file path inherited for both colors and `[tui]` defaults.
+    /// Optional parent built-in theme name (see [`Theme::builtin_names`]) or file path inherited
+    /// for both colors and `[tui]` defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inherits: Option<String>,
-    /// Optional base built-in palette name (`catppuccin-mocha`, `catppuccin-latte`,
-    /// `material-dark`, `ansi`).
-    pub base: Option<String>,
     /// Window chrome and status bar overrides.
     pub chrome: Option<ChromeThemePatch>,
     /// User, thinking, assistant, and system message overrides.
@@ -668,7 +656,7 @@ mod tests {
     #[test]
     fn from_toml_applies_partial_overrides_on_base_palette() {
         let toml = indoc! {r##"
-            base = "catppuccin-mocha"
+            inherits = "catppuccin-mocha"
 
             [message.user_prefix]
             fg = "#ff00aa"
@@ -724,10 +712,10 @@ mod tests {
     #[test]
     fn from_toml_rejects_unknown_base_and_invalid_hex() {
         let bad_base = indoc! {r#"
-            base = "solarized"
+            inherits = "solarized"
         "#};
-        let err = Theme::from_toml(bad_base).expect_err("unknown base should fail");
-        assert!(err.to_string().contains("unknown base theme"));
+        let err = Theme::from_toml(bad_base).expect_err("unknown parent should fail");
+        assert!(err.to_string().contains("unknown inherited theme"));
 
         let short_hex = indoc! {r##"
             [markdown.heading]
@@ -756,7 +744,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir should be created");
         let path = dir.path().join("custom.toml");
         let toml = indoc! {r##"
-            base = "catppuccin-latte"
+            inherits = "catppuccin-latte"
 
             [markdown.blockquote]
             fg = "#123456"
@@ -783,7 +771,7 @@ mod tests {
     #[test]
     fn theme_patch_roundtrips_through_toml_serialization() {
         let patch = ThemePatch {
-            base: Some("catppuccin-mocha".to_owned()),
+            inherits: Some("catppuccin-mocha".to_owned()),
             markdown: Some(MarkdownThemePatch {
                 rule: Some(StyleSpec {
                     fg: Some("#6c7086".to_owned()),
@@ -836,7 +824,7 @@ mod tests {
     #[test]
     fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
         let theme_toml = indoc! {r#"
-            base = "catppuccin-mocha"
+            inherits = "catppuccin-mocha"
 
             [tui.layout]
             slots = ["header", "transcript", "input", "statusline", "hints"]
@@ -982,13 +970,6 @@ mod tests {
 
         let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
         assert!(err.to_string().contains("cycle"));
-
-        let both_err = Theme::from_toml(indoc! {r#"
-            inherits = "ansi"
-            base = "catppuccin-mocha"
-        "#})
-        .expect_err("simultaneous inherits and base must fail");
-        assert!(both_err.to_string().contains("cannot set both"));
     }
 
     #[test]
@@ -1019,7 +1000,7 @@ mod tests {
     #[test]
     fn from_toml_overrides_table_and_code_tokens_and_inherits_remaining() {
         let toml = indoc! {r##"
-            base = "catppuccin-mocha"
+            inherits = "catppuccin-mocha"
 
             [markdown.table_border]
             fg = "#112233"

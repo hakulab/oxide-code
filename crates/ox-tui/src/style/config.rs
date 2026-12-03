@@ -10,7 +10,7 @@ pub use ox_core::config::{
     TuiGlyphsPatch, TuiInputPatch, TuiLayoutPatch,
 };
 
-use crate::style::loader::{InheritedToml, ParentRef, load_inherited_file, load_inherited_toml};
+use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
@@ -233,8 +233,8 @@ impl TuiConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiPresetFile {
-    /// Optional parent preset name (`default`, `ascii`, `nerd`, `compact`) or relative / absolute
-    /// path to another preset TOML file.
+    /// Optional parent built-in preset name (see [`builtin_tui_preset_names`]) or relative /
+    /// absolute path to another preset TOML file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inherits: Option<String>,
     /// Partial layout overrides (`[layout]`).
@@ -299,11 +299,8 @@ impl InheritedToml for TuiPresetLoader {
     type Output = TuiConfigPatch;
     const KIND: &'static str = "TUI preset";
 
-    fn parent_ref(spec: &Self::Spec) -> Result<ParentRef<'_>> {
-        Ok(match spec.inherits.as_deref() {
-            Some(parent) => ParentRef::Inherits(parent),
-            None => ParentRef::None,
-        })
+    fn parent_ref(spec: &Self::Spec) -> Option<&str> {
+        spec.inherits.as_deref()
     }
 
     fn load_builtin(name: &str) -> Option<Self::Output> {

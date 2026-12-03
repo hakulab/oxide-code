@@ -399,7 +399,7 @@ mod tests {
         std::fs::write(
             file.path(),
             indoc! {r#"
-                base = "catppuccin-latte"
+                inherits = "catppuccin-latte"
 
                 [chrome.border]
                 fg = "cyan"
