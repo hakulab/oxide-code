@@ -1732,4 +1732,47 @@ mod tests {
         app.clear_subagents();
         assert_eq!(app.subagents(), []);
     }
+
+    #[test]
+    fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
+        let mut keymap = crate::input::keymap::Keymap::default();
+        keymap.unbind_command(CommandId::Quit);
+        keymap.bind(KeyChord::ctrl('q'), CommandId::Quit);
+
+        let mut app = App::new("gemini-4-hydrogen").with_keymap(keymap);
+        assert_eq!(
+            app.keymap().chords_for(CommandId::Quit),
+            [KeyChord::ctrl('q')]
+        );
+
+        // Open via Ctrl+Shift+P, filter to /help, and execute SlashCommand target.
+        assert_eq!(
+            app.handle_key(KeyEvent::new(
+                KeyCode::Char('P'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            None
+        );
+        assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+
+        type_text(&mut app, "/help");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(app.overlay().is_none());
+        assert!(matches!(
+            app.entries().last(),
+            Some(TranscriptEntry::Markdown(md)) if md.contains("| `quit` | `Ctrl+Q` | Quit |")
+        ));
+
+        // Open via /palette, filter to open-editor key action, and execute KeyAction target.
+        type_text(&mut app, "/palette");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+        assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+
+        type_text(&mut app, "Ctrl+G");
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::OpenEditor)
+        );
+        assert!(app.overlay().is_none());
+    }
 }

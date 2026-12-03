@@ -934,45 +934,71 @@ fn render_overlay(
             frame.render_widget(widget, area);
         }
 
-        Overlay::Palette { .. } => render_palette_overlay(overlay, ctx, ascii, frame, area),
+        Overlay::Palette {
+            title,
+            selected,
+            query,
+            ..
+        } => {
+            let entries = overlay.filtered_palette_entries();
+            let view = PaletteView::new(title, *selected, query, &entries);
+            render_palette_overlay(view, ctx, ascii, frame, area);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PaletteView<'a> {
+    title: &'a str,
+    selected: usize,
+    query: &'a str,
+    entries: &'a [&'a crate::input::overlay::PaletteEntry],
+}
+
+impl<'a> PaletteView<'a> {
+    const fn new(
+        title: &'a str,
+        selected: usize,
+        query: &'a str,
+        entries: &'a [&'a crate::input::overlay::PaletteEntry],
+    ) -> Self {
+        Self {
+            title,
+            selected,
+            query,
+            entries,
+        }
     }
 }
 
 fn render_palette_overlay(
-    overlay: &Overlay,
+    palette: PaletteView<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
-    let Overlay::Palette {
-        title,
-        selected,
-        query,
-        ..
-    } = overlay
-    else {
-        return;
-    };
     let mut lines = vec![Line::from(Span::styled(
-        format!("search: {query}"),
+        format!("search: {}", palette.query),
         ctx.theme.chrome.muted,
     ))];
-    let entries = overlay.filtered_palette_entries();
-    if entries.is_empty() {
+    if palette.entries.is_empty() {
         lines.push(Line::from(Span::styled(
             "(no matching commands)",
             ctx.theme.chrome.muted,
         )));
     } else {
         let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-        let clamped_selected = (*selected).min(entries.len().saturating_sub(1));
+        let clamped_selected = palette
+            .selected
+            .min(palette.entries.len().saturating_sub(1));
         let window_start = if clamped_selected >= max_visible {
             clamped_selected + 1 - max_visible
         } else {
             0
         };
-        for (idx, entry) in entries
+        for (idx, entry) in palette
+            .entries
             .iter()
             .enumerate()
             .skip(window_start)
@@ -1001,7 +1027,7 @@ fn render_palette_overlay(
         }
     }
     let widget = Paragraph::new(lines).block(overlay_block(
-        format!(" {title} (Enter run, Esc cancel) "),
+        format!(" {} (Enter run, Esc cancel) ", palette.title),
         ctx.theme.chrome.border_focused,
         ascii,
     ));
@@ -1971,5 +1997,29 @@ mod tests {
                 ch as u32
             );
         }
+    }
+
+    #[test]
+    fn render_palette_overlay_and_markdown_help_entry() {
+        let mut app = App::new("gemini-4-hydrogen");
+        for ch in "/help".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        let help_rendered = render_to_string(&app, 90, 60);
+        assert!(help_rendered.contains("Slash Commands"));
+        assert!(help_rendered.contains("Keybindings"));
+
+        app.open_palette();
+        let palette_rendered = render_to_string(&app, 90, 24);
+        assert!(palette_rendered.contains("Command Palette"));
+        assert!(palette_rendered.contains("search:"));
+
+        for ch in "zzzz-no-match".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        let empty_rendered = render_to_string(&app, 90, 24);
+        assert!(empty_rendered.contains("(no matching commands)"));
     }
 }

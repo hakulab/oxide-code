@@ -45,7 +45,15 @@ pub struct KeyChord {
 
 impl KeyChord {
     /// Creates a key chord with explicit code and modifiers.
+    ///
+    /// ASCII alphabetic character keys are normalized to lowercase when modifiers are non-empty.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+        let code = match code {
+            KeyCode::Char(ch) if !modifiers.is_empty() && ch.is_ascii_alphabetic() => {
+                KeyCode::Char(ch.to_ascii_lowercase())
+            }
+            other => other,
+        };
         Self { code, modifiers }
     }
 
@@ -67,16 +75,7 @@ impl KeyChord {
 
 impl From<&KeyEvent> for KeyChord {
     fn from(event: &KeyEvent) -> Self {
-        let code = match event.code {
-            KeyCode::Char(ch) if !event.modifiers.is_empty() && ch.is_ascii_alphabetic() => {
-                KeyCode::Char(ch.to_ascii_lowercase())
-            }
-            other => other,
-        };
-        Self {
-            code,
-            modifiers: event.modifiers,
-        }
+        Self::new(event.code, event.modifiers)
     }
 }
 
@@ -784,6 +783,9 @@ mod tests {
 
     #[test]
     fn key_chord_parses_and_formats_canonically() {
+        assert_eq!(KeyChord::ctrl('Q'), KeyChord::ctrl('q'));
+        assert_eq!(KeyChord::alt('X'), KeyChord::alt('x'));
+
         let cases = [
             ("ctrl+q", KeyChord::ctrl('q'), "Ctrl+Q"),
             (
