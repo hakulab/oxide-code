@@ -48,7 +48,7 @@ impl ScopePrefixes {
 
 /// Semantic token category mapped onto the active [`Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HighlightToken {
+enum HighlightToken {
     Plain,
     Keyword,
     String,
@@ -70,12 +70,17 @@ impl HighlightToken {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveSyntax {
+    name: String,
+    parse_state: ParseState,
+    scope_stack: ScopeStack,
+}
+
 /// Cross-line parser state carried across lines of a single fenced code block.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct HighlightState {
-    parse_state: Option<ParseState>,
-    scope_stack: ScopeStack,
-    syntax_name: Option<String>,
+    active: Option<ActiveSyntax>,
 }
 
 /// Highlights a single line of a fenced code block using `lang` and cross-line `state`.
@@ -96,14 +101,13 @@ pub(crate) fn highlight_code_line(
         return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
     };
 
-    if state.syntax_name.as_deref() != Some(syntax.name.as_str()) {
-        state.parse_state = Some(ParseState::new(syntax));
-        state.scope_stack = ScopeStack::new();
-        state.syntax_name = Some(syntax.name.clone());
-    }
-
-    let Some(parse_state) = state.parse_state.as_mut() else {
-        return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
+    let active = match state.active.as_mut() {
+        Some(active) if active.name == syntax.name => active,
+        _ => state.active.insert(ActiveSyntax {
+            name: syntax.name.clone(),
+            parse_state: ParseState::new(syntax),
+            scope_stack: ScopeStack::new(),
+        }),
     };
 
     let mut owned = String::with_capacity(line.len() + 1);
@@ -112,7 +116,7 @@ pub(crate) fn highlight_code_line(
         owned.push('\n');
     }
 
-    let Ok(ops) = parse_state.parse_line(&owned, &SYNTAX_SET) else {
+    let Ok(ops) = active.parse_state.parse_line(&owned, &SYNTAX_SET) else {
         return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
     };
 
@@ -122,20 +126,16 @@ pub(crate) fn highlight_code_line(
     for (offset, op) in ops {
         let clamped = offset.min(line.len());
         if clamped > pos {
-            let token = classify_scope(&state.scope_stack);
+            let token = classify_scope(&active.scope_stack);
             push_span(&mut spans, &line[pos..clamped], token.style(theme));
             pos = clamped;
         }
-        _ = state.scope_stack.apply(&op);
+        _ = active.scope_stack.apply(&op);
     }
 
     if pos < line.len() {
-        let token = classify_scope(&state.scope_stack);
+        let token = classify_scope(&active.scope_stack);
         push_span(&mut spans, &line[pos..], token.style(theme));
-    }
-
-    if spans.is_empty() {
-        spans.push(Span::styled(line.to_owned(), theme.markdown.code_block));
     }
 
     spans
@@ -307,54 +307,60 @@ mod tests {
             (
                 "python",
                 "def greet(name: str): return 'hi' # note",
-                "return",
+                Some("return"),
                 Some("# note"),
                 Some("'hi'"),
             ),
             (
                 "bash",
                 "if [ -f \"a\" ]; then export X=1; fi # done",
-                "if",
+                Some("if"),
                 Some("# done"),
                 Some("\"a\""),
             ),
             (
                 "typescript",
                 "return `hi ${x}`; // ts",
-                "return",
+                Some("return"),
                 Some("// ts"),
                 Some("`hi ${x}`"),
             ),
             (
                 "toml",
                 "name = \"ox\" # pkg",
-                "",
+                None,
                 Some("# pkg"),
                 Some("\"ox\""),
             ),
             (
                 "json",
                 "{\"enabled\": true, \"count\": 42}",
-                "",
+                None,
                 None,
                 Some("\"enabled\""),
             ),
             (
                 "nix",
                 "let x = \"hello\"; in x # nix",
-                "let",
+                Some("let"),
                 Some("# nix"),
                 Some("\"hello\""),
             ),
-            ("dockerfile", "FROM alpine:3.20", "FROM", None, None),
-            ("dockerfile", "# base image", "", Some("# base image"), None),
+            ("dockerfile", "FROM alpine:3.20", Some("FROM"), None, None),
+            (
+                "dockerfile",
+                "# base image",
+                None,
+                Some("# base image"),
+                None,
+            ),
         ];
 
         for (lang, line, keyword, comment, string_lit) in cases {
             let mut state = HighlightState::default();
             let spans = highlight_code_line(line, lang, &mut state, &theme);
 
-            if !keyword.is_empty() {
+            if let Some(keyword) = keyword {
                 assert!(
                     spans
                         .iter()
@@ -379,5 +385,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn handles_info_string_attributes_and_multibyte_utf8() {
+        let theme = Theme::default();
+        let mut state = HighlightState::default();
+
+        let spans = highlight_code_line(
+            "fn greet() { let s = \"你好\"; // 注释",
+            "rust,no_run",
+            &mut state,
+            &theme,
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "fn" && s.style == theme.code.keyword)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "\"你好\"" && s.style == theme.code.string)
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.content == "// 注释" && s.style == theme.code.comment)
+        );
     }
 }
