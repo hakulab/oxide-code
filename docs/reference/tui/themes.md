@@ -16,17 +16,18 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                                     | Source                                                                         |
-| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------ |
-| `default`          | Dark / light-safe ANSI terminal default palette | [`default.toml`](../../../crates/ox-tui/themes/default.toml)                   |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette        | [`catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette       | [`catppuccin-latte.toml`](../../../crates/ox-tui/themes/catppuccin-latte.toml) |
+| Name               | Description                                                              | Source                                                                         |
+| ------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette (default)                       | [`catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette                                | [`catppuccin-latte.toml`](../../../crates/ox-tui/themes/catppuccin-latte.toml) |
+| `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`](../../../crates/ox-tui/themes/material-dark.toml)       |
+| `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`](../../../crates/ox-tui/themes/ansi.toml)                         |
 
 ## Writing a Custom Theme
 
-Start from an optional `inherits` (or `base`) parent theme, which defaults to `default`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
+Start from an optional `inherits` (or `base`) parent theme, which defaults to `catppuccin-mocha`, and override only the semantic slots or `[tui]` sections you want to change. Unknown keys are rejected.
 
-`inherits` accepts a built-in theme name (`default`, `catppuccin-mocha`, `catppuccin-latte`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
+`inherits` accepts a built-in theme name (`catppuccin-mocha`, `catppuccin-latte`, `material-dark`, `ansi`) or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
 See [TUI](tui.md#precedence) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
 
@@ -87,6 +88,7 @@ Slots are grouped into 6 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `markdown.heading`         | Markdown heading lines                          |
 | `markdown.bullet`          | Markdown list bullet markers                    |
 | `markdown.inline_code`     | Markdown inline code spans                      |
+| `markdown.link`            | Markdown links, bare URLs, and issue references |
 | `markdown.code_block`      | Markdown fenced code block body                 |
 | `markdown.code_fence`      | Markdown fenced code block borders and language |
 | `markdown.blockquote`      | Markdown blockquote prefix and text             |
@@ -102,7 +104,7 @@ Slots are grouped into 6 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `overlay.selected`         | Highlighted overlay list or confirmation item   |
 | `overlay.item`             | Unselected overlay list or confirmation item    |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 32 slots.
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting all 33 slots.
 
 ## Bundled `[tui]` Defaults
 

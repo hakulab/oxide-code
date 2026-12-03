@@ -109,11 +109,11 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field           | Type     | Default | Description                                                                                                                                         |
-| --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                               |
-| `theme`         | `string` | None    | Built-in TUI palette (`"default"`, `"catppuccin-mocha"`, `"catppuccin-latte"`), bare `themes/<name>.toml` stem, or path to a custom TOML theme file |
-| `package_roots` | `path[]` | `[]`    | Declarative package root directories (alias: `packages`) loaded in list order before user configuration                                             |
+| Field           | Type     | Default | Description                                                                                                                                                                 |
+| --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                                                       |
+| `theme`         | `string` | None    | Built-in TUI palette (`"catppuccin-mocha"` default, `"catppuccin-latte"`, `"material-dark"`, `"ansi"`), bare `themes/<name>.toml` stem, or path to a custom TOML theme file |
+| `package_roots` | `path[]` | `[]`    | Declarative package root directories (alias: `packages`) loaded in list order before user configuration                                                                     |
 
 ## `[providers.<name>]`
 
