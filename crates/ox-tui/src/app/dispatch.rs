@@ -1,0 +1,430 @@
+//! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+
+use ox_core::agent::SteeringMode;
+use ox_core::session::is_user_turn;
+
+use crate::input::command::CommandEffect;
+use crate::input::keymap::CommandId;
+use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
+
+use super::{App, AppAction, message_text};
+
+/// Number of lines scrolled by `PageUp` and `PageDown`.
+const PAGE_SCROLL_STEP: u16 = 5;
+/// Maximum character length of a user prompt preview in the `/rewind` picker.
+const REWIND_PREVIEW_MAX_CHARS: usize = 60;
+
+impl App {
+    /// Handles a terminal mouse event for transcript wheel scrolling.
+    ///
+    /// Mouse wheel events are ignored while an inline overlay is open.
+    pub const fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let step = self.tui_config.input.mouse_scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll = self.scroll.saturating_add(step);
+            }
+
+            MouseEventKind::ScrollDown => {
+                self.scroll = self.scroll.saturating_sub(step);
+            }
+
+            _ => {}
+        }
+    }
+
+    /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if key.kind != KeyEventKind::Press {
+            return None;
+        }
+
+        if self.keymap.resolve(&key) == Some(CommandId::Quit) {
+            self.should_quit = true;
+            return Some(AppAction::Quit);
+        }
+
+        if let Some(overlay) = self.overlay.as_mut() {
+            if let Some(outcome) = overlay.handle_key(key) {
+                self.overlay = None;
+                let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
+                let rewind_prefill = self.rewind_picker_prefill.take();
+                if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
+                    self.set_input(selected.clone());
+                }
+                let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
+                    OverlayOutcome::Selected(label) => {
+                        parse_rewind_turn_index(label).map(|turn_index| (turn_index, prefill))
+                    }
+                    _ => None,
+                });
+                let palette_target = match &outcome {
+                    OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
+                    _ => None,
+                };
+                self.last_overlay_outcome = Some(outcome);
+                if let Some((turn_index, prefill)) = rewind_selection {
+                    self.apply_rewind(turn_index, prefill);
+                    return Some(AppAction::Rewind {
+                        turn_index,
+                        prefill,
+                    });
+                }
+                if let Some(target) = palette_target {
+                    return self.execute_palette_target(target);
+                }
+            }
+            return None;
+        }
+
+        if let Some(command) = self.keymap.resolve(&key) {
+            return self.execute_command_id(command);
+        }
+
+        if let KeyCode::Char(ch) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            self.input.insert_char(ch);
+            self.reset_history_browsing();
+        }
+
+        None
+    }
+
+    fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
+        match command {
+            CommandId::Quit => {
+                self.should_quit = true;
+                Some(AppAction::Quit)
+            }
+            CommandId::QuitIfEmpty => {
+                if self.input.is_empty() {
+                    self.should_quit = true;
+                    Some(AppAction::Quit)
+                } else {
+                    self.input.delete();
+                    self.reset_history_browsing();
+                    None
+                }
+            }
+            CommandId::DismissOverlay => {
+                if self.overlay.take().is_some() {
+                    self.reverse_search_active = false;
+                    self.rewind_picker_prefill = None;
+                    self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
+                }
+                None
+            }
+            CommandId::ToggleExpand => {
+                self.expanded = !self.expanded;
+                None
+            }
+            CommandId::ClearScreen => {
+                self.clear_screen(None);
+                Some(AppAction::ClearScreen)
+            }
+            CommandId::Submit => self.handle_submit(),
+            CommandId::SteerInterrupt => self.handle_steer_interrupt(),
+            CommandId::OpenPalette => {
+                self.open_palette();
+                None
+            }
+            CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
+            CommandId::ScrollUp => {
+                self.scroll = self.scroll.saturating_add(1);
+                None
+            }
+            CommandId::ScrollDown => {
+                self.scroll = self.scroll.saturating_sub(1);
+                None
+            }
+            CommandId::PageUp => {
+                self.scroll = self.scroll.saturating_add(PAGE_SCROLL_STEP);
+                None
+            }
+            CommandId::PageDown => {
+                self.scroll = self.scroll.saturating_sub(PAGE_SCROLL_STEP);
+                None
+            }
+            other => {
+                self.execute_input_command(other);
+                None
+            }
+        }
+    }
+
+    fn execute_input_command(&mut self, command: CommandId) {
+        match command {
+            CommandId::InsertNewline => {
+                self.input.insert_char('\n');
+                self.reset_history_browsing();
+            }
+            CommandId::Backspace => {
+                self.input.backspace();
+                self.reset_history_browsing();
+            }
+            CommandId::Delete => {
+                self.input.delete();
+                self.reset_history_browsing();
+            }
+            CommandId::MoveCursorLeft => self.input.move_left(),
+            CommandId::MoveCursorRight => self.input.move_right(),
+            CommandId::MoveCursorHome => self.input.move_home(),
+            CommandId::MoveCursorEnd => self.input.move_end(),
+            CommandId::MoveLineStart => self.input.move_line_start(),
+            CommandId::MoveLineEnd => self.input.move_line_end(),
+            CommandId::MoveWordLeft => self.input.move_word_left(),
+            CommandId::MoveWordRight => self.input.move_word_right(),
+            CommandId::KillToLineStart => {
+                self.input.kill_to_line_start();
+                self.reset_history_browsing();
+            }
+            CommandId::KillToLineEnd => {
+                self.input.kill_to_line_end();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordLeft => {
+                self.input.kill_word_left();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordRight => {
+                self.input.kill_word_right();
+                self.reset_history_browsing();
+            }
+            CommandId::Yank => {
+                self.input.yank();
+                self.reset_history_browsing();
+            }
+            CommandId::HistoryPrev => self.history_prev(),
+            CommandId::HistoryNext => self.history_next(),
+            CommandId::ReverseSearch => self.open_reverse_search(),
+            _ => {}
+        }
+    }
+
+    fn reset_history_browsing(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
+    fn handle_submit(&mut self) -> Option<AppAction> {
+        if self.input.as_str().trim().is_empty() {
+            return None;
+        }
+
+        if self.input.as_str().trim_start().starts_with('/') {
+            let text = self.input.take_text();
+            self.record_history(&text);
+            if let Some(effect) = self.commands.dispatch(&text) {
+                return self.apply_command_effect(effect);
+            }
+            return None;
+        }
+
+        if self.is_busy() {
+            let text = self.input.take_text();
+            self.record_history(&text);
+            return Some(AppAction::Steer {
+                text,
+                mode: SteeringMode::Queue,
+            });
+        }
+
+        let text = self.input.take_text();
+        self.record_history(&text);
+        Some(AppAction::Submit(text))
+    }
+
+    fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
+        if !self.is_busy() || self.input.as_str().trim().is_empty() {
+            return None;
+        }
+        let text = self.input.take_text();
+        self.record_history(&text);
+        Some(AppAction::Steer {
+            text,
+            mode: SteeringMode::Interrupt,
+        })
+    }
+
+    fn open_rewind_picker(&mut self, prefill: bool) {
+        if self.is_busy() {
+            self.push_system_message("cannot rewind while the agent is busy");
+            return;
+        }
+        let items: Vec<String> = self
+            .messages
+            .iter()
+            .filter(|message| is_user_turn(message))
+            .enumerate()
+            .map(|(idx, message)| {
+                let preview = truncate_rewind_preview(&message_text(message));
+                format!("#{}: {preview}", idx + 1)
+            })
+            .collect();
+        if items.is_empty() {
+            self.push_system_message("no user turns to rewind to");
+            return;
+        }
+        self.open_overlay(Overlay::select("Rewind to turn", items));
+        self.rewind_picker_prefill = Some(prefill);
+    }
+
+    fn record_history(&mut self, text: &str) {
+        if self.history.last().map(String::as_str) != Some(text) {
+            self.history.push(text.to_owned());
+        }
+        self.history_index = None;
+        self.history_draft = None;
+    }
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        match self.history_index {
+            None => {
+                self.history_draft = Some(self.input.as_str().to_owned());
+                let idx = self.history.len() - 1;
+                self.history_index = Some(idx);
+                self.input.set_text(self.history[idx].clone());
+            }
+
+            Some(0) => {}
+
+            Some(idx) => {
+                let prev = idx - 1;
+                self.history_index = Some(prev);
+                self.input.set_text(self.history[prev].clone());
+            }
+        }
+    }
+
+    fn history_next(&mut self) {
+        let Some(idx) = self.history_index else {
+            return;
+        };
+        if idx + 1 < self.history.len() {
+            let next = idx + 1;
+            self.history_index = Some(next);
+            self.input.set_text(self.history[next].clone());
+        } else {
+            self.history_index = None;
+            let draft = self.history_draft.take().unwrap_or_default();
+            self.input.set_text(draft);
+        }
+    }
+
+    fn open_reverse_search(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let items: Vec<String> = self.history.iter().rev().cloned().collect();
+        self.overlay = Some(Overlay::select("Reverse search", items));
+        self.reverse_search_active = true;
+    }
+
+    fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
+        match target {
+            PaletteTarget::SlashCommand(name) => {
+                let input = format!("/{name}");
+                self.commands
+                    .dispatch(&input)
+                    .and_then(|effect| self.apply_command_effect(effect))
+            }
+
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action),
+        }
+    }
+
+    fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
+        match effect {
+            CommandEffect::Quit => {
+                self.should_quit = true;
+                Some(AppAction::Quit)
+            }
+
+            CommandEffect::ClearTranscript => {
+                self.entries.clear();
+                self.visible_start = 0;
+                self.hidden_turns = 0;
+                self.messages.clear();
+                self.scroll = 0;
+                None
+            }
+
+            CommandEffect::ClearScreen(keep_turns) => {
+                self.clear_screen(keep_turns);
+                Some(AppAction::ClearScreen)
+            }
+
+            CommandEffect::ShowHelp => {
+                let help = self.commands.format_help_markdown(&self.keymap);
+                self.push_markdown_message(help);
+                None
+            }
+
+            CommandEffect::OpenPalette => {
+                self.open_palette();
+                None
+            }
+
+            CommandEffect::OpenRewind { prefill } => {
+                self.open_rewind_picker(prefill);
+                None
+            }
+
+            CommandEffect::SystemMessage(msg) => {
+                self.push_system_message(msg);
+                None
+            }
+
+            CommandEffect::OpenOverlay(overlay) => {
+                self.open_overlay(overlay);
+                None
+            }
+
+            CommandEffect::SubmitPrompt(prompt) => {
+                if self.is_busy() {
+                    None
+                } else {
+                    Some(AppAction::Submit(prompt))
+                }
+            }
+
+            CommandEffect::Fork(turn) => {
+                if self.is_busy() {
+                    self.push_system_message("cannot fork while a turn is in progress");
+                    None
+                } else {
+                    Some(AppAction::Fork(turn))
+                }
+            }
+        }
+    }
+}
+
+fn truncate_rewind_preview(text: &str) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let prefix: String = chars.by_ref().take(REWIND_PREVIEW_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn parse_rewind_turn_index(label: &str) -> Option<usize> {
+    let rest = label.strip_prefix('#')?;
+    let (num, _) = rest.split_once(':')?;
+    let one_based: usize = num.parse().ok()?;
+    one_based.checked_sub(1)
+}
