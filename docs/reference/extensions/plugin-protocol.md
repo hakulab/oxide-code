@@ -268,13 +268,13 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":9,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":10,"method":"shutdown","params":{}}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":9,"result":{}}
+{"jsonrpc":"2.0","id":10,"result":{}}
 ```
 
 ## Plugin-to-Host Callbacks
