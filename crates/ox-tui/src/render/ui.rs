@@ -1162,7 +1162,7 @@ mod tests {
         }
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        let help_rendered = render_to_string(&app, 90, 60);
+        let help_rendered = render_to_string(&app, 90, 70);
         assert!(help_rendered.contains("Slash Commands"));
         assert!(help_rendered.contains("Keybindings"));
 
