@@ -61,7 +61,7 @@ impl McpBridge {
                     return (Some(RpcResponse::err(id, err)), false);
                 }
                 (
-                    Some(json_response(id, json!({ "tools": &self.tools }))),
+                    Some(RpcResponse::ok(id, json!({ "tools": &self.tools }))),
                     false,
                 )
             }
@@ -187,7 +187,7 @@ impl McpBridge {
         if let Err(err) = self.refresh_commands().await {
             return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
         }
-        json_response(id, json!({ "commands": &self.commands }))
+        RpcResponse::ok(id, json!({ "commands": &self.commands }))
     }
 
     async fn handle_command_invoke(&mut self, id: Value, raw_params: Value) -> RpcResponse {

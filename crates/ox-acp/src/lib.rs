@@ -90,14 +90,14 @@ where
         Ok(())
     }
 
-    async fn handle_line(&mut self, line: &str) -> Result<bool> {
+    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
         let req: RpcRequest = match serde_json::from_str(line) {
             Ok(req) => req,
 
             Err(err) => {
                 self.write_error(None, ERR_PARSE, format!("parse error: {err}"))
                     .await?;
-                return Ok(false);
+                return Ok(None);
             }
         };
 
@@ -108,8 +108,16 @@ where
                 format!("unsupported jsonrpc version `{}`", req.jsonrpc),
             )
             .await?;
-            return Ok(false);
+            return Ok(None);
         }
+
+        Ok(Some(req))
+    }
+
+    async fn handle_line(&mut self, line: &str) -> Result<bool> {
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(false);
+        };
 
         match req.method.as_str() {
             "initialize" => {
@@ -318,25 +326,9 @@ where
             return Ok(InFlightAction::Continue);
         }
 
-        let req: RpcRequest = match serde_json::from_str(line) {
-            Ok(req) => req,
-
-            Err(err) => {
-                self.write_error(None, ERR_PARSE, format!("invalid JSON-RPC request: {err}"))
-                    .await?;
-                return Ok(InFlightAction::Continue);
-            }
-        };
-
-        if req.jsonrpc != JSONRPC_VERSION {
-            self.write_error(
-                req.id,
-                ERR_INVALID_REQUEST,
-                format!("unsupported jsonrpc version `{}`", req.jsonrpc),
-            )
-            .await?;
+        let Some(req) = self.parse_request(line).await? else {
             return Ok(InFlightAction::Continue);
-        }
+        };
 
         if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
             if let Some(cancel_id) = req.id {
