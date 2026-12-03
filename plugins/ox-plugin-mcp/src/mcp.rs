@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::BufReader;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
@@ -350,29 +350,17 @@ impl StdioMcpClient {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
+        let payload = ox_jsonrpc::Request::new(id, method, params);
 
         let fut = async {
             let mut io = self.io.lock().await;
-            write_ndjson_line(&mut io.stdin, &payload).await?;
+            ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
 
-            let mut line = String::new();
             loop {
-                line.clear();
-                let n = io.stdout.read_line(&mut line).await?;
-                if n == 0 {
+                let Some(line) = ox_jsonrpc::read_line(&mut io.stdout).await? else {
                     return Err(McpError::Closed);
-                }
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let msg: Value = serde_json::from_str(trimmed)?;
+                };
+                let msg: Value = serde_json::from_str(&line)?;
                 // Skip server-initiated notifications while waiting for our response id.
                 if msg.get("id").and_then(Value::as_u64) != Some(id) {
                     continue;
@@ -390,13 +378,10 @@ impl StdioMcpClient {
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        });
+        let payload = ox_jsonrpc::Notification::new(method, params);
         let mut io = self.io.lock().await;
-        write_ndjson_line(&mut io.stdin, &payload).await
+        ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
+        Ok(())
     }
 
     async fn shutdown(self) {
@@ -526,14 +511,6 @@ impl HttpMcpClient {
         }
         Ok(())
     }
-}
-
-async fn write_ndjson_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), McpError> {
-    let mut encoded = serde_json::to_string(payload)?;
-    encoded.push('\n');
-    stdin.write_all(encoded.as_bytes()).await?;
-    stdin.flush().await?;
-    Ok(())
 }
 
 fn parse_sse_json_rpc(body: &str, expected_id: u64) -> Result<Value, McpError> {

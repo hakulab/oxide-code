@@ -6,6 +6,7 @@
 
 | Path                    | Role                                                                                                              |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `crates/ox-jsonrpc`     | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                  |
 | `crates/ox-core`        | Frontend-agnostic core library: message types, provider configuration, wire adapters, tools, and extension hosts. |
 | `crates/ox-tui`         | Terminal UI crate built on `ox-core`.                                                                             |
 | `crates/ox-acp`         | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                |
@@ -19,11 +20,15 @@ flowchart LR
   ox["crates/ox"] --> ox_tui["crates/ox-tui"] --> ox_core["crates/ox-core"]
   ox --> ox_acp["crates/ox-acp"] --> ox_core
   ox --> ox_core
+  ox_core --> ox_jsonrpc["crates/ox-jsonrpc"]
+  ox_acp --> ox_jsonrpc
   ox_core -. "stdio JSON-RPC" .-> mcp["plugins/ox-plugin-mcp"]
+  mcp --> ox_jsonrpc
 ```
 
 - `ox` is the only crate that parses CLI flags and bootstraps the runtime.
 - `ox-tui` depends on `ox-core` for domain types, events, and commands. It does not perform direct network I/O or CLI parsing.
-- `ox-acp` depends on `ox-core` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
+- `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
 - `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
+- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox-core`, `ox-acp`, and `plugins/ox-plugin-mcp`.
 - External plugins under `plugins/` are separate executables with no Rust crate dependency on `ox-core` internals.

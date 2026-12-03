@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+ox-jsonrpc.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

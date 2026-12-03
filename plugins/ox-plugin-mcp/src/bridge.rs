@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::{Mutex, oneshot};
 
@@ -70,22 +70,23 @@ impl McpBridge {
                 if let Err(err) = self.ensure_initialized().await {
                     return (Some(RpcResponse::err(id, err)), false);
                 }
-                let params: ToolCallParams = match serde_json::from_value(req.params) {
-                    Ok(parsed) => parsed,
+                let params: ToolCallParams =
+                    match serde_json::from_value(req.params.unwrap_or(Value::Null)) {
+                        Ok(parsed) => parsed,
 
-                    Err(err) => {
-                        return (
-                            Some(RpcResponse::err(
-                                id,
-                                RpcError::new(
-                                    RPC_INVALID_PARAMS,
-                                    format!("invalid tool/call params: {err}"),
-                                ),
-                            )),
-                            false,
-                        );
-                    }
-                };
+                        Err(err) => {
+                            return (
+                                Some(RpcResponse::err(
+                                    id,
+                                    RpcError::new(
+                                        RPC_INVALID_PARAMS,
+                                        format!("invalid tool/call params: {err}"),
+                                    ),
+                                )),
+                                false,
+                            );
+                        }
+                    };
                 match self.call_tool(params).await {
                     Ok(result) => (Some(json_response(id, result)), false),
 
@@ -96,7 +97,10 @@ impl McpBridge {
             "command/list" => (Some(self.handle_command_list(id).await), false),
 
             "command/invoke" => (
-                Some(self.handle_command_invoke(id, req.params).await),
+                Some(
+                    self.handle_command_invoke(id, req.params.unwrap_or(Value::Null))
+                        .await,
+                ),
                 false,
             ),
 
@@ -431,15 +435,10 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
 
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let (response, should_exit) = match serde_json::from_str::<RpcRequest>(trimmed) {
+    while let Some(line) = ox_jsonrpc::read_line(&mut reader).await? {
+        let (response, should_exit) = match serde_json::from_str::<RpcRequest>(&line) {
             Ok(req) if !allow_shutdown && req.method == "shutdown" => (
                 req.id.map(|id| {
                     RpcResponse::err(
@@ -465,11 +464,7 @@ where
         };
 
         if let Some(resp) = response {
-            let mut encoded = serde_json::to_string(&resp)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-            encoded.push('\n');
-            writer.write_all(encoded.as_bytes()).await?;
-            writer.flush().await?;
+            ox_jsonrpc::write_message(&mut writer, &resp).await?;
         }
 
         if should_exit && allow_shutdown {
@@ -765,12 +760,10 @@ mod tests {
         let mut bridge = McpBridge::new(McpConfig::default());
 
         let (resp, should_exit) = bridge
-            .handle_request(RpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: None,
-                method: "notifications/cancelled".to_owned(),
-                params: json!({}),
-            })
+            .handle_request(RpcRequest::notification(
+                "notifications/cancelled",
+                json!({}),
+            ))
             .await;
         assert!(resp.is_none());
         assert!(!should_exit);
@@ -797,12 +790,7 @@ mod tests {
         ];
         for (id, method, params, expected_msg) in cases {
             let (resp, should_exit) = bridge
-                .handle_request(RpcRequest {
-                    jsonrpc: "2.0".to_owned(),
-                    id: Some(json!(id)),
-                    method: method.to_owned(),
-                    params,
-                })
+                .handle_request(RpcRequest::new(id, method, params))
                 .await;
             assert!(!should_exit);
             let err = resp.expect("response").error.expect("error");
@@ -855,12 +843,7 @@ mod tests {
 
         let mut bridge = McpBridge::new(McpConfig { servers });
         let (resp, should_exit) = bridge
-            .handle_request(RpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(1)),
-                method: "initialize".to_owned(),
-                params: json!({}),
-            })
+            .handle_request(RpcRequest::new(1, "initialize", json!({})))
             .await;
         assert!(!should_exit);
         let err = resp.expect("response").error.expect("error");

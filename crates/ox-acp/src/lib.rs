@@ -8,24 +8,21 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{
-    AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, Lines,
-};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader, Lines};
 
 use ox_core::agent::{Agent, AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_jsonrpc::{
+    INTERNAL_ERROR as ERR_INTERNAL, INVALID_PARAMS as ERR_INVALID_PARAMS,
+    INVALID_REQUEST as ERR_INVALID_REQUEST, METHOD_NOT_FOUND as ERR_METHOD_NOT_FOUND,
+    Notification as RpcNotification, PARSE_ERROR as ERR_PARSE, Request as RpcRequest,
+    Response as RpcResponse, RpcError,
+};
 
-const JSONRPC_VERSION: &str = "2.0";
 const ACP_PROTOCOL_VERSION: u32 = 1;
-
-const ERR_PARSE: i64 = -32700;
-const ERR_INVALID_REQUEST: i64 = -32600;
-const ERR_METHOD_NOT_FOUND: i64 = -32601;
-const ERR_INVALID_PARAMS: i64 = -32602;
-const ERR_INTERNAL: i64 = -32603;
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
@@ -101,7 +98,7 @@ where
             }
         };
 
-        if req.jsonrpc != JSONRPC_VERSION {
+        if !req.is_valid_version() {
             self.write_error(
                 req.id,
                 ERR_INVALID_REQUEST,
@@ -497,25 +494,21 @@ where
     }
 
     async fn write_session_update(&mut self, session_id: &str, update: Value) -> Result<()> {
-        let notification = json!({
-            "jsonrpc": JSONRPC_VERSION,
-            "method": "session/update",
-            "params": {
+        let notification = RpcNotification::new(
+            "session/update",
+            json!({
                 "sessionId": session_id,
                 "update": update,
-            },
-        });
-        self.write_json(&notification).await
+            }),
+        );
+        ox_jsonrpc::write_message(&mut self.writer, &notification).await?;
+        Ok(())
     }
 
     async fn write_result(&mut self, id: Value, result: Value) -> Result<()> {
-        let response = RpcResponse {
-            jsonrpc: JSONRPC_VERSION,
-            id,
-            result: Some(result),
-            error: None,
-        };
-        self.write_json(&response).await
+        let response = RpcResponse::ok(id, result);
+        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
+        Ok(())
     }
 
     async fn write_error(&mut self, id: Option<Value>, code: i64, message: String) -> Result<()> {
@@ -524,20 +517,8 @@ where
         else {
             return Ok(());
         };
-        let response = RpcResponse {
-            jsonrpc: JSONRPC_VERSION,
-            id,
-            result: None,
-            error: Some(RpcError { code, message }),
-        };
-        self.write_json(&response).await
-    }
-
-    async fn write_json<T: Serialize>(&mut self, payload: &T) -> Result<()> {
-        let encoded = serde_json::to_string(payload)?;
-        self.writer.write_all(encoded.as_bytes()).await?;
-        self.writer.write_all(b"\n").await?;
-        self.writer.flush().await?;
+        let response = RpcResponse::err(id, RpcError::new(code, message));
+        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
         Ok(())
     }
 }
@@ -569,30 +550,6 @@ fn is_cancel_for(params: Option<&Value>, session_id: &str) -> bool {
     params
         .and_then(|value| serde_json::from_value::<SessionCancelParams>(value.clone()).ok())
         .is_some_and(|cancel| cancel.session_id == session_id)
-}
-
-#[derive(Debug, Deserialize)]
-struct RpcRequest {
-    jsonrpc: String,
-    id: Option<Value>,
-    method: String,
-    params: Option<Value>,
-}
-
-#[derive(Debug, Serialize)]
-struct RpcResponse {
-    jsonrpc: &'static str,
-    id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<RpcError>,
-}
-
-#[derive(Debug, Serialize)]
-struct RpcError {
-    code: i64,
-    message: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -645,49 +602,32 @@ struct PromptBlock {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use anyhow::{Result, anyhow};
     use async_trait::async_trait;
     use futures_util::stream;
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use tokio::io::{BufReader, duplex};
+    use tokio::io::{AsyncWriteExt as _, BufReader, duplex};
 
     use ox_core::agent::{Agent, AgentConfig};
     use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
+    use ox_core::test_support::ScriptedWire;
     use ox_core::tools::{ToolContext, ToolRegistry};
 
     use super::*;
 
     type TurnOutcome = std::result::Result<Vec<ResponseEvent>, ClientError>;
 
-    struct ScriptedWire {
-        turns: Mutex<VecDeque<TurnOutcome>>,
-    }
-
-    impl ScriptedWire {
-        fn new(turns: Vec<TurnOutcome>) -> Arc<Self> {
-            Arc::new(Self {
-                turns: Mutex::new(turns.into()),
-            })
-        }
-    }
-
-    #[async_trait]
-    impl Wire for ScriptedWire {
-        async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
-            let outcome = self
-                .turns
-                .lock()
-                .expect("lock poisoned")
-                .pop_front()
-                .expect("unexpected extra turn");
-            let events = outcome?;
-            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
-        }
+    fn scripted_wire(turns: Vec<TurnOutcome>) -> Arc<ScriptedWire> {
+        Arc::new(ScriptedWire::new(
+            turns
+                .into_iter()
+                .map(|turn| turn.map(|events| events.into_iter().map(Ok).collect()))
+                .collect(),
+        ))
     }
 
     struct BlockingWire;
@@ -731,7 +671,7 @@ mod tests {
     async fn initialize_session_prompt_and_shutdown_over_duplex() -> Result<()> {
         let dir = TempDir::new()?;
         let default_cwd = dir.path().to_path_buf();
-        let wire = ScriptedWire::new(vec![Ok(vec![
+        let wire = scripted_wire(vec![Ok(vec![
             ResponseEvent::ReasoningDelta {
                 text: "plan".to_owned(),
                 signature: None,
@@ -830,7 +770,7 @@ mod tests {
         std::fs::write(&file, "hello from disk\n")?;
         let default_cwd = dir.path().to_path_buf();
 
-        let wire = ScriptedWire::new(vec![
+        let wire = scripted_wire(vec![
             Ok(vec![
                 ResponseEvent::ToolCall {
                     id: "call_1".to_owned(),
@@ -1277,7 +1217,7 @@ mod tests {
     async fn prompt_agent_error_emits_internal_error() -> Result<()> {
         let dir = TempDir::new()?;
         let default_cwd = dir.path().to_path_buf();
-        let wire = ScriptedWire::new(vec![Err(ClientError::StreamParse(
+        let wire = scripted_wire(vec![Err(ClientError::StreamParse(
             "upstream boom".to_owned(),
         ))]);
 
