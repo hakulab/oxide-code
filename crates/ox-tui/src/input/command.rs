@@ -83,6 +83,10 @@ pub enum CommandEffect {
     SubmitPrompt(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Copy the last assistant message's raw Markdown to the clipboard.
+    CopyLastAssistant,
+    /// Copy a code block from recent assistant output, optionally by 1-based index.
+    CopyCodeBlock(Option<usize>),
 }
 
 type CommandHandler = Arc<dyn Fn(&str) -> CommandEffect + Send + Sync>;
@@ -129,6 +133,11 @@ impl CommandRegistry {
                     ))
                 }
             },
+        );
+        registry.register(
+            "copy",
+            "Copy last assistant message or a code block to clipboard",
+            parse_copy_args,
         );
         registry.register(
             "fork",
@@ -392,6 +401,23 @@ fn format_count(value: u64) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+fn parse_copy_args(args: &str) -> CommandEffect {
+    let mut parts = args.split_whitespace();
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => CommandEffect::CopyLastAssistant,
+        (Some("code"), None, _) => CommandEffect::CopyCodeBlock(None),
+        (Some("code"), Some(num), None) => match num.parse::<usize>() {
+            Ok(index) if index >= 1 => CommandEffect::CopyCodeBlock(Some(index)),
+            _ => CommandEffect::SystemMessage(format!(
+                "invalid code block index for /copy code: {num} (expected a positive integer)"
+            )),
+        },
+        _ => CommandEffect::SystemMessage(format!(
+            "invalid arguments for /copy: {args} (usage: /copy [code [n]])"
+        )),
+    }
 }
 
 fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
@@ -776,5 +802,30 @@ mod tests {
         assert_eq!(StatsRange::Day.since_ms(0), Some(-DAY_MS));
         assert_eq!(StatsRange::Day.since_ms(i64::MIN), Some(i64::MIN));
         assert_eq!(StatsRange::Month.since_ms(i64::MIN), Some(i64::MIN));
+    }
+
+    #[test]
+    fn copy_slash_command_parses_message_and_code_block_variants() {
+        let registry = CommandRegistry::with_builtins();
+        assert_eq!(
+            registry.dispatch("/copy"),
+            Some(CommandEffect::CopyLastAssistant)
+        );
+        assert_eq!(
+            registry.dispatch("/copy code"),
+            Some(CommandEffect::CopyCodeBlock(None))
+        );
+        assert_eq!(
+            registry.dispatch("/copy code 2"),
+            Some(CommandEffect::CopyCodeBlock(Some(2)))
+        );
+        assert!(matches!(
+            registry.dispatch("/copy code 0"),
+            Some(CommandEffect::SystemMessage(msg)) if msg.contains("invalid code block index")
+        ));
+        assert!(matches!(
+            registry.dispatch("/copy invalid"),
+            Some(CommandEffect::SystemMessage(msg)) if msg.contains("usage: /copy [code [n]]")
+        ));
     }
 }
