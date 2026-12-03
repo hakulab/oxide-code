@@ -5,8 +5,8 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::BufReader;
@@ -306,6 +306,7 @@ struct StdioIo {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    poisoned: bool,
 }
 
 impl StdioMcpClient {
@@ -342,6 +343,7 @@ impl StdioMcpClient {
                 child,
                 stdin,
                 stdout: BufReader::new(stdout),
+                poisoned: false,
             }),
             next_id: AtomicU64::new(1),
             timeout: config.timeout(),
@@ -354,6 +356,9 @@ impl StdioMcpClient {
 
         let fut = async {
             let mut io = self.io.lock().await;
+            if io.poisoned {
+                return Err(McpError::Closed);
+            }
             ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
 
             loop {
@@ -369,17 +374,23 @@ impl StdioMcpClient {
             }
         };
 
-        tokio::time::timeout(self.timeout, fut)
-            .await
-            .map_err(|_| McpError::Timeout {
+        if let Ok(result) = tokio::time::timeout(self.timeout, fut).await {
+            result
+        } else {
+            self.io.lock().await.poisoned = true;
+            Err(McpError::Timeout {
                 method: method.to_owned(),
                 timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
-            })?
+            })
+        }
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
         let payload = ox_jsonrpc::Notification::new(method, params);
         let mut io = self.io.lock().await;
+        if io.poisoned {
+            return Err(McpError::Closed);
+        }
         ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
         Ok(())
     }
@@ -433,7 +444,7 @@ impl HttpMcpClient {
         })
     }
 
-    async fn post_json(&self, payload: &Value) -> Result<reqwest::Response, McpError> {
+    async fn post_json(&self, payload: &impl Serialize) -> Result<reqwest::Response, McpError> {
         let mut req = self
             .client
             .post(&self.url)
@@ -453,12 +464,7 @@ impl HttpMcpClient {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
+        let payload = ox_jsonrpc::Request::new(id, method, params);
 
         let resp = self.post_json(&payload).await?;
         let status = resp.status();
@@ -494,11 +500,7 @@ impl HttpMcpClient {
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        });
+        let payload = ox_jsonrpc::Notification::new(method, params);
 
         let resp = self.post_json(&payload).await?;
         let status = resp.status();
@@ -514,7 +516,6 @@ impl HttpMcpClient {
 }
 
 fn parse_sse_json_rpc(body: &str, expected_id: u64) -> Result<Value, McpError> {
-    let mut last_value: Option<Value> = None;
     for line in body.lines() {
         let Some(data) = line.strip_prefix("data:") else {
             continue;
@@ -527,9 +528,8 @@ fn parse_sse_json_rpc(body: &str, expected_id: u64) -> Result<Value, McpError> {
         if value.get("id").and_then(Value::as_u64) == Some(expected_id) {
             return Ok(value);
         }
-        last_value = Some(value);
     }
-    last_value.ok_or(McpError::MalformedResponse)
+    Err(McpError::MalformedResponse)
 }
 
 fn extract_rpc_result(msg: &Value) -> Result<Value, McpError> {
@@ -953,5 +953,19 @@ mod tests {
                 "unexpected error for header `{name}`: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_sse_json_rpc_returns_malformed_response_when_id_unmatched() {
+        let body = indoc! {r#"
+            event: message
+            data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
+
+            event: message
+            data: {"jsonrpc":"2.0","id":99,"result":{"ok":true}}
+        "#};
+        let err =
+            super::parse_sse_json_rpc(body, 42).expect_err("unmatched response id should fail");
+        assert!(matches!(err, McpError::MalformedResponse));
     }
 }

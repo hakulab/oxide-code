@@ -259,7 +259,43 @@ where
         };
 
         let cancel = CancellationToken::new();
-        let mut stream = agent.run_with_cancel(messages, cancel.clone());
+        let stream = agent.run_with_cancel(messages, cancel.clone());
+        let outcome = match self
+            .drive_prompt_stream(&parsed.session_id, stream, cancel)
+            .await?
+        {
+            PromptStreamOutcome::Completed(outcome) => outcome,
+
+            PromptStreamOutcome::Error(err) => {
+                self.write_error(id, ERR_INTERNAL, err).await?;
+                return Ok(false);
+            }
+        };
+
+        if let Some(updated) = outcome.final_messages
+            && let Some(session) = self.sessions.get_mut(&parsed.session_id)
+        {
+            session.messages = updated;
+        }
+
+        if let Some(id) = id {
+            self.write_result(id, json!({ "stopReason": outcome.stop_reason }))
+                .await?;
+        }
+        if outcome.should_exit
+            && let Some(sid) = outcome.shutdown_id
+        {
+            self.write_result(sid, json!({})).await?;
+        }
+        Ok(outcome.should_exit)
+    }
+
+    async fn drive_prompt_stream(
+        &mut self,
+        session_id: &str,
+        mut stream: ox_core::agent::AgentEventStream,
+        cancel: CancellationToken,
+    ) -> Result<PromptStreamOutcome> {
         let mut stop_reason = "end_turn";
         let mut final_messages = None;
         let mut should_exit = false;
@@ -272,7 +308,7 @@ where
                         break;
                     };
 
-                    match self.handle_agent_event(&parsed.session_id, event).await? {
+                    match self.handle_agent_event(session_id, event).await? {
                         EventOutcome::Continue => {}
 
                         EventOutcome::Done { reason, messages } => {
@@ -282,8 +318,7 @@ where
                         }
 
                         EventOutcome::Error(err) => {
-                            self.write_error(id, ERR_INTERNAL, err).await?;
-                            return Ok(false);
+                            return Ok(PromptStreamOutcome::Error(err));
                         }
                     }
                 }
@@ -295,7 +330,7 @@ where
                         break;
                     };
 
-                    match self.handle_in_flight_line(&line, &parsed.session_id).await? {
+                    match self.handle_in_flight_line(&line, session_id).await? {
                         InFlightAction::Continue => {}
 
                         InFlightAction::Cancel => {
@@ -316,20 +351,12 @@ where
             }
         }
 
-        if let Some(updated) = final_messages
-            && let Some(session) = self.sessions.get_mut(&parsed.session_id)
-        {
-            session.messages = updated;
-        }
-
-        if let Some(id) = id {
-            self.write_result(id, json!({ "stopReason": stop_reason }))
-                .await?;
-        }
-        if should_exit && let Some(sid) = shutdown_id {
-            self.write_result(sid, json!({})).await?;
-        }
-        Ok(should_exit)
+        Ok(PromptStreamOutcome::Completed(PromptCompletion {
+            stop_reason,
+            final_messages,
+            should_exit,
+            shutdown_id,
+        }))
     }
 
     async fn handle_in_flight_line(
@@ -553,6 +580,18 @@ enum EventOutcome {
         reason: &'static str,
         messages: Vec<Message>,
     },
+    Error(String),
+}
+
+struct PromptCompletion {
+    stop_reason: &'static str,
+    final_messages: Option<Vec<Message>>,
+    should_exit: bool,
+    shutdown_id: Option<Value>,
+}
+
+enum PromptStreamOutcome {
+    Completed(PromptCompletion),
     Error(String),
 }
 
@@ -1655,7 +1694,8 @@ mod tests {
         .await?;
         _ = read_json_line(&mut lines).await?;
 
-        // Invalid embedded resource, non-file://, and remote-host resource_link return ERR_INVALID_PARAMS.
+        // Invalid embedded resource, non-file://, and remote-host resource_link return
+        // ERR_INVALID_PARAMS.
         for (id, block) in [
             (
                 3,
