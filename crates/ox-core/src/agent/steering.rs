@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, RunContext};
 use crate::message::Message;
+
+use super::{AgentEvent, RunContext};
 
 /// Delivery mode for a mid-stream steering message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,7 +103,7 @@ pub(super) fn inject_steering(
     let count = queued.len();
     for (content, mode) in queued {
         let message = Message::user(&content);
-        if let Some((store, session_id)) = &ctx.session
+        if let Some((store, session_id)) = &ctx.runtime.session
             && let Err(err) = crate::lock_unpoisoned(store).append_message(session_id, &message)
         {
             _ = ctx.tx.send(AgentEvent::Error(err.to_string()));

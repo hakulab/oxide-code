@@ -1,4 +1,4 @@
-//! Conversation history compaction, file/skill preservation, and plugin dispatch.
+//! Conversation history compaction, file / skill preservation, and plugin dispatch.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -27,31 +27,48 @@ pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
 
 const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
 
-const DEFAULT_COMPACTION_PROMPT: &str = indoc! {"
-    You are compacting an ongoing coding agent conversation so work can continue without losing
-    critical state. Summarize the conversation into a concise, structured handoff with these
-    sections:
-    - ## Goal: what the user is trying to accomplish
-    - ## Progress: completed work, key decisions, and verified facts
-    - ## Remaining: open tasks, blockers, and next steps
-    - ## Constraints: explicit user requirements, conventions, or pitfalls to preserve
+const COMPACTION_SECTIONS: &str = indoc! {"
+    ## Goal
 
-    Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output
-    dumps and redundant chatter.
-"};
+    What the user is trying to accomplish.
 
-const INCREMENTAL_COMPACTION_PROMPT: &str = indoc! {"
-    You are updating an existing compaction summary with newly completed conversation turns.
-    Merge the previous summary and the new turns into a single up-to-date structured handoff with
-    these sections:
-    - ## Goal: what the user is trying to accomplish
-    - ## Progress: completed work, key decisions, and verified facts
-    - ## Remaining: open tasks, blockers, and next steps
-    - ## Constraints: explicit user requirements, conventions, or pitfalls to preserve
+    ## Progress
 
-    Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages,
-    and omit raw tool output dumps.
-"};
+    Completed work, key decisions, and verified facts.
+
+    ## Remaining
+
+    Open tasks, blockers, and next steps.
+
+    ## Constraints
+
+    Explicit user requirements, conventions, or pitfalls to preserve."};
+
+fn default_compaction_prompt(is_incremental: bool) -> String {
+    if is_incremental {
+        formatdoc! {"
+            You are updating an existing compaction summary with newly completed conversation turns.
+            Merge the previous summary and the new turns into a single up-to-date structured handoff
+            with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error
+            messages, and omit raw tool output dumps.
+        "}
+    } else {
+        formatdoc! {"
+            You are compacting an ongoing coding agent conversation so work can continue without
+            losing critical state. Summarize the conversation into a concise, structured handoff
+            with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool
+            output dumps and redundant chatter.
+        "}
+    }
+}
 
 /// Reason a compaction run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,11 +236,7 @@ pub fn resolve_compaction_prompt(
         return Ok(prompt.to_owned());
     }
 
-    if is_incremental {
-        Ok(INCREMENTAL_COMPACTION_PROMPT.to_owned())
-    } else {
-        Ok(DEFAULT_COMPACTION_PROMPT.to_owned())
-    }
+    Ok(default_compaction_prompt(is_incremental))
 }
 
 /// Deterministic file sets extracted from compacted tool calls and any prior summary.
@@ -292,6 +305,11 @@ pub fn extract_active_skills_block(
     prior_summary: Option<&str>,
     skills: &SkillRegistry,
 ) -> Option<String> {
+    let names = collect_active_skill_names(prefix, prior_summary);
+    format_active_skills_block(&names, skills)
+}
+
+fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
 
     if let Some(prior) = prior_summary
@@ -320,17 +338,21 @@ pub fn extract_active_skills_block(
         }
     }
 
+    names
+}
+
+fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) -> Option<String> {
     let mut entries = String::new();
     let mut total_chars = 0usize;
 
     for name in names {
-        let Some(skill) = skills.get(&name) else {
+        let Some(skill) = skills.get(name) else {
             continue;
         };
         if skill.activation == SkillActivation::Always {
             continue;
         }
-        let Ok(body) = skills.load_body(&name) else {
+        let Ok(body) = skills.load_body(name) else {
             continue;
         };
         let entry = formatdoc! {"
@@ -483,11 +505,11 @@ fn format_transcript(
             Role::User => "USER",
             Role::Assistant => "ASSISTANT",
         };
-        let _ = writeln!(out, "[{role}]");
+        _ = writeln!(out, "[{role}]");
         for block in &msg.content {
             match block {
                 ContentBlock::Text { text } => {
-                    let _ = writeln!(out, "{text}");
+                    _ = writeln!(out, "{text}");
                 }
 
                 ContentBlock::Reasoning { .. } | ContentBlock::RedactedReasoning { .. } => {}
@@ -495,7 +517,7 @@ fn format_transcript(
                 ContentBlock::ToolCall {
                     name, arguments, ..
                 } => {
-                    let _ = writeln!(out, "ToolCall({name}): {arguments}");
+                    _ = writeln!(out, "ToolCall({name}): {arguments}");
                 }
 
                 ContentBlock::ToolResult {
@@ -504,7 +526,7 @@ fn format_transcript(
                     is_error,
                 } => {
                     let status = if *is_error { "error" } else { "ok" };
-                    let _ = writeln!(out, "ToolResult({call_id}, {status}): {content}");
+                    _ = writeln!(out, "ToolResult({call_id}, {status}): {content}");
                 }
 
                 ContentBlock::Attachment {
@@ -513,7 +535,7 @@ fn format_transcript(
                     ..
                 } => {
                     let label = filename.as_deref().unwrap_or("unnamed");
-                    let _ = writeln!(out, "[Attachment: {label} ({media_type})]");
+                    _ = writeln!(out, "[Attachment: {label} ({media_type})]");
                 }
             }
         }
@@ -521,10 +543,10 @@ fn format_transcript(
     }
 
     if let Some(guidance) = hook_guidance.filter(|s| !s.trim().is_empty()) {
-        let _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
+        _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
     }
     if let Some(focus) = focus.filter(|s| !s.trim().is_empty()) {
-        let _ = writeln!(out, "User focus instructions:\n{focus}");
+        _ = writeln!(out, "User focus instructions:\n{focus}");
     }
 
     out
@@ -592,385 +614,4 @@ fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-    use tempfile::tempdir;
-
-    use crate::client::StopReason;
-    use crate::message::AttachmentSource;
-    use crate::test_support::ScriptedWire;
-
-    use super::*;
-
-    #[test]
-    fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
-        let messages = vec![
-            Message::user("first user turn"),
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::ToolCall {
-                    id: "c1".into(),
-                    name: "read".into(),
-                    arguments: json!({ "path": "a.rs" }),
-                    thought_signature: None,
-                }],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    call_id: "c1".into(),
-                    content: "x".repeat(400),
-                    is_error: false,
-                }],
-            },
-            Message::assistant("done reading"),
-            Message::user("second user turn"),
-            Message::assistant("ok"),
-        ];
-
-        // With keep_recent_tokens = 0, snaps to the last human user turn (index 4).
-        assert_eq!(find_cut_point(&messages, 0), Some(4));
-
-        // With keep_recent_tokens = 200, index 4 has < 200 tokens, index 2 is ToolResult (not a
-        // user turn), and index 0 is excluded (`i > 0`), so no cut point exists.
-        assert_eq!(find_cut_point(&messages, 200), None);
-    }
-
-    #[test]
-    fn estimate_message_tokens_counts_chars_and_attachments() {
-        let msg = Message {
-            role: Role::User,
-            content: vec![
-                ContentBlock::Text {
-                    text: "a".repeat(40),
-                },
-                ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: Some("shot.png".into()),
-                    source: AttachmentSource::Base64 {
-                        data: "AAAA".into(),
-                    },
-                },
-            ],
-        };
-        assert_eq!(
-            estimate_message_tokens(&msg),
-            10 + ATTACHMENT_TOKEN_ESTIMATE
-        );
-    }
-
-    #[test]
-    fn extract_files_tracks_modified_read_and_prior_summary() {
-        let prior = indoc! {"
-            ## Goal
-            Ship compaction.
-
-            <modified-files>
-            src/old_mod.rs
-            </modified-files>
-
-            <read-files>
-            src/old_read.rs
-            src/promoted.rs
-            </read-files>
-        "};
-        let prefix = vec![Message {
-            role: Role::Assistant,
-            content: vec![
-                ContentBlock::ToolCall {
-                    id: "1".into(),
-                    name: "read".into(),
-                    arguments: json!({ "path": "src/fresh_read.rs" }),
-                    thought_signature: None,
-                },
-                ContentBlock::ToolCall {
-                    id: "2".into(),
-                    name: "edit".into(),
-                    arguments: json!({ "path": "src/promoted.rs" }),
-                    thought_signature: None,
-                },
-            ],
-        }];
-
-        let files = extract_files(&prefix, Some(prior));
-        assert_eq!(
-            files.modified,
-            BTreeSet::from(["src/old_mod.rs".into(), "src/promoted.rs".into()])
-        );
-        assert_eq!(
-            files.read,
-            BTreeSet::from(["src/fresh_read.rs".into(), "src/old_read.rs".into()])
-        );
-    }
-
-    #[test]
-    fn extract_active_skills_skips_always_and_respects_budget() {
-        let dir = tempdir().expect("create tempdir");
-        let skills_dir = dir.path().join("skills");
-        std::fs::create_dir_all(skills_dir.join("always-one")).unwrap();
-        std::fs::create_dir_all(skills_dir.join("on-demand")).unwrap();
-        std::fs::write(
-            skills_dir.join("always-one/SKILL.md"),
-            indoc! {"
-                ---
-                name: always-one
-                description: Always active
-                activation: always
-                ---
-                Always body.
-            "},
-        )
-        .unwrap();
-        std::fs::write(
-            skills_dir.join("on-demand/SKILL.md"),
-            indoc! {"
-                ---
-                name: on-demand
-                description: Loaded on demand
-                ---
-                On-demand body.
-            "},
-        )
-        .unwrap();
-
-        let registry = SkillRegistry::discover(&[skills_dir]);
-        let prefix = vec![
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::ToolCall {
-                    id: "s1".into(),
-                    name: "load_skill".into(),
-                    arguments: json!({ "name": "always-one" }),
-                    thought_signature: None,
-                }],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    call_id: "s2".into(),
-                    content: indoc! {r#"
-                        <skill name="on-demand">
-                        On-demand body.
-                        </skill>"#}
-                    .into(),
-                    is_error: false,
-                }],
-            },
-        ];
-
-        let block = extract_active_skills_block(&prefix, None, &registry).expect("skills block");
-        assert!(block.contains("<skill name=\"on-demand\">"));
-        assert!(block.contains("On-demand body."));
-        assert!(!block.contains("always-one"));
-    }
-
-    #[test]
-    fn resolve_compaction_prompt_follows_precedence() {
-        let dir = tempdir().expect("create tempdir");
-        let custom_file = dir.path().join("custom.md");
-        std::fs::write(&custom_file, "from prompt_file").unwrap();
-
-        let default_cfg = CompactionConfig::default();
-        assert_eq!(
-            resolve_compaction_prompt(dir.path(), &default_cfg, false).unwrap(),
-            DEFAULT_COMPACTION_PROMPT
-        );
-        assert_eq!(
-            resolve_compaction_prompt(dir.path(), &default_cfg, true).unwrap(),
-            INCREMENTAL_COMPACTION_PROMPT
-        );
-
-        let inline_cfg = CompactionConfig {
-            prompt: Some("inline prompt".into()),
-            ..CompactionConfig::default()
-        };
-        assert_eq!(
-            resolve_compaction_prompt(dir.path(), &inline_cfg, false).unwrap(),
-            "inline prompt"
-        );
-
-        let file_cfg = CompactionConfig {
-            prompt: Some("inline prompt".into()),
-            prompt_file: Some(custom_file),
-            ..CompactionConfig::default()
-        };
-        assert_eq!(
-            resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-            "from prompt_file"
-        );
-
-        let project_prompt = dir.path().join(".ox/prompts/compact.md");
-        std::fs::create_dir_all(project_prompt.parent().unwrap()).unwrap();
-        std::fs::write(&project_prompt, "from project").unwrap();
-        assert_eq!(
-            resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-            "from project"
-        );
-    }
-
-    #[test]
-    fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() {
-        let dir = tempdir().expect("create tempdir");
-        let skills_dir = dir.path().join("skills");
-        std::fs::create_dir_all(skills_dir.join("alpha-small")).unwrap();
-        std::fs::create_dir_all(skills_dir.join("beta-huge")).unwrap();
-        std::fs::write(
-            skills_dir.join("alpha-small/SKILL.md"),
-            indoc! {"
-                ---
-                name: alpha-small
-                description: Small prior skill
-                ---
-                Small body.
-            "},
-        )
-        .unwrap();
-        let huge_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 64);
-        std::fs::write(
-            skills_dir.join("beta-huge/SKILL.md"),
-            formatdoc! {"
-                ---
-                name: beta-huge
-                description: Oversized skill
-                ---
-                {huge_body}
-            "},
-        )
-        .unwrap();
-
-        let registry = SkillRegistry::discover(&[skills_dir]);
-        let prior = indoc! {"
-            ## Goal
-            Continue work.
-
-            <active-skills>
-            <skill name=\"alpha-small\">
-            Small body.
-            </skill>
-            </active-skills>
-        "};
-        let prefix = vec![Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolCall {
-                id: "s1".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "beta-huge" }),
-                thought_signature: None,
-            }],
-        }];
-
-        let block =
-            extract_active_skills_block(&prefix, Some(prior), &registry).expect("skills block");
-        assert!(block.contains("<skill name=\"alpha-small\">"));
-        assert!(block.contains("Small body."));
-        assert!(block.contains("load_skill(\"beta-huge\")"));
-        assert!(!block.contains(&huge_body));
-    }
-
-    #[tokio::test]
-    async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
-        let dir = tempdir().expect("create tempdir");
-        let wire = ScriptedWire::new(Vec::new());
-        let cfg = CompactionConfig {
-            keep_recent_tokens: 0,
-            ..CompactionConfig::default()
-        };
-        let skills = SkillRegistry::new();
-        let req = CompactRequest {
-            wire: &wire,
-            model: "mock-model",
-            cwd: dir.path(),
-            config: &cfg,
-            skills: &skills,
-            plugins: None,
-            trigger: CompactionTrigger::Manual,
-            focus: None,
-            hook_guidance: None,
-        };
-
-        let err = compact_messages(&req, &[Message::user("only one")]).await;
-        assert!(matches!(err, Err(CompactionError::NothingToCompact)));
-    }
-
-    #[tokio::test]
-    async fn incremental_compaction_preserves_prior_files_and_active_skills() {
-        let dir = tempdir().expect("create tempdir");
-        let skills_dir = dir.path().join("skills");
-        std::fs::create_dir_all(skills_dir.join("rust-style")).unwrap();
-        std::fs::write(
-            skills_dir.join("rust-style/SKILL.md"),
-            indoc! {"
-                ---
-                name: rust-style
-                description: Rust style guide
-                ---
-                Use indoc for multiline strings.
-            "},
-        )
-        .unwrap();
-        let skills = SkillRegistry::discover(&[skills_dir]);
-
-        let wire = ScriptedWire::new(vec![Ok(vec![
-            Ok(ResponseEvent::TextDelta("## Goal\nMerged summary".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ])]);
-
-        let cfg = CompactionConfig {
-            keep_recent_tokens: 0,
-            ..CompactionConfig::default()
-        };
-        let req = CompactRequest {
-            wire: &wire,
-            model: "mock-model",
-            cwd: dir.path(),
-            config: &cfg,
-            skills: &skills,
-            plugins: None,
-            trigger: CompactionTrigger::Auto,
-            focus: None,
-            hook_guidance: None,
-        };
-
-        let prior_msg = Message::user(indoc! {"
-            <compaction-summary>
-            ## Goal
-            Initial summary
-
-            <modified-files>
-            src/lib.rs
-            </modified-files>
-
-            <active-skills>
-            <skill name=\"rust-style\">
-            Use indoc for multiline strings.
-            </skill>
-            </active-skills>
-            </compaction-summary>
-        "});
-        let messages = vec![
-            prior_msg,
-            Message {
-                role: Role::Assistant,
-                content: vec![ContentBlock::ToolCall {
-                    id: "c1".into(),
-                    name: "read".into(),
-                    arguments: json!({ "path": "src/main.rs" }),
-                    thought_signature: None,
-                }],
-            },
-            Message::user("latest user turn"),
-        ];
-
-        let (next, outcome) = compact_messages(&req, &messages)
-            .await
-            .expect("incremental compaction");
-        assert_eq!(next.len(), 2);
-        assert_eq!(outcome.before_messages, 3);
-        assert_eq!(outcome.after_messages, 2);
-        assert!(outcome.summary.contains("Merged summary"));
-        assert!(outcome.summary.contains("src/lib.rs"));
-        assert!(outcome.summary.contains("src/main.rs"));
-        assert!(outcome.summary.contains("<skill name=\"rust-style\">"));
-        assert!(outcome.summary.contains("Use indoc for multiline strings."));
-    }
-}
+mod tests;

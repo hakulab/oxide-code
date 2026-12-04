@@ -1,0 +1,130 @@
+//! SQLite schema migrations and content-addressed blob storage for sessions.
+
+use std::fmt::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use indoc::indoc;
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use sha2::{Digest as _, Sha256};
+
+use crate::message::{AttachmentSource, ContentBlock};
+use crate::sqlite;
+
+use super::SessionError;
+
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version =
+        sqlite::check_schema_version(&tx, CURRENT_SCHEMA_VERSION, |version, max_supported| {
+            SessionError::UnsupportedSchemaVersion {
+                version,
+                max_supported,
+            }
+        })?;
+
+    if version < 1 {
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+                ON sessions (updated_at DESC, id ASC);
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
+
+            CREATE TABLE IF NOT EXISTS blobs (
+                sha256 TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            PRAGMA user_version = 1;
+        "})?;
+    }
+
+    if version < 2 {
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
+                ON compactions (session_id, up_to_seq DESC, id DESC);
+
+            PRAGMA user_version = 2;
+        "})?;
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn store_message_blobs(
+    tx: &Transaction<'_>,
+    blocks: &[ContentBlock],
+    now: i64,
+) -> Result<Vec<ContentBlock>, SessionError> {
+    let mut persisted = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match block {
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                source: AttachmentSource::Base64 { data },
+            } => {
+                let raw = BASE64_STANDARD.decode(data)?;
+                let sha256 = sha256_hex(&raw);
+                let size_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+                let size_bytes_i64 = i64::try_from(raw.len()).unwrap_or(i64::MAX);
+                tx.execute(
+                    "INSERT OR IGNORE INTO blobs (sha256, media_type, size_bytes, data, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![sha256, media_type, size_bytes_i64, raw, now],
+                )?;
+                persisted.push(ContentBlock::Attachment {
+                    media_type: media_type.clone(),
+                    filename: filename.clone(),
+                    source: AttachmentSource::BlobRef { sha256, size_bytes },
+                });
+            }
+
+            other => persisted.push(other.clone()),
+        }
+    }
+    Ok(persisted)
+}
+
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
