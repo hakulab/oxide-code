@@ -1,22 +1,39 @@
 //! Reference conversation compaction plugin for `oxide-code`.
 //!
 //! Handles `compaction/compact` over NDJSON-RPC 2.0 by building the compaction
-//! system prompt and transcript via `ox-core`, delegating summarization back to
-//! the host via `host/complete`, and returning [`CompactionRpcResult`].
+//! system prompt and transcript, delegating summarization back to the host via
+//! `host/complete`, and returning `{ "summary": ... }`.
+
+use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result};
-use serde::Deserialize;
+use indoc::{formatdoc, indoc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 
-use ox_core::compaction::{default_compaction_prompt, format_transcript};
-use ox_core::plugin::{
-    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, PluginManifest,
-};
 use ox_jsonrpc::{Request, Response, RpcError, parse_request, read_line, write_message};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
+const HOST_METHOD_COMPLETE: &str = "host/complete";
+const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
+
+const COMPACTION_SECTIONS: &str = indoc! {"
+    ## Goal
+
+    What the user is trying to accomplish.
+
+    ## Progress
+
+    Completed work, key decisions, and verified facts.
+
+    ## Remaining
+
+    Open tasks, blockers, and next steps.
+
+    ## Constraints
+
+    Explicit user requirements, conventions, or pitfalls to preserve."};
 
 #[derive(Debug, Default, Deserialize)]
 struct CompactionPluginConfig {
@@ -29,18 +46,166 @@ struct InitializeParams {
     config: CompactionPluginConfig,
 }
 
-fn plugin_manifest() -> PluginManifest {
-    PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: true,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireContentBlock {
+    Text {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        arguments: Value,
+    },
+    ToolResult {
+        call_id: String,
+        content: String,
+        #[serde(default)]
+        is_error: bool,
+    },
+    Attachment {
+        media_type: String,
+        filename: Option<String>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireMessage {
+    role: WireRole,
+    #[serde(default)]
+    content: Vec<WireContentBlock>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactionParams {
+    messages: Vec<WireMessage>,
+    previous_summary: Option<String>,
+    focus: Option<String>,
+    hook_guidance: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct HostCompleteParams {
+    prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HostCompleteResult {
+    content: String,
+}
+
+fn plugin_manifest_json() -> Value {
+    json!({
+        "name": PLUGIN_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+        "tools": [],
+        "commands": [],
+        "compaction": true
+    })
+}
+
+fn default_compaction_prompt(is_incremental: bool) -> String {
+    if is_incremental {
+        formatdoc! {"
+            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
+        "}
+    } else {
+        formatdoc! {"
+            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
+        "}
     }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    format!("{prefix}\n[truncated]")
+}
+
+fn format_transcript(
+    messages: &[WireMessage],
+    focus: Option<&str>,
+    hook_guidance: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    for msg in messages {
+        let role = match msg.role {
+            WireRole::User => "USER",
+            WireRole::Assistant => "ASSISTANT",
+        };
+        _ = writeln!(out, "[{role}]");
+        for block in &msg.content {
+            match block {
+                WireContentBlock::Text { text } => {
+                    _ = writeln!(out, "{text}");
+                }
+
+                WireContentBlock::ToolCall { name, arguments } => {
+                    _ = writeln!(out, "ToolCall({name}): {arguments}");
+                }
+
+                WireContentBlock::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } => {
+                    let status = if *is_error { "error" } else { "ok" };
+                    let rendered = truncate_chars(content, MAX_TOOL_OUTPUT_CHARS);
+                    _ = writeln!(out, "ToolResult({call_id}, {status}): {rendered}");
+                }
+
+                WireContentBlock::Attachment {
+                    media_type,
+                    filename,
+                } => {
+                    let label = filename.as_deref().unwrap_or("unnamed");
+                    _ = writeln!(out, "[Attachment: {label} ({media_type})]");
+                }
+
+                WireContentBlock::Other => {}
+            }
+        }
+        out.push('\n');
+    }
+
+    if let Some(guidance) = hook_guidance.filter(|s| !s.trim().is_empty()) {
+        _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
+    }
+    if let Some(focus) = focus.filter(|s| !s.trim().is_empty()) {
+        _ = writeln!(out, "User focus instructions:\n{focus}");
+    }
+
+    out
+}
+
+fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
+    if params.is_null() {
+        return Ok(InitializeParams::default());
+    }
+    serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
 }
 
 async fn request_host_complete<R, W>(
@@ -105,7 +270,7 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let compact: CompactionRpcParams = serde_json::from_value(params).map_err(|err| {
+    let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {
         RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
     })?;
 
@@ -132,13 +297,7 @@ where
     )
     .await?;
 
-    let result = CompactionRpcResult {
-        summary: completed.content,
-    };
-
-    serde_json::to_value(result).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize compaction result: {err}"))
-    })
+    Ok(json!({ "summary": completed.content }))
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -171,17 +330,13 @@ where
 
         let params = req.params.unwrap_or(Value::Null);
         let response = match req.method.as_str() {
-            "initialize" => {
-                let parsed: InitializeParams = serde_json::from_value(params).unwrap_or_default();
-                max_tokens = parsed.config.max_tokens;
-                match serde_json::to_value(plugin_manifest()) {
-                    Ok(value) => Response::ok(id, value),
-                    Err(err) => Response::err(
-                        id,
-                        RpcError::internal_error(format!("failed to serialize manifest: {err}")),
-                    ),
+            "initialize" => match parse_initialize_params(params) {
+                Ok(parsed) => {
+                    max_tokens = parsed.config.max_tokens;
+                    Response::ok(id, plugin_manifest_json())
                 }
-            }
+                Err(err) => Response::err(id, err),
+            },
 
             "compaction/compact" => {
                 match handle_compaction(
@@ -452,6 +607,37 @@ mod tests {
         let err_resp: Response = read_json(&mut client_rx).await;
         let rpc_err = err_resp.error.expect("host error should propagate");
         assert!(rpc_err.message.contains("provider rate limited"));
+
+        shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    }
+
+    #[tokio::test]
+    async fn initialize_rejects_malformed_non_null_params() {
+        let (client_io, server_io) = duplex(4 * 1024);
+        let (server_rx, server_tx) = tokio::io::split(server_io);
+        let (client_rx, mut client_tx) = tokio::io::split(client_io);
+        let mut client_rx = BufReader::new(client_rx);
+
+        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+
+        write_message(
+            &mut client_tx,
+            &Request::new(
+                1,
+                "initialize",
+                json!({ "config": { "max_tokens": "bad" } }),
+            ),
+        )
+        .await
+        .expect("write initialize should succeed");
+        let err_resp: Response = read_json(&mut client_rx).await;
+        assert_eq!(
+            err_resp
+                .error
+                .expect("malformed initialize should error")
+                .code,
+            -32602
+        );
 
         shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
     }

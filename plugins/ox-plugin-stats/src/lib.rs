@@ -1,24 +1,23 @@
 //! Reference `/stats` plugin for `oxide-code`.
 //!
-//! Queries the host's SQLite [`StateStore`] over NDJSON-RPC 2.0 and renders usage
+//! Queries the host's SQLite state database over NDJSON-RPC 2.0 and renders usage
 //! statistics for `day`, `week`, `month`, or `all` as a Markdown table.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
+use indoc::indoc;
+use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
-use ox_core::plugin::{
-    OX_STATE_DB_ENV, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginHint, PluginManifest,
-};
-use ox_core::state::{StateStore, UsageSummary, default_state_db_path, now_millis};
 use ox_jsonrpc::{Response, RpcError, parse_request, read_line, write_message};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
+const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
 const MS_PER_DAY: i64 = 86_400_000;
 
 /// Supported time windows for `/stats`.
@@ -67,8 +66,51 @@ impl StatsRange {
     }
 }
 
+/// Aggregated usage statistics for a single model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelUsageSummary {
+    /// Wire model identifier.
+    pub model: String,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Total estimated cost in microdollars.
+    pub cost_micros: i64,
+}
+
+/// Aggregated usage statistics across all models for a time window.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UsageSummary {
+    /// Total number of recorded turns.
+    pub turns: u64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Total estimated cost in microdollars.
+    pub cost_micros: i64,
+    /// Per-model breakdown ordered by turn count descending, then model name ascending.
+    pub by_model: Vec<ModelUsageSummary>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct InitializeParams {
+    state_db_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CommandContext {
     state_db_path: Option<PathBuf>,
 }
 
@@ -78,39 +120,51 @@ struct CommandInvokeParams {
     #[serde(default)]
     args: String,
     #[serde(default)]
-    context: PluginCommandContext,
+    context: CommandContext,
 }
 
-fn stats_command() -> PluginCommand {
-    PluginCommand {
-        name: "stats".to_owned(),
-        description: "Show token usage and cost summary from the state database".to_owned(),
-        default_keybinding: None,
-        arguments: vec![PluginCommandArg {
-            name: "range".to_owned(),
-            description: Some("Time window: day, week, month, or all (default: all)".to_owned()),
-            required: false,
-        }],
-    }
+fn stats_command_json() -> Value {
+    json!({
+        "name": "stats",
+        "description": "Show token usage and cost summary from the state database",
+        "arguments": [
+            {
+                "name": "range",
+                "description": "Time window: day, week, month, or all (default: all)",
+                "required": false
+            }
+        ]
+    })
 }
 
-fn plugin_manifest() -> PluginManifest {
-    PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        tools: Vec::new(),
-        commands: vec![stats_command()],
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: vec![PluginHint {
-            id: "stats_command".to_owned(),
-            text: "Run /stats [day|week|month|all] to inspect token usage and estimated cost."
-                .to_owned(),
-            priority: 0,
-        }],
-        compaction: false,
+fn plugin_manifest_json() -> Value {
+    json!({
+        "name": PLUGIN_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+        "tools": [],
+        "commands": [stats_command_json()],
+        "hints": [
+            {
+                "id": "stats_command",
+                "text": "Run /stats [day|week|month|all] to inspect token usage and estimated cost.",
+                "priority": 0
+            }
+        ]
+    })
+}
+
+fn default_state_db_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("ox").join("state.db"));
     }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("ox")
+            .join("state.db"),
+    )
 }
 
 fn resolve_db_path(context_path: Option<&PathBuf>, init_path: Option<&PathBuf>) -> Option<PathBuf> {
@@ -126,6 +180,84 @@ fn resolve_db_path(context_path: Option<&PathBuf>, init_path: Option<&PathBuf>) 
         return Some(PathBuf::from(env_path));
     }
     default_state_db_path()
+}
+
+fn now_millis() -> i64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    i64::try_from(millis).unwrap_or(i64::MAX)
+}
+
+fn query_usage_since(
+    db_path: &Path,
+    since_ms: Option<i64>,
+) -> Result<UsageSummary, rusqlite::Error> {
+    if !db_path.exists() {
+        return Ok(UsageSummary::default());
+    }
+
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+
+    let mut stmt = conn.prepare(indoc! {"
+        SELECT
+            model,
+            COUNT(*) AS turns,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+            COALESCE(SUM(cost_micros), 0) AS cost_micros
+        FROM usage_events
+        WHERE (?1 IS NULL OR ts_ms >= ?1)
+        GROUP BY model
+        ORDER BY turns DESC, model ASC
+    "})?;
+
+    let rows = stmt.query_map(params![since_ms], |row| {
+        let turns: i64 = row.get(1)?;
+        let input_tokens: i64 = row.get(2)?;
+        let output_tokens: i64 = row.get(3)?;
+        let cache_read_tokens: i64 = row.get(4)?;
+        let cache_write_tokens: i64 = row.get(5)?;
+        let cost_micros: i64 = row.get(6)?;
+        Ok(ModelUsageSummary {
+            model: row.get(0)?,
+            turns: u64::try_from(turns).unwrap_or(0),
+            input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+            output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+            cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
+            cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
+            cost_micros,
+        })
+    })?;
+
+    let mut summary = UsageSummary::default();
+    for row in rows {
+        let model_summary = row?;
+        summary.turns = summary.turns.saturating_add(model_summary.turns);
+        summary.input_tokens = summary
+            .input_tokens
+            .saturating_add(model_summary.input_tokens);
+        summary.output_tokens = summary
+            .output_tokens
+            .saturating_add(model_summary.output_tokens);
+        summary.cache_read_tokens = summary
+            .cache_read_tokens
+            .saturating_add(model_summary.cache_read_tokens);
+        summary.cache_write_tokens = summary
+            .cache_write_tokens
+            .saturating_add(model_summary.cache_write_tokens);
+        summary.cost_micros = summary
+            .cost_micros
+            .saturating_add(model_summary.cost_micros);
+        summary.by_model.push(model_summary);
+    }
+
+    Ok(summary)
 }
 
 fn format_cost_usd(cost_micros: i64) -> String {
@@ -181,6 +313,14 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
     out
 }
 
+fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
+    if params.is_null() {
+        return Ok(InitializeParams::default());
+    }
+    serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
+}
+
 fn handle_command_invoke(
     params: Value,
     init_db_path: Option<&PathBuf>,
@@ -199,24 +339,18 @@ fn handle_command_invoke(
     let db_path = resolve_db_path(invoke.context.state_db_path.as_ref(), init_db_path)
         .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
 
-    let store = StateStore::open(&db_path).map_err(|err| {
+    let summary = query_usage_since(&db_path, range.since_ms(now_millis())).map_err(|err| {
         RpcError::internal_error(format!(
-            "failed to open state database {}: {err}",
+            "failed to query state database {}: {err}",
             db_path.display()
         ))
     })?;
-    let summary = store
-        .query_usage_since(range.since_ms(now_millis()))
-        .map_err(|err| RpcError::internal_error(format!("failed to query usage summary: {err}")))?;
 
-    let output = PluginCommandOutput {
-        content: format_usage_markdown(range, &summary),
-        description: Some(format!("Usage summary ({})", range.label())),
-        mode: PluginCommandOutputMode::Markdown,
-    };
-
-    serde_json::to_value(output)
-        .map_err(|err| RpcError::internal_error(format!("failed to serialize output: {err}")))
+    Ok(json!({
+        "content": format_usage_markdown(range, &summary),
+        "description": format!("Usage summary ({})", range.label()),
+        "mode": "markdown"
+    }))
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -248,19 +382,15 @@ where
 
         let params = req.params.unwrap_or(Value::Null);
         let response = match req.method.as_str() {
-            "initialize" => {
-                let parsed: InitializeParams = serde_json::from_value(params).unwrap_or_default();
-                init_db_path = parsed.state_db_path;
-                match serde_json::to_value(plugin_manifest()) {
-                    Ok(value) => Response::ok(id, value),
-                    Err(err) => Response::err(
-                        id,
-                        RpcError::internal_error(format!("failed to serialize manifest: {err}")),
-                    ),
+            "initialize" => match parse_initialize_params(params) {
+                Ok(parsed) => {
+                    init_db_path = parsed.state_db_path;
+                    Response::ok(id, plugin_manifest_json())
                 }
-            }
+                Err(err) => Response::err(id, err),
+            },
 
-            "command/list" => Response::ok(id, json!({ "commands": [stats_command()] })),
+            "command/list" => Response::ok(id, json!({ "commands": [stats_command_json()] })),
 
             "command/invoke" => match handle_command_invoke(params, init_db_path.as_ref()) {
                 Ok(value) => Response::ok(id, value),
@@ -292,10 +422,10 @@ mod tests {
     use tokio::io::{BufReader, duplex};
 
     use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginManifest};
-    use ox_core::state::{StateStore, UsageEvent, UsageSummary, now_millis};
+    use ox_core::state::{StateStore, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
 
-    use super::{MS_PER_DAY, StatsRange, format_usage_markdown, serve};
+    use super::{MS_PER_DAY, StatsRange, UsageSummary, format_usage_markdown, serve};
 
     async fn rpc_roundtrip(
         client_tx: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -474,6 +604,42 @@ mod tests {
         )
         .await;
         assert!(shutdown_resp.error.is_none());
+
+        server
+            .await
+            .expect("server task should join")
+            .expect("server should exit cleanly");
+    }
+
+    #[tokio::test]
+    async fn initialize_rejects_malformed_non_null_params() {
+        let (client_io, server_io) = duplex(4 * 1024);
+        let (server_rx, server_tx) = tokio::io::split(server_io);
+        let (client_rx, mut client_tx) = tokio::io::split(client_io);
+        let mut client_rx = BufReader::new(client_rx);
+
+        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+
+        let err_resp = rpc_roundtrip(
+            &mut client_tx,
+            &mut client_rx,
+            &Request::new(1, "initialize", json!({ "state_db_path": 123 })),
+        )
+        .await;
+        assert_eq!(
+            err_resp
+                .error
+                .expect("malformed initialize should error")
+                .code,
+            -32602
+        );
+
+        _ = rpc_roundtrip(
+            &mut client_tx,
+            &mut client_rx,
+            &Request::new(2, "shutdown", json!({})),
+        )
+        .await;
 
         server
             .await

@@ -52,8 +52,7 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 
     Explicit user requirements, conventions, or pitfalls to preserve."};
 
-/// Returns the built-in system prompt for initial or incremental conversation compaction.
-pub fn default_compaction_prompt(is_incremental: bool) -> String {
+fn default_compaction_prompt(is_incremental: bool) -> String {
     if is_incremental {
         formatdoc! {"
             You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
@@ -551,9 +550,7 @@ async fn summarize_prefix(
     Ok(summary)
 }
 
-/// Formats `prefix` messages, optional user `focus`, and optional `hook_guidance` into a
-/// compaction transcript with fair tool-output truncation.
-pub fn format_transcript(
+fn format_transcript(
     prefix: &[Message],
     focus: Option<&str>,
     hook_guidance: Option<&str>,
