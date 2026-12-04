@@ -339,10 +339,9 @@ mod tests {
     use ox_core::client::ReasoningEffort;
     use ox_tui::Theme;
 
+    use super::build_chat_agent_with_default_config;
     use crate::workspace::shutdown_plugins;
     use crate::{ChatArgs, ProviderArgs, SessionArgs, WorkspaceArgs};
-
-    use super::build_chat_agent_with_default_config;
 
     fn ephemeral_session_args() -> SessionArgs {
         SessionArgs {

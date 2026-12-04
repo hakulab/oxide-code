@@ -319,11 +319,10 @@ mod tests {
     use ox_core::skills::SkillRegistry;
     use ox_core::trust::TrustDecision;
 
+    use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
     use crate::SessionArgs;
     use crate::sessions::SessionMode;
     use crate::workspace::AssembleAgentParams;
-
-    use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
 
     struct ScriptedWire {
         requests: Mutex<Vec<Request>>,

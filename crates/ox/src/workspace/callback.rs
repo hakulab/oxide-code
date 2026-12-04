@@ -168,6 +168,21 @@ impl WorkspaceHostCallback {
     }
 }
 
+#[async_trait]
+impl HostCallback for WorkspaceHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.handle_request_for("plugin", method, params).await
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        if method == HOST_METHOD_LOG
+            && let Ok(log_params) = serde_json::from_value::<HostLogParams>(params)
+        {
+            emit_plugin_log(&log_params);
+        }
+    }
+}
+
 pub(super) struct ScopedHostCallback {
     pub(super) plugin_name: String,
     pub(super) inner: Arc<WorkspaceHostCallback>,
@@ -194,21 +209,6 @@ fn emit_plugin_log(params: &HostLogParams) {
         HostLogLevel::Info => tracing::info!(target, message = %params.message, "plugin log"),
         HostLogLevel::Warn => tracing::warn!(target, message = %params.message, "plugin log"),
         HostLogLevel::Error => tracing::error!(target, message = %params.message, "plugin log"),
-    }
-}
-
-#[async_trait]
-impl HostCallback for WorkspaceHostCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.handle_request_for("plugin", method, params).await
-    }
-
-    async fn handle_notification(&self, method: &str, params: Value) {
-        if method == HOST_METHOD_LOG
-            && let Ok(log_params) = serde_json::from_value::<HostLogParams>(params)
-        {
-            emit_plugin_log(&log_params);
-        }
     }
 }
 
