@@ -10,7 +10,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                              |
 | `/compact [focus]`               | None          | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction](../core/compaction.md)) |
 | `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                    |
-| `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)                            |
+| `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                   |
 | `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                                               |
 | `/help`                          | None          | Show available slash commands and keybindings                                                                                        |
 | `/palette`                       | None          | Open searchable command palette                                                                                                      |
@@ -18,9 +18,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`)                           |
 | `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`, overridable by plugins)                                          |
 
-`/export [path]` writes `User`, `Assistant`, collapsible `<details>` `ToolCall`, and `Shell` entries as GitHub Flavored Markdown, skipping `Thinking`, `System`, and `Markdown` entries. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
-
-Active plugins can register additional slash commands and override `/stats` (core built-ins such as `/clear`, `/clear-screen`, `/compact`, `/copy`, `/export`, `/fork`, `/help`, `/palette`, `/quit`, and `/rewind` cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
+Active plugins can register additional slash commands and override `/stats` (other core built-ins cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
 
 ![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.svg)
 
@@ -97,3 +95,5 @@ toggle-expand = []
 Separate multi-chord sequences with spaces (such as `"Ctrl+X Ctrl+E"` or `"Esc Esc"`). Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`).
 
 [^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app.
+
+[^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and rendered help or stats panels. Relative paths resolve against the active working directory, and missing parent directories are created automatically.

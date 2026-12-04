@@ -56,15 +56,16 @@ pub(super) fn render_transcript(
         (inset_horizontal(area, config.layout.padding_x), None)
     };
 
-    let (inner_width, inner_height) = if config.chrome.transcript_border {
+    let (inner_width, viewport_height) = if config.chrome.transcript_border {
         (
             render_area.width.saturating_sub(2),
-            usize::from(render_area.height.saturating_sub(2)),
+            render_area.height.saturating_sub(2),
         )
     } else {
-        (render_area.width, usize::from(render_area.height))
+        (render_area.width, render_area.height)
     };
-    app.set_viewport_height(u16::try_from(inner_height).unwrap_or(u16::MAX));
+    app.set_viewport_height(viewport_height);
+    let inner_height = usize::from(viewport_height);
 
     let ctx = TranscriptCtx {
         render: ctx,
