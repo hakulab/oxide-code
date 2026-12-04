@@ -32,6 +32,12 @@ const REWIND_PREVIEW_MAX_CHARS: usize = 60;
 /// Maximum character length of a code preview line in the `/copy code` picker.
 const CODE_PREVIEW_MAX_CHARS: usize = 50;
 
+/// Outcome of matching a key event against the active chord sequence or keymap.
+enum ChordDispatch {
+    Handled(Option<AppAction>),
+    Unmatched,
+}
+
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
@@ -48,10 +54,10 @@ impl App {
         }
         let max_lines = self.tui_config.input.paste.fold_lines;
         let max_chars = self.tui_config.input.paste.fold_chars;
-        let inserted = match self.paste_store.insert(text, max_lines, max_chars) {
+        let inserted = match self.composer.paste_store.insert(text, max_lines, max_chars) {
             PasteResult::Inline(s) | PasteResult::Folded(s) => s,
         };
-        self.input.insert_str(&inserted);
+        self.composer.input.insert_str(&inserted);
         self.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
@@ -59,7 +65,7 @@ impl App {
 
     fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            match load_attachment_from_path(&path, self.attachment_max_bytes) {
+            match load_attachment_from_path(&path, self.composer.attachment_max_bytes) {
                 Ok(block) => {
                     let label = match &block {
                         ContentBlock::Attachment {
@@ -69,7 +75,8 @@ impl App {
                         } => format_attachment_label(media_type, filename.as_deref()),
                         _ => format!("[{}]", path.display()),
                     };
-                    self.pending_attachments
+                    self.composer
+                        .pending_attachments
                         .push(PendingAttachment { label, block });
                 }
 
@@ -90,11 +97,11 @@ impl App {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                self.scroll = self.scroll.saturating_add(step);
+                self.transcript.scroll = self.transcript.scroll.saturating_add(step);
             }
 
             MouseEventKind::ScrollDown => {
-                self.scroll = self.scroll.saturating_sub(step);
+                self.transcript.scroll = self.transcript.scroll.saturating_sub(step);
             }
 
             _ => {}
@@ -112,12 +119,7 @@ impl App {
             return None;
         }
 
-        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
-        if let Some(pending) = &self.pending_chord
-            && now.saturating_duration_since(pending.started_at) >= timeout
-        {
-            self.pending_chord = None;
-        }
+        self.expire_pending_chord(now);
 
         if self.keymap.resolve(&key) == Some(CommandId::Quit) {
             self.pending_chord = None;
@@ -130,13 +132,31 @@ impl App {
             return self.handle_overlay_key(key);
         }
 
-        if self.active_trigger.is_some() {
+        if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
             if self.handle_trigger_key(key) {
                 return None;
             }
         }
 
+        if let ChordDispatch::Handled(action) = self.dispatch_chord_or_prefix(key, now) {
+            return action;
+        }
+
+        self.insert_plain_char(key);
+        None
+    }
+
+    fn expire_pending_chord(&mut self, now: Instant) {
+        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+        if let Some(pending) = &self.pending_chord
+            && now.saturating_duration_since(pending.started_at) >= timeout
+        {
+            self.pending_chord = None;
+        }
+    }
+
+    fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
         let chord = KeyChord::from(&key);
         let had_pending = self.pending_chord.is_some();
         let mut candidate = self
@@ -149,7 +169,7 @@ impl App {
             KeyMatch::Exact(command) => {
                 let action = self.execute_command_id(command);
                 self.refresh_trigger();
-                return action;
+                ChordDispatch::Handled(action)
             }
             KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
                 if !self.is_busy() && self.active_hint().is_some() {
@@ -159,33 +179,30 @@ impl App {
                     chords: candidate,
                     started_at: now,
                 });
-                return None;
+                ChordDispatch::Handled(None)
             }
             KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
                 });
-                return None;
+                ChordDispatch::Handled(None)
             }
-            KeyMatch::None => {
-                if had_pending {
-                    return self.handle_key_at(key, now);
-                }
-            }
+            KeyMatch::None if had_pending => ChordDispatch::Handled(self.handle_key_at(key, now)),
+            KeyMatch::None => ChordDispatch::Unmatched,
         }
+    }
 
+    fn insert_plain_char(&mut self, key: KeyEvent) {
         if let KeyCode::Char(ch) = key.code
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
-            self.input.insert_char(ch);
+            self.composer.input.insert_char(ch);
             self.reset_history_browsing();
             self.refresh_trigger();
         }
-
-        None
     }
 
     fn handle_overlay_key(&mut self, key: KeyEvent) -> Option<AppAction> {
@@ -225,7 +242,7 @@ impl App {
     }
 
     fn handle_trigger_key(&mut self, key: KeyEvent) -> bool {
-        let Some(trigger) = self.active_trigger.as_mut() else {
+        let Some(trigger) = self.composer.active_trigger.as_mut() else {
             return false;
         };
         match (key.code, key.modifiers) {
@@ -238,12 +255,13 @@ impl App {
                 true
             }
             (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.active_trigger = None;
-                self.cached_trigger_files = None;
+                self.composer.active_trigger = None;
+                self.composer.cached_trigger_files = None;
                 true
             }
             (KeyCode::Tab | KeyCode::Enter, KeyModifiers::NONE) => {
                 let current_token = self
+                    .composer
                     .input
                     .as_str()
                     .get(trigger.start_byte..trigger.end_byte);
@@ -252,18 +270,21 @@ impl App {
                         .selected_candidate()
                         .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
                 {
-                    self.active_trigger = None;
-                    self.cached_trigger_files = None;
+                    self.composer.active_trigger = None;
+                    self.composer.cached_trigger_files = None;
                     return false;
                 }
-                let Some(trigger) = self.active_trigger.take() else {
+                let Some(trigger) = self.composer.active_trigger.take() else {
                     return false;
                 };
-                self.cached_trigger_files = None;
+                self.composer.cached_trigger_files = None;
                 if let Some(candidate) = trigger.selected_candidate() {
                     let replacement = format!("{} ", candidate.insert_text);
-                    self.input
-                        .replace_range(trigger.start_byte, trigger.end_byte, &replacement);
+                    self.composer.input.replace_range(
+                        trigger.start_byte,
+                        trigger.end_byte,
+                        &replacement,
+                    );
                     self.reset_history_browsing();
                 }
                 true
@@ -274,35 +295,35 @@ impl App {
 
     fn refresh_trigger(&mut self) {
         if self.overlay.is_some() {
-            self.active_trigger = None;
-            self.cached_trigger_files = None;
+            self.composer.active_trigger = None;
+            self.composer.cached_trigger_files = None;
             return;
         }
         let triggers = self.tui_config.input.triggers;
         let router = TriggerRouter::from_config(&triggers);
-        let text = self.input.as_str();
-        let cursor = self.input.cursor();
+        let text = self.composer.input.as_str();
+        let cursor = self.composer.input.cursor();
         let token_prefix = current_token_prefix(text, cursor);
         if token_prefix == Some(triggers.file) {
-            if self.cached_trigger_files.is_none()
-                && let Some(cwd) = self.cwd.as_deref()
+            if self.composer.cached_trigger_files.is_none()
+                && let Some(cwd) = self.session.cwd.as_deref()
             {
-                self.cached_trigger_files = Some(collect_workspace_files(Path::new(cwd)));
+                self.composer.cached_trigger_files = Some(collect_workspace_files(Path::new(cwd)));
             }
         } else {
-            self.cached_trigger_files = None;
+            self.composer.cached_trigger_files = None;
         }
         let ctx = TriggerContext {
             commands: &self.commands,
-            skills: self.skills.as_deref(),
-            cwd: self.cwd.as_deref().map(Path::new),
-            cached_files: self.cached_trigger_files.as_deref(),
+            skills: self.session.skills.as_deref(),
+            cwd: self.session.cwd.as_deref().map(Path::new),
+            cached_files: self.composer.cached_trigger_files.as_deref(),
         };
         let next = router.detect(text, cursor, &ctx);
         if next.as_ref().is_none_or(|t| t.prefix != triggers.file) {
-            self.cached_trigger_files = None;
+            self.composer.cached_trigger_files = None;
         }
-        self.active_trigger = next;
+        self.composer.active_trigger = next;
     }
 
     fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
@@ -312,7 +333,7 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::QuitIfEmpty => {
-                if self.input.is_empty() && self.pending_attachments.is_empty() {
+                if self.composer.input.is_empty() && self.composer.pending_attachments.is_empty() {
                     self.should_quit = true;
                     Some(AppAction::Quit)
                 } else {
@@ -328,7 +349,7 @@ impl App {
                 None
             }
             CommandId::ToggleExpand => {
-                self.expanded = !self.expanded;
+                self.transcript.expanded = !self.transcript.expanded;
                 None
             }
             CommandId::ClearScreen => {
@@ -347,19 +368,19 @@ impl App {
                 None
             }
             CommandId::ScrollUp => {
-                self.scroll = self.scroll.saturating_add(1);
+                self.transcript.scroll = self.transcript.scroll.saturating_add(1);
                 None
             }
             CommandId::ScrollDown => {
-                self.scroll = self.scroll.saturating_sub(1);
+                self.transcript.scroll = self.transcript.scroll.saturating_sub(1);
                 None
             }
             CommandId::PageUp => {
-                self.scroll = self.scroll.saturating_add(PAGE_SCROLL_STEP);
+                self.transcript.scroll = self.transcript.scroll.saturating_add(PAGE_SCROLL_STEP);
                 None
             }
             CommandId::PageDown => {
-                self.scroll = self.scroll.saturating_sub(PAGE_SCROLL_STEP);
+                self.transcript.scroll = self.transcript.scroll.saturating_sub(PAGE_SCROLL_STEP);
                 None
             }
             other => {
@@ -372,7 +393,7 @@ impl App {
     fn execute_input_command(&mut self, command: CommandId) {
         match command {
             CommandId::InsertNewline => {
-                self.input.insert_char('\n');
+                self.composer.input.insert_char('\n');
                 self.reset_history_browsing();
             }
             CommandId::Backspace => {
@@ -383,32 +404,32 @@ impl App {
                 self.delete_at_cursor();
                 self.reset_history_browsing();
             }
-            CommandId::MoveCursorLeft => self.input.move_left(),
-            CommandId::MoveCursorRight => self.input.move_right(),
-            CommandId::MoveCursorHome => self.input.move_home(),
-            CommandId::MoveCursorEnd => self.input.move_end(),
-            CommandId::MoveLineStart => self.input.move_line_start(),
-            CommandId::MoveLineEnd => self.input.move_line_end(),
-            CommandId::MoveWordLeft => self.input.move_word_left(),
-            CommandId::MoveWordRight => self.input.move_word_right(),
+            CommandId::MoveCursorLeft => self.composer.input.move_left(),
+            CommandId::MoveCursorRight => self.composer.input.move_right(),
+            CommandId::MoveCursorHome => self.composer.input.move_home(),
+            CommandId::MoveCursorEnd => self.composer.input.move_end(),
+            CommandId::MoveLineStart => self.composer.input.move_line_start(),
+            CommandId::MoveLineEnd => self.composer.input.move_line_end(),
+            CommandId::MoveWordLeft => self.composer.input.move_word_left(),
+            CommandId::MoveWordRight => self.composer.input.move_word_right(),
             CommandId::KillToLineStart => {
-                self.input.kill_to_line_start();
+                self.composer.input.kill_to_line_start();
                 self.reset_history_browsing();
             }
             CommandId::KillToLineEnd => {
-                self.input.kill_to_line_end();
+                self.composer.input.kill_to_line_end();
                 self.reset_history_browsing();
             }
             CommandId::KillWordLeft => {
-                self.input.kill_word_left();
+                self.composer.input.kill_word_left();
                 self.reset_history_browsing();
             }
             CommandId::KillWordRight => {
-                self.input.kill_word_right();
+                self.composer.input.kill_word_right();
                 self.reset_history_browsing();
             }
             CommandId::Yank => {
-                self.input.yank();
+                self.composer.input.yank();
                 self.reset_history_browsing();
             }
             CommandId::HistoryPrev => self.history_prev(),
@@ -419,45 +440,47 @@ impl App {
     }
 
     fn backspace_at_cursor(&mut self) {
-        if self.input.cursor() == 0 && !self.pending_attachments.is_empty() {
-            self.pending_attachments.pop();
+        if self.composer.input.cursor() == 0 && !self.composer.pending_attachments.is_empty() {
+            self.composer.pending_attachments.pop();
             return;
         }
         if let Some((start, end)) = self
+            .composer
             .paste_store
-            .span_ending_at(self.input.as_str(), self.input.cursor())
+            .span_ending_at(self.composer.input.as_str(), self.composer.input.cursor())
         {
-            self.input.replace_range(start, end, "");
+            self.composer.input.replace_range(start, end, "");
         } else {
-            self.input.backspace();
+            self.composer.input.backspace();
         }
     }
 
     fn delete_at_cursor(&mut self) {
         if let Some((start, end)) = self
+            .composer
             .paste_store
-            .span_starting_at(self.input.as_str(), self.input.cursor())
+            .span_starting_at(self.composer.input.as_str(), self.composer.input.cursor())
         {
-            self.input.replace_range(start, end, "");
+            self.composer.input.replace_range(start, end, "");
         } else {
-            self.input.delete();
+            self.composer.input.delete();
         }
     }
 
     fn take_expanded_input(&mut self) -> String {
-        let raw = self.input.take_text();
-        let expanded = self.paste_store.expand_all(&raw);
-        self.paste_store.clear();
+        let raw = self.composer.input.take_text();
+        let expanded = self.composer.paste_store.expand_all(&raw);
+        self.composer.paste_store.clear();
         expanded
     }
 
     fn reset_history_browsing(&mut self) {
-        self.history_index = None;
-        self.history_draft = None;
+        self.composer.history_index = None;
+        self.composer.history_draft = None;
     }
 
     fn expand_skills_if_present(&self, text: String) -> String {
-        let Some(skills) = self.skills.as_deref() else {
+        let Some(skills) = self.session.skills.as_deref() else {
             return text;
         };
         let trigger = self.tui_config.input.triggers.skill;
@@ -465,75 +488,98 @@ impl App {
     }
 
     fn handle_submit(&mut self) -> Option<AppAction> {
-        self.active_trigger = None;
-        self.cached_trigger_files = None;
-        if self.input.as_str().trim().is_empty() && self.pending_attachments.is_empty() {
+        self.composer.active_trigger = None;
+        self.composer.cached_trigger_files = None;
+        if self.composer.input.as_str().trim().is_empty()
+            && self.composer.pending_attachments.is_empty()
+        {
             return None;
         }
 
         let triggers = self.tui_config.input.triggers;
-        let trimmed_start = self.input.as_str().trim_start();
-        if let Some(after_first) = trimmed_start.strip_prefix(triggers.shell) {
-            let (raw_cmd, inject) = match after_first.strip_prefix(triggers.shell) {
-                Some(rest) => (rest.trim(), !triggers.shell_inject_default),
-                None => (after_first.trim(), triggers.shell_inject_default),
-            };
-            if raw_cmd.is_empty() {
-                return None;
-            }
-            let text = self.take_expanded_input();
-            self.record_history(&text);
-            let trimmed_expanded = text.trim_start();
-            let command = trimmed_expanded
-                .strip_prefix(triggers.shell)
-                .and_then(|rest| rest.strip_prefix(triggers.shell).or(Some(rest)))
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
-            return Some(AppAction::RunShell { command, inject });
+        let trimmed_start = self.composer.input.as_str().trim_start();
+        if trimmed_start.starts_with(triggers.shell) {
+            return self.handle_shell_submit(triggers.shell, triggers.shell_inject_default);
         }
 
         if trimmed_start.starts_with(triggers.command) {
-            let text = self.take_expanded_input();
-            self.record_history(&text);
-            if let Some(effect) = self.dispatch_command(&text, triggers.command) {
-                return self.apply_command_effect(effect);
-            }
-            return None;
+            return self.handle_command_submit(triggers.command);
         }
 
         if self.is_busy() {
-            if !self.pending_attachments.is_empty() {
-                self.push_system_message("Cannot attach files while the agent is busy.");
-                return None;
-            }
-            let text = self.take_expanded_input();
-            self.record_history(&text);
-            let expanded = self.expand_skills_if_present(text);
-            return Some(AppAction::Steer {
-                text: expanded,
-                mode: SteeringMode::Queue,
-            });
+            return self.handle_busy_submit();
         }
 
+        Some(self.handle_prompt_submit())
+    }
+
+    fn handle_shell_submit(
+        &mut self,
+        shell_prefix: char,
+        inject_default: bool,
+    ) -> Option<AppAction> {
+        let trimmed_start = self.composer.input.as_str().trim_start();
+        let after_first = trimmed_start.strip_prefix(shell_prefix)?;
+        let (raw_cmd, inject) = match after_first.strip_prefix(shell_prefix) {
+            Some(rest) => (rest.trim(), !inject_default),
+            None => (after_first.trim(), inject_default),
+        };
+        if raw_cmd.is_empty() {
+            return None;
+        }
+        let text = self.take_expanded_input();
+        self.record_history(&text);
+        let trimmed_expanded = text.trim_start();
+        let command = trimmed_expanded
+            .strip_prefix(shell_prefix)
+            .and_then(|rest| rest.strip_prefix(shell_prefix).or(Some(rest)))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        Some(AppAction::RunShell { command, inject })
+    }
+
+    fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {
+        let text = self.take_expanded_input();
+        self.record_history(&text);
+        self.dispatch_command(&text, command_prefix)
+            .and_then(|effect| self.apply_command_effect(effect))
+    }
+
+    fn handle_busy_submit(&mut self) -> Option<AppAction> {
+        if !self.composer.pending_attachments.is_empty() {
+            self.push_system_message("Cannot attach files while the agent is busy.");
+            return None;
+        }
+        let text = self.take_expanded_input();
+        self.record_history(&text);
+        let expanded = self.expand_skills_if_present(text);
+        Some(AppAction::Steer {
+            text: expanded,
+            mode: SteeringMode::Queue,
+        })
+    }
+
+    fn handle_prompt_submit(&mut self) -> AppAction {
         let text = self.take_expanded_input();
         if !text.trim().is_empty() {
             self.record_history(&text);
         }
         let expanded = self.expand_skills_if_present(text);
         let attachments = self
+            .composer
             .pending_attachments
             .drain(..)
             .map(|att| att.block)
             .collect();
-        Some(AppAction::Submit {
+        AppAction::Submit {
             text: expanded,
             attachments,
-        })
+        }
     }
 
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
-        if !self.is_busy() || self.input.as_str().trim().is_empty() {
+        if !self.is_busy() || self.composer.input.as_str().trim().is_empty() {
             return None;
         }
         let text = self.take_expanded_input();
@@ -551,6 +597,7 @@ impl App {
             return;
         }
         let items: Vec<String> = self
+            .transcript
             .messages
             .iter()
             .filter(|message| is_user_turn(message))
@@ -571,55 +618,61 @@ impl App {
     }
 
     fn record_history(&mut self, text: &str) {
-        if self.history.last().map(String::as_str) != Some(text) {
-            self.history.push(text.to_owned());
+        if self.composer.history.last().map(String::as_str) != Some(text) {
+            self.composer.history.push(text.to_owned());
         }
-        self.history_index = None;
-        self.history_draft = None;
+        self.composer.history_index = None;
+        self.composer.history_draft = None;
     }
 
     fn history_prev(&mut self) {
-        if self.history.is_empty() {
+        if self.composer.history.is_empty() {
             return;
         }
-        match self.history_index {
+        match self.composer.history_index {
             None => {
-                self.history_draft = Some(self.input.as_str().to_owned());
-                let idx = self.history.len() - 1;
-                self.history_index = Some(idx);
-                self.input.set_text(self.history[idx].clone());
+                self.composer.history_draft = Some(self.composer.input.as_str().to_owned());
+                let idx = self.composer.history.len() - 1;
+                self.composer.history_index = Some(idx);
+                self.composer
+                    .input
+                    .set_text(self.composer.history[idx].clone());
             }
 
             Some(0) => {}
 
             Some(idx) => {
                 let prev = idx - 1;
-                self.history_index = Some(prev);
-                self.input.set_text(self.history[prev].clone());
+                self.composer.history_index = Some(prev);
+                self.composer
+                    .input
+                    .set_text(self.composer.history[prev].clone());
             }
         }
     }
 
     fn history_next(&mut self) {
-        let Some(idx) = self.history_index else {
+        let Some(idx) = self.composer.history_index else {
             return;
         };
-        if idx + 1 < self.history.len() {
+        if idx + 1 < self.composer.history.len() {
             let next = idx + 1;
-            self.history_index = Some(next);
-            self.input.set_text(self.history[next].clone());
+            self.composer.history_index = Some(next);
+            self.composer
+                .input
+                .set_text(self.composer.history[next].clone());
         } else {
-            self.history_index = None;
-            let draft = self.history_draft.take().unwrap_or_default();
-            self.input.set_text(draft);
+            self.composer.history_index = None;
+            let draft = self.composer.history_draft.take().unwrap_or_default();
+            self.composer.input.set_text(draft);
         }
     }
 
     fn open_reverse_search(&mut self) {
-        if self.history.is_empty() {
+        if self.composer.history.is_empty() {
             return;
         }
-        let items: Vec<String> = self.history.iter().rev().cloned().collect();
+        let items: Vec<String> = self.composer.history.iter().rev().cloned().collect();
         self.open_overlay_with_kind(
             Overlay::select("Reverse search", items),
             OverlayKind::ReverseSearch,
@@ -632,10 +685,10 @@ impl App {
             .unwrap_or_default()
             .as_secs();
         CommandContext {
-            entries: &self.entries,
-            model: self.model_display_name.as_deref().unwrap_or(&self.model),
-            session_id: self.session_id.as_deref(),
-            cwd: self.cwd.as_deref().map(Path::new),
+            entries: &self.transcript.entries,
+            model: self.model_display_name(),
+            session_id: self.session.session_id.as_deref(),
+            cwd: self.session.cwd.as_deref().map(Path::new),
             keymap: &self.keymap,
             registry: &self.commands,
             now_secs,
@@ -668,16 +721,7 @@ impl App {
             }
 
             CommandEffect::ClearTranscript => {
-                if self.is_busy() {
-                    self.push_system_message("Cannot clear transcript while the agent is busy.");
-                } else {
-                    self.entries.clear();
-                    self.visible_start = 0;
-                    self.hidden_turns = 0;
-                    self.messages.clear();
-                    self.latest_context_tokens = 0;
-                    self.scroll = 0;
-                }
+                self.clear_transcript();
                 None
             }
 
@@ -713,48 +757,28 @@ impl App {
                 None
             }
 
-            CommandEffect::SubmitPrompt(prompt) => {
-                if self.is_busy() {
-                    self.push_system_message("Cannot submit prompt while the agent is busy.");
-                    None
-                } else {
-                    Some(AppAction::Submit {
-                        text: prompt,
-                        attachments: Vec::new(),
-                    })
-                }
-            }
+            CommandEffect::SubmitPrompt(prompt) => self.guard_idle(
+                "Cannot submit prompt while the agent is busy.",
+                AppAction::Submit {
+                    text: prompt,
+                    attachments: Vec::new(),
+                },
+            ),
 
-            CommandEffect::Fork(turn) => {
-                if self.is_busy() {
-                    self.push_system_message("Cannot fork while the agent is busy.");
-                    None
-                } else {
-                    Some(AppAction::Fork(turn))
-                }
-            }
+            CommandEffect::Fork(turn) => self.guard_idle(
+                "Cannot fork while the agent is busy.",
+                AppAction::Fork(turn),
+            ),
 
-            CommandEffect::Compact(focus) => {
-                if self.is_busy() {
-                    self.push_system_message("Cannot compact while the agent is busy.");
-                    None
-                } else {
-                    Some(AppAction::Compact(focus))
-                }
-            }
+            CommandEffect::Compact(focus) => self.guard_idle(
+                "Cannot compact while the agent is busy.",
+                AppAction::Compact(focus),
+            ),
 
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
             CommandEffect::OpenCodeBlockPicker(blocks) => {
-                let items: Vec<String> = blocks
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
-                    .collect();
-                self.open_overlay_with_kind(
-                    Overlay::select("Copy code block", items),
-                    OverlayKind::CopyCodeBlock { blocks },
-                );
+                self.open_code_block_picker(blocks);
                 None
             }
 
@@ -772,6 +796,40 @@ impl App {
                 args,
             }),
         }
+    }
+
+    fn clear_transcript(&mut self) {
+        if self.is_busy() {
+            self.push_system_message("Cannot clear transcript while the agent is busy.");
+            return;
+        }
+        self.transcript.entries.clear();
+        self.transcript.visible_start = 0;
+        self.transcript.hidden_turns = 0;
+        self.transcript.messages.clear();
+        self.usage.latest_context_tokens = 0;
+        self.transcript.scroll = 0;
+    }
+
+    fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
+        if self.is_busy() {
+            self.push_system_message(busy_message);
+            None
+        } else {
+            Some(action)
+        }
+    }
+
+    fn open_code_block_picker(&mut self, blocks: Vec<CodeBlockSnippet>) {
+        let items: Vec<String> = blocks
+            .iter()
+            .enumerate()
+            .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
+            .collect();
+        self.open_overlay_with_kind(
+            Overlay::select("Copy code block", items),
+            OverlayKind::CopyCodeBlock { blocks },
+        );
     }
 }
 

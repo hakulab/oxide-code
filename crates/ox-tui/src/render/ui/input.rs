@@ -103,34 +103,25 @@ fn render_input_border(
     inner
 }
 
-pub(super) fn render_input(
+struct CursorLayout<'a> {
+    input: &'a str,
+    raw_cursor: usize,
+    prompt: &'a str,
+    continuation_pad: &'a str,
+    prompt_width: u16,
+    chip_rows: usize,
+    content_area: Rect,
+}
+
+fn build_input_lines(
     app: &App,
     ctx: RenderCtx<'_>,
     cfg: &TuiInputConfig,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let focused = app.overlay().is_none() && !app.is_busy();
-    let border_style = if focused {
-        ctx.theme.chrome.border_focused
-    } else {
-        ctx.theme.chrome.border
-    };
-
-    let inner = render_input_border(cfg.border, border_style, ascii, frame, area);
-
-    let content_area = inset_horizontal(inner, cfg.padding_x);
-    let prompt_style = if focused {
-        ctx.theme.message.user_prefix
-    } else {
-        ctx.theme.chrome.muted
-    };
-    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
-    let continuation_pad = " ".repeat(usize::from(prompt_width));
-
+    prompt_style: Style,
+    continuation_pad: &str,
+    content_width: usize,
+) -> (Vec<Line<'static>>, usize) {
     let mut raw_lines = Vec::new();
-    let content_width = usize::from(content_area.width);
     let chip_rows = if app.pending_attachments().is_empty() {
         0
     } else {
@@ -158,7 +149,7 @@ pub(super) fn render_input(
             let prefix = if idx == 0 {
                 Span::styled(cfg.prompt.clone(), prompt_style)
             } else {
-                Span::raw(continuation_pad.clone())
+                Span::raw(continuation_pad.to_owned())
             };
             Line::from(vec![
                 prefix,
@@ -167,45 +158,73 @@ pub(super) fn render_input(
         }));
     }
 
-    let lines = wrap_lines(&raw_lines, content_width);
+    (wrap_lines(&raw_lines, content_width), chip_rows)
+}
+
+pub(super) fn render_input(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    cfg: &TuiInputConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let focused = app.overlay().is_none() && !app.is_busy();
+    let border_style = if focused {
+        ctx.theme.chrome.border_focused
+    } else {
+        ctx.theme.chrome.border
+    };
+
+    let inner = render_input_border(cfg.border, border_style, ascii, frame, area);
+
+    let content_area = inset_horizontal(inner, cfg.padding_x);
+    let prompt_style = if focused {
+        ctx.theme.message.user_prefix
+    } else {
+        ctx.theme.chrome.muted
+    };
+    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
+    let continuation_pad = " ".repeat(usize::from(prompt_width));
+
+    let content_width = usize::from(content_area.width);
+    let (lines, chip_rows) = build_input_lines(
+        app,
+        ctx,
+        cfg,
+        prompt_style,
+        &continuation_pad,
+        content_width,
+    );
     frame.render_widget(Paragraph::new(lines), content_area);
 
     if focused && content_area.width > 0 && content_area.height > 0 {
-        place_input_cursor(
-            app.input(),
-            app.cursor(),
-            &cfg.prompt,
-            &continuation_pad,
+        let layout = CursorLayout {
+            input: app.input(),
+            raw_cursor: app.cursor(),
+            prompt: &cfg.prompt,
+            continuation_pad: &continuation_pad,
             prompt_width,
             chip_rows,
             content_area,
-            frame,
-        );
+        };
+        place_input_cursor(&layout, frame);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "cursor placement needs input state, prompt geometry, chip offset, and target frame"
-)]
-fn place_input_cursor(
-    input: &str,
-    raw_cursor: usize,
-    prompt: &str,
-    continuation_pad: &str,
-    prompt_width: u16,
-    chip_rows: usize,
-    content_area: Rect,
-    frame: &mut Frame,
-) {
-    let content_width = usize::from(content_area.width);
-    let cursor = raw_cursor.min(input.len());
-    let mut cursor_row = chip_rows;
-    let mut cursor_col = usize::from(prompt_width);
+fn place_input_cursor(layout: &CursorLayout<'_>, frame: &mut Frame) {
+    let content_width = usize::from(layout.content_area.width);
+    let cursor = layout.raw_cursor.min(layout.input.len());
+    let mut cursor_row = layout.chip_rows;
+    let mut cursor_col = usize::from(layout.prompt_width);
     let mut line_byte_start = 0usize;
 
-    for (idx, full_line) in input.split('\n').enumerate() {
-        let line_prefix = if idx == 0 { prompt } else { continuation_pad };
+    for (idx, full_line) in layout.input.split('\n').enumerate() {
+        let line_prefix = if idx == 0 {
+            layout.prompt
+        } else {
+            layout.continuation_pad
+        };
         let prefixed = format!("{line_prefix}{full_line}");
         let ranges = wrap_raw_line_ranges(&prefixed, content_width);
         let line_byte_end = line_byte_start + full_line.len();
@@ -227,17 +246,21 @@ fn place_input_cursor(
         cursor_row += ranges.len();
         line_byte_start = line_byte_end + 1;
     }
-    let max_x = content_area
+    let max_x = layout
+        .content_area
         .x
-        .saturating_add(content_area.width.saturating_sub(1));
-    let max_y = content_area
+        .saturating_add(layout.content_area.width.saturating_sub(1));
+    let max_y = layout
+        .content_area
         .y
-        .saturating_add(content_area.height.saturating_sub(1));
-    let cursor_x = content_area
+        .saturating_add(layout.content_area.height.saturating_sub(1));
+    let cursor_x = layout
+        .content_area
         .x
         .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
         .min(max_x);
-    let cursor_y = content_area
+    let cursor_y = layout
+        .content_area
         .y
         .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX))
         .min(max_y);
