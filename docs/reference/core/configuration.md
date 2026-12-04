@@ -205,3 +205,7 @@ Optional declarative TUI preset, layout, input box (including `[tui.input.mouse]
 ## `[statusline]`
 
 Optional TUI statusline layout style (`style`: `"default"`, `"compact"`, or `"powerline"`), segment layout, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
+
+## `[keybindings]`
+
+Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings](../tui/commands.md#customizing-keybindings) for action names and chord syntax.
