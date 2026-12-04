@@ -509,6 +509,11 @@ impl App {
         &self.pending_attachments
     }
 
+    /// Stages a file attachment chip above the input composer.
+    pub fn push_pending_attachment(&mut self, attachment: PendingAttachment) {
+        self.pending_attachments.push(attachment);
+    }
+
     /// Sets the default number of recent turns kept visible when clearing the screen.
     #[must_use]
     pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
@@ -528,6 +533,11 @@ impl App {
     #[must_use]
     pub const fn active_trigger(&self) -> Option<&ActiveTrigger> {
         self.active_trigger.as_ref()
+    }
+
+    /// Replaces the active inline trigger completion popup state.
+    pub fn set_active_trigger(&mut self, trigger: Option<ActiveTrigger>) {
+        self.active_trigger = trigger;
     }
 
     /// Records the result of a local `!` / `!!` shell command in the transcript and optionally

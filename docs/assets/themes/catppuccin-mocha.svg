@@ -302,21 +302,21 @@
       <rect x="694.60" y="522.40" width="7.80" height="1.20" fill="#b4befe"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
-      <text y="59" xml:space="preserve"><tspan x="39.4" fill="#cdd6f4">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
-      <text y="95" xml:space="preserve"><tspan x="39.4" fill="#6c7086" font-style="italic">Inspecting crates/ox-tui/src/style/theme.rs to verify built-in palette loading.</tspan></text>
-      <text y="131" xml:space="preserve"><tspan x="23.8" fill="#89b4fa">▸ ✓ read</tspan><tspan fill="#6c7086">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
-      <text y="167" xml:space="preserve"><tspan x="23.8" fill="#89b4fa" font-weight="bold">Built-in Palettes</tspan></text>
-      <text y="203" xml:space="preserve"><tspan x="23.8" fill="#89b4fa">• </tspan><tspan fill="#cdd6f4">Embedded from </tspan><tspan fill="#f9e2af">crates/ox-tui/themes/</tspan><tspan fill="#cdd6f4"> and documented in </tspan><tspan fill="#89b4fa" text-decoration="underline">Themes</tspan><tspan fill="#cdd6f4">.                        </tspan></text>
-      <text y="239" xml:space="preserve"><tspan x="31.6" fill="#6c7086"> rust</tspan></text>
-      <text y="257" xml:space="preserve"><tspan x="39.4" fill="#6c7086" font-style="italic">// Resolve a built-in palette by name</tspan></text>
-      <text y="275" xml:space="preserve"><tspan x="39.4" fill="#cba6f7">pub</tspan><tspan x="70.6" fill="#cba6f7">fn</tspan><tspan fill="#a6adc8"> load_palette(name: </tspan><tspan fill="#cba6f7">&amp;</tspan><tspan fill="#f9e2af">str</tspan><tspan fill="#a6adc8">) -&gt; Theme {</tspan></text>
-      <text y="293" xml:space="preserve"><tspan x="39.4" fill="#a6adc8">    Theme::by_name(name).unwrap_or_default()</tspan></text>
+      <text y="59" xml:space="preserve"><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
+      <text y="95" xml:space="preserve"><tspan x="39.4" textLength="616.2" lengthAdjust="spacing" fill="#6c7086" font-style="italic">Inspecting crates/ox-tui/src/style/theme.rs to verify built-in palette loading.</tspan></text>
+      <text y="131" xml:space="preserve"><tspan x="23.8" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa">▸ ✓ read</tspan><tspan x="86.2" textLength="444.6" lengthAdjust="spacing" fill="#6c7086">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
+      <text y="167" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Built-in Palettes</tspan></text>
+      <text y="203" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#89b4fa">• </tspan><tspan x="39.4" textLength="109.2" lengthAdjust="spacing" fill="#cdd6f4">Embedded from </tspan><tspan x="148.6" textLength="163.8" lengthAdjust="spacing" fill="#f9e2af">crates/ox-tui/themes/</tspan><tspan x="312.4" textLength="148.2" lengthAdjust="spacing" fill="#cdd6f4"> and documented in </tspan><tspan x="460.6" textLength="46.8" lengthAdjust="spacing" fill="#89b4fa" text-decoration="underline">Themes</tspan><tspan x="507.4" textLength="195.0" lengthAdjust="spacing" fill="#cdd6f4">.                        </tspan></text>
+      <text y="239" xml:space="preserve"><tspan x="31.6" textLength="39.0" lengthAdjust="spacing" fill="#6c7086"> rust</tspan></text>
+      <text y="257" xml:space="preserve"><tspan x="39.4" textLength="288.6" lengthAdjust="spacing" fill="#6c7086" font-style="italic">// Resolve a built-in palette by name</tspan></text>
+      <text y="275" xml:space="preserve"><tspan x="39.4" textLength="23.4" lengthAdjust="spacing" fill="#cba6f7">pub</tspan><tspan x="70.6" textLength="15.6" lengthAdjust="spacing" fill="#cba6f7">fn</tspan><tspan x="86.2" textLength="156.0" lengthAdjust="spacing" fill="#a6adc8"> load_palette(name: </tspan><tspan x="242.2" fill="#cba6f7">&amp;</tspan><tspan x="250.0" textLength="23.4" lengthAdjust="spacing" fill="#f9e2af">str</tspan><tspan x="273.4" textLength="93.6" lengthAdjust="spacing" fill="#a6adc8">) -&gt; Theme {</tspan></text>
+      <text y="293" xml:space="preserve"><tspan x="39.4" textLength="343.2" lengthAdjust="spacing" fill="#a6adc8">    Theme::by_name(name).unwrap_or_default()</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="39.4" fill="#a6adc8">}</tspan></text>
-      <text y="365" xml:space="preserve"><tspan x="31.6" fill="#89b4fa" font-weight="bold"> Theme            </tspan><tspan x="179.8" fill="#89b4fa" font-weight="bold"> Mode  </tspan></text>
-      <text y="401" xml:space="preserve"><tspan x="31.6" fill="#cdd6f4"> catppuccin-mocha </tspan><tspan x="179.8" fill="#cdd6f4"> Dark  </tspan></text>
-      <text y="419" xml:space="preserve"><tspan x="31.6" fill="#cdd6f4"> catppuccin-latte </tspan><tspan x="179.8" fill="#cdd6f4"> Light </tspan></text>
-      <text y="509" xml:space="preserve"><tspan x="16.0" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan fill="#cdd6f4">Show the semantic slots table                                                         </tspan></text>
-      <text y="545" xml:space="preserve"><tspan x="23.8" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan fill="#6c7086"> · </tspan><tspan fill="#89b4fa">Ctx: 9%</tspan></text>
+      <text y="365" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Theme            </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Mode  </tspan></text>
+      <text y="401" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Dark  </tspan></text>
+      <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Light </tspan></text>
+      <text y="509" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">Show the semantic slots table                                                         </tspan></text>
+      <text y="545" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="164.2" textLength="54.6" lengthAdjust="spacing" fill="#89b4fa">Ctx: 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="561" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>

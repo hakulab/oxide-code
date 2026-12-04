@@ -19,6 +19,8 @@ By default, the statusline displays a clean, icon-free layout split into left an
 | `compact`   | Condensed layout with no leading margin, single-space separators, and short `<pct>%` labels     |
 | `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII) |
 
+![Comparison of default, compact, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
+
 ### Built-in Segments
 
 | Segment                 | Description                                                |

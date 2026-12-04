@@ -73,6 +73,8 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into a chip      |
 | `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into a chip |
 
+![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.svg)
+
 #### `[tui.input.triggers]`
 
 | Field                  | Type      | Default | Description                                                                               |
@@ -121,6 +123,12 @@ Controls contextual, rate-limited tips shown in the `hints` slot (or a transient
 `ox-tui` enables terminal mouse capture by default (`tui.input.mouse.capture = true`) so the scroll wheel scrolls the transcript (`tui.input.mouse.scroll_lines`, default `3` lines per tick). Set `tui.input.mouse.capture = false` to disable mouse capture completely. Mouse wheel events are ignored while an inline overlay is open.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
+
+## Inline Overlays
+
+Interactive confirmations, pickers, and the command palette render inline between the transcript and the composer so the active conversation remains visible.
+
+![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.svg)
 
 ## Related References
 
