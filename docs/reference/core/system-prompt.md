@@ -45,3 +45,18 @@ Directory loading follows four rules (project-local `.ox/` overrides require wor
 - Only regular `.md` files in `dir` are read, sorted by file name.
 - An empty or whitespace-only `.md` file removes the matching section, and a non-empty file replaces it.
 - Files whose stem does not match a registered section are ignored.
+
+## Template Placeholders
+
+Declarative prompt overrides and custom compaction prompts are rendered through `render_template` before replacing a section or system prompt.
+
+- **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces (such as `{{ default }}`).
+- **Escaping**: Prefix a valid placeholder with a backslash (`\{{name}}`) to emit literal `{{name}}` without the backslash.
+- **Single-pass rendering**: Substituted values are emitted directly without re-scanning, so placeholder syntax inside a variable value stays literal.
+- **Unknown or invalid placeholders**: Unrecognized names and non-matching syntax (such as `{{ matrix.os }}`, `{{UPPER}}`, or unclosed `{{x`) are preserved verbatim.
+
+| Placeholder   | Description                                                                   |
+| ------------- | ----------------------------------------------------------------------------- |
+| `{{default}}` | Existing section content (or the built-in compaction prompt) before override. |
+| `{{cwd}}`     | Active workspace directory path.                                              |
+| `{{model}}`   | Active model identifier when available.                                       |

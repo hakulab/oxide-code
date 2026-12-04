@@ -9,10 +9,12 @@ use indoc::{formatdoc, indoc};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::client::{ClientError, Request, ResponseEvent, Wire};
 use crate::config::CompactionConfig;
 use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{CompactionRpcParams, PluginManager};
+use crate::prompt::render_template;
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{SkillActivation, SkillRegistry};
 
@@ -24,6 +26,12 @@ pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
 
 /// Maximum total characters of active on-demand skill bodies preserved across compaction.
 pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
+
+/// Maximum total characters of tool output bodies included in a compaction transcript.
+pub const MAX_COMPACTION_TOOL_OUTPUTS_CHARS: usize = 64_000;
+
+const MIN_PRESERVED_SKILL_CHARS: usize = 64;
+const TRUNCATION_MARKER: &str = "\n[truncated]";
 
 const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
 
@@ -199,19 +207,46 @@ pub fn extract_prior_summary(messages: &[Message]) -> Option<&str> {
 
 /// Resolves the compaction system prompt with precedence:
 /// `<cwd>/.ox/prompts/compact.md` > `config.prompt_file` > `config.prompt` > built-in template.
+///
+/// Custom templates are rendered through [`render_template`] with `{{default}}` and `{{cwd}}`.
 pub fn resolve_compaction_prompt(
     cwd: &Path,
     config: &CompactionConfig,
     is_incremental: bool,
 ) -> Result<String, CompactionError> {
+    resolve_compaction_prompt_with_model(cwd, None, config, is_incremental)
+}
+
+/// Resolves the compaction system prompt with precedence:
+/// `<cwd>/.ox/prompts/compact.md` > `config.prompt_file` > `config.prompt` > built-in template.
+///
+/// Custom templates are rendered through [`render_template`] with `{{default}}`, `{{cwd}}`, and
+/// (when provided) `{{model}}`.
+pub fn resolve_compaction_prompt_with_model(
+    cwd: &Path,
+    model: Option<&str>,
+    config: &CompactionConfig,
+    is_incremental: bool,
+) -> Result<String, CompactionError> {
+    let default_prompt = default_compaction_prompt(is_incremental);
+    let cwd_str = cwd.to_string_lossy();
+    let mut vars = vec![
+        ("default", default_prompt.as_str()),
+        ("cwd", cwd_str.as_ref()),
+    ];
+    if let Some(model) = model {
+        vars.push(("model", model));
+    }
+
     let project_prompt = cwd.join(".ox/prompts/compact.md");
     if project_prompt.is_file() {
-        return std::fs::read_to_string(&project_prompt).map_err(|source| {
+        let template = std::fs::read_to_string(&project_prompt).map_err(|source| {
             CompactionError::PromptFile {
                 path: project_prompt,
                 source,
             }
-        });
+        })?;
+        return Ok(render_template(&template, &vars));
     }
 
     if let Some(prompt_file) = &config.prompt_file {
@@ -220,17 +255,19 @@ pub fn resolve_compaction_prompt(
         } else {
             cwd.join(prompt_file)
         };
-        return std::fs::read_to_string(&resolved).map_err(|source| CompactionError::PromptFile {
-            path: resolved,
-            source,
-        });
+        let template =
+            std::fs::read_to_string(&resolved).map_err(|source| CompactionError::PromptFile {
+                path: resolved,
+                source,
+            })?;
+        return Ok(render_template(&template, &vars));
     }
 
     if let Some(prompt) = config.prompt.as_deref().filter(|s| !s.trim().is_empty()) {
-        return Ok(prompt.to_owned());
+        return Ok(render_template(prompt, &vars));
     }
 
-    Ok(default_compaction_prompt(is_incremental))
+    Ok(default_prompt)
 }
 
 /// Deterministic file sets extracted from compacted tool calls and any prior summary.
@@ -336,9 +373,7 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
 }
 
 fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) -> Option<String> {
-    let mut entries = String::new();
-    let mut total_chars = 0usize;
-
+    let mut loaded = Vec::new();
     for name in names {
         let Some(skill) = skills.get(name) else {
             continue;
@@ -349,35 +384,53 @@ fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) 
         let Ok(body) = skills.load_body(name) else {
             continue;
         };
-        let entry = formatdoc! {r#"
-            <skill name="{name}">
-            {body}
-            </skill>
-        "#};
-        let entry_chars = entry.chars().count();
-        if total_chars.saturating_add(entry_chars) > MAX_PRESERVED_SKILLS_CHARS {
-            let pointer = format!(r#"<!-- omitted over budget: call load_skill("{name}") -->"#);
-            if !entries.is_empty() {
-                entries.push('\n');
-            }
-            entries.push_str(&pointer);
-            continue;
-        }
+        loaded.push((name.as_str(), body));
+    }
+
+    if loaded.is_empty() {
+        return None;
+    }
+
+    let wrapper_overhead: usize = loaded
+        .iter()
+        .map(|(name, _)| "<skill name=\"\">\n\n</skill>\n".len() + name.chars().count())
+        .sum();
+    let body_budget = MAX_PRESERVED_SKILLS_CHARS.saturating_sub(wrapper_overhead);
+    let body_lengths: Vec<usize> = loaded
+        .iter()
+        .map(|(_, body)| body.chars().count())
+        .collect();
+    let allocations = allocate_fair_budgets(&body_lengths, body_budget);
+
+    let mut entries = String::new();
+    for (((name, body), body_len), alloc) in loaded.into_iter().zip(body_lengths).zip(allocations) {
         if !entries.is_empty() {
             entries.push('\n');
         }
-        entries.push_str(entry.trim_end());
-        total_chars = total_chars.saturating_add(entry_chars);
+
+        if body_len <= alloc {
+            let entry = formatdoc! {r#"
+                <skill name="{name}">
+                {body}
+                </skill>"#};
+            entries.push_str(&entry);
+        } else if alloc < MIN_PRESERVED_SKILL_CHARS {
+            let pointer = format!(r#"<!-- omitted over budget: call load_skill("{name}") -->"#);
+            entries.push_str(&pointer);
+        } else {
+            let truncated = truncate_chars_with_marker(&body, alloc, TRUNCATION_MARKER);
+            let entry = formatdoc! {r#"
+                <skill name="{name}">
+                {truncated}
+                </skill>"#};
+            entries.push_str(&entry);
+        }
     }
 
-    if entries.is_empty() {
-        None
-    } else {
-        Some(formatdoc! {"
-            <active-skills>
-            {entries}
-            </active-skills>"})
-    }
+    Some(formatdoc! {"
+        <active-skills>
+        {entries}
+        </active-skills>"})
 }
 
 /// Parameters for executing a compaction pass over a conversation history.
@@ -466,7 +519,8 @@ async fn summarize_prefix(
         }
     }
 
-    let system_prompt = resolve_compaction_prompt(req.cwd, req.config, is_incremental)?;
+    let system_prompt =
+        resolve_compaction_prompt_with_model(req.cwd, Some(req.model), req.config, is_incremental)?;
     let transcript = format_transcript(prefix, req.focus, req.hook_guidance);
     let wire_req = Request {
         model: req.model.to_owned(),
@@ -493,6 +547,18 @@ fn format_transcript(
     focus: Option<&str>,
     hook_guidance: Option<&str>,
 ) -> String {
+    let tool_result_lengths: Vec<usize> = prefix
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { content, .. } => Some(content.chars().count()),
+            _ => None,
+        })
+        .collect();
+    let tool_result_budgets =
+        allocate_fair_budgets(&tool_result_lengths, MAX_COMPACTION_TOOL_OUTPUTS_CHARS);
+    let mut tool_result_idx = 0usize;
+
     let mut out = String::new();
     for msg in prefix {
         let role = match msg.role {
@@ -520,7 +586,10 @@ fn format_transcript(
                     is_error,
                 } => {
                     let status = if *is_error { "error" } else { "ok" };
-                    _ = writeln!(out, "ToolResult({call_id}, {status}): {content}");
+                    let budget = tool_result_budgets[tool_result_idx];
+                    tool_result_idx += 1;
+                    let rendered = truncate_chars_with_marker(content, budget, TRUNCATION_MARKER);
+                    _ = writeln!(out, "ToolResult({call_id}, {status}): {rendered}");
                 }
 
                 ContentBlock::Attachment {

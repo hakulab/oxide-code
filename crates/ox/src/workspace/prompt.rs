@@ -14,6 +14,7 @@ use ox_core::trust::TrustDecision;
 pub(crate) struct SystemPromptInputs {
     pub(crate) explicit_system: Option<String>,
     pub(crate) workdir: PathBuf,
+    pub(crate) model: Option<String>,
     pub(crate) memory_cfg: MemoryConfig,
     pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) plugin_sections: Vec<PromptSection>,
@@ -54,7 +55,15 @@ pub(crate) fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<
     builder.extend_sections(inputs.plugin_sections.iter().cloned());
 
     if inputs.trust == TrustDecision::Allowed {
-        builder.apply_overrides_from_dir(inputs.workdir.join(".ox").join("prompts"))?;
+        let cwd = inputs.workdir.to_string_lossy();
+        let mut vars = vec![("cwd", cwd.as_ref())];
+        if let Some(model) = inputs.model.as_deref() {
+            vars.push(("model", model));
+        }
+        builder.apply_overrides_from_dir_with_vars(
+            inputs.workdir.join(".ox").join("prompts"),
+            &vars,
+        )?;
     }
 
     let rendered = builder.render();
@@ -116,6 +125,7 @@ mod tests {
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
+            model: Some("test-model".to_owned()),
             memory_cfg: memory_cfg.clone(),
             skills: trusted_skills,
             plugin_sections: Vec::new(),
@@ -133,6 +143,7 @@ mod tests {
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
+            model: Some("test-model".to_owned()),
             memory_cfg,
             skills: untrusted_skills,
             plugin_sections: Vec::new(),

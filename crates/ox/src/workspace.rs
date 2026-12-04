@@ -136,6 +136,7 @@ pub(crate) fn assemble_agent_with_plugins(params: PreloadedAgentParams<'_>) -> R
     let prompt_inputs = SystemPromptInputs {
         explicit_system: agent_cfg.system.clone(),
         workdir: workdir.clone(),
+        model: Some(agent_cfg.model.clone()),
         memory_cfg,
         skills: Arc::clone(&skills),
         plugin_sections,

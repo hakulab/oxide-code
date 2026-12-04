@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub mod agent;
 pub mod attachments;
+pub mod budget;
 pub mod catalog;
 pub mod client;
 pub mod compaction;
