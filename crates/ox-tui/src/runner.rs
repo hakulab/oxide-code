@@ -26,7 +26,7 @@ use ox_core::agent::{
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
-use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
+use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError, PluginHint};
 use ox_core::state::{UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -343,6 +343,7 @@ where
     let mut refresher = StatuslineRefresher::new();
     let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
     let (shell_cmd_tx, mut shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommandOutcome>();
+    let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let background_tx = BackgroundSenders {
         plugin_cmd: plugin_cmd_tx,
         shell_cmd: shell_cmd_tx,
@@ -389,6 +390,27 @@ where
                 );
             }
 
+            maybe_hint = next_plugin_hint(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
+                match maybe_hint {
+                    Some((plugin_name, hint)) => {
+                        if let Err(reason) = app.push_plugin_hint(&plugin_name, &hint) {
+                            tracing::warn!(
+                                plugin = %plugin_name,
+                                hint_id = %hint.id,
+                                reason,
+                                "ignoring dynamic plugin hint"
+                            );
+                        } else {
+                            app.evaluate_hints();
+                        }
+                    }
+
+                    None => {
+                        plugin_hint_rx = None;
+                    }
+                }
+            }
+
             Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
                 refresher.external_in_flight = false;
                 app.set_external_statusline(output);
@@ -402,6 +424,15 @@ where
     }
 
     Ok(())
+}
+
+async fn next_plugin_hint(
+    rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+) -> Option<(String, PluginHint)> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => None,
+    }
 }
 
 async fn handle_terminal_event<'a, B, F, R, E, K, C>(
@@ -2135,5 +2166,49 @@ mod tests {
                 .any(|w| w == disable_mouse_seq.as_slice()),
             "leave_screen with mouse_capture=true must emit DisableMouseCapture"
         );
+    }
+
+    #[tokio::test]
+    async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
+        let (hint_tx, hint_rx) = mpsc::unbounded_channel();
+        let mut app = App::new("gemini-4-hydrogen").with_plugin_hint_receiver(hint_rx);
+
+        hint_tx
+            .send((
+                "git-helper".to_owned(),
+                ox_core::plugin::PluginHint {
+                    id: "diff-tip".to_owned(),
+                    text: "\x1b[32mRun /diff\x1b[0m\nto inspect changes".to_owned(),
+                    priority: 50,
+                },
+            ))
+            .expect("send dynamic hint");
+        drop(hint_tx);
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx, |text| {
+            text.contains("Run /diff to inspect changes")
+        });
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |_, _| Box::pin(stream::empty()),
+                |_, _| Ok(()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
+        )
+        .await
+        .expect("run_loop should quit once plugin hint renders")
+        .expect("run_loop should succeed");
+
+        let active = app.active_hint().expect("plugin hint should be active");
+        assert_eq!(active.id, "git-helper:diff-tip");
+        assert_eq!(active.text, "Run /diff to inspect changes");
     }
 }

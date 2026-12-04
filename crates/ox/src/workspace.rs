@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use ox_core::agent::{Agent, AgentConfig, SystemPromptRefresher};
 use ox_core::attachments::AttachmentResolver;
@@ -17,8 +18,8 @@ use ox_core::hooks::{HookConfig, HookInput, HookRunner, PermissionDecision};
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionResult, HostCallback, HostInvokeToolResult, HostLogLevel,
-    HostLogParams, HostRequest, PluginClient, PluginConfig, PluginManager, PromptSectionsParams,
-    RpcError, register_plugin_tools,
+    HostLogParams, HostRequest, PluginClient, PluginConfig, PluginHint, PluginManager,
+    PromptSectionsParams, RpcError, register_plugin_tools,
 };
 use ox_core::prompt::{PromptSection, SystemPromptBuilder};
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
@@ -35,6 +36,7 @@ pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
+    hint_tx: RwLock<Option<mpsc::UnboundedSender<(String, PluginHint)>>>,
 }
 
 impl WorkspaceHostCallback {
@@ -43,6 +45,7 @@ impl WorkspaceHostCallback {
             workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
+            hint_tx: RwLock::new(None),
         }
     }
 
@@ -66,22 +69,18 @@ impl WorkspaceHostCallback {
         let mut guard = self.tools.write().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(tools);
     }
-}
 
-fn emit_plugin_log(params: &HostLogParams) {
-    let target = params.target.as_deref().unwrap_or("plugin");
-    match params.level {
-        HostLogLevel::Trace => tracing::trace!(target, message = %params.message, "plugin log"),
-        HostLogLevel::Debug => tracing::debug!(target, message = %params.message, "plugin log"),
-        HostLogLevel::Info => tracing::info!(target, message = %params.message, "plugin log"),
-        HostLogLevel::Warn => tracing::warn!(target, message = %params.message, "plugin log"),
-        HostLogLevel::Error => tracing::error!(target, message = %params.message, "plugin log"),
+    pub(crate) fn set_hint_sender(&self, tx: mpsc::UnboundedSender<(String, PluginHint)>) {
+        let mut guard = self.hint_tx.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(tx);
     }
-}
 
-#[async_trait]
-impl HostCallback for WorkspaceHostCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn handle_request_for(
+        &self,
+        plugin_name: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         match HostRequest::parse(method, params)? {
             Some(HostRequest::Log(log_params)) => {
                 emit_plugin_log(&log_params);
@@ -152,10 +151,62 @@ impl HostCallback for WorkspaceHostCallback {
                 })
             }
 
-            Some(HostRequest::EmitHint(_)) => Ok(json!({ "accepted": true })),
+            Some(HostRequest::EmitHint(hint)) => {
+                if hint.id.trim().is_empty() || hint.text.trim().is_empty() {
+                    return Ok(json!({ "accepted": false, "reason": "invalid hint" }));
+                }
+                let sender = self
+                    .hint_tx
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(tx) = sender
+                    && tx.send((plugin_name.to_owned(), hint)).is_ok()
+                {
+                    Ok(json!({ "accepted": true }))
+                } else {
+                    Ok(json!({ "accepted": false, "reason": "tui hint channel unavailable" }))
+                }
+            }
 
             Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
         }
+    }
+}
+
+struct ScopedHostCallback {
+    plugin_name: String,
+    inner: Arc<WorkspaceHostCallback>,
+}
+
+#[async_trait]
+impl HostCallback for ScopedHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.inner
+            .handle_request_for(&self.plugin_name, method, params)
+            .await
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        self.inner.handle_notification(method, params).await;
+    }
+}
+
+fn emit_plugin_log(params: &HostLogParams) {
+    let target = params.target.as_deref().unwrap_or("plugin");
+    match params.level {
+        HostLogLevel::Trace => tracing::trace!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Debug => tracing::debug!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Info => tracing::info!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Warn => tracing::warn!(target, message = %params.message, "plugin log"),
+        HostLogLevel::Error => tracing::error!(target, message = %params.message, "plugin log"),
+    }
+}
+
+#[async_trait]
+impl HostCallback for WorkspaceHostCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.handle_request_for("plugin", method, params).await
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
@@ -169,15 +220,17 @@ impl HostCallback for WorkspaceHostCallback {
 
 pub(crate) async fn spawn_plugins(
     plugins: &[PluginConfig],
-    callback: Arc<dyn HostCallback>,
+    callback: Arc<WorkspaceHostCallback>,
     state_db_path: Option<&Path>,
 ) -> Result<Vec<Arc<PluginClient>>> {
     let mut clients = Vec::with_capacity(plugins.len());
 
     for plugin_cfg in plugins {
-        match PluginClient::spawn_with_state_db(plugin_cfg, Arc::clone(&callback), state_db_path)
-            .await
-        {
+        let scoped: Arc<dyn HostCallback> = Arc::new(ScopedHostCallback {
+            plugin_name: plugin_cfg.name.clone(),
+            inner: Arc::clone(&callback),
+        });
+        match PluginClient::spawn_with_state_db(plugin_cfg, scoped, state_db_path).await {
             Ok(client) => clients.push(Arc::new(client)),
 
             Err(err) => {
@@ -276,8 +329,7 @@ pub(crate) async fn spawn_plugins_and_hooks(
     Vec<Arc<PluginClient>>,
 )> {
     let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
-    let host_callback: Arc<dyn HostCallback> = callback.clone();
-    let clients = spawn_plugins(plugins, host_callback, state_db_path).await?;
+    let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
     let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     Ok((callback, hook_runner, clients))
@@ -296,9 +348,13 @@ pub(crate) async fn build_tools_and_plugins(
     max_turns: usize,
     hooks: Vec<HookConfig>,
     state_db_path: Option<&Path>,
+    hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 ) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
     let (callback, hook_runner, clients) =
         spawn_plugins_and_hooks(workdir, plugins, hooks, state_db_path).await?;
+    if let Some(tx) = hint_tx {
+        callback.set_hint_sender(tx);
+    }
     let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, &hook_runner);
     callback.set_tools(Arc::clone(&tools));
     Ok((tools, hook_runner, clients))
@@ -366,6 +422,7 @@ pub(crate) struct AssembleAgentParams {
     pub(crate) attachments_cfg: AttachmentsConfig,
     pub(crate) catalog_model: Option<CatalogModel>,
     pub(crate) state_db_path: Option<PathBuf>,
+    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 }
 
 pub(crate) struct PreloadedAgentParams<'a> {
@@ -442,6 +499,7 @@ pub(crate) async fn assemble_agent(
         attachments_cfg,
         catalog_model,
         state_db_path,
+        hint_tx,
     } = params;
 
     let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
@@ -453,6 +511,7 @@ pub(crate) async fn assemble_agent(
         agent_cfg.max_turns,
         hooks,
         state_db_path.as_deref(),
+        hint_tx,
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
@@ -817,6 +876,7 @@ mod tests {
             DEFAULT_MAX_TURNS,
             Vec::new(),
             None,
+            None,
         )
         .await
         .expect("build tools");
@@ -840,6 +900,7 @@ mod tests {
             "gemini-4-hydrogen",
             DEFAULT_MAX_TURNS,
             Vec::new(),
+            None,
             None,
         )
         .await
@@ -1190,8 +1251,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_plugins_reports_plugin_name_context_on_failure() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback: Arc<dyn HostCallback> =
-            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let bad = vec![PluginConfig {
             name: "broken-plugin".into(),
             command: Vec::new(),
@@ -1253,5 +1313,66 @@ mod tests {
             .await
             .expect("second invoke_tool");
         assert_eq!(reply["is_error"], false);
+    }
+
+    #[tokio::test]
+    async fn scoped_host_callback_forwards_and_rejects_emit_hint() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let scoped = super::ScopedHostCallback {
+            plugin_name: "git-helper".to_owned(),
+            inner: Arc::clone(&inner),
+        };
+
+        // Without a TUI hint channel, valid hints are rejected cleanly.
+        let unavailable = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "diff", "text": "Run /diff", "priority": 10 }),
+            )
+            .await
+            .expect("emit_hint without channel");
+        assert_eq!(unavailable["accepted"], false);
+        assert_eq!(unavailable["reason"], "tui hint channel unavailable");
+
+        // Attach a hint channel and verify invalid hints are rejected before sending.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        inner.set_hint_sender(tx);
+
+        let empty_id = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "  ", "text": "Run /diff" }),
+            )
+            .await
+            .expect("emit_hint empty id");
+        assert_eq!(empty_id["accepted"], false);
+        assert_eq!(empty_id["reason"], "invalid hint");
+
+        let empty_text = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "diff", "text": "   \n\t " }),
+            )
+            .await
+            .expect("emit_hint empty text");
+        assert_eq!(empty_text["accepted"], false);
+        assert_eq!(empty_text["reason"], "invalid hint");
+
+        // Valid hint is forwarded with the scoped plugin name.
+        let accepted = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "diff", "text": "Run /diff", "priority": 15 }),
+            )
+            .await
+            .expect("emit_hint valid");
+        assert_eq!(accepted["accepted"], true);
+
+        let (plugin_name, hint) = rx.try_recv().expect("forwarded hint");
+        assert_eq!(plugin_name, "git-helper");
+        assert_eq!(hint.id, "diff");
+        assert_eq!(hint.text, "Run /diff");
+        assert_eq!(hint.priority, 15);
     }
 }

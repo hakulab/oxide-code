@@ -153,6 +153,7 @@ async fn build_chat_agent_with_default_config(
         context_window: runtime.context_window,
         compaction: runtime.compaction,
     };
+    let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (agent, plugins) = assemble_agent(AssembleAgentParams {
         wire: ws.wire,
         workdir: ws.workdir.clone(),
@@ -165,6 +166,7 @@ async fn build_chat_agent_with_default_config(
         attachments_cfg: runtime.attachments,
         catalog_model: runtime.catalog_model,
         state_db_path,
+        hint_tx: Some(hint_tx),
     })
     .await?;
     let app = apply_optional_app_metadata(
@@ -176,6 +178,7 @@ async fn build_chat_agent_with_default_config(
             .with_cwd(ws.workdir.display().to_string())
             .with_statusline(runtime.statusline)
             .with_plugins(plugins.clone())
+            .with_plugin_hint_receiver(hint_rx)
             .with_skills(&skills)
             .with_attachment_max_bytes(attachment_max_bytes),
         state_store,

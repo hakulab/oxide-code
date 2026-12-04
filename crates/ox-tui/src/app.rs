@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use tokio::sync::mpsc;
+
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::Usage;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::{PluginClient, PluginCommandContext};
+use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
 use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::{StateStore, now_millis};
@@ -209,7 +211,7 @@ struct ActiveOverlay {
 }
 
 /// State of the interactive terminal UI.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct App {
     model: String,
     model_display_name: Option<String>,
@@ -251,6 +253,7 @@ pub struct App {
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
+    plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     markdown_caches: RefCell<Vec<MarkdownCache>>,
     should_quit: bool,
 }
@@ -301,6 +304,7 @@ impl App {
             last_overlay_outcome: None,
             subagents: Vec::new(),
             hint_engine,
+            plugin_hint_rx: None,
             markdown_caches: RefCell::new(Vec::new()),
             should_quit: false,
         }
@@ -365,12 +369,51 @@ impl App {
         guard.path().map(Path::to_path_buf)
     }
 
-    /// Attaches active [`PluginClient`]s and registers their advertised slash commands.
+    /// Attaches active [`PluginClient`]s and registers their advertised slash commands and hints.
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
         _ = self.commands.register_plugin_commands(&plugins);
+        for client in &plugins {
+            let manifest = client.manifest();
+            for hint in &manifest.hints {
+                if let Err(reason) = self.hint_engine.register_plugin_hint(&manifest.name, hint) {
+                    tracing::warn!(
+                        plugin = %manifest.name,
+                        hint_id = %hint.id,
+                        reason,
+                        "ignoring invalid plugin manifest hint"
+                    );
+                }
+            }
+        }
         self.plugins = plugins;
         self
+    }
+
+    /// Attaches a receiver for dynamic `host/emit_hint` plugin callbacks.
+    #[must_use]
+    pub fn with_plugin_hint_receiver(
+        mut self,
+        rx: mpsc::UnboundedReceiver<(String, PluginHint)>,
+    ) -> Self {
+        self.plugin_hint_rx = Some(rx);
+        self
+    }
+
+    /// Takes the dynamic plugin hint receiver for polling in the TUI event loop.
+    pub fn take_plugin_hint_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
+        self.plugin_hint_rx.take()
+    }
+
+    /// Validates, sanitizes, and queues a dynamic plugin hint for the next evaluation.
+    pub fn push_plugin_hint(
+        &mut self,
+        plugin_name: &str,
+        hint: &PluginHint,
+    ) -> Result<(), &'static str> {
+        self.hint_engine.push_plugin_hint(plugin_name, hint)
     }
 
     /// Finds an attached [`PluginClient`] by its manifest name.

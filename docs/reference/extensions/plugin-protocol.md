@@ -291,4 +291,6 @@ Standardized `host/*` callback methods:
 | `host/ask_permission` | `{ tool_name, arguments, reason? }` | `{ decision, reason? }`          |
 | `host/invoke_tool`    | `{ name, arguments }`               | `{ content, is_error? }`         |
 | `host/complete`       | `{ prompt, system?, max_tokens? }`  | `{ content }`                    |
-| `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted }`                   |
+| `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted, reason? }`          |
+
+Hints advertised in `PluginManifest.hints` or emitted via `host/emit_hint` are namespaced as `<plugin_name>:<id>`, stripped of ANSI escape sequences and control characters, collapsed to a single line of at most 120 characters, clamped to priority `0..=20` (≤ 20 so built-in high-priority hints stay ahead), and subject to TUI rate-limiting, cooldowns, single-slot display, and user dismissal. An `accepted: true` reply from `host/emit_hint` means the hint was accepted for TUI evaluation. Invalid hints or non-TUI hosts return `accepted: false` with a `reason`.
