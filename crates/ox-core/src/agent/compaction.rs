@@ -1,0 +1,203 @@
+//! Manual and automatic conversation compaction for [`Agent`].
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use crate::compaction::{
+    CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger, compact_messages,
+};
+use crate::hooks::{HookInput, HookOutcome, HookRunner};
+use crate::message::Message;
+use crate::session::{SessionError, SessionStore};
+
+use super::tools::inject_always_active_skills;
+use super::{Agent, AgentConfig, AgentEvent, RunContext, SystemPromptRefresher};
+
+impl Agent {
+    /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
+    /// injected compaction guidance.
+    pub async fn run_pre_compact_hooks(
+        &self,
+        trigger: CompactionTrigger,
+        custom_instructions: Option<&str>,
+    ) -> Option<String> {
+        run_pre_compact_hooks_inner(
+            &self.runtime.hooks,
+            &self.runtime.tool_ctx.cwd,
+            self.runtime.session.as_ref().map(|(_, id)| id.as_str()),
+            trigger,
+            custom_instructions,
+        )
+        .await
+    }
+
+    /// Compacts [`Agent::history`] in place, persisting a non-destructive compaction record when a
+    /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] when a
+    /// [`SystemPromptRefresher`] is configured.
+    pub async fn compact(
+        &mut self,
+        trigger: CompactionTrigger,
+        focus: Option<&str>,
+    ) -> Result<CompactionOutcome, CompactionError> {
+        let hook_guidance = self.run_pre_compact_hooks(trigger, focus).await;
+        let req = CompactRequest {
+            wire: &*self.runtime.wire,
+            model: &self.config.model,
+            cwd: &self.runtime.tool_ctx.cwd,
+            config: &self.config.compaction,
+            skills: &self.runtime.skills,
+            plugins: self.runtime.plugins.as_deref(),
+            trigger,
+            focus,
+            hook_guidance: hook_guidance.as_deref(),
+        };
+        let (next_messages, outcome) = compact_messages(&req, &self.history).await?;
+
+        if let Some((store, session_id)) = &self.runtime.session {
+            persist_compaction(store, session_id, &outcome)?;
+        }
+
+        self.history = next_messages;
+        refresh_system_prompt(
+            self.runtime.system_refresher.as_ref(),
+            &mut self.config.system,
+        );
+
+        Ok(outcome)
+    }
+}
+
+pub(super) async fn maybe_auto_compact(
+    ctx: &RunContext,
+    config: &mut AgentConfig,
+    messages: &mut Vec<Message>,
+    loaded_skills: &mut HashSet<String>,
+    last_context_fill: &mut u64,
+) {
+    if !should_auto_compact(config, *last_context_fill) {
+        return;
+    }
+
+    let hook_guidance = run_pre_compact_hooks_inner(
+        &ctx.runtime.hooks,
+        &ctx.runtime.tool_ctx.cwd,
+        ctx.runtime.session.as_ref().map(|(_, id)| id.as_str()),
+        CompactionTrigger::Auto,
+        None,
+    )
+    .await;
+
+    let req = CompactRequest {
+        wire: &*ctx.runtime.wire,
+        model: &config.model,
+        cwd: &ctx.runtime.tool_ctx.cwd,
+        config: &config.compaction,
+        skills: &ctx.runtime.skills,
+        plugins: ctx.runtime.plugins.as_deref(),
+        trigger: CompactionTrigger::Auto,
+        focus: None,
+        hook_guidance: hook_guidance.as_deref(),
+    };
+
+    match compact_messages(&req, messages).await {
+        Ok((next_messages, outcome)) => {
+            if let Some((store, session_id)) = &ctx.runtime.session
+                && let Err(err) = persist_compaction(store, session_id, &outcome)
+            {
+                tracing::warn!(error = %err, "failed to persist auto-compaction record");
+            }
+            *messages = next_messages;
+            loaded_skills.clear();
+            refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), &mut config.system);
+            inject_always_active_skills(&ctx.runtime.skills, &mut config.system, loaded_skills);
+            *last_context_fill = 0;
+            _ = ctx.tx.send(AgentEvent::Compacted {
+                before_messages: outcome.before_messages,
+                after_messages: outcome.after_messages,
+                summary_chars: outcome.summary.chars().count(),
+                trigger: CompactionTrigger::Auto,
+            });
+        }
+
+        Err(CompactionError::NothingToCompact) => {}
+
+        Err(err) => {
+            tracing::warn!(error = %err, "auto-compaction failed, continuing without compacting");
+        }
+    }
+}
+
+fn should_auto_compact(config: &AgentConfig, last_context_fill: u64) -> bool {
+    config.compaction.enabled
+        && config
+            .context_window
+            .is_some_and(|w| last_context_fill >= config.compaction.effective_threshold(w))
+}
+
+fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, system: &mut Option<String>) {
+    if let Some(refresher) = refresher {
+        *system = refresher();
+    }
+}
+
+async fn run_pre_compact_hooks_inner(
+    hooks: &HookRunner,
+    cwd: &Path,
+    session_id: Option<&str>,
+    trigger: CompactionTrigger,
+    custom_instructions: Option<&str>,
+) -> Option<String> {
+    if hooks.is_empty() {
+        return None;
+    }
+    let input = HookInput::pre_compact(
+        cwd,
+        session_id.map(ToOwned::to_owned),
+        Some(trigger.as_str().to_owned()),
+        custom_instructions.map(ToOwned::to_owned),
+    );
+    match hooks.run(&input).await {
+        HookOutcome::Allow { system_message, .. } => system_message,
+        HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+    }
+}
+
+fn persist_compaction(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+    outcome: &CompactionOutcome,
+) -> Result<(), SessionError> {
+    let guard = crate::lock_unpoisoned(store);
+    let stored = guard.load_messages(session_id)?;
+    let latest = guard.latest_compaction(session_id)?;
+
+    let up_to_seq = if let Some(prev) = latest {
+        // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
+        // `compacted_prefix_len` includes the leading summary message at index 0.
+        let tail_count = outcome.compacted_prefix_len.saturating_sub(1);
+        if tail_count == 0 {
+            prev.up_to_seq
+        } else {
+            stored
+                .iter()
+                .filter(|m| m.seq > prev.up_to_seq)
+                .nth(tail_count - 1)
+                .map_or(prev.up_to_seq, |m| m.seq)
+        }
+    } else {
+        let idx = outcome.compacted_prefix_len.saturating_sub(1);
+        let Some(msg) = stored.get(idx) else {
+            return Ok(());
+        };
+        msg.seq
+    };
+
+    _ = guard.record_compaction(
+        session_id,
+        up_to_seq,
+        &outcome.summary,
+        outcome.trigger.as_str(),
+    )?;
+    Ok(())
+}

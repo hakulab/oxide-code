@@ -6,12 +6,13 @@ use indoc::formatdoc;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::steering::cancelled_or_pending;
-use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::SkillRegistry;
 use crate::tools::ToolOutput;
+
+use super::steering::cancelled_or_pending;
+use super::{AgentEvent, RunContext, append_system_context};
 
 pub(super) async fn execute_tools(
     ctx: &RunContext,
@@ -25,23 +26,10 @@ pub(super) async fn execute_tools(
 
     for (id, name, mut arguments) in tool_calls {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
-            if ctx
-                .tx
-                .send(AgentEvent::ToolResult {
-                    call_id: id.clone(),
-                    name,
-                    content: CANCELLED_MESSAGE.into(),
-                    is_error: true,
-                })
-                .is_err()
-            {
+            let output = ToolOutput::error(CANCELLED_MESSAGE);
+            if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
                 return None;
             }
-            tool_results.push(ContentBlock::ToolResult {
-                call_id: id,
-                content: CANCELLED_MESSAGE.into(),
-                is_error: true,
-            });
             continue;
         }
 
@@ -63,27 +51,40 @@ pub(super) async fn execute_tools(
             output = run_single_tool(ctx, loaded_skills, &name, &mut arguments) => output,
         };
 
-        if ctx
-            .tx
-            .send(AgentEvent::ToolResult {
-                call_id: id.clone(),
-                name,
-                content: output.content.clone(),
-                is_error: output.is_error,
-            })
-            .is_err()
-        {
+        if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
             return None;
         }
-
-        tool_results.push(ContentBlock::ToolResult {
-            call_id: id,
-            content: output.content,
-            is_error: output.is_error,
-        });
     }
 
     Some(tool_results)
+}
+
+fn emit_tool_result(
+    ctx: &RunContext,
+    tool_results: &mut Vec<ContentBlock>,
+    call_id: String,
+    name: String,
+    output: ToolOutput,
+) -> bool {
+    if ctx
+        .tx
+        .send(AgentEvent::ToolResult {
+            call_id: call_id.clone(),
+            name,
+            content: output.content.clone(),
+            is_error: output.is_error,
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    tool_results.push(ContentBlock::ToolResult {
+        call_id,
+        content: output.content,
+        is_error: output.is_error,
+    });
+    true
 }
 
 async fn run_single_tool(
@@ -102,11 +103,13 @@ async fn run_single_tool(
         return out;
     }
 
-    let injected_skills = collect_matching_skills(&ctx.skills, loaded_skills, name, arguments);
+    let injected_skills =
+        collect_matching_skills(&ctx.runtime.skills, loaded_skills, name, arguments);
 
     let mut out = match ctx
+        .runtime
         .tools
-        .execute(&ctx.tool_ctx, name, arguments.clone())
+        .execute(&ctx.runtime.tool_ctx, name, arguments.clone())
         .await
     {
         Ok(out) => out,
@@ -114,17 +117,17 @@ async fn run_single_tool(
     };
     record_explicit_skill_load(loaded_skills, name, arguments, out.is_error);
 
-    let post_context = if ctx.hooks.is_empty() {
+    let post_context = if ctx.runtime.hooks.is_empty() {
         None
     } else {
         let post_input = HookInput::post_tool_use(
-            &ctx.tool_ctx.cwd,
+            &ctx.runtime.tool_ctx.cwd,
             name,
             arguments.clone(),
             &out.content,
             out.is_error,
         );
-        match ctx.hooks.run(&post_input).await {
+        match ctx.runtime.hooks.run(&post_input).await {
             HookOutcome::Allow { system_message, .. } => system_message,
             HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
         }
@@ -147,11 +150,11 @@ async fn run_pre_tool_hooks(
     name: &str,
     arguments: &mut Value,
 ) -> (Option<ToolOutput>, Option<String>) {
-    if ctx.hooks.is_empty() {
+    if ctx.runtime.hooks.is_empty() {
         return (None, None);
     }
-    let pre_input = HookInput::pre_tool_use(&ctx.tool_ctx.cwd, name, arguments.clone());
-    match ctx.hooks.run(&pre_input).await {
+    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone());
+    match ctx.runtime.hooks.run(&pre_input).await {
         HookOutcome::Block { reason } => (
             Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
             None,
@@ -176,12 +179,16 @@ async fn check_tool_permission(
     tool_name: &str,
     arguments: &Value,
 ) -> Option<ToolOutput> {
-    let hook_decision = if ctx.hooks.is_empty() {
+    let hook_decision = if ctx.runtime.hooks.is_empty() {
         None
     } else {
-        let perm_input =
-            HookInput::permission_request(&ctx.tool_ctx.cwd, tool_name, arguments.clone(), None);
-        ctx.hooks.evaluate_permission(&perm_input).await
+        let perm_input = HookInput::permission_request(
+            &ctx.runtime.tool_ctx.cwd,
+            tool_name,
+            arguments.clone(),
+            None,
+        );
+        ctx.runtime.hooks.evaluate_permission(&perm_input).await
     };
 
     let (decision, reason) = match hook_decision {
@@ -195,7 +202,7 @@ async fn check_tool_permission(
         Some(PermissionDecision::Ask) | None => {}
     }
 
-    let Some(handler) = &ctx.permission_handler else {
+    let Some(handler) = &ctx.runtime.permission_handler else {
         return (decision == Some(PermissionDecision::Ask))
             .then(|| denied_output(reason.as_deref(), true));
     };
