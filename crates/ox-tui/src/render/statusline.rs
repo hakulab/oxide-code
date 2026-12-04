@@ -1085,7 +1085,7 @@ mod tests {
                 .add_modifier(Modifier::BOLD)
         );
         assert_eq!(ext_line.spans[1].content.as_ref(), " plain");
-        assert_eq!(ext_line.spans[1].style, Style::reset());
+        assert_eq!(ext_line.spans[1].style, Style::default());
     }
 
     #[test]
@@ -1114,33 +1114,22 @@ mod tests {
                     Modifier::BOLD | Modifier::DIM | Modifier::ITALIC | Modifier::UNDERLINED
                 )
         );
-        let cleared = Modifier::BOLD | Modifier::DIM | Modifier::ITALIC | Modifier::UNDERLINED;
         assert_eq!(line.spans[1].content.as_ref(), " mid ");
-        assert_eq!(
-            line.spans[1].style,
-            Style::default()
-                .fg(Color::Reset)
-                .bg(Color::Reset)
-                .remove_modifier(cleared)
-        );
+        assert_eq!(line.spans[1].style, Style::default());
         assert_eq!(line.spans[2].content.as_ref(), "rgb");
         assert_eq!(
             line.spans[2].style,
             Style::default()
                 .fg(Color::Indexed(208))
                 .bg(Color::Rgb(10, 20, 30))
-                .remove_modifier(cleared)
         );
         assert_eq!(line.spans[3].content.as_ref(), "br");
         assert_eq!(
             line.spans[3].style,
-            Style::default()
-                .fg(Color::LightGreen)
-                .bg(Color::DarkGray)
-                .remove_modifier(cleared)
+            Style::default().fg(Color::LightGreen).bg(Color::DarkGray)
         );
         assert_eq!(line.spans[4].content.as_ref(), " end");
-        assert_eq!(line.spans[4].style, Style::reset());
+        assert_eq!(line.spans[4].style, Style::default());
     }
 
     #[test]
