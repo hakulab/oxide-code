@@ -1,0 +1,191 @@
+//! Value types, enums, and internal state wrappers for [`super::App`].
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use ox_core::agent::SteeringMode;
+use ox_core::message::ContentBlock;
+
+use crate::input::command::StatsRange;
+use crate::input::keymap::KeyChord;
+use crate::input::overlay::Overlay;
+use crate::render::markdown::CodeBlockSnippet;
+
+/// Default number of recent turns kept visible when clearing the screen.
+pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
+
+/// Execution status of a tool call displayed in the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolCallStatus {
+    /// Tool is currently running.
+    Running,
+    /// Tool completed successfully with textual output.
+    Ok(String),
+    /// Tool failed with an error message.
+    Error(String),
+}
+
+/// A single rendered entry in the conversation transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptEntry {
+    /// Prompt submitted by the user.
+    User(String),
+    /// Reasoning / thinking text streamed by the model.
+    Thinking(String),
+    /// Markdown response streamed by the model.
+    Assistant(String),
+    /// Tool invocation and its current status.
+    ToolCall {
+        /// Tool call identifier from the model.
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Serialized tool arguments shown when expanded.
+        arguments: String,
+        /// Current execution status.
+        status: ToolCallStatus,
+    },
+    /// Informational notice or error from the harness.
+    System(String),
+    /// Formatted Markdown document produced by the harness (for example `/help`).
+    Markdown(String),
+    /// Local shell command executed via the `!` or `!!` prefix.
+    Shell {
+        /// Shell command string executed.
+        command: String,
+        /// Combined stdout and stderr output.
+        output: String,
+        /// Process exit code, or `None` if terminated by signal or spawn failure.
+        exit_code: Option<i32>,
+        /// Whether the output was injected into conversation context.
+        injected: bool,
+    },
+}
+
+/// High-level activity state shown in the status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppStatus {
+    /// Ready for user input.
+    Idle,
+    /// Waiting for model output or streaming reasoning text.
+    Thinking,
+    /// Streaming assistant response text.
+    Streaming,
+    /// Executing a tool call.
+    RunningTool(String),
+}
+
+/// Execution state of an active subagent shown in the live status strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentState {
+    /// Subagent is actively working on a task or tool call.
+    Running(String),
+    /// Subagent is idle and waiting for input or a peer response.
+    Waiting,
+}
+
+/// Status entry for an active subagent displayed above the input box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentStatus {
+    /// Stable subagent identifier.
+    pub id: String,
+    /// Human-readable role label.
+    pub role: String,
+    /// Current execution state.
+    pub state: SubagentState,
+}
+
+/// A staged file attachment displayed as a chip above the input box until submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttachment {
+    /// Compact display label shown in the chip strip.
+    pub label: String,
+    /// Loaded attachment content block included in the next user message.
+    pub block: ContentBlock,
+}
+
+/// Side-effect requested by [`super::App::handle_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAction {
+    /// Submit a user prompt and any staged attachments to the agent.
+    Submit {
+        /// Prompt text submitted by the user (may be empty when attachments are present).
+        text: String,
+        /// Staged attachment blocks submitted alongside the prompt.
+        attachments: Vec<ContentBlock>,
+    },
+    /// Inject a mid-stream steering message into the active agent run.
+    Steer {
+        /// Steering text submitted by the user.
+        text: String,
+        /// Delivery mode (`Queue` or `Interrupt`).
+        mode: SteeringMode,
+    },
+    /// Rewind the conversation history to before the zero-based `turn_index`.
+    Rewind {
+        /// Zero-based user turn index to rewind before.
+        turn_index: usize,
+        /// Whether the input composer was prefilled with the rewound turn's prompt.
+        prefill: bool,
+    },
+    /// Open the current input buffer in an external editor.
+    OpenEditor,
+    /// Clear and force a full terminal redraw.
+    ClearScreen,
+    /// Fork the active session, optionally up to a zero-based user turn index.
+    Fork(Option<usize>),
+    /// Compact conversation history, with an optional focus instruction.
+    Compact(Option<String>),
+    /// Execute a local shell command via `sh -c` in the active working directory.
+    RunShell {
+        /// Shell command string to execute.
+        command: String,
+        /// Whether to inject the output into conversation history.
+        inject: bool,
+    },
+    /// Query and display usage statistics for the selected time window.
+    ShowStats(StatsRange),
+    /// Copy text to the system clipboard via OSC 52.
+    CopyToClipboard(String),
+    /// Write UTF-8 text content to a file on disk.
+    WriteFile {
+        /// Destination file path.
+        path: PathBuf,
+        /// UTF-8 file content to write.
+        content: String,
+    },
+    /// Invoke a plugin-provided slash command asynchronously via `command/invoke`.
+    InvokePluginCommand {
+        /// Name of the plugin owning the command.
+        plugin: String,
+        /// Command name without the leading `/`.
+        command: String,
+        /// Raw argument string passed after the command name.
+        args: String,
+    },
+    /// Exit the TUI cleanly.
+    Quit,
+}
+
+/// Active prefix of a multi-key chord sequence awaiting the next key event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingChord {
+    pub(super) chords: Vec<KeyChord>,
+    pub(super) started_at: Instant,
+}
+
+/// Purpose-specific metadata attached to an active [`Overlay`].
+#[derive(Debug, Clone)]
+pub(super) enum OverlayKind {
+    Generic,
+    ReverseSearch,
+    RewindPicker { prefill: bool },
+    CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
+}
+
+/// Active inline overlay paired with its completion handler metadata.
+#[derive(Debug, Clone)]
+pub(super) struct ActiveOverlay {
+    pub(super) overlay: Overlay,
+    pub(super) kind: OverlayKind,
+}

@@ -61,38 +61,14 @@ pub(super) fn render_overlay(
             filter,
             ..
         } => {
-            let mut lines = vec![Line::from(Span::styled(
-                format!("filter: {filter}"),
-                ctx.theme.chrome.muted,
-            ))];
             let items = overlay.filtered_items();
-            if items.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "(no matches)",
-                    ctx.theme.chrome.muted,
-                )));
-            } else {
-                let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-                let clamped_selected = (*selected).min(items.len().saturating_sub(1));
-                let range = visible_window(items.len(), clamped_selected, max_visible);
-                let start = range.start;
-                for (offset, item) in items[range].iter().enumerate() {
-                    let is_selected = start + offset == clamped_selected;
-                    let prefix = if is_selected { "> " } else { "  " };
-                    let style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.overlay.item
-                    };
-                    lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
-                }
-            }
-            let widget = Paragraph::new(lines).block(overlay_block(
-                format!(" {title} (Enter select, Esc cancel) "),
-                ctx.theme.chrome.border_focused,
-                ascii,
-            ));
-            frame.render_widget(widget, area);
+            let view = SelectView {
+                title,
+                selected: *selected,
+                filter,
+                items: &items,
+            };
+            render_select_overlay(view, ctx, ascii, frame, area);
         }
 
         Overlay::Confirm {
@@ -100,30 +76,7 @@ pub(super) fn render_overlay(
             message,
             selected,
         } => {
-            let yes_style = if *selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.overlay.item
-            };
-            let no_style = if *selected {
-                ctx.theme.overlay.item
-            } else {
-                ctx.theme.overlay.selected
-            };
-            let lines = vec![
-                Line::from(Span::styled(message.clone(), ctx.theme.overlay.title)),
-                Line::from(vec![
-                    Span::styled(" [Yes] ", yes_style),
-                    Span::raw("  "),
-                    Span::styled(" [No] ", no_style),
-                ]),
-            ];
-            let widget = Paragraph::new(lines).block(overlay_block(
-                format!(" {title} (y/n, Esc cancel) "),
-                ctx.theme.chrome.border_focused,
-                ascii,
-            ));
-            frame.render_widget(widget, area);
+            render_confirm_overlay(title, message, *selected, ctx, ascii, frame, area);
         }
 
         Overlay::Input { title, value, .. } => {
@@ -146,6 +99,89 @@ pub(super) fn render_overlay(
             render_palette_overlay(view, ctx, ascii, frame, area);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct SelectView<'a> {
+    title: &'a str,
+    selected: usize,
+    filter: &'a str,
+    items: &'a [&'a str],
+}
+
+fn render_select_overlay(
+    view: SelectView<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let mut lines = vec![Line::from(Span::styled(
+        format!("filter: {}", view.filter),
+        ctx.theme.chrome.muted,
+    ))];
+    if view.items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(no matches)",
+            ctx.theme.chrome.muted,
+        )));
+    } else {
+        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
+        let clamped_selected = view.selected.min(view.items.len().saturating_sub(1));
+        let range = visible_window(view.items.len(), clamped_selected, max_visible);
+        let start = range.start;
+        for (offset, item) in view.items[range].iter().enumerate() {
+            let is_selected = start + offset == clamped_selected;
+            let prefix = if is_selected { "> " } else { "  " };
+            let style = if is_selected {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.overlay.item
+            };
+            lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
+        }
+    }
+    let widget = Paragraph::new(lines).block(overlay_block(
+        format!(" {} (Enter select, Esc cancel) ", view.title),
+        ctx.theme.chrome.border_focused,
+        ascii,
+    ));
+    frame.render_widget(widget, area);
+}
+
+fn render_confirm_overlay(
+    title: &str,
+    message: &str,
+    selected: bool,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let yes_style = if selected {
+        ctx.theme.overlay.selected
+    } else {
+        ctx.theme.overlay.item
+    };
+    let no_style = if selected {
+        ctx.theme.overlay.item
+    } else {
+        ctx.theme.overlay.selected
+    };
+    let lines = vec![
+        Line::from(Span::styled(message.to_owned(), ctx.theme.overlay.title)),
+        Line::from(vec![
+            Span::styled(" [Yes] ", yes_style),
+            Span::raw("  "),
+            Span::styled(" [No] ", no_style),
+        ]),
+    ];
+    let widget = Paragraph::new(lines).block(overlay_block(
+        format!(" {title} (y/n, Esc cancel) "),
+        ctx.theme.chrome.border_focused,
+        ascii,
+    ));
+    frame.render_widget(widget, area);
 }
 
 #[derive(Clone, Copy)]
