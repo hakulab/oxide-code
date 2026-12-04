@@ -20,7 +20,7 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
-use crate::sessions::{open_session_store, run_sessions_delete, run_sessions_list};
+use crate::sessions::{SessionMode, open_session_store, run_sessions_delete, run_sessions_list};
 use crate::workspace::resolve_workspace_trust;
 
 /// Terminal-based AI coding assistant.
@@ -36,7 +36,7 @@ struct Cli {
 }
 
 /// Shared provider and model selection flags.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct ProviderArgs {
     /// Path to a TOML configuration file.
     #[arg(short, long, env = "OX_CONFIG")]
@@ -108,27 +108,25 @@ pub(crate) struct SessionArgs {
 }
 
 impl SessionArgs {
-    pub(crate) fn to_mode(&self) -> crate::sessions::SessionMode {
-        use crate::sessions::SessionMode;
-
+    pub(crate) fn to_mode(&self) -> Option<SessionMode> {
         if self.no_session {
-            SessionMode::Ephemeral
+            None
         } else if self.fork {
-            match &self.session {
+            Some(match &self.session {
                 Some(id) => SessionMode::Fork(id.clone()),
                 None => SessionMode::ForkLatest,
-            }
+            })
         } else if self.continue_session {
-            SessionMode::Continue
+            Some(SessionMode::Continue)
         } else if let Some(id) = &self.session {
-            SessionMode::Resume(id.clone())
+            Some(SessionMode::Resume(id.clone()))
         } else {
-            SessionMode::New
+            Some(SessionMode::New)
         }
     }
 }
 
-/// Shared interactive workspace flags for chat TUI and ACP server.
+/// Shared workspace flags for chat TUI, ACP server, and headless runs.
 #[derive(Debug, Args)]
 pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.
@@ -159,24 +157,18 @@ pub(crate) struct ChatArgs {
 /// Headless agent execution flags.
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
-    /// Prompt and provider flags.
+    /// Prompt text to send to the model.
+    #[arg(short, long)]
+    pub(crate) prompt: String,
+    /// Workspace, provider, and model flags.
     #[command(flatten)]
-    pub(crate) common: PromptArgs,
+    pub(crate) workspace: WorkspaceArgs,
     /// File path to attach to the user prompt (repeatable).
     #[arg(short = 'a', long = "attach", value_name = "PATH")]
     pub(crate) attach: Vec<PathBuf>,
-    /// Working directory for built-in tools (defaults to current directory).
-    #[arg(short = 'C', long)]
-    pub(crate) cwd: Option<PathBuf>,
-    /// Maximum number of model turns.
-    #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
-    pub(crate) max_turns: usize,
     /// Session persistence flags.
     #[command(flatten)]
     pub(crate) session: SessionArgs,
-    /// Trust the working directory (enables project-local skills, memory, models, and prompts).
-    #[arg(long)]
-    pub(crate) trust: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -416,29 +408,30 @@ mod tests {
 
         match cli.command {
             Some(Command::Run(RunArgs {
-                common,
+                prompt,
+                workspace,
                 attach,
-                cwd,
-                max_turns,
                 session,
-                trust,
             })) => {
-                assert_eq!(common.prompt, "hello");
+                assert_eq!(prompt, "hello");
                 assert_eq!(attach, Vec::<PathBuf>::new());
-                assert_eq!(common.provider.model.as_deref(), Some("gemini"));
+                assert_eq!(workspace.provider.model.as_deref(), Some("gemini"));
                 assert_eq!(
-                    common.provider.reasoning_effort,
+                    workspace.provider.reasoning_effort,
                     Some(ReasoningEffort::High)
                 );
-                assert_eq!(cwd, Some(PathBuf::from("/tmp")));
-                assert_eq!(max_turns, 5);
+                assert_eq!(workspace.cwd, Some(PathBuf::from("/tmp")));
+                assert_eq!(workspace.max_turns, 5);
                 assert_eq!(session.session.as_deref(), Some("session-123"));
                 assert!(!session.continue_session);
                 assert!(!session.fork);
                 assert!(!session.no_session);
                 assert_eq!(session.session_db, Some(PathBuf::from("/tmp/test.db")));
-                assert_eq!(session.to_mode(), SessionMode::Resume("session-123".into()));
-                assert!(!trust);
+                assert_eq!(
+                    session.to_mode(),
+                    Some(SessionMode::Resume("session-123".into()))
+                );
+                assert!(!workspace.trust);
             }
 
             other => panic!("expected Run command, got {other:?}"),
@@ -448,8 +441,11 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Command::Run(RunArgs {
-                max_turns: DEFAULT_MAX_TURNS,
-                cwd: None,
+                workspace: super::WorkspaceArgs {
+                    max_turns: DEFAULT_MAX_TURNS,
+                    cwd: None,
+                    ..
+                },
                 session: SessionArgs {
                     session: None,
                     continue_session: false,
@@ -517,19 +513,19 @@ mod tests {
         let Some(Command::Run(run)) = cli.command else {
             panic!("expected Run command");
         };
-        assert_eq!(run.session.to_mode(), SessionMode::ForkLatest);
+        assert_eq!(run.session.to_mode(), Some(SessionMode::ForkLatest));
 
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--fork"])
             .expect("parse ox run --session s1 --fork");
         let Some(Command::Run(run)) = cli.command else {
             panic!("expected Run command");
         };
-        assert_eq!(run.session.to_mode(), SessionMode::Fork("s1".into()));
+        assert_eq!(run.session.to_mode(), Some(SessionMode::Fork("s1".into())));
 
         let cli = Cli::try_parse_from(["ox", "--fork", "--session-db", "/tmp/ox.db"])
             .expect("parse interactive ox --fork");
         assert!(cli.command.is_none());
-        assert_eq!(cli.chat.session.to_mode(), SessionMode::ForkLatest);
+        assert_eq!(cli.chat.session.to_mode(), Some(SessionMode::ForkLatest));
 
         assert!(
             Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork", "--no-session"]).is_err(),

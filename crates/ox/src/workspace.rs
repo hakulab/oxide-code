@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use ox_core::agent::{Agent, SystemPromptRefresher};
+use ox_core::agent::{Agent, AgentConfig, SystemPromptRefresher};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
@@ -26,8 +26,13 @@ use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 
+use crate::WorkspaceArgs;
+use crate::runtime::{
+    ResolvedRuntime, build_wire, resolve_provider, resolve_provider_with_default, resolve_workdir,
+};
+
 pub(crate) struct WorkspaceHostCallback {
-    workdir: PathBuf,
+    workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
 }
@@ -35,14 +40,22 @@ pub(crate) struct WorkspaceHostCallback {
 impl WorkspaceHostCallback {
     pub(crate) fn new(workdir: PathBuf) -> Self {
         Self {
-            workdir,
+            workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
         }
     }
 
     fn workdir(&self) -> PathBuf {
-        self.workdir.clone()
+        self.workdir
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_workdir(&self, workdir: PathBuf) {
+        let mut guard = self.workdir.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = workdir;
     }
 
     pub(crate) fn set_hooks(&self, hooks: HookRunner) {
@@ -252,6 +265,24 @@ pub(crate) fn build_tool_registry(
     Arc::new(root_registry)
 }
 
+pub(crate) async fn spawn_plugins_and_hooks(
+    workdir: &Path,
+    plugins: &[PluginConfig],
+    hooks: Vec<HookConfig>,
+    state_db_path: Option<&Path>,
+) -> Result<(
+    Arc<WorkspaceHostCallback>,
+    HookRunner,
+    Vec<Arc<PluginClient>>,
+)> {
+    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
+    let host_callback: Arc<dyn HostCallback> = callback.clone();
+    let clients = spawn_plugins(plugins, host_callback, state_db_path).await?;
+    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
+    callback.set_hooks(hook_runner.clone());
+    Ok((callback, hook_runner, clients))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "workspace bootstrap wires plugins, skills, wire, hooks, and state DB together"
@@ -266,14 +297,190 @@ pub(crate) async fn build_tools_and_plugins(
     hooks: Vec<HookConfig>,
     state_db_path: Option<&Path>,
 ) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
-    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
-    let host_callback: Arc<dyn HostCallback> = callback.clone();
-    let clients = spawn_plugins(plugins, host_callback, state_db_path).await?;
-    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
-    callback.set_hooks(hook_runner.clone());
+    let (callback, hook_runner, clients) =
+        spawn_plugins_and_hooks(workdir, plugins, hooks, state_db_path).await?;
     let tools = build_tool_registry(&clients, skills, wire, wire_model, max_turns, &hook_runner);
     callback.set_tools(Arc::clone(&tools));
     Ok((tools, hook_runner, clients))
+}
+
+#[derive(Default)]
+pub(crate) enum DefaultConfigResolution {
+    #[default]
+    Standard,
+    WithDefault(Option<PathBuf>),
+}
+
+#[derive(Default)]
+pub(crate) struct WorkspaceResolveOptions {
+    pub(crate) default_config: DefaultConfigResolution,
+    pub(crate) interactive: bool,
+    pub(crate) clear_reasoning_effort: bool,
+}
+
+pub(crate) struct WorkspaceRuntime {
+    pub(crate) workdir: PathBuf,
+    pub(crate) trust: TrustDecision,
+    pub(crate) runtime: ResolvedRuntime,
+    pub(crate) wire: Arc<dyn Wire>,
+}
+
+impl WorkspaceRuntime {
+    pub(crate) async fn resolve(
+        workspace: &WorkspaceArgs,
+        options: WorkspaceResolveOptions,
+    ) -> Result<Self> {
+        let workdir = resolve_workdir(workspace.cwd.clone())?;
+        let trust = resolve_workspace_trust(&workdir, workspace.trust, options.interactive);
+        let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
+        let mut lookup = workspace.provider.to_lookup(project_root);
+        if options.clear_reasoning_effort {
+            lookup.reasoning_effort_arg = None;
+        }
+        let runtime = match options.default_config {
+            DefaultConfigResolution::Standard => resolve_provider(lookup).await?,
+            DefaultConfigResolution::WithDefault(default_config_path) => {
+                lookup.default_config_path = default_config_path;
+                resolve_provider_with_default(lookup).await?
+            }
+        };
+        let wire = build_wire(runtime.provider.clone())?;
+        Ok(Self {
+            workdir,
+            trust,
+            runtime,
+            wire,
+        })
+    }
+}
+
+pub(crate) struct AssembleAgentParams {
+    pub(crate) wire: Arc<dyn Wire>,
+    pub(crate) workdir: PathBuf,
+    pub(crate) agent_cfg: AgentConfig,
+    pub(crate) hooks: Vec<HookConfig>,
+    pub(crate) plugins: Vec<PluginConfig>,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) memory_cfg: MemoryConfig,
+    pub(crate) trust: TrustDecision,
+    pub(crate) attachments_cfg: AttachmentsConfig,
+    pub(crate) catalog_model: Option<CatalogModel>,
+    pub(crate) state_db_path: Option<PathBuf>,
+}
+
+pub(crate) struct PreloadedAgentParams<'a> {
+    pub(crate) wire: Arc<dyn Wire>,
+    pub(crate) workdir: PathBuf,
+    pub(crate) agent_cfg: AgentConfig,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) hook_runner: HookRunner,
+    pub(crate) plugins: &'a [Arc<PluginClient>],
+    pub(crate) plugin_sections: Vec<PromptSection>,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) memory_cfg: MemoryConfig,
+    pub(crate) trust: TrustDecision,
+    pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
+}
+
+pub(crate) fn assemble_agent_with_plugins(params: PreloadedAgentParams<'_>) -> Result<Agent> {
+    let PreloadedAgentParams {
+        wire,
+        workdir,
+        mut agent_cfg,
+        tools,
+        hook_runner,
+        plugins,
+        plugin_sections,
+        skills,
+        memory_cfg,
+        trust,
+        attachment_resolver,
+    } = params;
+
+    let explicit_system = agent_cfg.system.clone();
+    agent_cfg.system = build_system_prompt(
+        explicit_system.as_deref(),
+        &workdir,
+        &memory_cfg,
+        &skills,
+        &plugin_sections,
+        trust,
+    )?;
+    let system_refresher = make_system_refresher(
+        explicit_system,
+        workdir.clone(),
+        memory_cfg,
+        Arc::clone(&skills),
+        plugin_sections,
+        trust,
+    );
+    let mut agent = attach_optional_plugins(
+        Agent::new(wire, tools, ToolContext::new(workdir), agent_cfg)
+            .with_hooks(hook_runner)
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+        plugins,
+    );
+    if let Some(resolver) = attachment_resolver {
+        agent = agent.with_attachment_resolver(resolver);
+    }
+    Ok(agent)
+}
+
+pub(crate) async fn assemble_agent(
+    params: AssembleAgentParams,
+) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
+    let AssembleAgentParams {
+        wire,
+        workdir,
+        agent_cfg,
+        hooks,
+        plugins,
+        skills,
+        memory_cfg,
+        trust,
+        attachments_cfg,
+        catalog_model,
+        state_db_path,
+    } = params;
+
+    let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
+        &workdir,
+        &plugins,
+        &skills,
+        &wire,
+        &agent_cfg.model,
+        agent_cfg.max_turns,
+        hooks,
+        state_db_path.as_deref(),
+    )
+    .await?;
+    let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
+    let attachment_resolver =
+        build_attachment_resolver(attachments_cfg, catalog_model, &plugin_clients);
+
+    let agent = match assemble_agent_with_plugins(PreloadedAgentParams {
+        wire,
+        workdir,
+        agent_cfg,
+        tools,
+        hook_runner,
+        plugins: &plugin_clients,
+        plugin_sections,
+        skills,
+        memory_cfg,
+        trust,
+        attachment_resolver,
+    }) {
+        Ok(agent) => agent,
+
+        Err(err) => {
+            shutdown_plugins(&plugin_clients).await;
+            return Err(err);
+        }
+    };
+
+    Ok((agent, plugin_clients))
 }
 
 pub(crate) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
@@ -1012,7 +1219,7 @@ mod tests {
             )
             .await
             .expect_err("replaced tool should no longer be found");
-        assert_eq!(missing.code, -32602);
+        assert_eq!(missing.code, RPC_INVALID_PARAMS);
 
         let reply = callback
             .handle_request(

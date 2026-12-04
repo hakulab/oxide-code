@@ -8,40 +8,38 @@ use anyhow::Result;
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::plugin::PluginClient;
 use ox_core::state::StateStore;
-use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 use ox_tui::{App, Keymap, resolve_tui_config};
 
 use crate::runtime::{
-    build_wire, resolve_default_config_path, resolve_provider, resolve_provider_with_default,
-    resolve_reasoning_effort, resolve_theme, resolve_tui_preset, resolve_workdir,
+    resolve_default_config_path, resolve_reasoning_effort, resolve_theme, resolve_tui_preset,
+    resolve_workdir,
 };
-use crate::sessions::{SessionMode, open_session_store, prepare_session};
+use crate::sessions::{open_session_store, prepare_session};
 use crate::workspace::{
-    attach_optional_plugins, build_attachment_resolver, build_system_prompt, build_tool_registry,
-    build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    make_system_refresher, resolve_workspace_trust, shutdown_plugins,
+    AssembleAgentParams, DefaultConfigResolution, PreloadedAgentParams, WorkspaceResolveOptions,
+    WorkspaceRuntime, assemble_agent, assemble_agent_with_plugins, build_attachment_resolver,
+    build_tool_registry, collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust,
+    shutdown_plugins, spawn_plugins_and_hooks,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
-    let default_workdir = resolve_workdir(acp.cwd)?;
-    let default_trust = resolve_workspace_trust(&default_workdir, acp.trust, false);
-    let default_project_root =
-        (default_trust == TrustDecision::Allowed).then_some(default_workdir.as_path());
-    let mut lookup = acp.provider.to_lookup(default_project_root);
-    lookup.reasoning_effort_arg = None;
-    let runtime = resolve_provider(lookup).await?;
-    let wire = build_wire(runtime.provider)?;
+    let ws = WorkspaceRuntime::resolve(
+        &acp,
+        WorkspaceResolveOptions {
+            clear_reasoning_effort: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let default_workdir = ws.workdir;
+    let runtime = ws.runtime;
+    let wire = ws.wire;
     let state_db_path = ox_core::state::default_state_db_path();
-    let default_skills = discover_skills(&default_workdir, default_trust);
-    let (_default_tools, hook_runner, plugins) = build_tools_and_plugins(
+    let (host_callback, hook_runner, plugins) = spawn_plugins_and_hooks(
         &default_workdir,
         &runtime.plugins,
-        &default_skills,
-        &wire,
-        &runtime.wire_model,
-        acp.max_turns,
         runtime.hooks,
         state_db_path.as_deref(),
     )
@@ -71,14 +69,8 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
             max_turns,
             &hook_runner,
         );
-        let system = build_system_prompt(
-            explicit_system.as_deref(),
-            &workdir,
-            &runtime.memory,
-            &skills,
-            &plugin_sections,
-            trust_decision,
-        )?;
+        host_callback.set_workdir(workdir.clone());
+        host_callback.set_tools(Arc::clone(&tools));
         let reasoning_effort = resolve_reasoning_effort(
             project_root,
             &runtime.wire_model,
@@ -87,37 +79,26 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
         )?;
         let agent_cfg = AgentConfig {
             model: runtime.wire_model.clone(),
-            system,
+            system: explicit_system.clone(),
             max_output_tokens: runtime.max_output_tokens,
             reasoning_effort,
             max_turns,
             context_window: runtime.context_window,
             compaction: runtime.compaction.clone(),
         };
-        let system_refresher = make_system_refresher(
-            explicit_system.clone(),
-            workdir.clone(),
-            runtime.memory.clone(),
-            Arc::clone(&skills),
-            plugin_sections.clone(),
-            trust_decision,
-        );
-        let mut agent = attach_optional_plugins(
-            Agent::new(
-                Arc::clone(&wire),
-                tools,
-                ToolContext::new(workdir),
-                agent_cfg,
-            )
-            .with_hooks(hook_runner.clone())
-            .with_skills(skills)
-            .with_system_refresher(system_refresher),
-            &shared_plugins,
-        );
-        if let Some(resolver) = &attachment_resolver {
-            agent = agent.with_attachment_resolver(Arc::clone(resolver));
-        }
-        Ok(agent)
+        assemble_agent_with_plugins(PreloadedAgentParams {
+            wire: Arc::clone(&wire),
+            workdir,
+            agent_cfg,
+            tools,
+            hook_runner: hook_runner.clone(),
+            plugins: &shared_plugins,
+            plugin_sections: plugin_sections.clone(),
+            skills,
+            memory_cfg: runtime.memory.clone(),
+            trust: trust_decision,
+            attachment_resolver: attachment_resolver.clone(),
+        })
     })
     .await;
 
@@ -141,104 +122,76 @@ async fn build_chat_agent_with_default_config(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
-    let workdir = resolve_workdir(chat.workspace.cwd)?;
-    let trust_decision = resolve_workspace_trust(&workdir, chat.workspace.trust, interactive);
-    let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-    let mut lookup = chat.workspace.provider.to_lookup(project_root);
-    lookup.default_config_path = default_config_path;
-    let runtime = resolve_provider_with_default(lookup).await?;
+    let ws = WorkspaceRuntime::resolve(
+        &chat.workspace,
+        WorkspaceResolveOptions {
+            default_config: DefaultConfigResolution::WithDefault(default_config_path),
+            interactive,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let runtime = ws.runtime;
     let theme = resolve_theme(runtime.theme.as_deref())?;
     let preset_patch = resolve_tui_preset(runtime.tui_preset.as_deref())?;
     let tui_config = resolve_tui_config(theme.tui_overrides(), preset_patch.as_ref(), &runtime.tui);
     let keymap = Keymap::from_config(&runtime.keybindings)?;
     let provider_name = format!("{:?}", runtime.provider.wire).to_ascii_lowercase();
-    let wire = build_wire(runtime.provider)?;
-    let skills = discover_skills(&workdir, trust_decision);
+    let skills = discover_skills(&ws.workdir, ws.trust);
     let state_store = open_state_store_gracefully();
     let state_db_path = state_store
         .as_ref()
         .and_then(|store| store.path().map(PathBuf::from));
-    let (tools, hook_runner, plugins) = build_tools_and_plugins(
-        &workdir,
-        &runtime.plugins,
-        &skills,
-        &wire,
-        &runtime.wire_model,
-        chat.workspace.max_turns,
-        runtime.hooks,
-        state_db_path.as_deref(),
-    )
-    .await?;
-    let plugin_sections = collect_plugin_prompt_sections(&plugins, &workdir).await;
-    let system = match build_system_prompt(
-        chat.workspace.provider.system.as_deref(),
-        &workdir,
-        &runtime.memory,
-        &skills,
-        &plugin_sections,
-        trust_decision,
-    ) {
-        Ok(system) => system,
-
-        Err(err) => {
-            shutdown_plugins(&plugins).await;
-            return Err(err);
-        }
-    };
+    let attachment_max_bytes = runtime.attachments.max_bytes;
+    let wire_model = runtime.wire_model;
     let agent_cfg = AgentConfig {
-        model: runtime.wire_model.clone(),
-        system,
+        model: wire_model.clone(),
+        system: chat.workspace.provider.system,
         max_output_tokens: runtime.max_output_tokens,
         reasoning_effort: runtime.reasoning_effort,
         max_turns: chat.workspace.max_turns,
         context_window: runtime.context_window,
         compaction: runtime.compaction,
     };
-    let system_refresher = make_system_refresher(
-        chat.workspace.provider.system,
-        workdir.clone(),
-        runtime.memory,
-        Arc::clone(&skills),
-        plugin_sections,
-        trust_decision,
-    );
-    let mut app = apply_optional_app_metadata(
-        App::new(&runtime.wire_model)
+    let (agent, plugins) = assemble_agent(AssembleAgentParams {
+        wire: ws.wire,
+        workdir: ws.workdir.clone(),
+        agent_cfg,
+        hooks: runtime.hooks,
+        plugins: runtime.plugins,
+        skills: Arc::clone(&skills),
+        memory_cfg: runtime.memory,
+        trust: ws.trust,
+        attachments_cfg: runtime.attachments,
+        catalog_model: runtime.catalog_model,
+        state_db_path,
+    })
+    .await?;
+    let app = apply_optional_app_metadata(
+        App::new(&wire_model)
             .with_provider(provider_name)
             .with_theme(theme)
             .with_tui_config(tui_config)
             .with_keymap(keymap)
-            .with_cwd(workdir.display().to_string())
+            .with_cwd(ws.workdir.display().to_string())
             .with_statusline(runtime.statusline)
             .with_plugins(plugins.clone())
             .with_skills(&skills)
-            .with_attachment_max_bytes(runtime.attachments.max_bytes),
+            .with_attachment_max_bytes(attachment_max_bytes),
         state_store,
         runtime.model_display_name,
         runtime.context_window,
     );
-    let mut agent = attach_optional_plugins(
-        Agent::new(wire, tools, ToolContext::new(workdir.clone()), agent_cfg)
-            .with_hooks(hook_runner)
-            .with_skills(skills)
-            .with_system_refresher(system_refresher),
-        &plugins,
-    );
-    if let Some(resolver) =
-        build_attachment_resolver(runtime.attachments, runtime.catalog_model, &plugins)
+
+    let (app, agent) = match attach_chat_session(app, agent, chat.session, &wire_model, &ws.workdir)
     {
-        agent = agent.with_attachment_resolver(resolver);
-    }
+        Ok(attached) => attached,
 
-    (app, agent) =
-        match attach_chat_session(app, agent, chat.session, &runtime.wire_model, &workdir) {
-            Ok(attached) => attached,
-
-            Err(err) => {
-                shutdown_plugins(&plugins).await;
-                return Err(err);
-            }
-        };
+        Err(err) => {
+            shutdown_plugins(&plugins).await;
+            return Err(err);
+        }
+    };
 
     Ok((agent, app, plugins))
 }
@@ -268,10 +221,9 @@ fn attach_chat_session(
     wire_model: &str,
     workdir: &std::path::Path,
 ) -> Result<(App, Agent)> {
-    let session_mode = session.to_mode();
-    if session_mode == SessionMode::Ephemeral {
+    let Some(session_mode) = session.to_mode() else {
         return Ok((app, agent));
-    }
+    };
     let store = open_session_store(session.session_db)?;
     let active = prepare_session(
         &store,
@@ -330,13 +282,11 @@ mod tests {
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
-                        config: None,
                         model: Some("gemini-4-hydrogen".into()),
-                        profile: None,
                         system: Some("be concise".into()),
-                        base_url: None,
                         api_key: Some("test-key".into()),
                         reasoning_effort: Some(ReasoningEffort::Low),
+                        ..ProviderArgs::default()
                     },
                     cwd: None,
                     max_turns: DEFAULT_MAX_TURNS,
@@ -375,12 +325,7 @@ mod tests {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
                         config: Some(cfg_file.path().to_path_buf()),
-                        model: None,
-                        profile: None,
-                        system: None,
-                        base_url: None,
-                        api_key: None,
-                        reasoning_effort: None,
+                        ..ProviderArgs::default()
                     },
                     cwd: None,
                     max_turns: DEFAULT_MAX_TURNS,
@@ -403,15 +348,7 @@ mod tests {
         let err = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
-                    provider: ProviderArgs {
-                        config: None,
-                        model: None,
-                        profile: None,
-                        system: None,
-                        base_url: None,
-                        api_key: None,
-                        reasoning_effort: None,
-                    },
+                    provider: ProviderArgs::default(),
                     cwd: None,
                     max_turns: DEFAULT_MAX_TURNS,
                     trust: false,
@@ -487,12 +424,7 @@ mod tests {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
                         config: Some(cfg_file.path().to_path_buf()),
-                        model: None,
-                        profile: None,
-                        system: None,
-                        base_url: None,
-                        api_key: None,
-                        reasoning_effort: None,
+                        ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
                     max_turns: DEFAULT_MAX_TURNS,

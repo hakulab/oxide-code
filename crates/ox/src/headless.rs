@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
 
-use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
@@ -18,59 +18,53 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginConfig;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
-use ox_core::tools::ToolContext;
 use ox_core::trust::TrustDecision;
 
 use crate::RunArgs;
-use crate::runtime::{build_wire, resolve_provider, resolve_workdir};
-use crate::sessions::{
-    SessionMode, open_session_store as open_store, persist_new_messages, prepare_session,
-};
+use crate::sessions::{SessionMode, open_session_store, persist_new_messages, prepare_session};
 use crate::workspace::{
-    attach_optional_plugins, build_attachment_resolver, build_system_prompt,
-    build_tools_and_plugins, collect_plugin_prompt_sections, discover_skills,
-    make_system_refresher, resolve_workspace_trust, shutdown_plugins,
+    AssembleAgentParams, WorkspaceResolveOptions, WorkspaceRuntime, assemble_agent,
+    discover_skills, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
-    let workdir = resolve_workdir(args.cwd)?;
+    let ws = WorkspaceRuntime::resolve(&args.workspace, WorkspaceResolveOptions::default()).await?;
     let session_mode = args.session.to_mode();
-    let store = open_session_store(&session_mode, args.session.session_db)?
+    let store = session_mode
+        .as_ref()
+        .map(|_| open_session_store(args.session.session_db))
+        .transpose()?
         .map(|s| Arc::new(Mutex::new(s)));
-    let trust_decision = resolve_workspace_trust(&workdir, args.trust, false);
-    let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-    let runtime = resolve_provider(args.common.provider.to_lookup(project_root)).await?;
     let attachments = args
         .attach
         .iter()
-        .map(|path| load_attachment_from_path(path, runtime.attachments.max_bytes))
+        .map(|path| load_attachment_from_path(path, ws.runtime.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
-    let wire = build_wire(runtime.provider)?;
-    let skills = discover_skills(&workdir, trust_decision);
+    let skills = discover_skills(&ws.workdir, ws.trust);
     let agent_cfg = AgentConfig {
-        model: runtime.wire_model,
-        system: args.common.provider.system,
-        max_output_tokens: runtime.max_output_tokens,
-        reasoning_effort: runtime.reasoning_effort,
-        max_turns: args.max_turns,
-        context_window: runtime.context_window,
-        compaction: runtime.compaction,
+        model: ws.runtime.wire_model,
+        system: args.workspace.provider.system,
+        max_output_tokens: ws.runtime.max_output_tokens,
+        reasoning_effort: ws.runtime.reasoning_effort,
+        max_turns: args.workspace.max_turns,
+        context_window: ws.runtime.context_window,
+        compaction: ws.runtime.compaction,
     };
     run_agent(AgentRunParams {
-        wire,
-        workdir,
+        wire: ws.wire,
+        workdir: ws.workdir,
         agent_cfg,
-        prompt: args.common.prompt,
+        prompt: args.prompt,
         attachments,
-        attachments_cfg: runtime.attachments,
-        catalog_model: runtime.catalog_model,
+        attachments_cfg: ws.runtime.attachments,
+        catalog_model: ws.runtime.catalog_model,
         store,
-        session_mode: &session_mode,
-        hooks: runtime.hooks,
-        plugins: runtime.plugins,
+        session_mode: session_mode.as_ref(),
+        hooks: ws.runtime.hooks,
+        plugins: ws.runtime.plugins,
         skills,
-        memory_cfg: runtime.memory,
-        trust: trust_decision,
+        memory_cfg: ws.runtime.memory,
+        trust: ws.trust,
     })
     .await
 }
@@ -113,7 +107,7 @@ struct AgentRunParams<'a> {
     attachments_cfg: AttachmentsConfig,
     catalog_model: Option<CatalogModel>,
     store: Option<Arc<Mutex<SessionStore>>>,
-    session_mode: &'a SessionMode,
+    session_mode: Option<&'a SessionMode>,
     hooks: Vec<HookConfig>,
     plugins: Vec<PluginConfig>,
     skills: Arc<SkillRegistry>,
@@ -133,7 +127,7 @@ async fn run_agent_with_io(
     let AgentRunParams {
         wire,
         workdir,
-        mut agent_cfg,
+        agent_cfg,
         prompt,
         attachments,
         attachments_cfg,
@@ -163,58 +157,22 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
-    let state_db_path = ox_core::state::default_state_db_path();
-    let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(
-        &workdir,
-        &plugins,
-        &skills,
-        &wire,
-        &agent_cfg.model,
-        agent_cfg.max_turns,
+    let (mut agent, plugin_clients) = assemble_agent(AssembleAgentParams {
+        wire,
+        workdir,
+        agent_cfg,
         hooks,
-        state_db_path.as_deref(),
-    )
-    .await?;
-    let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
-    let explicit_system = agent_cfg.system.clone();
-    agent_cfg.system = match build_system_prompt(
-        explicit_system.as_deref(),
-        &workdir,
-        &memory_cfg,
-        &skills,
-        &plugin_sections,
-        trust,
-    ) {
-        Ok(system) => system,
-
-        Err(err) => {
-            shutdown_plugins(&plugin_clients).await;
-            return Err(err);
-        }
-    };
-    let system_refresher = make_system_refresher(
-        explicit_system,
-        workdir.clone(),
+        plugins,
+        skills,
         memory_cfg,
-        Arc::clone(&skills),
-        plugin_sections,
         trust,
-    );
-    let tool_ctx = ToolContext::new(workdir);
-    let mut agent = attach_optional_plugins(
-        Agent::new(wire, tools, tool_ctx, agent_cfg)
-            .with_hooks(hook_runner)
-            .with_skills(skills)
-            .with_system_refresher(system_refresher),
-        &plugin_clients,
-    );
+        attachments_cfg,
+        catalog_model,
+        state_db_path: ox_core::state::default_state_db_path(),
+    })
+    .await?;
     if let (Some(store), Some(id)) = (&store, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
-    }
-    if let Some(resolver) =
-        build_attachment_resolver(attachments_cfg, catalog_model, &plugin_clients)
-    {
-        agent = agent.with_attachment_resolver(resolver);
     }
     let stream = agent.run(messages);
     let run_result = render_agent_stream(stream, stdout, stderr).await;
@@ -230,13 +188,13 @@ async fn run_agent_with_io(
 
 fn prepare_headless_session(
     store: Option<&Arc<Mutex<SessionStore>>>,
-    session_mode: &SessionMode,
+    session_mode: Option<&SessionMode>,
     model: &str,
     workdir: &std::path::Path,
     prompt: &str,
     stderr: &mut impl std::io::Write,
 ) -> Result<(Vec<Message>, usize, Option<String>)> {
-    let Some(store) = store.filter(|_| *session_mode != SessionMode::Ephemeral) else {
+    let (Some(store), Some(session_mode)) = (store, session_mode) else {
         return Ok((Vec::new(), 0, None));
     };
     let guard = store
@@ -360,17 +318,6 @@ async fn render_agent_stream(
     Ok((messages, compacted))
 }
 
-fn open_session_store(
-    session_mode: &SessionMode,
-    session_db: Option<PathBuf>,
-) -> Result<Option<SessionStore>> {
-    if *session_mode == SessionMode::Ephemeral {
-        return Ok(None);
-    }
-
-    open_store(session_db).map(Some)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
@@ -396,7 +343,7 @@ mod tests {
     use crate::SessionArgs;
     use crate::sessions::SessionMode;
 
-    use super::{AgentRunParams, open_session_store, render_agent_stream, run_agent_with_io};
+    use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
 
     struct ScriptedWire {
         requests: Mutex<Vec<Request>>,
@@ -431,24 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn open_session_store_handles_ephemeral_and_persistent_modes() {
-        let dir = TempDir::new().expect("create temp dir");
-        let db_path = dir.path().join("sessions.db");
-
-        assert!(
-            open_session_store(&SessionMode::Ephemeral, Some(db_path.clone()))
-                .expect("ephemeral mode should succeed")
-                .is_none()
-        );
-        assert!(!db_path.exists());
-
-        let store = open_session_store(&SessionMode::New, Some(db_path.clone()))
-            .expect("persistent mode should open store");
-        assert!(store.is_some());
-        assert!(db_path.exists());
-    }
-
-    #[test]
     fn resolve_session_mode_selects_expected_variant() {
         assert_eq!(
             SessionArgs {
@@ -456,7 +385,7 @@ mod tests {
                 ..Default::default()
             }
             .to_mode(),
-            SessionMode::Ephemeral
+            None
         );
         assert_eq!(
             SessionArgs {
@@ -464,7 +393,7 @@ mod tests {
                 ..Default::default()
             }
             .to_mode(),
-            SessionMode::Continue
+            Some(SessionMode::Continue)
         );
         assert_eq!(
             SessionArgs {
@@ -472,7 +401,7 @@ mod tests {
                 ..Default::default()
             }
             .to_mode(),
-            SessionMode::Resume("s1".into())
+            Some(SessionMode::Resume("s1".into()))
         );
         assert_eq!(
             SessionArgs {
@@ -480,7 +409,7 @@ mod tests {
                 ..Default::default()
             }
             .to_mode(),
-            SessionMode::ForkLatest
+            Some(SessionMode::ForkLatest)
         );
         assert_eq!(
             SessionArgs {
@@ -489,9 +418,9 @@ mod tests {
                 ..Default::default()
             }
             .to_mode(),
-            SessionMode::Fork("s1".into())
+            Some(SessionMode::Fork("s1".into()))
         );
-        assert_eq!(SessionArgs::default().to_mode(), SessionMode::New);
+        assert_eq!(SessionArgs::default().to_mode(), Some(SessionMode::New));
     }
 
     fn test_run_params<'a>(
@@ -500,7 +429,7 @@ mod tests {
         agent_cfg: AgentConfig,
         prompt: &str,
         store: Option<Arc<Mutex<SessionStore>>>,
-        session_mode: &'a SessionMode,
+        session_mode: Option<&'a SessionMode>,
     ) -> AgentRunParams<'a> {
         AgentRunParams {
             wire: Arc::clone(wire) as Arc<dyn Wire>,
@@ -556,7 +485,7 @@ mod tests {
                 cfg.clone(),
                 "hello",
                 Some(Arc::clone(&store)),
-                &SessionMode::New,
+                Some(&SessionMode::New),
             ),
             &mut stdout,
             &mut stderr,
@@ -594,7 +523,7 @@ mod tests {
                 cfg.clone(),
                 "follow up",
                 Some(Arc::clone(&store)),
-                &resume_mode,
+                Some(&resume_mode),
             ),
             &mut stdout,
             &mut stderr,
@@ -621,14 +550,7 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         run_agent_with_io(
-            test_run_params(
-                &wire,
-                dir.path(),
-                cfg,
-                "throwaway",
-                None,
-                &SessionMode::Ephemeral,
-            ),
+            test_run_params(&wire, dir.path(), cfg, "throwaway", None, None),
             &mut stdout,
             &mut stderr,
         )
@@ -727,7 +649,7 @@ mod tests {
                 attachments_cfg: AttachmentsConfig::default(),
                 catalog_model: None,
                 store: None,
-                session_mode: &SessionMode::Ephemeral,
+                session_mode: None,
                 hooks,
                 plugins,
                 skills: Arc::new(SkillRegistry::new()),
@@ -829,7 +751,7 @@ mod tests {
                 attachments_cfg: AttachmentsConfig::default(),
                 catalog_model: None,
                 store: None,
-                session_mode: &SessionMode::Ephemeral,
+                session_mode: None,
                 hooks: Vec::new(),
                 plugins,
                 skills: Arc::new(SkillRegistry::new()),
@@ -990,7 +912,7 @@ mod tests {
             AgentConfig::new("gemini-4-hydrogen"),
             "describe this image",
             None,
-            &SessionMode::Ephemeral,
+            None,
         );
         params.attachments = vec![attachment.clone()];
 

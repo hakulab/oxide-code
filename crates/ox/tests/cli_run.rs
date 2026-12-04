@@ -10,9 +10,9 @@ use indoc::formatdoc;
 use serde_json::Value;
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, write_anthropic_config};
+use crate::common::{anthropic_text_sse, ox_bin, sse_response, write_anthropic_config};
 
 /// Valid 1x1 transparent PNG image bytes.
 const TINY_PNG: &[u8] = &[
@@ -45,12 +45,6 @@ fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
         data: {{"type":"message_stop"}}
 
     "#}
-}
-
-fn sse_response(body: String) -> ResponseTemplate {
-    ResponseTemplate::new(200)
-        .insert_header("content-type", "text/event-stream")
-        .set_body_string(body)
 }
 
 #[tokio::test]
