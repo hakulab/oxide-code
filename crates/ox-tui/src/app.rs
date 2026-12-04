@@ -2709,4 +2709,51 @@ mod tests {
         );
         assert!(app.should_quit());
     }
+
+    #[test]
+    fn disabled_hints_suppress_active_hint_on_done_and_paste() {
+        let mut cfg = crate::style::config::TuiConfig::default();
+        cfg.hints.enabled = false;
+        let mut app = App::new("test-model").with_tui_config(cfg);
+
+        app.submit_user_message("hello".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+        assert!(app.active_hint().is_none());
+
+        app.handle_paste("pasted text".into());
+        assert!(app.active_hint().is_none());
+    }
+
+    #[test]
+    fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
+        let toml_src = format!("\"{}\" = []", CommandId::ToggleExpand.name());
+        let cfg: ox_core::config::KeybindingsConfig =
+            toml::from_str(&toml_src).expect("parse unbound keybinding");
+        let keymap = crate::Keymap::from_config(&cfg).expect("build keymap with unbound action");
+        let mut app = App::new("test-model").with_keymap(keymap);
+
+        assert!(!app.expanded());
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert!(!app.expanded());
+
+        app.open_palette();
+        let Some(Overlay::Palette { entries, .. }) = app.overlay() else {
+            panic!("expected palette overlay");
+        };
+        let entry = entries
+            .iter()
+            .find(|entry| {
+                entry.target
+                    == crate::input::overlay::PaletteTarget::KeyAction(CommandId::ToggleExpand)
+            })
+            .expect("toggle_expand palette entry");
+        assert_eq!(entry.shortcut, None);
+    }
 }

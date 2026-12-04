@@ -1163,4 +1163,51 @@ mod tests {
             })
         ));
     }
+
+    #[tokio::test]
+    async fn zero_max_bytes_rejects_non_empty_attachments() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let non_empty = dir.path().join("one.txt");
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&non_empty, b"a").expect("write non-empty file");
+        std::fs::write(&empty, b"").expect("write empty file");
+
+        assert!(matches!(
+            load_attachment_from_path(&non_empty, 0),
+            Err(AttachmentLoadError::TooLarge {
+                path: Some(ref p),
+                size_bytes: 1,
+                max_bytes: 0,
+            }) if p == &non_empty
+        ));
+        assert!(load_attachment_from_path(&empty, 0).is_ok());
+
+        assert!(matches!(
+            attachment_from_bytes(b"a", "text/plain", None, 0),
+            Err(AttachmentLoadError::TooLarge {
+                path: None,
+                size_bytes: 1,
+                max_bytes: 0,
+            })
+        ));
+        assert!(attachment_from_bytes(b"", "text/plain", None, 0).is_ok());
+
+        let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+        let cfg = AttachmentsConfig {
+            policy: AttachmentPolicy::Auto,
+            max_bytes: 0,
+            converters: BTreeMap::new(),
+        };
+        let resolver = AttachmentResolver::new(cfg, model);
+
+        let img = base64_attachment("image/png", "YQ==");
+        assert!(matches!(
+            resolver.resolve_block(&img).await,
+            Err(AttachmentError::TooLarge {
+                size_bytes: 1,
+                max_bytes: 0,
+                ..
+            })
+        ));
+    }
 }

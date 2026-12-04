@@ -341,3 +341,130 @@ async fn run_with_hooks() {
         "blocked write tool must not create file"
     );
 }
+
+#[tokio::test]
+async fn run_no_session_does_not_create_session_db() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let db_path = tmp.path().join("nonexistent-sessions.db");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("ephemeral reply")))
+        .mount(&server)
+        .await;
+
+    let output = Command::new(ox_bin())
+        .args(["run", "-p", "hello", "--no-session"])
+        .arg("--session-db")
+        .arg(&db_path)
+        .arg("--config")
+        .arg(&config)
+        .arg("-C")
+        .arg(tmp.path())
+        .output()
+        .expect("run ox --no-session");
+
+    assert!(
+        output.status.success(),
+        "ox run --no-session failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !db_path.exists(),
+        "--no-session must not create session DB at {}",
+        db_path.display()
+    );
+}
+
+#[tokio::test]
+async fn run_without_trust_ignores_project_local_ox_overrides() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+
+    let ox_dir = tmp.path().join(".ox");
+    let skill_dir = ox_dir.join("skills").join("secret-skill");
+    let memory_dir = ox_dir.join("memory");
+    let prompts_dir = ox_dir.join("prompts");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::create_dir_all(&memory_dir).expect("create memory dir");
+    std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+
+    std::fs::write(
+        ox_dir.join("models.toml"),
+        formatdoc! {r#"
+            [providers.untrusted-provider]
+            wire = "anthropic"
+            base_url = "http://127.0.0.1:1"
+            api_key = "bad-key"
+            models = ["untrusted-model"]
+        "#},
+    )
+    .expect("write .ox/models.toml");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        formatdoc! {"
+            ---
+            name: secret-skill
+            description: UNTRUSTED_SKILL_MARKER
+            ---
+            Untrusted skill body.
+        "},
+    )
+    .expect("write .ox/skills/secret-skill/SKILL.md");
+    std::fs::write(ox_dir.join("MEMORY.md"), "UNTRUSTED_ROOT_MEMORY_MARKER\n")
+        .expect("write .ox/MEMORY.md");
+    std::fs::write(
+        memory_dir.join("MEMORY.md"),
+        "UNTRUSTED_LOCAL_MEMORY_MARKER\n",
+    )
+    .expect("write .ox/memory/MEMORY.md");
+    std::fs::write(
+        prompts_dir.join("instructions.md"),
+        "UNTRUSTED_PROMPT_OVERRIDE_MARKER\n",
+    )
+    .expect("write .ox/prompts/instructions.md");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("clean reply")))
+        .mount(&server)
+        .await;
+
+    let output = Command::new(ox_bin())
+        .args(["run", "-p", "hello", "--no-session"])
+        .arg("--config")
+        .arg(&config)
+        .arg("-C")
+        .arg(tmp.path())
+        .output()
+        .expect("run ox without --trust");
+
+    assert!(
+        output.status.success(),
+        "ox run without --trust failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let received = server.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 1);
+    let req_text = String::from_utf8_lossy(&received[0].body);
+    assert!(
+        !req_text.contains("UNTRUSTED_SKILL_MARKER"),
+        "untrusted workspace must ignore .ox/skills: {req_text}"
+    );
+    assert!(
+        !req_text.contains("UNTRUSTED_ROOT_MEMORY_MARKER"),
+        "untrusted workspace must ignore .ox/MEMORY.md: {req_text}"
+    );
+    assert!(
+        !req_text.contains("UNTRUSTED_LOCAL_MEMORY_MARKER"),
+        "untrusted workspace must ignore .ox/memory/MEMORY.md: {req_text}"
+    );
+    assert!(
+        !req_text.contains("UNTRUSTED_PROMPT_OVERRIDE_MARKER"),
+        "untrusted workspace must ignore .ox/prompts: {req_text}"
+    );
+}

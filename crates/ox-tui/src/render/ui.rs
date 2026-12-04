@@ -1319,4 +1319,66 @@ mod tests {
         let rendered = render_to_string(&app, 80, 16);
         assert!(rendered.contains("[image/png: shot.png]"));
     }
+
+    #[test]
+    fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
+        let mut cfg = TuiConfig::default();
+        cfg.hints.enabled = false;
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+        app.hint_engine_mut()
+            .push_dynamic("test.disabled", "Should not render", 100);
+        app.evaluate_hints();
+        assert!(app.active_hint().is_none());
+
+        let screen = render_to_string(&app, 90, 20);
+        assert!(!screen.contains("Should not render"));
+        assert!(!screen.contains("Tip:"));
+    }
+
+    #[test]
+    fn render_handles_empty_or_partial_layout_slots_and_nerd_preset() {
+        // Empty layout.slots renders cleanly without panicking.
+        let mut empty_cfg = TuiConfig::default();
+        empty_cfg.layout.slots = Vec::new();
+        let empty_app = App::new("gemini-4-hydrogen").with_tui_config(empty_cfg);
+        let empty_screen = render_to_string(&empty_app, 80, 12);
+        assert_eq!(empty_screen.trim(), "");
+
+        // Omitting Statusline renders transcript and input without statusline text.
+        let mut no_status_cfg = TuiConfig::default();
+        no_status_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input];
+        let no_status_app = App::new("gemini-4-hydrogen").with_tui_config(no_status_cfg);
+        let no_status_screen = render_to_string(&no_status_app, 80, 12);
+        assert!(no_status_screen.contains("Type a prompt below"));
+        assert!(no_status_screen.contains("Ask anything..."));
+        assert!(!no_status_screen.contains("Ctx: 0k"));
+
+        // Omitting Transcript renders input and statusline without transcript placeholder.
+        let mut no_transcript_cfg = TuiConfig::default();
+        no_transcript_cfg.layout.slots = vec![LayoutSlot::Input, LayoutSlot::Statusline];
+        let no_transcript_app = App::new("gemini-4-hydrogen").with_tui_config(no_transcript_cfg);
+        let no_transcript_screen = render_to_string(&no_transcript_app, 80, 12);
+        assert!(!no_transcript_screen.contains("Type a prompt below"));
+        assert!(no_transcript_screen.contains("Ask anything..."));
+        assert!(no_transcript_screen.contains("gemini-4-hydrogen"));
+
+        // Built-in `nerd` preset renders without panic and includes prompt and tool glyphs.
+        let mut nerd_cfg = TuiConfig::default();
+        let nerd_patch =
+            crate::style::config::load_builtin_tui_preset("nerd").expect("nerd preset");
+        nerd_cfg.apply(&nerd_patch);
+        let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(nerd_cfg);
+        nerd_app.submit_user_message("hello".into(), Vec::new());
+        nerd_app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+        });
+        let nerd_screen = render_to_string(&nerd_app, 80, 16);
+        assert!(nerd_screen.contains("hello"));
+        assert!(nerd_screen.contains("read"));
+        assert!(nerd_screen.contains("gemini-4-hydrogen"));
+    }
 }

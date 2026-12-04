@@ -826,6 +826,30 @@ mod tests {
         assert!(tools.get("load_skill").is_some());
     }
 
+    #[tokio::test]
+    async fn build_tools_and_plugins_omits_load_skill_when_registry_is_empty() {
+        let dir = TempDir::new().expect("create temp dir");
+        let empty_skills = Arc::new(ox_core::skills::SkillRegistry::default());
+        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+
+        let (tools, _hooks, plugins) = build_tools_and_plugins(
+            dir.path(),
+            &[],
+            &empty_skills,
+            &wire,
+            "gemini-4-hydrogen",
+            DEFAULT_MAX_TURNS,
+            Vec::new(),
+            None,
+        )
+        .await
+        .expect("build tools");
+
+        assert!(plugins.is_empty());
+        assert!(tools.get("invoke_subagent").is_some());
+        assert!(tools.get("load_skill").is_none());
+    }
+
     struct StubTool {
         name: &'static str,
         fail: bool,

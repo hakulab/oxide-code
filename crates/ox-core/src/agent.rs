@@ -3272,6 +3272,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usage() {
+        use crate::compaction::CompactionTrigger;
+
+        let dir = tempdir().expect("create tempdir");
+
+        // compaction.enabled = false skips auto-compaction even when context fill exceeds threshold.
+        let disabled_wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "c1".into(),
+                    name: "write".into(),
+                    arguments: json!({ "path": "disabled.txt", "content": "hi\n" }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Usage(Usage {
+                    input_tokens: 9_000,
+                    output_tokens: 500,
+                    reasoning_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                })),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("All done.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut disabled_cfg = AgentConfig::new("mock-model");
+        disabled_cfg.context_window = Some(10_000);
+        disabled_cfg.compaction.enabled = false;
+        disabled_cfg.compaction.auto_compact_pct = 80;
+        disabled_cfg.compaction.reserve_tokens = 1_000;
+        disabled_cfg.compaction.keep_recent_tokens = 0;
+
+        let disabled_agent = Agent::new(
+            Arc::clone(&disabled_wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            disabled_cfg,
+        );
+        let disabled_events: Vec<AgentEvent> = disabled_agent
+            .run(vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("write disabled.txt"),
+            ])
+            .collect()
+            .await;
+
+        assert!(
+            !disabled_events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Compacted { .. })),
+            "disabled compaction must not emit AgentEvent::Compacted"
+        );
+        assert_eq!(disabled_wire.recorded_requests().len(), 2);
+
+        // auto_compact_pct = 0 sets effective_threshold to 0, so compaction triggers immediately
+        // before turn 1 (even when last_context_fill is 0).
+        let zero_pct_wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("## Goal\nZero pct summary".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("All done.".into())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]),
+        ]));
+
+        let mut zero_pct_cfg = AgentConfig::new("mock-model");
+        zero_pct_cfg.context_window = Some(10_000);
+        zero_pct_cfg.compaction.enabled = true;
+        zero_pct_cfg.compaction.auto_compact_pct = 0;
+        zero_pct_cfg.compaction.keep_recent_tokens = 0;
+
+        let zero_pct_agent = Agent::new(
+            Arc::clone(&zero_pct_wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::with_defaults()),
+            ToolContext::new(dir.path()),
+            zero_pct_cfg,
+        );
+        let zero_pct_events: Vec<AgentEvent> = zero_pct_agent
+            .run(vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("next turn"),
+            ])
+            .collect()
+            .await;
+
+        assert!(zero_pct_events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Compacted {
+                trigger: CompactionTrigger::Auto,
+                ..
+            }
+        )));
+        assert_eq!(zero_pct_wire.recorded_requests().len(), 2);
+    }
+
+    #[tokio::test]
     async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
         use crate::compaction::CompactionTrigger;
 
