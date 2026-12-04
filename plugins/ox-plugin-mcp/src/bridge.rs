@@ -323,6 +323,72 @@ impl Drop for SocketGuard {
     }
 }
 
+struct UnixSocketServer {
+    _guard: SocketGuard,
+    accept_task: tokio::task::JoinHandle<()>,
+    tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+}
+
+impl UnixSocketServer {
+    fn start(
+        path: PathBuf,
+        bridge: Arc<Mutex<McpBridge>>,
+        ready: Option<oneshot::Sender<()>>,
+    ) -> std::io::Result<Self> {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_socket() => {
+                std::fs::remove_file(&path)?;
+            }
+
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("refusing to remove non-socket path {}", path.display()),
+                ));
+            }
+
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+
+            Err(err) => return Err(err),
+        }
+        let listener = UnixListener::bind(&path)?;
+        let guard = SocketGuard(path);
+        std::fs::set_permissions(&guard.0, std::fs::Permissions::from_mode(0o600))?;
+        if let Some(tx) = ready {
+            _ = tx.send(());
+        }
+
+        let tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+        let accept_tasks = Arc::clone(&tasks);
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let conn_bridge = Arc::clone(&bridge);
+                let mut tasks = accept_tasks.lock().await;
+                while tasks.try_join_next().is_some() {}
+                tasks.spawn(async move {
+                    let (read_half, write_half) = stream.into_split();
+                    _ = serve_connection(read_half, write_half, conn_bridge, false).await;
+                });
+            }
+        });
+
+        Ok(Self {
+            _guard: guard,
+            accept_task,
+            tasks,
+        })
+    }
+
+    async fn shutdown(self) {
+        self.accept_task.abort();
+        _ = self.accept_task.await;
+        self.tasks.lock().await.shutdown().await;
+    }
+}
+
 /// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio until `shutdown` or EOF.
 pub async fn serve<R, W>(reader: R, writer: W, config: McpConfig) -> std::io::Result<()>
 where
@@ -362,64 +428,17 @@ where
     W: AsyncWrite + Unpin,
 {
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
-    let mut socket_guard = None;
-    let mut accept_task = None;
-    let mut socket_tasks = None;
-
-    if let Some(path) = listen_path {
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => {
-                std::fs::remove_file(&path)?;
-            }
-
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("refusing to remove non-socket path {}", path.display()),
-                ));
-            }
-
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-
-            Err(err) => return Err(err),
-        }
-        let listener = UnixListener::bind(&path)?;
-        socket_guard = Some(SocketGuard(path.clone()));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        if let Some(tx) = ready {
-            _ = tx.send(());
-        }
-        let socket_bridge = Arc::clone(&bridge);
-        let tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
-        let accept_tasks = Arc::clone(&tasks);
-        socket_tasks = Some(tasks);
-        accept_task = Some(tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let conn_bridge = Arc::clone(&socket_bridge);
-                let mut tasks = accept_tasks.lock().await;
-                while tasks.try_join_next().is_some() {}
-                tasks.spawn(async move {
-                    let (read_half, write_half) = stream.into_split();
-                    _ = serve_connection(read_half, write_half, conn_bridge, false).await;
-                });
-            }
-        }));
-    }
+    let socket_server = match listen_path {
+        Some(path) => Some(UnixSocketServer::start(path, Arc::clone(&bridge), ready)?),
+        None => None,
+    };
 
     let stdio_result = serve_connection(reader, writer, Arc::clone(&bridge), true).await;
 
-    if let Some(handle) = accept_task {
-        handle.abort();
-        _ = handle.await;
-    }
-    if let Some(tasks) = socket_tasks {
-        tasks.lock().await.shutdown().await;
+    if let Some(server) = socket_server {
+        server.shutdown().await;
     }
     bridge.lock().await.shutdown().await;
-    drop(socket_guard);
 
     stdio_result
 }

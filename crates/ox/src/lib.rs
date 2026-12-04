@@ -13,7 +13,8 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 
 use ox_core::agent::DEFAULT_MAX_TURNS;
-use ox_core::client::ReasoningEffort;
+use ox_core::client::{ReasoningEffort, Request};
+use ox_core::message::Message;
 use ox_core::trust::TrustDecision;
 
 use crate::headless::{run_complete, run_headless};
@@ -251,16 +252,16 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 .as_deref()
                 .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
             let runtime = resolve_provider(common.provider.to_lookup(project_root)).await?;
-            let wire = build_wire(runtime.provider)?;
-            run_complete(
-                &*wire,
-                runtime.wire_model,
-                common.provider.system,
-                common.prompt,
-                runtime.max_output_tokens,
-                runtime.reasoning_effort,
-            )
-            .await
+            let wire = build_wire(runtime.model.provider)?;
+            let req = Request {
+                model: runtime.model.wire_model,
+                system: common.provider.system,
+                messages: vec![Message::user(common.prompt)],
+                tools: Vec::new(),
+                max_output_tokens: runtime.model.max_output_tokens,
+                reasoning_effort: runtime.model.reasoning_effort,
+            };
+            run_complete(&*wire, req).await
         }
 
         Some(Command::Run(args)) => run_headless(args).await,
