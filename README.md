@@ -14,10 +14,15 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Highlights
 
+- **Interactive TUI built for daily workflows**
+
+  - Customizable themes, rounded `pill` statusline, multi-chord keybindings (`Esc Esc`, `Ctrl+X Ctrl+E`), and multimodal attachments.
+  - Built-in `/compact`, `/rewind`, `/copy`, `/export`, `/fork`, and `/stats` commands alongside mid-stream steering and inline `@file` / `$skill` triggers.
+
 - **Minimal core and customizable extensions**
 
   - Small Rust core (`ox-core`) with a multi-wire SSE client, 4 built-in tools, SQLite session persistence, and a workspace trust gate.
-  - Customizable subprocess command hooks, language-agnostic stdio JSON-RPC 2.0 plugins, and replaceable system prompt sections.
+  - Customizable subprocess command hooks, language-agnostic stdio JSON-RPC 2.0 plugins, and replaceable system prompt sections. See [Building Plugins](docs/guides/building-plugins.md) to extend tools, commands, compaction, hooks, prompts, and attachments.
   - Out-of-process MCP (`ox-plugin-mcp`), external tools, and slash commands, keeping `ox-core` MCP-agnostic.
 
 - **Open, customizable package ecosystem**
@@ -38,11 +43,11 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Native ACP and headless modes**
 
   - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for custom editor and IDE integrations.
-  - Headless `ox run` alongside interactive `ox chat` with customizable themes, keymaps, and statuslines.
+  - Headless `ox run` alongside interactive `ox chat`.
 
 ## Documentation
 
-Start with the [Getting Started guide](docs/guides/getting-started.md), or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
+Start with the [Getting Started guide](docs/guides/getting-started.md), read [Building Plugins](docs/guides/building-plugins.md) to extend `ox`, or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
 
 ## Development
 

@@ -141,22 +141,6 @@ Response:
 
 `mode` is optional and controls how the host handles `content`: `"markdown"` (default) renders a Markdown transcript entry, `"system"` appends a plain system notice, and `"prompt"` submits `content` as a user prompt to the agent.
 
-### `command/execute`
-
-Invokes a slash command declared in the plugin manifest. Use `command/execute` for imperative plugin commands that accept a raw argument string and perform an action directly.
-
-Request:
-
-```json
-{"jsonrpc":"2.0","id":5,"method":"command/execute","params":{"name":"example","args":"--flag"}}
-```
-
-Response:
-
-```json
-{"jsonrpc":"2.0","id":5,"result":{"status":"ok"}}
-```
-
 ### `hook/invoke`
 
 Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks.
@@ -279,7 +263,7 @@ Response:
 
 ## Plugin-to-Host Callbacks
 
-While handling an in-flight host request (such as `tool/call`, `command/execute`, or `hook/invoke`), a plugin may send JSON-RPC requests or notifications back to the host on stdout.
+While handling an in-flight host request (such as `tool/call`, `command/invoke`, or `hook/invoke`), a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
 The host dispatches each incoming request to `HostCallback::handle_request`, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) are dispatched to `HostCallback::handle_notification` without a reply.
 
