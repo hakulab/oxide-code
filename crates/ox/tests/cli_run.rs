@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use serde_json::Value;
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -394,18 +394,17 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
 
     std::fs::write(
         ox_dir.join("models.toml"),
-        formatdoc! {r#"
-            [providers.untrusted-provider]
+        indoc! {r#"
+            [providers.mock]
             wire = "anthropic"
             base_url = "http://127.0.0.1:1"
             api_key = "bad-key"
-            models = ["untrusted-model"]
         "#},
     )
     .expect("write .ox/models.toml");
     std::fs::write(
         skill_dir.join("SKILL.md"),
-        formatdoc! {"
+        indoc! {"
             ---
             name: secret-skill
             description: UNTRUSTED_SKILL_MARKER

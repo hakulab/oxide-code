@@ -1363,7 +1363,7 @@ mod tests {
         assert!(no_transcript_screen.contains("Ask anything..."));
         assert!(no_transcript_screen.contains("gemini-4-hydrogen"));
 
-        // Built-in `nerd` preset renders without panic and includes prompt and tool glyphs.
+        // Built-in `nerd` preset renders Nerd Font tool and status separator glyphs.
         let mut nerd_cfg = TuiConfig::default();
         let nerd_patch =
             crate::style::config::load_builtin_tui_preset("nerd").expect("nerd preset");
@@ -1380,5 +1380,13 @@ mod tests {
         assert!(nerd_screen.contains("hello"));
         assert!(nerd_screen.contains("read"));
         assert!(nerd_screen.contains("gemini-4-hydrogen"));
+        assert!(
+            nerd_screen.contains("\u{f054} \u{f00c} read"),
+            "expected Nerd Font tool glyphs in screen:\n{nerd_screen}"
+        );
+        assert!(
+            nerd_screen.contains('\u{e0b1}'),
+            "expected Nerd Font status separator in screen:\n{nerd_screen}"
+        );
     }
 }
