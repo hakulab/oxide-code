@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -33,7 +33,13 @@ fn write_skill(
     } else {
         format!("{extra_frontmatter}\n")
     };
-    let content = format!("---\nname: {name}\ndescription: {description}\n{extra}---\n{body}\n");
+    let content = formatdoc! {"
+        ---
+        name: {name}
+        description: {description}
+        {extra}---
+        {body}
+    "};
     std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
 }
 

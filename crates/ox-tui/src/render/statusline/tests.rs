@@ -410,7 +410,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
 
     // Unicode mode: rounded pill caps and 1-cell Unicode icons.
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let text = line_text(&line);
     assert!(text.contains("\u{e0b6}◆ gemini-4\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◐ 62%\u{e0b4}"));
     assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
