@@ -20,7 +20,7 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
-use crate::sessions::{open_session_store, run_sessions_delete, run_sessions_list};
+use crate::sessions::{SessionMode, open_session_store, run_sessions_delete, run_sessions_list};
 use crate::workspace::resolve_workspace_trust;
 
 /// Terminal-based AI coding assistant.
@@ -108,9 +108,7 @@ pub(crate) struct SessionArgs {
 }
 
 impl SessionArgs {
-    pub(crate) fn to_mode(&self) -> Option<crate::sessions::SessionMode> {
-        use crate::sessions::SessionMode;
-
+    pub(crate) fn to_mode(&self) -> Option<SessionMode> {
         if self.no_session {
             None
         } else if self.fork {
@@ -128,7 +126,7 @@ impl SessionArgs {
     }
 }
 
-/// Shared interactive workspace flags for chat TUI and ACP server.
+/// Shared workspace flags for chat TUI, ACP server, and headless runs.
 #[derive(Debug, Args)]
 pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.

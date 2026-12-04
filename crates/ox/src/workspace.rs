@@ -304,6 +304,20 @@ pub(crate) async fn build_tools_and_plugins(
     Ok((tools, hook_runner, clients))
 }
 
+#[derive(Default)]
+pub(crate) enum DefaultConfigResolution {
+    #[default]
+    Standard,
+    WithDefault(Option<PathBuf>),
+}
+
+#[derive(Default)]
+pub(crate) struct WorkspaceResolveOptions {
+    pub(crate) default_config: DefaultConfigResolution,
+    pub(crate) interactive: bool,
+    pub(crate) clear_reasoning_effort: bool,
+}
+
 pub(crate) struct WorkspaceRuntime {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
@@ -314,23 +328,21 @@ pub(crate) struct WorkspaceRuntime {
 impl WorkspaceRuntime {
     pub(crate) async fn resolve(
         workspace: &WorkspaceArgs,
-        default_config_path: Option<PathBuf>,
-        interactive: bool,
-        use_default_config: bool,
-        clear_reasoning_effort: bool,
+        options: WorkspaceResolveOptions,
     ) -> Result<Self> {
         let workdir = resolve_workdir(workspace.cwd.clone())?;
-        let trust = resolve_workspace_trust(&workdir, workspace.trust, interactive);
+        let trust = resolve_workspace_trust(&workdir, workspace.trust, options.interactive);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
         let mut lookup = workspace.provider.to_lookup(project_root);
-        if clear_reasoning_effort {
+        if options.clear_reasoning_effort {
             lookup.reasoning_effort_arg = None;
         }
-        let runtime = if use_default_config {
-            lookup.default_config_path = default_config_path;
-            resolve_provider_with_default(lookup).await?
-        } else {
-            resolve_provider(lookup).await?
+        let runtime = match options.default_config {
+            DefaultConfigResolution::Standard => resolve_provider(lookup).await?,
+            DefaultConfigResolution::WithDefault(default_config_path) => {
+                lookup.default_config_path = default_config_path;
+                resolve_provider_with_default(lookup).await?
+            }
         };
         let wire = build_wire(runtime.provider.clone())?;
         Ok(Self {

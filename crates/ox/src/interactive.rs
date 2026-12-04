@@ -17,15 +17,22 @@ use crate::runtime::{
 };
 use crate::sessions::{open_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentParams, PreloadedAgentParams, WorkspaceRuntime, assemble_agent,
-    assemble_agent_with_plugins, build_attachment_resolver, build_tool_registry,
-    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
-    spawn_plugins_and_hooks,
+    AssembleAgentParams, DefaultConfigResolution, PreloadedAgentParams, WorkspaceResolveOptions,
+    WorkspaceRuntime, assemble_agent, assemble_agent_with_plugins, build_attachment_resolver,
+    build_tool_registry, collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust,
+    shutdown_plugins, spawn_plugins_and_hooks,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(&acp, None, false, false, true).await?;
+    let ws = WorkspaceRuntime::resolve(
+        &acp,
+        WorkspaceResolveOptions {
+            clear_reasoning_effort: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     let default_workdir = ws.workdir;
     let runtime = ws.runtime;
     let wire = ws.wire;
@@ -117,10 +124,11 @@ async fn build_chat_agent_with_default_config(
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
     let ws = WorkspaceRuntime::resolve(
         &chat.workspace,
-        default_config_path,
-        interactive,
-        true,
-        false,
+        WorkspaceResolveOptions {
+            default_config: DefaultConfigResolution::WithDefault(default_config_path),
+            interactive,
+            ..Default::default()
+        },
     )
     .await?;
     let runtime = ws.runtime;

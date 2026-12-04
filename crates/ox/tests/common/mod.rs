@@ -13,19 +13,19 @@ pub fn ox_bin() -> &'static str {
 /// Writes an isolated TOML config pointing an Anthropic-wire provider at `base_url`.
 pub fn write_anthropic_config(dir: &Path, base_url: &str, extra_toml: &str) -> PathBuf {
     let config_path = dir.join("ox.toml");
-    let contents = formatdoc! {"
-        default_model = \"test\"
+    let contents = formatdoc! {r#"
+        default_model = "test"
 
         [providers.mock]
-        wire = \"anthropic\"
-        base_url = \"{base_url}\"
-        api_key = \"test-key\"
+        wire = "anthropic"
+        base_url = "{base_url}"
+        api_key = "test-key"
 
         [models.test]
-        provider = \"mock\"
-        model = \"claude-test\"
+        provider = "mock"
+        model = "claude-test"
         {extra_toml}
-    "};
+    "#};
     std::fs::write(&config_path, contents).expect("write mock ox config");
     config_path
 }

@@ -23,11 +23,12 @@ use ox_core::trust::TrustDecision;
 use crate::RunArgs;
 use crate::sessions::{SessionMode, open_session_store, persist_new_messages, prepare_session};
 use crate::workspace::{
-    AssembleAgentParams, WorkspaceRuntime, assemble_agent, discover_skills, shutdown_plugins,
+    AssembleAgentParams, WorkspaceResolveOptions, WorkspaceRuntime, assemble_agent,
+    discover_skills, shutdown_plugins,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(&args.workspace, None, false, false, false).await?;
+    let ws = WorkspaceRuntime::resolve(&args.workspace, WorkspaceResolveOptions::default()).await?;
     let session_mode = args.session.to_mode();
     let store = session_mode
         .as_ref()
