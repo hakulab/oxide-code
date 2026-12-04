@@ -42,37 +42,52 @@ While the non-blocking completion popup is open, `Up` and `Down` navigate candid
 
 ## Keybindings
 
-| Key                                         | Action                                                                                                      |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Left`                                      | Move cursor left by one character                                                                           |
-| `Right`                                     | Move cursor right by one character                                                                          |
-| `Ctrl+Left`, `Alt+Left`                     | Move cursor left by one word                                                                                |
-| `Ctrl+Right`, `Alt+Right`                   | Move cursor right by one word                                                                               |
-| `Home`, `Ctrl+A`, `Cmd+Left`                | Move cursor to the start of the current line                                                                |
-| `End`, `Ctrl+E`, `Cmd+Right`                | Move cursor to the end of the current line                                                                  |
-| `Ctrl+Home`, `Cmd+Up`                       | Move cursor to the start of the input buffer                                                                |
-| `Ctrl+End`, `Cmd+Down`                      | Move cursor to the end of the input buffer                                                                  |
-| `Backspace`                                 | Delete character before the cursor                                                                          |
-| `Delete`                                    | Delete character at the cursor                                                                              |
-| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace` | Kill the word before the cursor                                                                             |
-| `Ctrl+Delete`, `Alt+Delete`                 | Kill the word after the cursor                                                                              |
-| `Ctrl+U`, `Cmd+Backspace`                   | Kill text to the start of the current line                                                                  |
-| `Ctrl+K`                                    | Kill text to the end of the current line                                                                    |
-| `Ctrl+Y`                                    | Yank the most recently killed text at the cursor                                                            |
-| `Ctrl+P`                                    | Navigate to the previous prompt in session history                                                          |
-| `Ctrl+N`                                    | Navigate to the next prompt in session history                                                              |
-| `Ctrl+R`                                    | Open interactive reverse search over session prompt history                                                 |
-| `Enter`                                     | Submit prompt or slash command (or queue steering when the agent is busy)                                   |
-| `Ctrl+Enter`                                | Interrupt the active turn and inject the current input as steering (`steer-interrupt`)                      |
-| `Shift+Enter`, `Ctrl+J`, `Alt+Enter`        | Insert a literal newline in the input buffer                                                                |
-| `Up`                                        | Scroll transcript up by 1 line                                                                              |
-| `Down`                                      | Scroll transcript down by 1 line                                                                            |
-| `PageUp`                                    | Scroll transcript up by 5 lines                                                                             |
-| `PageDown`                                  | Scroll transcript down by 5 lines                                                                           |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`                   | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
-| `Esc Esc`                                   | Open the interactive rewind picker (same as `/rewind`)                                                      |
-| `Ctrl+L`                                    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
-| `Ctrl+O`                                    | Toggle expanded tool call details                                                                           |
-| `Esc`                                       | Dismiss active overlay or completion popup                                                                  |
-| `Ctrl+C`                                    | Quit                                                                                                        |
-| `Ctrl+D`                                    | Delete character at cursor, or quit when the input buffer is empty                                          |
+| Key                                         | Action Name          | Description                                                                                                 |
+| ------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `Left`                                      | `move-cursor-left`   | Move cursor left by one character                                                                           |
+| `Right`                                     | `move-cursor-right`  | Move cursor right by one character                                                                          |
+| `Ctrl+Left`, `Alt+Left`                     | `move-word-left`     | Move cursor left by one word                                                                                |
+| `Ctrl+Right`, `Alt+Right`                   | `move-word-right`    | Move cursor right by one word                                                                               |
+| `Home`, `Ctrl+A`, `Cmd+Left`                | `move-line-start`    | Move cursor to the start of the current line                                                                |
+| `End`, `Ctrl+E`, `Cmd+Right`                | `move-line-end`      | Move cursor to the end of the current line                                                                  |
+| `Ctrl+Home`, `Cmd+Up`                       | `move-cursor-home`   | Move cursor to the start of the input buffer                                                                |
+| `Ctrl+End`, `Cmd+Down`                      | `move-cursor-end`    | Move cursor to the end of the input buffer                                                                  |
+| `Backspace`                                 | `backspace`          | Delete character before the cursor                                                                          |
+| `Delete`                                    | `delete`             | Delete character at the cursor                                                                              |
+| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace` | `kill-word-left`     | Kill the word before the cursor                                                                             |
+| `Ctrl+Delete`, `Alt+Delete`                 | `kill-word-right`    | Kill the word after the cursor                                                                              |
+| `Ctrl+U`, `Cmd+Backspace`                   | `kill-to-line-start` | Kill text to the start of the current line                                                                  |
+| `Ctrl+K`                                    | `kill-to-line-end`   | Kill text to the end of the current line                                                                    |
+| `Ctrl+Y`                                    | `yank`               | Yank the most recently killed text at the cursor                                                            |
+| `Ctrl+P`                                    | `history-prev`       | Navigate to the previous prompt in session history                                                          |
+| `Ctrl+N`                                    | `history-next`       | Navigate to the next prompt in session history                                                              |
+| `Ctrl+R`                                    | `reverse-search`     | Open interactive reverse search over session prompt history                                                 |
+| `Enter`                                     | `submit`             | Submit prompt or slash command (or queue steering when the agent is busy)                                   |
+| `Ctrl+Enter`                                | `steer-interrupt`    | Interrupt the active turn and inject the current input as steering                                          |
+| `Shift+Enter`, `Ctrl+J`, `Alt+Enter`        | `insert-newline`     | Insert a literal newline in the input buffer                                                                |
+| `Up`                                        | `scroll-up`          | Scroll transcript up by 1 line                                                                              |
+| `Down`                                      | `scroll-down`        | Scroll transcript down by 1 line                                                                            |
+| `PageUp`                                    | `page-up`            | Scroll transcript up by 5 lines                                                                             |
+| `PageDown`                                  | `page-down`          | Scroll transcript down by 5 lines                                                                           |
+| `Ctrl+Shift+P`, `Cmd+Shift+P`               | `open-palette`       | Open searchable command palette (same as `/palette`)                                                        |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`                   | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
+| `Esc Esc`                                   | `open-rewind`        | Open the interactive rewind picker (same as `/rewind`)                                                      |
+| `Ctrl+L`                                    | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
+| `Ctrl+O`                                    | `toggle-expand`      | Toggle expanded tool call details                                                                           |
+| `Esc`                                       | `dismiss-overlay`    | Dismiss active overlay or completion popup                                                                  |
+| `Ctrl+C`                                    | `quit`               | Quit                                                                                                        |
+| `Ctrl+D`                                    | `quit-if-empty`      | Delete character at cursor, or quit when the input buffer is empty                                          |
+
+### Customizing Keybindings
+
+Override default keybindings under `[keybindings]` in `config.toml` by mapping any kebab-case action name from the table above to a single key string, a list of key strings, or `[]` to unbind the action. Each configured action replaces all default bindings for that action.
+
+```toml
+[keybindings]
+quit = "Ctrl+Q"
+open-palette = ["Ctrl+Shift+P", "Cmd+Shift+P"]
+open-editor = "Ctrl+X Ctrl+E"
+toggle-expand = []
+```
+
+Separate multi-chord sequences with spaces (such as `"Ctrl+X Ctrl+E"` or `"Esc Esc"`). Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`).

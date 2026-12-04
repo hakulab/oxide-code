@@ -24,16 +24,16 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](../tui/commands.md) for interactive slash commands and keybindings.
 
-| Flag                  | Description                                                             |
-| --------------------- | ----------------------------------------------------------------------- |
-| `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)              |
-| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)             |
-| `--trust`             | Trust the current workspace for project-local `.ox/` config and plugins |
-| `--session <id>`      | Resume an existing session by identifier                                |
-| `--continue`          | Resume the most recently updated session                                |
-| `--fork`              | Fork the resumed or most recent session into a new session              |
-| `--no-session`        | Run without reading or persisting session state                         |
-| `--session-db <path>` | Override the SQLite session database path                               |
+| Flag                  | Description                                                                             |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)                              |
+| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                             |
+| `--trust`             | Trust the working directory (enables project-local skills, memory, models, and prompts) |
+| `--session <id>`      | Resume an existing session by identifier                                                |
+| `--continue`          | Resume the most recently updated session                                                |
+| `--fork`              | Fork the resumed or most recent session into a new session                              |
+| `--no-session`        | Run without reading or persisting session state                                         |
+| `--session-db <path>` | Override the SQLite session database path                                               |
 
 `--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
 
@@ -45,18 +45,18 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 
 Runs the multi-turn agent loop non-interactively with built-in tools and streams output to stdout.
 
-| Flag                    | Description                                                             |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                             |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                     |
-| `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current)              |
-| `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)                        |
-| `--trust`               | Trust the current workspace for project-local `.ox/` config and plugins |
-| `--session <id>`        | Resume an existing session by identifier                                |
-| `--continue`            | Resume the most recently updated session                                |
-| `--fork`                | Fork the resumed or most recent session into a new session              |
-| `--no-session`          | Run without reading or persisting session state                         |
-| `--session-db <path>`   | Override the SQLite session database path                               |
+| Flag                    | Description                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                             |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                     |
+| `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current)                              |
+| `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)                                        |
+| `--trust`               | Trust the working directory (enables project-local skills, memory, models, and prompts) |
+| `--session <id>`        | Resume an existing session by identifier                                                |
+| `--continue`            | Resume the most recently updated session                                                |
+| `--fork`                | Fork the resumed or most recent session into a new session                              |
+| `--no-session`          | Run without reading or persisting session state                                         |
+| `--session-db <path>`   | Override the SQLite session database path                                               |
 
 `--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
 

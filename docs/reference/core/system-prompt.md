@@ -12,6 +12,7 @@ Common section names follow a predictable order:
 | `tools`        | Tool usage guidance and environment constraints       |
 | `skills`       | Available skill summaries and activation rules        |
 | `instructions` | Project-level instructions and repository conventions |
+| `memory`       | Project memory index and recall guidance              |
 
 `SystemPromptBuilder::with_section` appends a new section or replaces an existing section in place, preserving render order. `render()` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
