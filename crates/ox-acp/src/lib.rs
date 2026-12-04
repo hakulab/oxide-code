@@ -644,6 +644,7 @@ mod tests {
                 name: "block_forever".into(),
                 description: "Blocks until cancelled.".into(),
                 input_schema: json!({ "type": "object" }),
+                deferred: false,
             }
         }
 

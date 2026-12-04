@@ -363,6 +363,7 @@ impl Tool for InvokeSubagentTool {
                 "required": ["prompt"],
                 "additionalProperties": false
             }),
+            deferred: false,
         }
     }
 

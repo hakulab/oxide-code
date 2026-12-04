@@ -1,11 +1,12 @@
 //! Manual and automatic conversation compaction for [`Agent`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::compaction::{
-    CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger, compact_messages,
+    CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
+    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, prune_deferred_tools,
 };
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
@@ -73,6 +74,7 @@ pub(super) async fn maybe_auto_compact(
     config: &mut AgentConfig,
     messages: &mut Vec<Message>,
     loaded_skills: &mut HashSet<String>,
+    active_deferred_tools: &mut BTreeMap<String, usize>,
     last_context_fill: &mut u64,
 ) {
     if !should_auto_compact(config, *last_context_fill) {
@@ -109,6 +111,11 @@ pub(super) async fn maybe_auto_compact(
             }
             *messages = next_messages;
             loaded_skills.clear();
+            *active_deferred_tools = prune_deferred_tools(
+                active_deferred_tools,
+                &ctx.runtime.tools,
+                MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
+            );
             refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), &mut config.system);
             inject_always_active_skills(&ctx.runtime.skills, &mut config.system, loaded_skills);
             *last_context_fill = 0;

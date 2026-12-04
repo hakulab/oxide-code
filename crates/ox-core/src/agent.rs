@@ -7,7 +7,7 @@ mod steering;
 mod tools;
 mod turn;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -27,7 +27,7 @@ use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 
 use self::compaction::maybe_auto_compact;
 use self::hooks::{
@@ -364,7 +364,7 @@ struct LoopState {
     messages: Vec<Message>,
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
-    specs: Vec<ToolSpec>,
+    active_deferred_tools: BTreeMap<String, usize>,
     turns: usize,
     loaded_skills: HashSet<String>,
     last_context_fill: u64,
@@ -407,6 +407,7 @@ impl LoopState {
             &mut self.config,
             &mut self.messages,
             &mut self.loaded_skills,
+            &mut self.active_deferred_tools,
             &mut self.last_context_fill,
         )
         .await;
@@ -417,7 +418,13 @@ impl LoopState {
             return StepOutcome::Aborted;
         };
 
-        let req = build_turn_request(&self.config, wire_messages, self.specs.clone());
+        let active_names: BTreeSet<String> = self.active_deferred_tools.keys().cloned().collect();
+        let mut specs = self.ctx.runtime.tools.active_specs(&active_names);
+        if self.ctx.runtime.tools.has_deferred() {
+            specs.push(load_tool_schemas_spec());
+        }
+
+        let req = build_turn_request(&self.config, wire_messages, specs);
         let cancel = self
             .external_cancel
             .clone()
@@ -477,8 +484,15 @@ impl LoopState {
         tool_calls: Vec<(String, String, Value)>,
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
-        let Some(tool_results) =
-            execute_tools(&self.ctx, &mut self.loaded_skills, tool_calls, cancel).await
+        let Some(tool_results) = execute_tools(
+            &self.ctx,
+            &mut self.loaded_skills,
+            &mut self.active_deferred_tools,
+            self.turns,
+            tool_calls,
+            cancel,
+        )
+        .await
         else {
             return StepOutcome::Aborted;
         };
@@ -509,14 +523,13 @@ async fn run_loop(
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
 ) {
-    let specs = ctx.runtime.tools.specs();
     LoopState {
         ctx,
         config,
         messages,
         steering,
         external_cancel,
-        specs,
+        active_deferred_tools: BTreeMap::new(),
         turns: 0,
         loaded_skills: HashSet::new(),
         last_context_fill: 0,

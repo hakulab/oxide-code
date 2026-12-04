@@ -6,12 +6,13 @@ pub mod file_tracker;
 pub mod read;
 pub mod write;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::message::ToolSpec;
 
@@ -96,6 +97,9 @@ impl ToolContext {
     }
 }
 
+/// Built-in meta-tool name used by the model to load schemas for deferred tools.
+pub const LOAD_TOOL_SCHEMAS_NAME: &str = "load_tool_schemas";
+
 /// Maximum tool output size in bytes before truncation.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -149,6 +153,21 @@ impl ToolRegistry {
         self.tools.values().map(|tool| tool.spec()).collect()
     }
 
+    /// Returns `true` if any registered tool has [`ToolSpec::deferred`] set.
+    pub fn has_deferred(&self) -> bool {
+        self.tools.values().any(|tool| tool.spec().deferred)
+    }
+
+    /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
+    /// in `active_deferred`, in deterministic name order.
+    pub fn active_specs(&self, active_deferred: &BTreeSet<String>) -> Vec<ToolSpec> {
+        self.tools
+            .values()
+            .map(|tool| tool.spec())
+            .filter(|spec| !spec.deferred || active_deferred.contains(&spec.name))
+            .collect()
+    }
+
     /// Dispatches a tool call by name.
     pub async fn execute(
         &self,
@@ -171,6 +190,93 @@ pub fn default_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(EditTool),
         Arc::new(BashTool),
     ]
+}
+
+/// Returns the [`ToolSpec`] for the built-in [`LOAD_TOOL_SCHEMAS_NAME`] meta-tool.
+pub fn load_tool_schemas_spec() -> ToolSpec {
+    ToolSpec {
+        name: LOAD_TOOL_SCHEMAS_NAME.to_owned(),
+        description: "Load full JSON input schemas for deferred tools (such as MCP tools) so they can be called in subsequent turns.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "names": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Qualified names of deferred tools whose full schemas should be loaded."
+                }
+            },
+            "required": ["names"]
+        }),
+        deferred: false,
+    }
+}
+
+/// Executes [`LOAD_TOOL_SCHEMAS_NAME`], returning the tool output and the list of valid deferred
+/// tool names that should be activated for subsequent turns.
+pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOutput, Vec<String>) {
+    let Some(raw_names) = args.get("names").and_then(Value::as_array) else {
+        return (
+            ToolOutput::error("invalid arguments: `names` must be an array of tool names"),
+            Vec::new(),
+        );
+    };
+
+    let mut requested = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw_names {
+        let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return (
+                ToolOutput::error(
+                    "invalid arguments: every entry in `names` must be a non-empty string",
+                ),
+                Vec::new(),
+            );
+        };
+        if seen.insert(name.to_owned()) {
+            requested.push(name.to_owned());
+        }
+    }
+
+    if requested.is_empty() {
+        return (
+            ToolOutput::error("invalid arguments: `names` must contain at least one tool name"),
+            Vec::new(),
+        );
+    }
+
+    let mut loaded = Vec::new();
+    let mut activated = Vec::new();
+    let mut missing = Vec::new();
+
+    for name in requested {
+        if let Some(tool) = tools.get(&name) {
+            let spec = tool.spec();
+            if spec.deferred {
+                activated.push(spec.name.clone());
+            }
+            loaded.push(spec.name);
+        } else {
+            missing.push(name);
+        }
+    }
+
+    if loaded.is_empty() {
+        return (
+            ToolOutput::error(format!("No matching tools found: {}", missing.join(", "))),
+            Vec::new(),
+        );
+    }
+
+    let mut message = format!(
+        "Loaded tool schemas for: {}. They are now available to call in subsequent turns.",
+        loaded.join(", ")
+    );
+    if !missing.is_empty() {
+        _ = write!(message, "\nUnknown tools: {}", missing.join(", "));
+    }
+
+    (ToolOutput::ok(message), activated)
 }
 
 #[cfg(test)]
@@ -216,5 +322,106 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::NotFound(name) if name == "unknown"));
+    }
+
+    struct StubDeferredTool {
+        name: &'static str,
+        deferred: bool,
+    }
+
+    #[async_trait]
+    impl Tool for StubDeferredTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: "stub".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: self.deferred,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::ok("ok"))
+        }
+    }
+
+    #[test]
+    fn registry_has_deferred_and_active_specs_filter_correctly() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubDeferredTool {
+            name: "eager",
+            deferred: false,
+        }));
+        assert!(!registry.has_deferred());
+
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__alpha",
+            deferred: true,
+        }));
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__beta",
+            deferred: true,
+        }));
+        assert!(registry.has_deferred());
+
+        let active_none: Vec<String> = registry
+            .active_specs(&BTreeSet::new())
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(active_none, vec!["eager"]);
+
+        let active_alpha = BTreeSet::from(["mcp__alpha".to_owned()]);
+        let active_some: Vec<String> = registry
+            .active_specs(&active_alpha)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(active_some, vec!["eager", "mcp__alpha"]);
+    }
+
+    #[test]
+    fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubDeferredTool {
+            name: "eager",
+            deferred: false,
+        }));
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__alpha",
+            deferred: true,
+        }));
+
+        // Missing or non-array `names`
+        let (out, activated) = execute_load_tool_schemas(&json!({}), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Empty `names` array
+        let (out, activated) = execute_load_tool_schemas(&json!({ "names": [] }), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Blank string entry
+        let (out, activated) = execute_load_tool_schemas(&json!({ "names": ["  "] }), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // All unknown
+        let (out, activated) =
+            execute_load_tool_schemas(&json!({ "names": ["missing"] }), &registry);
+        assert!(out.is_error);
+        assert!(out.content.contains("missing"));
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Mix of deferred, eager, duplicate, and unknown
+        let (out, activated) = execute_load_tool_schemas(
+            &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
+            &registry,
+        );
+        assert!(!out.is_error);
+        assert_eq!(activated, vec!["mcp__alpha"]);
+        assert!(out.content.contains("mcp__alpha"));
+        assert!(out.content.contains("Unknown tools: missing"));
     }
 }

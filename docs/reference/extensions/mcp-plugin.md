@@ -74,11 +74,18 @@ headers = { Authorization = "Bearer token" }
 
 Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__`.
 
+## Deferred Tool Discovery
+
+Discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping tools by server with one-line descriptions (capped at 120 characters) and instructions to call `load_tool_schemas`.
+
+When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full `ToolSpec` definitions in subsequent turns. On auto-compaction, active deferred tool schemas are greedily retained in most-recently-used order (breaking ties alphabetically) under an 8,000-character budget, returning evicted tools to the compact index so they can be reloaded later.
+
 ## Protocol Behavior
 
-- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], and returns the aggregated `PluginManifest`.
+- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], marks discovered tools `deferred: true`, builds the `mcp_tools` prompt section, and returns the aggregated `PluginManifest`.
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 - **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
+- **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no MCP tools are discovered), initializing lazily if needed.
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits.

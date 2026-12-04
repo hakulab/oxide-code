@@ -1,6 +1,7 @@
 //! Plugin JSON-RPC 2.0 server loop bridging `oxide-code` to MCP servers.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
@@ -16,10 +17,12 @@ use tokio::sync::{Mutex, oneshot};
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{
-    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, RpcError, RpcRequest,
-    RpcResponse, ToolCallParams, ToolCallResult, ToolDefinition, split_command_name,
-    split_tool_name,
+    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, PromptSection,
+    RpcError, RpcRequest, RpcResponse, ToolCallParams, ToolCallResult, ToolDefinition,
+    split_command_name, split_tool_name,
 };
+
+const MAX_PROMPT_DESCRIPTION_CHARS: usize = 120;
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
 pub struct McpBridge {
@@ -27,6 +30,7 @@ pub struct McpBridge {
     clients: BTreeMap<String, McpClient>,
     tools: Vec<ToolDefinition>,
     commands: Vec<PluginCommand>,
+    prompt_sections: Vec<PromptSection>,
     initialized: bool,
 }
 
@@ -38,6 +42,7 @@ impl McpBridge {
             clients: BTreeMap::new(),
             tools: Vec::new(),
             commands: Vec::new(),
+            prompt_sections: Vec::new(),
             initialized: false,
         }
     }
@@ -85,6 +90,19 @@ impl McpBridge {
                 ),
                 false,
             ),
+
+            "prompt/sections" => {
+                if let Err(err) = self.ensure_initialized().await {
+                    return (Some(RpcResponse::err(id, err)), false);
+                }
+                (
+                    Some(RpcResponse::ok(
+                        id,
+                        json!({ "sections": &self.prompt_sections }),
+                    )),
+                    false,
+                )
+            }
 
             "shutdown" => {
                 self.shutdown().await;
@@ -189,9 +207,13 @@ impl McpBridge {
             return Err(err);
         }
 
+        let prompt_sections: Vec<PromptSection> =
+            build_mcp_tools_prompt_section(&tools).into_iter().collect();
+
         self.clients = clients;
         self.tools.clone_from(&tools);
         self.commands.clone_from(&commands);
+        self.prompt_sections.clone_from(&prompt_sections);
         self.initialized = true;
 
         Ok(PluginManifest {
@@ -199,6 +221,7 @@ impl McpBridge {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             tools,
             commands,
+            prompt_sections,
         })
     }
 
@@ -300,11 +323,56 @@ impl McpBridge {
         self.initialized = false;
         self.tools.clear();
         self.commands.clear();
+        self.prompt_sections.clear();
         let clients = std::mem::take(&mut self.clients);
         for (_, client) in clients {
             client.shutdown().await;
         }
     }
+}
+
+fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {
+    if tools.is_empty() {
+        return None;
+    }
+
+    let mut by_server: BTreeMap<&str, Vec<&ToolDefinition>> = BTreeMap::new();
+    for tool in tools {
+        let server = split_tool_name(&tool.name).map_or("mcp", |(s, _)| s);
+        by_server.entry(server).or_default().push(tool);
+    }
+
+    let mut content = String::from(
+        "## MCP Tools (Deferred)\n\n\
+         The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.\n",
+    );
+
+    for (server, server_tools) in by_server {
+        _ = writeln!(content, "\n### {server}");
+        for tool in server_tools {
+            let desc = compact_one_line(&tool.description, MAX_PROMPT_DESCRIPTION_CHARS);
+            if desc.is_empty() {
+                _ = writeln!(content, "- `{}`", tool.name);
+            } else {
+                _ = writeln!(content, "- `{}`: {desc}", tool.name);
+            }
+        }
+    }
+
+    Some(PromptSection {
+        name: "mcp_tools".to_owned(),
+        content,
+    })
+}
+
+fn compact_one_line(text: &str, max_chars: usize) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = collapsed.chars().take(keep).collect();
+    format!("{prefix}...")
 }
 
 fn json_response(id: Value, value: impl Serialize) -> RpcResponse {

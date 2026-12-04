@@ -48,7 +48,8 @@ Response:
       {
         "name": "example_tool",
         "description": "Run an example action",
-        "input_schema": {"type": "object"}
+        "input_schema": {"type": "object"},
+        "deferred": false
       }
     ],
     "commands": [
@@ -76,6 +77,8 @@ Response:
   }
 }
 ```
+
+Each entry in `tools` accepts an optional `deferred` boolean (defaults to `false`). When `deferred` is `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 
 ### `tool/call`
 

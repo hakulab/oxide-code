@@ -170,6 +170,7 @@ async fn live_tool_call_roundtrip() {
             },
             "required": ["city"]
         }),
+        deferred: false,
     };
 
     let turn1 = Request {

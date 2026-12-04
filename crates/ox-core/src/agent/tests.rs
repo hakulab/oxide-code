@@ -1714,6 +1714,7 @@ impl crate::tools::Tool for BlockingTool {
             name: "blocking_tool".into(),
             description: "Blocks until cancelled.".into(),
             input_schema: json!({ "type": "object", "properties": {} }),
+            deferred: false,
         }
     }
 
@@ -2641,4 +2642,94 @@ fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
         .unwrap();
     assert_eq!(orig_agent.history, expected_orig);
     assert_eq!(orig_agent.history, vec![Message::user("u0")]);
+}
+
+struct DeferredEchoTool {
+    name: &'static str,
+}
+
+#[async_trait]
+impl crate::tools::Tool for DeferredEchoTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: self.name.to_owned(),
+            description: "Deferred echo tool.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "msg": { "type": "string" } },
+                "required": ["msg"]
+            }),
+            deferred: true,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        let msg = args.get("msg").and_then(Value::as_str).unwrap_or("");
+        Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
+    }
+}
+
+#[tokio::test]
+async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::new(vec![
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_load".into(),
+                name: crate::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
+                arguments: json!({ "names": ["mcp__echo"] }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_echo".into(),
+                name: "mcp__echo".into(),
+                arguments: json!({ "msg": "hi" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("All done.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ]),
+    ]));
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DeferredEchoTool { name: "mcp__echo" }));
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(registry),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("mock-model"),
+    );
+
+    let events: Vec<AgentEvent> = agent.run(vec![Message::user("Use echo")]).collect().await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 3);
+
+    // Turn 1: deferred tool is omitted, `load_tool_schemas` is exposed.
+    let turn1_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(turn1_tools, vec![crate::tools::LOAD_TOOL_SCHEMAS_NAME]);
+
+    // Turn 2 & 3: `mcp__echo` schema is now active alongside `load_tool_schemas`.
+    let turn2_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        turn2_tools,
+        vec!["mcp__echo", crate::tools::LOAD_TOOL_SCHEMAS_NAME]
+    );
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolResult { name, content, is_error: false, .. }
+            if name == "mcp__echo" && content == "echo:hi"
+    )));
 }

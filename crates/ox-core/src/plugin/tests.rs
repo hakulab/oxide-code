@@ -290,6 +290,7 @@ async fn plugin_tool_registers_and_executes_via_tool_registry() {
         name: "greet".into(),
         description: "Greet user".into(),
         input_schema: json!({ "type": "object" }),
+        deferred: false,
     });
     let client = Arc::new(
         ScriptedPlugin::new(manifest)

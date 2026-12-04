@@ -1,6 +1,6 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use indoc::formatdoc;
 use serde_json::Value;
@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::SkillRegistry;
-use crate::tools::ToolOutput;
+use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas};
 
 use super::steering::cancelled_or_pending;
 use super::{AgentEvent, RunContext, append_system_context};
@@ -17,6 +17,8 @@ use super::{AgentEvent, RunContext, append_system_context};
 pub(super) async fn execute_tools(
     ctx: &RunContext,
     loaded_skills: &mut HashSet<String>,
+    active_deferred_tools: &mut BTreeMap<String, usize>,
+    current_turn: usize,
     tool_calls: Vec<(String, String, Value)>,
     cancel: Option<&CancellationToken>,
 ) -> Option<Vec<ContentBlock>> {
@@ -48,7 +50,14 @@ pub(super) async fn execute_tools(
         let output = tokio::select! {
             biased;
             () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_MESSAGE),
-            output = run_single_tool(ctx, loaded_skills, &name, &mut arguments) => output,
+            output = run_single_tool(
+                ctx,
+                loaded_skills,
+                active_deferred_tools,
+                current_turn,
+                &name,
+                &mut arguments,
+            ) => output,
         };
 
         if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
@@ -90,6 +99,8 @@ fn emit_tool_result(
 async fn run_single_tool(
     ctx: &RunContext,
     loaded_skills: &mut HashSet<String>,
+    active_deferred_tools: &mut BTreeMap<String, usize>,
+    current_turn: usize,
     name: &str,
     arguments: &mut Value,
 ) -> ToolOutput {
@@ -106,14 +117,30 @@ async fn run_single_tool(
     let injected_skills =
         collect_matching_skills(&ctx.runtime.skills, loaded_skills, name, arguments);
 
-    let mut out = match ctx
-        .runtime
-        .tools
-        .execute(&ctx.runtime.tool_ctx, name, arguments.clone())
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => ToolOutput::error(err.to_string()),
+    let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
+        let (out, activated) = execute_load_tool_schemas(arguments, &ctx.runtime.tools);
+        for tool_name in activated {
+            active_deferred_tools.insert(tool_name, current_turn);
+        }
+        out
+    } else {
+        if ctx
+            .runtime
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.spec().deferred)
+        {
+            active_deferred_tools.insert(name.to_owned(), current_turn);
+        }
+        match ctx
+            .runtime
+            .tools
+            .execute(&ctx.runtime.tool_ctx, name, arguments.clone())
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
     };
     record_explicit_skill_load(loaded_skills, name, arguments, out.is_error);
 
