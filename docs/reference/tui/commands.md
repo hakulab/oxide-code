@@ -9,7 +9,7 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/clear`                         | None          | Clear transcript and conversation history                                                                  |
 | `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history    |
 | `/compact [focus]`               | None          | Compact older conversation history into a summary, optionally focusing on specific details                 |
-| `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52                  |
+| `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]          |
 | `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)  |
 | `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                     |
 | `/help`                          | None          | Show available slash commands and keybindings                                                              |
@@ -17,8 +17,6 @@ Built-in interactive TUI slash commands and default keybindings.
 | `/quit`                          | `/exit`, `/q` | Exit the TUI                                                                                               |
 | `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`) |
 | `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`, overridable by plugins)                |
-
-`/copy` uses OSC 52, which works out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, requires enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and is unsupported in Apple Terminal.app.
 
 `/export [path]` writes `User`, `Assistant`, collapsible `<details>` `ToolCall`, and `Shell` entries as GitHub Flavored Markdown, skipping `Thinking`, `System`, and `Markdown` entries. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 
@@ -97,3 +95,5 @@ toggle-expand = []
 ```
 
 Separate multi-chord sequences with spaces (such as `"Ctrl+X Ctrl+E"` or `"Esc Esc"`). Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`).
+
+[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app.
