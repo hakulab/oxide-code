@@ -15,7 +15,8 @@ use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{PasteResult, parse_pasted_file_paths};
 use crate::input::trigger::{
-    TriggerContext, TriggerRouter, collect_workspace_files, expand_inline_skills,
+    TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
+    expand_inline_skills,
 };
 use crate::render::markdown::CodeBlockSnippet;
 
@@ -814,15 +815,6 @@ fn truncate_rewind_preview(text: &str) -> String {
 }
 
 fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
-    let mut end = cursor.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let before = &text[..end];
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_whitespace())
-        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    let (start, end) = current_token_range(text, cursor);
     text[start..end].chars().next()
 }

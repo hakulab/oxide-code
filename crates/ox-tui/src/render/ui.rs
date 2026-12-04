@@ -334,11 +334,12 @@ fn render_subagent_strip(
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ox_core::agent::{AgentEvent, AgentStopReason};
-    use ox_core::client::{StopReason, Usage};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Position;
+
+    use ox_core::agent::{AgentEvent, AgentStopReason};
+    use ox_core::client::{StopReason, Usage};
 
     use crate::app::App;
     use crate::input::overlay::Overlay;

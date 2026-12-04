@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use ox_core::state::StateStore;
 use serde::{Deserialize, Serialize};
+
+use ox_core::state::StateStore;
 
 use crate::style::config::TuiHintsConfig;
 

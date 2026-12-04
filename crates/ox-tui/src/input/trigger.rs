@@ -133,13 +133,7 @@ impl TriggerRouter {
         cursor: usize,
         ctx: &TriggerContext<'_>,
     ) -> Option<ActiveTrigger> {
-        let end_byte = clamp_char_boundary(text, cursor);
-        let before = &text[..end_byte];
-        let token_start = before
-            .char_indices()
-            .rev()
-            .find(|(_, ch)| ch.is_whitespace())
-            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        let (token_start, end_byte) = current_token_range(text, cursor);
         let token = &text[token_start..end_byte];
         let mut chars = token.chars();
         let prefix = chars.next()?;
@@ -310,6 +304,17 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
         let b_starts = b.label.to_ascii_lowercase().starts_with(needle);
         b_starts.cmp(&a_starts).then_with(|| a.label.cmp(&b.label))
     });
+}
+
+/// Returns the byte range `(start, end)` of the whitespace-delimited token ending at `cursor`.
+pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
+    let end = clamp_char_boundary(text, cursor);
+    let start = text[..end]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    (start, end)
 }
 
 fn clamp_char_boundary(text: &str, cursor: usize) -> usize {

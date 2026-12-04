@@ -5,13 +5,14 @@ use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
+
+pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 
 use crate::app::{App, AppStatus};
 use crate::style::theme::{RenderCtx, Theme};
@@ -189,10 +190,10 @@ pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area:
 #[must_use]
 pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'static> {
     let status_ctx = StatusContext::from_app(app, ctx, width);
-    if let Some(command) = app.statusline().command.as_ref()
-        && status_ctx.external_output.is_some()
+    if app.statusline().command.is_some()
+        && let Some(raw) = status_ctx.external_output
     {
-        return render_command_statusline(command, &status_ctx);
+        return parse_ansi_line(raw);
     }
     render_segment_statusline(app.statusline(), &status_ctx, ctx.theme)
 }
@@ -207,16 +208,6 @@ fn render_segment_statusline(
         StatusLineStyle::Compact => render_compact_bar(config, ctx, theme),
         StatusLineStyle::Powerline => render_powerline_bar(config, ctx, theme),
     }
-}
-
-fn render_command_statusline(command: &[String], ctx: &StatusContext<'_>) -> Line<'static> {
-    if let Some(raw) = ctx.external_output {
-        return parse_ansi_line(raw);
-    }
-    let input = ctx.to_input();
-    run_statusline_command(command, &input)
-        .map(|raw| parse_ansi_line(&raw))
-        .unwrap_or_default()
 }
 
 fn append_right_aligned(
@@ -532,9 +523,10 @@ pub fn parse_ansi_line(input: &str) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::{Color, Modifier, Style};
+
     use ox_core::agent::AgentEvent;
     use ox_core::client::Usage;
-    use ratatui::style::{Color, Modifier, Style};
 
     use crate::app::App;
     use crate::style::theme::{RenderCtx, Theme};

@@ -1132,6 +1132,7 @@ fn message_text(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
     use ox_core::agent::{AgentEvent, AgentStopReason};
     use ox_core::client::{StopReason, Usage};
     use ox_core::message::Message;
