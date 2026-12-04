@@ -169,6 +169,7 @@ async fn run_agent_with_io(
         attachments_cfg,
         catalog_model,
         state_db_path: ox_core::state::default_state_db_path(),
+        hint_tx: None,
     })
     .await?;
     if let (Some(store), Some(id)) = (&store, &session_id) {
