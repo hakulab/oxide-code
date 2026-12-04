@@ -1,4 +1,5 @@
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
 
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
@@ -18,6 +19,35 @@ fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
         width: 80,
         theme,
         expanded,
+    }
+}
+
+fn line_text(line: &Line<'_>) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+fn context_span_text_and_style(app: &App, theme: &Theme) -> (String, Style) {
+    let line = build_statusline(app, render_ctx(theme, false), 80);
+    let span = line
+        .spans
+        .iter()
+        .find(|s| s.content.starts_with("Ctx:"))
+        .expect("context span");
+    (span.content.to_string(), span.style)
+}
+
+fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
+    StatusLineInput {
+        cwd: cwd.into(),
+        workspace: WorkspaceInput {
+            current_dir: "/tmp".into(),
+        },
+        model: ModelInput { id: "m".into() },
+        context: ContextInput {
+            used_tokens: 0,
+            window_size: None,
+        },
+        status: "idle".into(),
     }
 }
 
@@ -74,18 +104,7 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
 
 #[test]
 fn run_statusline_command_ignores_broken_pipe_when_child_exits_early() {
-    let input = StatusLineInput {
-        cwd: format!("/tmp/{}", "a".repeat(128 * 1024)),
-        workspace: WorkspaceInput {
-            current_dir: "/tmp".into(),
-        },
-        model: ModelInput { id: "m".into() },
-        context: ContextInput {
-            used_tokens: 0,
-            window_size: None,
-        },
-        status: "idle".into(),
-    };
+    let input = sample_input(format!("/tmp/{}", "a".repeat(128 * 1024)));
 
     let out = run_statusline_command(
         &[
@@ -101,18 +120,7 @@ fn run_statusline_command_ignores_broken_pipe_when_child_exits_early() {
 
 #[test]
 fn run_statusline_command_rejects_empty_and_failing_commands() {
-    let input = StatusLineInput {
-        cwd: "/tmp".into(),
-        workspace: WorkspaceInput {
-            current_dir: "/tmp".into(),
-        },
-        model: ModelInput { id: "m".into() },
-        context: ContextInput {
-            used_tokens: 0,
-            window_size: None,
-        },
-        status: "idle".into(),
-    };
+    let input = sample_input("/tmp");
 
     assert!(run_statusline_command(&[], &input).is_err());
     assert!(run_statusline_command(&["false".into()], &input).is_err());
@@ -123,30 +131,19 @@ fn build_statusline_renders_minimal_idle_and_busy_states() {
     let theme = Theme::default();
     let mut app = App::new("gemini-4-hydrogen");
 
-    let idle_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let idle_text: String = idle_line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let idle_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(idle_text.contains("◆ gemini-4-hydrogen"));
     assert!(idle_text.contains("◐ 0k"));
     assert!(!idle_text.contains("idle"));
     assert!(!idle_text.contains("expanded"));
 
     app.submit_user_message("hi".into(), Vec::new());
-    let thinking_line = build_statusline(&app, render_ctx(&theme, true), 80);
-    let thinking_text: String = thinking_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let thinking_text = line_text(&build_statusline(&app, render_ctx(&theme, true), 80));
     assert!(thinking_text.contains("▾ expanded"));
     assert!(thinking_text.contains("◌ thinking"));
 
     app.apply_agent_event(AgentEvent::TextDelta("hello".into()));
-    let streaming_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let streaming_text: String = streaming_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let streaming_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(streaming_text.contains("▸ streaming"));
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -154,62 +151,31 @@ fn build_statusline_renders_minimal_idle_and_busy_states() {
         name: "read".into(),
         arguments: serde_json::json!({}),
     });
-    let tool_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let tool_text: String = tool_line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let tool_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(tool_text.contains("› read"));
 }
 
 #[test]
 fn build_statusline_applies_context_three_tier_thresholds() {
     let theme = Theme::default();
-
-    // < 50%: ok
     let mut app = App::new("m")
         .with_context_window(100_000)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 1_500,
-        output_tokens: 0,
-        ..Usage::default()
-    }));
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 1%");
-    assert_eq!(ctx_span.style, theme.tool.ok);
 
-    // >= 50%: warning
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 51_000,
-        output_tokens: 0,
-        ..Usage::default()
-    }));
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 51%");
-    assert_eq!(ctx_span.style, theme.tool.running);
-
-    // >= 80%: error
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 81_000,
-        output_tokens: 0,
-        ..Usage::default()
-    }));
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 81%");
-    assert_eq!(ctx_span.style, theme.tool.error);
+    for (input_tokens, expected_label, expected_style) in [
+        (1_500, "Ctx: 1%", theme.tool.ok),
+        (51_000, "Ctx: 51%", theme.tool.running),
+        (81_000, "Ctx: 81%", theme.tool.error),
+    ] {
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        let (label, style) = context_span_text_and_style(&app, &theme);
+        assert_eq!(label, expected_label, "tokens: {input_tokens}");
+        assert_eq!(style, expected_style, "tokens: {input_tokens}");
+    }
 }
 
 #[test]
@@ -226,13 +192,7 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
         ..Usage::default()
     }));
     // Latest context fill is input + output + cache_read + cache_write = 55_000 (55%).
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 55%");
+    assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 55%");
 
     // A subsequent smaller turn replaces latest_context_tokens rather than accumulating.
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -242,13 +202,7 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
     }));
     assert_eq!(app.latest_context_tokens(), 20_000);
     assert_eq!(app.usage().input_tokens, 59_000);
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 20%");
+    assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 20%");
 
     // Compaction resets latest_context_tokens to 0.
     app.apply_agent_event(AgentEvent::Compacted {
@@ -258,13 +212,7 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
         trigger: CompactionTrigger::Manual,
     });
     assert_eq!(app.latest_context_tokens(), 0);
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let ctx_span = line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(ctx_span.content.as_ref(), "Ctx: 0%");
+    assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 0%");
 }
 
 #[test]
@@ -280,35 +228,19 @@ fn build_statusline_respects_custom_context_thresholds() {
         .with_context_window(100_000)
         .with_statusline(config);
 
-    // 25% triggers warning under custom thresholds
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 25_000,
-        output_tokens: 0,
-        ..Usage::default()
-    }));
-    let warn_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let warn_span = warn_line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(warn_span.content.as_ref(), "Ctx: 25%");
-    assert_eq!(warn_span.style, theme.tool.running);
-
-    // 45% triggers error under custom thresholds
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 45_000,
-        output_tokens: 0,
-        ..Usage::default()
-    }));
-    let err_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let err_span = err_line
-        .spans
-        .iter()
-        .find(|s| s.content.starts_with("Ctx:"))
-        .expect("context span");
-    assert_eq!(err_span.content.as_ref(), "Ctx: 45%");
-    assert_eq!(err_span.style, theme.tool.error);
+    for (input_tokens, expected_label, expected_style) in [
+        (25_000, "Ctx: 25%", theme.tool.running),
+        (45_000, "Ctx: 45%", theme.tool.error),
+    ] {
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        let (label, style) = context_span_text_and_style(&app, &theme);
+        assert_eq!(label, expected_label, "tokens: {input_tokens}");
+        assert_eq!(style, expected_style, "tokens: {input_tokens}");
+    }
 
     // Serde defaults populate 50 / 80 when omitted
     let parsed: StatusLineConfig = toml::from_str("").expect("deserialize empty config");
@@ -325,18 +257,12 @@ fn build_statusline_supports_cached_command_segment_and_full_external_mode() {
     ));
 
     // Before async refresh populates the cache, rendering does not spawn the command.
-    let uncached_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let uncached_text: String = uncached_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let uncached_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert_eq!(uncached_text.trim(), "");
 
     // Once cached, rendering reads the cached first line without spawning a subprocess.
     app.set_command_segment_output(cmd, Some("custom-seg\nsecond-line".into()));
-    let line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(text.contains("custom-seg"));
     assert!(!text.contains("second-line"));
 
@@ -413,12 +339,11 @@ fn build_statusline_supports_compact_and_powerline_styles() {
     }));
     compact_app.submit_user_message("hi".into(), Vec::new());
 
-    let compact_line = build_statusline(&compact_app, render_ctx(&theme, false), 40);
-    let compact_text: String = compact_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let compact_text = line_text(&build_statusline(
+        &compact_app,
+        render_ctx(&theme, false),
+        40,
+    ));
     assert!(compact_text.starts_with("gemini-4 25%"));
     assert!(!compact_text.contains("Ctx:"));
     assert!(compact_text.ends_with("thinking"));
@@ -428,8 +353,7 @@ fn build_statusline_supports_compact_and_powerline_styles() {
         .with_context_window(100_000)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hi".into(), Vec::new());
-    let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
-    let pl_text: String = pl_line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let pl_text = line_text(&build_statusline(&pl_app, render_ctx(&theme, false), 60));
     assert!(pl_text.contains('\u{e0b0}'));
     assert!(pl_text.contains('\u{e0b2}'));
     assert!(pl_text.contains("gemini-4"));
@@ -442,46 +366,31 @@ fn build_statusline_supports_compact_and_powerline_styles() {
         .with_tui_config(ascii_tui)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
     ascii_app.submit_user_message("hi".into(), Vec::new());
-    let ascii_line = build_statusline(&ascii_app, render_ctx(&theme, false), 60);
-    let ascii_text: String = ascii_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let ascii_text = line_text(&build_statusline(&ascii_app, render_ctx(&theme, false), 60));
     assert!(ascii_text.contains('>'));
     assert!(ascii_text.contains('<'));
     assert!(!ascii_text.contains('\u{e0b0}'));
     assert!(!ascii_text.contains('\u{e0b2}'));
 
-    // Serde deserialization for all four styles.
-    let parsed_pill: StatusLineConfig = toml::from_str(r#"style = "pill""#).expect("parse pill");
-    assert_eq!(parsed_pill.style, StatusLineStyle::Pill);
-    let parsed_plain: StatusLineConfig = toml::from_str(r#"style = "plain""#).expect("parse plain");
-    assert_eq!(parsed_plain.style, StatusLineStyle::Plain);
-    let parsed_compact: StatusLineConfig =
-        toml::from_str(r#"style = "compact""#).expect("parse compact");
-    assert_eq!(parsed_compact.style, StatusLineStyle::Compact);
-    let parsed_powerline: StatusLineConfig =
-        toml::from_str(r#"style = "powerline""#).expect("parse powerline");
-    assert_eq!(parsed_powerline.style, StatusLineStyle::Powerline);
-    let parsed_omitted: StatusLineConfig = toml::from_str("").expect("parse default style");
-    assert_eq!(parsed_omitted.style, StatusLineStyle::Pill);
+    // Serde deserialization for all four styles and default.
+    for (raw, expected) in [
+        (r#"style = "pill""#, StatusLineStyle::Pill),
+        (r#"style = "plain""#, StatusLineStyle::Plain),
+        (r#"style = "compact""#, StatusLineStyle::Compact),
+        (r#"style = "powerline""#, StatusLineStyle::Powerline),
+        ("", StatusLineStyle::Pill),
+    ] {
+        let parsed: StatusLineConfig = toml::from_str(raw).expect("parse statusline style");
+        assert_eq!(parsed.style, expected, "input: {raw:?}");
+    }
 
     // Narrow widths (width = 5 and width = 0) never panic and keep at least 1-space gap.
     for width in [5_u16, 0_u16] {
-        let narrow_compact = build_statusline(&compact_app, render_ctx(&theme, false), width);
-        let narrow_compact_text: String = narrow_compact
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert!(narrow_compact_text.contains("gemini-4"));
-        assert!(narrow_compact_text.contains("thinking"));
-
-        let narrow_pl = build_statusline(&pl_app, render_ctx(&theme, false), width);
-        let narrow_pl_text: String = narrow_pl.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(narrow_pl_text.contains("gemini-4"));
-        assert!(narrow_pl_text.contains("thinking"));
+        for app in [&compact_app, &pl_app] {
+            let narrow_text = line_text(&build_statusline(app, render_ctx(&theme, false), width));
+            assert!(narrow_text.contains("gemini-4"));
+            assert!(narrow_text.contains("thinking"));
+        }
     }
 }
 
@@ -540,12 +449,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     }));
     ascii_app.submit_user_message("hi".into(), Vec::new());
 
-    let ascii_line = build_statusline(&ascii_app, render_ctx(&theme, true), 80);
-    let ascii_text: String = ascii_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let ascii_text = line_text(&build_statusline(&ascii_app, render_ctx(&theme, true), 80));
     assert!(ascii_text.contains("[gemini-4]"));
     assert!(ascii_text.contains("[62%]"));
     assert!(ascii_text.contains("[expanded]"));
@@ -555,8 +459,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
 
     // Narrow widths never panic and preserve segments.
     for width in [5_u16, 0_u16] {
-        let narrow = build_statusline(&app, render_ctx(&theme, true), width);
-        let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
+        let narrow_text = line_text(&build_statusline(&app, render_ctx(&theme, true), width));
         assert!(narrow_text.contains("◆ gemini-4"));
         assert!(narrow_text.contains("◌ thinking"));
     }
@@ -564,15 +467,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
 
 #[test]
 fn parse_ansi_line_handles_empty_and_multiline_inputs() {
-    let empty = parse_ansi_line("");
-    assert_eq!(
-        empty
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect::<String>(),
-        ""
-    );
+    assert_eq!(line_text(&parse_ansi_line("")), "");
 
     let multi = parse_ansi_line(concat!("\x1b[32m", "first\nsecond"));
     assert_eq!(multi.spans.len(), 1);
@@ -592,20 +487,14 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
     ] {
         let cfg = StatusLineConfig::with_segments(vec![], vec![]).with_style(style);
         let app = App::new("gemini-4-hydrogen").with_statusline(cfg);
-        let line = build_statusline(&app, render_ctx(&theme, false), 80);
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
         assert_eq!(text.trim(), "", "empty segments for style {style:?}");
     }
 
     // External command configured with external_output = None falls back to built-in segments.
     let app = App::new("gemini-4-hydrogen")
         .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
-    let fallback_line = build_statusline(&app, render_ctx(&theme, false), 80);
-    let fallback_text: String = fallback_line
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let fallback_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(fallback_text.contains("gemini-4-hydrogen"));
     assert!(fallback_text.contains("◐ 0k"));
 }

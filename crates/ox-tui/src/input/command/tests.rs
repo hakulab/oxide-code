@@ -20,65 +20,93 @@ use super::{
 };
 
 #[test]
-fn with_builtins_dispatches_help_palette_clear_quit_aliases_and_unknown() {
+fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
     let registry = CommandRegistry::with_builtins();
 
-    assert_eq!(registry.dispatch_stateless("hello"), None);
     assert!(matches!(
         registry.dispatch_stateless("/help"),
         Some(CommandEffect::MarkdownMessage(md)) if md.contains("## Slash Commands")
     ));
-    assert_eq!(
-        registry.dispatch_stateless("/palette"),
-        Some(CommandEffect::OpenPalette)
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/rewind"),
-        Some(CommandEffect::OpenRewind { prefill: true })
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/rewind --no-prefill"),
-        Some(CommandEffect::OpenRewind { prefill: false })
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/rewind --bad"),
-        Some(CommandEffect::SystemMessage(
-            "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])".into()
-        ))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/quit"),
-        Some(CommandEffect::Quit)
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/exit"),
-        Some(CommandEffect::Quit)
-    );
-    assert_eq!(registry.dispatch_stateless("/q"), Some(CommandEffect::Quit));
-    assert_eq!(
-        registry.dispatch_stateless("/clear"),
-        Some(CommandEffect::ClearTranscript)
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/clear-screen"),
-        Some(CommandEffect::ClearScreen(None))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/clear-screen 3"),
-        Some(CommandEffect::ClearScreen(Some(3)))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/clear-screen nope"),
-        Some(CommandEffect::SystemMessage(
-            "invalid turn count for /clear-screen: nope".into()
-        ))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/nope"),
-        Some(CommandEffect::SystemMessage(
-            "unknown command: /nope (try /help)".into()
-        ))
-    );
+
+    let cases = [
+        ("hello", None),
+        ("/palette", Some(CommandEffect::OpenPalette)),
+        ("/rewind", Some(CommandEffect::OpenRewind { prefill: true })),
+        (
+            "/rewind --no-prefill",
+            Some(CommandEffect::OpenRewind { prefill: false }),
+        ),
+        (
+            "/rewind --bad",
+            Some(CommandEffect::SystemMessage(
+                "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])".into(),
+            )),
+        ),
+        ("/quit", Some(CommandEffect::Quit)),
+        ("/exit", Some(CommandEffect::Quit)),
+        ("/q", Some(CommandEffect::Quit)),
+        ("/clear", Some(CommandEffect::ClearTranscript)),
+        ("/clear-screen", Some(CommandEffect::ClearScreen(None))),
+        ("/clear-screen 3", Some(CommandEffect::ClearScreen(Some(3)))),
+        (
+            "/clear-screen nope",
+            Some(CommandEffect::SystemMessage(
+                "invalid turn count for /clear-screen: nope".into(),
+            )),
+        ),
+        ("/compact", Some(CommandEffect::Compact(None))),
+        (
+            "/compact   preserve error handling details  ",
+            Some(CommandEffect::Compact(Some(
+                "preserve error handling details".into(),
+            ))),
+        ),
+        ("/fork", Some(CommandEffect::Fork(None))),
+        ("/fork 1", Some(CommandEffect::Fork(Some(1)))),
+        (
+            "/fork nope",
+            Some(CommandEffect::SystemMessage(
+                "invalid turn index for /fork: nope".into(),
+            )),
+        ),
+        ("/stats", Some(CommandEffect::ShowStats(StatsRange::All))),
+        (
+            "/stats day",
+            Some(CommandEffect::ShowStats(StatsRange::Day)),
+        ),
+        (
+            "/stats week",
+            Some(CommandEffect::ShowStats(StatsRange::Week)),
+        ),
+        (
+            "/stats month",
+            Some(CommandEffect::ShowStats(StatsRange::Month)),
+        ),
+        (
+            "/stats all",
+            Some(CommandEffect::ShowStats(StatsRange::All)),
+        ),
+        (
+            "/stats year",
+            Some(CommandEffect::SystemMessage(
+                "unknown range for /stats: year (usage: /stats [day|week|month|all])".into(),
+            )),
+        ),
+        (
+            "/nope",
+            Some(CommandEffect::SystemMessage(
+                "unknown command: /nope (try /help)".into(),
+            )),
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            registry.dispatch_stateless(input),
+            expected,
+            "input: {input}"
+        );
+    }
 }
 
 #[test]
@@ -277,71 +305,6 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
         panic!("expected error system message");
     };
     assert!(err.contains("failed to load skill `review`"));
-}
-
-#[test]
-fn compact_slash_command_parses_optional_focus() {
-    let registry = CommandRegistry::with_builtins();
-    assert_eq!(
-        registry.dispatch_stateless("/compact"),
-        Some(CommandEffect::Compact(None))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/compact   preserve error handling details  "),
-        Some(CommandEffect::Compact(Some(
-            "preserve error handling details".into()
-        )))
-    );
-}
-
-#[test]
-fn fork_slash_command_parses_optional_turn_index() {
-    let registry = CommandRegistry::with_builtins();
-    assert_eq!(
-        registry.dispatch_stateless("/fork"),
-        Some(CommandEffect::Fork(None))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/fork 1"),
-        Some(CommandEffect::Fork(Some(1)))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/fork nope"),
-        Some(CommandEffect::SystemMessage(
-            "invalid turn index for /fork: nope".into()
-        ))
-    );
-}
-
-#[test]
-fn stats_slash_command_parses_ranges_and_rejects_unknown() {
-    let registry = CommandRegistry::with_builtins();
-    assert_eq!(
-        registry.dispatch_stateless("/stats"),
-        Some(CommandEffect::ShowStats(StatsRange::All))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/stats day"),
-        Some(CommandEffect::ShowStats(StatsRange::Day))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/stats week"),
-        Some(CommandEffect::ShowStats(StatsRange::Week))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/stats month"),
-        Some(CommandEffect::ShowStats(StatsRange::Month))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/stats all"),
-        Some(CommandEffect::ShowStats(StatsRange::All))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/stats year"),
-        Some(CommandEffect::SystemMessage(
-            "unknown range for /stats: year (usage: /stats [day|week|month|all])".into()
-        ))
-    );
 }
 
 #[test]

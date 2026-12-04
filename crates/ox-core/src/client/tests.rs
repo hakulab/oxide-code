@@ -274,6 +274,7 @@ async fn send_with_retry_triggers_timeout_cleanly() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[derive(Default)]
 struct RecordingParser {
     payloads: Vec<String>,
     eof_called: bool,
@@ -311,13 +312,7 @@ async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
     "}
     .replace('\n', "\r\n");
     let bytes = stream::iter([Ok::<_, ClientError>(raw.into_bytes())]);
-    let mut events = sse_event_stream_from_bytes(
-        bytes,
-        RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        },
-    );
+    let mut events = sse_event_stream_from_bytes(bytes, RecordingParser::default());
 
     let mut collected = Vec::new();
     while let Some(item) = events.next().await {
@@ -345,17 +340,11 @@ async fn sse_event_stream_handles_split_utf8_across_chunks() {
     let split_at = payload.find('你').unwrap() + 1;
     let chunks = vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()];
 
-    let events: Vec<ResponseEvent> = collect_sse_chunks(
-        chunks,
-        RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        },
-    )
-    .await
-    .into_iter()
-    .map(Result::unwrap)
-    .collect();
+    let events: Vec<ResponseEvent> = collect_sse_chunks(chunks, RecordingParser::default())
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
 
     assert_eq!(
         events,
@@ -368,49 +357,41 @@ async fn sse_event_stream_handles_split_utf8_across_chunks() {
 
 #[tokio::test]
 async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
-    let invalid_utf8 = stream::iter([Ok::<_, ClientError>(vec![0xff, 0xfe, b'\n'])]);
-    let mut utf8_stream = sse_event_stream_from_bytes(
-        invalid_utf8,
-        RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        },
-    );
-    assert!(matches!(
-        utf8_stream.next().await,
-        Some(Err(ClientError::StreamParse(msg))) if msg.contains("invalid UTF-8")
-    ));
-
-    // Complete line exceeding MAX_SSE_LINE_BYTES.
     let mut complete_buf = vec![b'a'; MAX_SSE_LINE_BYTES + 1];
     complete_buf.push(b'\n');
-    let mut complete_stream = sse_event_stream_from_bytes(
-        stream::iter([Ok::<_, ClientError>(complete_buf)]),
-        RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        },
-    );
-    assert!(matches!(
-        complete_stream.next().await,
-        Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
-    ));
-    assert!(complete_stream.next().await.is_none());
 
-    // Unterminated buffer exceeding MAX_SSE_LINE_BYTES.
-    let partial_buf = vec![b'b'; MAX_SSE_LINE_BYTES + 1];
-    let mut partial_stream = sse_event_stream_from_bytes(
-        stream::iter([Ok::<_, ClientError>(partial_buf)]),
-        RecordingParser {
-            payloads: Vec::new(),
-            eof_called: false,
-        },
-    );
-    assert!(matches!(
-        partial_stream.next().await,
-        Some(Err(ClientError::StreamParse(msg))) if msg.contains("byte limit")
-    ));
-    assert!(partial_stream.next().await.is_none());
+    let cases = [
+        (
+            "invalid utf-8",
+            vec![0xff, 0xfe, b'\n'],
+            "invalid UTF-8",
+            false,
+        ),
+        ("complete line overflow", complete_buf, "byte limit", true),
+        (
+            "unterminated buffer overflow",
+            vec![b'b'; MAX_SSE_LINE_BYTES + 1],
+            "byte limit",
+            true,
+        ),
+    ];
+
+    for (name, buf, expected_msg, expect_eof_after) in cases {
+        let mut s = sse_event_stream_from_bytes(
+            stream::iter([Ok::<_, ClientError>(buf)]),
+            RecordingParser::default(),
+        );
+        assert!(
+            matches!(
+                s.next().await,
+                Some(Err(ClientError::StreamParse(msg))) if msg.contains(expected_msg)
+            ),
+            "{name}: expected StreamParse containing {expected_msg:?}"
+        );
+        if expect_eof_after {
+            assert!(s.next().await.is_none(), "{name}: expected stream to end");
+        }
+    }
 }
 
 #[tokio::test]
@@ -431,19 +412,23 @@ async fn resolve_credential_uses_config_and_returns_none_when_unset() {
 
 #[test]
 fn normalize_media_type_handles_case_parameters_and_invalid_inputs() {
-    assert_eq!(
-        normalize_media_type("Image/PNG").as_deref(),
-        Some("image/png")
-    );
-    assert_eq!(
-        normalize_media_type(" application/pdf ; name=spec.pdf ").as_deref(),
-        Some("application/pdf")
-    );
-    assert_eq!(normalize_media_type("image/"), None);
-    assert_eq!(normalize_media_type("audio/"), None);
-    assert_eq!(normalize_media_type("video/"), None);
-    assert_eq!(normalize_media_type("/png"), None);
-    assert_eq!(normalize_media_type("image"), None);
-    assert_eq!(normalize_media_type("image/png/extra"), None);
-    assert_eq!(normalize_media_type(""), None);
+    let cases = [
+        ("Image/PNG", Some("image/png")),
+        (" application/pdf ; name=spec.pdf ", Some("application/pdf")),
+        ("image/", None),
+        ("audio/", None),
+        ("video/", None),
+        ("/png", None),
+        ("image", None),
+        ("image/png/extra", None),
+        ("", None),
+    ];
+
+    for (raw, expected) in cases {
+        assert_eq!(
+            normalize_media_type(raw).as_deref(),
+            expected,
+            "input: {raw:?}"
+        );
+    }
 }
