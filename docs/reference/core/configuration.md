@@ -179,7 +179,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 
 ## `[compaction]`
 
-Optional conversation compaction settings controlling automatic context window compaction and summarization prompts.
+Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction](compaction.md) for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
 | Field                | Type      | Default | Description                                                                                             |
 | -------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------- |
