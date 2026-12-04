@@ -81,6 +81,23 @@
           }
         );
 
+        ox-plugin-compaction = rustPlatform.buildRustPackage (
+          commonArgs
+          // {
+            pname = "ox-plugin-compaction";
+            cargoBuildFlags = [
+              "-p"
+              "ox-plugin-compaction"
+            ];
+            meta = {
+              description = "Reference conversation compaction plugin for oxide-code";
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "ox-plugin-compaction";
+            };
+          }
+        );
+
         ox-plugin-mcp = rustPlatform.buildRustPackage (
           commonArgs
           // {
@@ -94,6 +111,23 @@
               homepage = "https://github.com/hakulab/oxide-code";
               license = pkgs.lib.licenses.mit;
               mainProgram = "ox-plugin-mcp";
+            };
+          }
+        );
+
+        ox-plugin-stats = rustPlatform.buildRustPackage (
+          commonArgs
+          // {
+            pname = "ox-plugin-stats";
+            cargoBuildFlags = [
+              "-p"
+              "ox-plugin-stats"
+            ];
+            meta = {
+              description = "Reference /stats usage summary plugin for oxide-code";
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "ox-plugin-stats";
             };
           }
         );
@@ -140,7 +174,12 @@
         # ------------------------------------------------------------------------------------------
         packages = {
           default = ox;
-          inherit ox ox-plugin-mcp;
+          inherit
+            ox
+            ox-plugin-compaction
+            ox-plugin-mcp
+            ox-plugin-stats
+            ;
         };
 
         # ------------------------------------------------------------------------------------------
@@ -173,7 +212,12 @@
       # Overlays
       # --------------------------------------------------------------------------------------------
       overlays.default = _final: prev: {
-        inherit (self.packages.${prev.stdenv.hostPlatform.system}) ox ox-plugin-mcp;
+        inherit (self.packages.${prev.stdenv.hostPlatform.system})
+          ox
+          ox-plugin-compaction
+          ox-plugin-mcp
+          ox-plugin-stats
+          ;
       };
 
       # --------------------------------------------------------------------------------------------

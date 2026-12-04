@@ -1694,6 +1694,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-compaction"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "indoc",
+ "ox-core",
+ "ox-jsonrpc",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ox-plugin-mcp"
 version = "0.2.0-alpha.1"
 dependencies = [
@@ -1710,6 +1723,21 @@ dependencies = [
  "tokio",
  "toml",
  "wiremock",
+]
+
+[[package]]
+name = "ox-plugin-stats"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "indoc",
+ "ox-core",
+ "ox-jsonrpc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

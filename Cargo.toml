@@ -6,7 +6,9 @@ members = [
   "crates/ox-tui-svg",
   "crates/ox-tui",
   "crates/ox",
+  "plugins/ox-plugin-compaction",
   "plugins/ox-plugin-mcp",
+  "plugins/ox-plugin-stats",
 ]
 resolver = "3"
 

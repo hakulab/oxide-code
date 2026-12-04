@@ -79,6 +79,8 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 ## Next Steps
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [MCP Plugin](../reference/extensions/mcp-plugin.md): Example of an official out-of-process plugin bridging stdio and Streamable HTTP MCP servers.
+- [MCP Plugin](../reference/extensions/mcp-plugin.md): Official out-of-process plugin bridging stdio and Streamable HTTP MCP servers.
+- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/src/lib.rs): Official reference plugin overriding `/stats` by querying `StateStore` and advertising a contextual TUI hint.
+- [`ox-plugin-compaction`](../../plugins/ox-plugin-compaction/src/lib.rs): Official reference plugin implementing `compaction/compact` with the `host/complete` callback.
 - [Hooks](../reference/extensions/hooks.md): Lifecycle hook events, matchers, and error policies.
 - [Configuration](../reference/core/configuration.md): Layering `config.toml` and bundling plugins in `package_roots`.
