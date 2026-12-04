@@ -18,7 +18,8 @@ pub use clipboard::{
     detect_multiplexer, detect_multiplexer_from, format_osc52, format_osc52_for,
 };
 pub use hints::{
-    ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, STATE_KV_HINTS_KEY,
+    ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,
+    PLUGIN_HINT_MAX_PRIORITY, STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
 };
 pub use input::command::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec,

@@ -152,7 +152,10 @@ impl WorkspaceHostCallback {
             }
 
             Some(HostRequest::EmitHint(hint)) => {
-                if hint.id.trim().is_empty() || hint.text.trim().is_empty() {
+                if hint.id.trim().is_empty()
+                    || hint.id.chars().any(char::is_control)
+                    || ox_tui::sanitize_plugin_hint_text(&hint.text).is_none()
+                {
                     return Ok(json!({ "accepted": false, "reason": "invalid hint" }));
                 }
                 let sender = self
@@ -1358,6 +1361,27 @@ mod tests {
             .expect("emit_hint empty text");
         assert_eq!(empty_text["accepted"], false);
         assert_eq!(empty_text["reason"], "invalid hint");
+
+        let control_id = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "bad\nid", "text": "Run /diff" }),
+            )
+            .await
+            .expect("emit_hint control id");
+        assert_eq!(control_id["accepted"], false);
+        assert_eq!(control_id["reason"], "invalid hint");
+
+        let ansi_only_text = scoped
+            .handle_request(
+                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                json!({ "id": "diff", "text": "\x1b[31m\x1b[0m" }),
+            )
+            .await
+            .expect("emit_hint ansi-only text");
+        assert_eq!(ansi_only_text["accepted"], false);
+        assert_eq!(ansi_only_text["reason"], "invalid hint");
+        assert!(rx.try_recv().is_err());
 
         // Valid hint is forwarded with the scoped plugin name.
         let accepted = scoped
