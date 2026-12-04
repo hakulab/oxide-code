@@ -269,17 +269,21 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
                     message: err.to_string(),
                 }
             })?;
-            let header_value =
-                HeaderValue::from_str(value).map_err(|err| ClientError::InvalidHeader {
-                    name: name.clone(),
-                    message: err.to_string(),
-                })?;
+            let header_value = header_value(name, value)?;
             headers.insert(header_name, header_value);
         }
         builder = builder.default_headers(headers);
     }
 
     Ok(builder.build()?)
+}
+
+/// Parses `value` into an HTTP [`HeaderValue`], mapping errors to [`ClientError::InvalidHeader`].
+pub(crate) fn header_value(name: &str, value: &str) -> Result<HeaderValue, ClientError> {
+    HeaderValue::from_str(value).map_err(|err| ClientError::InvalidHeader {
+        name: name.to_owned(),
+        message: err.to_string(),
+    })
 }
 
 /// Default maximum number of retry attempts for transient failures.
@@ -342,7 +346,7 @@ pub(crate) trait SseParser: Send + 'static {
 /// Strips optional `;...` parameters, trims whitespace, lowercases ASCII, and returns `None` if
 /// either the type or subtype is empty or contains extra `/` separators.
 pub(crate) fn normalize_media_type(raw: &str) -> Option<String> {
-    let essence = raw.split(';').next()?.trim();
+    let essence = crate::attachments::strip_mime_params(raw);
     let (kind, subtype) = essence.split_once('/')?;
     let kind = kind.trim();
     let subtype = subtype.trim();

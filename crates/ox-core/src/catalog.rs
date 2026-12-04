@@ -103,7 +103,7 @@ impl CatalogModel {
     /// Returns `true` when this model accepts attachments with the given MIME `media_type`.
     #[must_use]
     pub fn supports_media_type(&self, media_type: &str) -> bool {
-        let mime = media_type.split(';').next().unwrap_or("").trim();
+        let mime = crate::attachments::strip_mime_params(media_type);
         let Some((ty, subtype)) = mime.split_once('/') else {
             return false;
         };

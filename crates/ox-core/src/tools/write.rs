@@ -50,22 +50,22 @@ impl Tool for WriteTool {
         }
 
         let resolved = ctx.resolve_path(&args.path);
-        if tokio::fs::try_exists(&resolved).await? {
+        let write_path = if tokio::fs::try_exists(&resolved).await? {
             ctx.file_tracker.check_unchanged(&resolved)?;
-        }
+            tokio::fs::canonicalize(&resolved).await?
+        } else {
+            resolved.clone()
+        };
 
-        if let Some(parent) = resolved.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        tokio::fs::write(&resolved, &args.content).await?;
+        let content_len = args.content.len();
+        let content = args.content;
+        tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, content))
+            .await
+            .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
         ctx.file_tracker.record_read(&resolved)?;
 
         Ok(ToolOutput::ok(format!(
-            "Wrote {} bytes to {}",
-            args.content.len(),
+            "Wrote {content_len} bytes to {}",
             args.path
         )))
     }

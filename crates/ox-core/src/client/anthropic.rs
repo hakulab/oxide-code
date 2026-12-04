@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
-use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -66,12 +65,7 @@ impl Wire for AnthropicWire {
         let auth_header = if !has_auth_header
             && let Some(credential) = resolve_credential(&self.config, "ANTHROPIC_API_KEY").await?
         {
-            let value =
-                HeaderValue::from_str(&credential).map_err(|err| ClientError::InvalidHeader {
-                    name: "x-api-key".into(),
-                    message: err.to_string(),
-                })?;
-            Some(value)
+            Some(super::header_value("x-api-key", &credential)?)
         } else {
             None
         };

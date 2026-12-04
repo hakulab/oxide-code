@@ -30,10 +30,7 @@ impl SteeringSender {
     /// Queues a steering message to be injected with the given [`SteeringMode`].
     pub fn send(&self, message: impl Into<String>, mode: SteeringMode) -> Result<(), String> {
         let content = message.into();
-        let guard = self
-            .cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = crate::lock_unpoisoned(&self.cancel);
         let is_non_empty = !content.trim().is_empty();
         self.tx.send((content, mode)).map_err(|err| err.0.0)?;
         if mode == SteeringMode::Interrupt && is_non_empty {
@@ -63,17 +60,11 @@ impl SteeringReceiver {
     }
 
     pub(super) fn active_token(&self) -> CancellationToken {
-        self.cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::lock_unpoisoned(&self.cancel).clone()
     }
 
     fn drain_and_reset(&mut self) -> Vec<(String, SteeringMode)> {
-        let mut guard = self
-            .cancel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = crate::lock_unpoisoned(&self.cancel);
         let mut drained = Vec::new();
         while let Ok((message, mode)) = self.rx.try_recv() {
             if !message.trim().is_empty() {
@@ -112,10 +103,7 @@ pub(super) fn inject_steering(
     for (content, mode) in queued {
         let message = Message::user(&content);
         if let Some((store, session_id)) = &ctx.session
-            && let Err(err) = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .append_message(session_id, &message)
+            && let Err(err) = crate::lock_unpoisoned(store).append_message(session_id, &message)
         {
             _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
             return Err(());

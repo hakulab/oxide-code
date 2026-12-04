@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,13 +54,10 @@ impl Wire for OpenAiWire {
         let auth_header = if !has_auth_header
             && let Some(credential) = resolve_credential(&self.config, "OPENAI_API_KEY").await?
         {
-            let value = HeaderValue::from_str(&format!("Bearer {credential}")).map_err(|err| {
-                ClientError::InvalidHeader {
-                    name: AUTHORIZATION.to_string(),
-                    message: err.to_string(),
-                }
-            })?;
-            Some(value)
+            Some(super::header_value(
+                AUTHORIZATION.as_str(),
+                &format!("Bearer {credential}"),
+            )?)
         } else {
             None
         };

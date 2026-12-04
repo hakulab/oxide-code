@@ -283,10 +283,7 @@ impl Agent {
     /// is attached.
     pub fn append_session_message(&self, message: &Message) -> Result<(), SessionError> {
         if let Some((store, session_id)) = &self.session {
-            store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .append_message(session_id, message)?;
+            crate::lock_unpoisoned(store).append_message(session_id, message)?;
         }
         Ok(())
     }
@@ -318,9 +315,7 @@ impl Agent {
         };
 
         let (new_id, active_messages) = {
-            let guard = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = crate::lock_unpoisoned(store);
             let new_id = match user_turn_index {
                 Some(idx) => guard.fork_session_at_user_turn(session_id, idx)?,
                 None => guard.fork_session(session_id, None)?,
@@ -352,9 +347,7 @@ impl Agent {
         delete_target: bool,
     ) -> Result<usize, SessionError> {
         if let Some((store, session_id)) = &self.session {
-            let guard = store
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = crate::lock_unpoisoned(store);
             let deleted = if delete_target {
                 guard.rewind_before_user_turn(session_id, user_turn_index)?
             } else {
@@ -752,9 +745,7 @@ fn persist_compaction(
     session_id: &str,
     outcome: &CompactionOutcome,
 ) -> Result<(), SessionError> {
-    let guard = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = crate::lock_unpoisoned(store);
     let stored = guard.load_messages(session_id)?;
     let latest = guard.latest_compaction(session_id)?;
 

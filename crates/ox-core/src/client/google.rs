@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -86,33 +86,23 @@ impl Wire for GoogleWire {
         let has_auth_header = has_extra_header(&self.config, "authorization")
             || has_extra_header(&self.config, "x-goog-api-key");
 
-        let auth_header =
-            if !has_auth_header
-                && let Some(credential) = resolve_credential(&self.config, "GEMINI_API_KEY").await?
-            {
-                match self.auth_style {
-                    GoogleAuthStyle::ApiKeyHeader => {
-                        let value = HeaderValue::from_str(&credential).map_err(|err| {
-                            ClientError::InvalidHeader {
-                                name: "x-goog-api-key".into(),
-                                message: err.to_string(),
-                            }
-                        })?;
-                        Some(("x-goog-api-key", value))
-                    }
+        let auth_header = if !has_auth_header
+            && let Some(credential) = resolve_credential(&self.config, "GEMINI_API_KEY").await?
+        {
+            match self.auth_style {
+                GoogleAuthStyle::ApiKeyHeader => Some((
+                    "x-goog-api-key",
+                    super::header_value("x-goog-api-key", &credential)?,
+                )),
 
-                    GoogleAuthStyle::Bearer => {
-                        let value = HeaderValue::from_str(&format!("Bearer {credential}"))
-                            .map_err(|err| ClientError::InvalidHeader {
-                                name: AUTHORIZATION.to_string(),
-                                message: err.to_string(),
-                            })?;
-                        Some((AUTHORIZATION.as_str(), value))
-                    }
-                }
-            } else {
-                None
-            };
+                GoogleAuthStyle::Bearer => Some((
+                    AUTHORIZATION.as_str(),
+                    super::header_value(AUTHORIZATION.as_str(), &format!("Bearer {credential}"))?,
+                )),
+            }
+        } else {
+            None
+        };
 
         let response = send_with_retry(&self.config, || {
             let mut request = self.http.post(&url).json(&body);

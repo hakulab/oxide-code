@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
+use crate::lock_unpoisoned;
 use crate::tools::ToolError;
 
 /// Metadata snapshot of a file at the time it was last read or written.
@@ -32,7 +33,7 @@ impl FileTracker {
     pub fn record_read(&self, path: &Path) -> Result<FileStamp, ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let stamp = read_stamp(&canonical)?;
-        let mut guard = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock_unpoisoned(&self.stamps);
         guard.insert(canonical, stamp);
         Ok(stamp)
     }
@@ -41,7 +42,7 @@ impl FileTracker {
     pub fn check_unchanged(&self, path: &Path) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let recorded = {
-            let guard = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = lock_unpoisoned(&self.stamps);
             guard.get(&canonical).copied()
         };
 
