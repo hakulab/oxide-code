@@ -341,6 +341,34 @@ mod tests {
     }
 
     #[test]
+    fn zero_fold_thresholds_fold_non_empty_pastes_and_keep_empty_inline() {
+        let mut store = PasteStore::default();
+
+        assert_eq!(
+            store.insert(String::new(), 0, 0),
+            PasteResult::Inline(String::new())
+        );
+        assert_eq!(
+            store.insert("x".into(), 0, 0),
+            PasteResult::Folded("[Pasted text #1 +1 lines]".into())
+        );
+        assert_eq!(
+            store.insert("hello".into(), 0, 500),
+            PasteResult::Folded("[Pasted text #2 +1 lines]".into())
+        );
+        assert_eq!(
+            store.insert("hi".into(), 8, 0),
+            PasteResult::Folded("[Pasted text #3 +2 chars]".into())
+        );
+        assert_eq!(
+            store.expand_all(
+                "[Pasted text #1 +1 lines] [Pasted text #2 +1 lines] [Pasted text #3 +2 chars]"
+            ),
+            "x hello hi"
+        );
+    }
+
+    #[test]
     fn expand_all_does_not_re_expand_placeholders_inside_earlier_chunk() {
         let mut store = PasteStore::default();
         let first_content = "literal [Pasted text #2 +12 chars] text".to_owned();

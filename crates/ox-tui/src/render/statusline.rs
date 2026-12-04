@@ -1029,4 +1029,33 @@ mod tests {
         assert_eq!(multi.spans[0].content.as_ref(), "first");
         assert_eq!(multi.spans[0].style, Style::default().fg(Color::Green));
     }
+
+    #[test]
+    fn build_statusline_handles_empty_segments_and_missing_external_output() {
+        let theme = Theme::default();
+
+        for style in [
+            StatusLineStyle::Default,
+            StatusLineStyle::Compact,
+            StatusLineStyle::Powerline,
+        ] {
+            let cfg = StatusLineConfig::with_segments(vec![], vec![]).with_style(style);
+            let app = App::new("gemini-4-hydrogen").with_statusline(cfg);
+            let line = build_statusline(&app, render_ctx(&theme, false), 80);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(text.trim(), "", "empty segments for style {style:?}");
+        }
+
+        // External command configured with external_output = None falls back to built-in segments.
+        let app = App::new("gemini-4-hydrogen")
+            .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
+        let fallback_line = build_statusline(&app, render_ctx(&theme, false), 80);
+        let fallback_text: String = fallback_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(fallback_text.contains("gemini-4-hydrogen"));
+        assert!(fallback_text.contains("Ctx: 0k"));
+    }
 }

@@ -2088,4 +2088,52 @@ mod tests {
             Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
         ));
     }
+
+    #[test]
+    fn enter_and_leave_screen_omit_mouse_capture_when_disabled() {
+        let mut enable_mouse_seq = Vec::new();
+        crossterm::execute!(&mut enable_mouse_seq, super::EnableMouseCapture)
+            .expect("encode EnableMouseCapture");
+        let mut disable_mouse_seq = Vec::new();
+        crossterm::execute!(&mut disable_mouse_seq, super::DisableMouseCapture)
+            .expect("encode DisableMouseCapture");
+
+        let mut entered_without_mouse = Vec::new();
+        super::enter_screen(&mut entered_without_mouse, false, false)
+            .expect("enter_screen without mouse");
+        assert!(
+            !entered_without_mouse
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice()),
+            "enter_screen with mouse_capture=false must omit EnableMouseCapture"
+        );
+
+        let mut entered_with_mouse = Vec::new();
+        super::enter_screen(&mut entered_with_mouse, true, false).expect("enter_screen with mouse");
+        assert!(
+            entered_with_mouse
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice()),
+            "enter_screen with mouse_capture=true must emit EnableMouseCapture"
+        );
+
+        let mut left_without_mouse = Vec::new();
+        super::leave_screen(&mut left_without_mouse, false, false)
+            .expect("leave_screen without mouse");
+        assert!(
+            !left_without_mouse
+                .windows(disable_mouse_seq.len())
+                .any(|w| w == disable_mouse_seq.as_slice()),
+            "leave_screen with mouse_capture=false must omit DisableMouseCapture"
+        );
+
+        let mut left_with_mouse = Vec::new();
+        super::leave_screen(&mut left_with_mouse, true, false).expect("leave_screen with mouse");
+        assert!(
+            left_with_mouse
+                .windows(disable_mouse_seq.len())
+                .any(|w| w == disable_mouse_seq.as_slice()),
+            "leave_screen with mouse_capture=true must emit DisableMouseCapture"
+        );
+    }
 }
