@@ -16,8 +16,6 @@ const SESSION_DIR_NAME: &str = "ox";
 /// How `ox` interacts with the SQLite session store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionMode {
-    /// Do not read or write any session state (`--no-session`).
-    Ephemeral,
     /// Create a brand-new session (default).
     New,
     /// Resume a specific session by identifier (`--session <id>`).
@@ -124,10 +122,6 @@ pub(crate) fn prepare_session(
     mut stderr: impl Write,
 ) -> Result<ActiveSession> {
     match mode {
-        SessionMode::Ephemeral => {
-            bail!("prepare_session called for ephemeral session mode");
-        }
-
         SessionMode::New => {
             let id = generate_session_id();
             let title = derive_session_title(prompt);
@@ -429,18 +423,6 @@ mod tests {
         )
         .expect_err("missing session must fail");
         assert!(err.to_string().contains("session not found: missing-id"));
-
-        let mut stderr = Vec::new();
-        let err = prepare_session(
-            &store,
-            &SessionMode::Ephemeral,
-            "gemini-4-hydrogen",
-            workdir,
-            "hi",
-            &mut stderr,
-        )
-        .expect_err("ephemeral mode must fail in prepare_session");
-        assert!(err.to_string().contains("ephemeral"));
 
         let empty_store = SessionStore::open_in_memory().expect("open empty store");
         let mut stderr = Vec::new();

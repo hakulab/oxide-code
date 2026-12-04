@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use indoc::formatdoc;
+use wiremock::ResponseTemplate;
 
 /// Path to the compiled `ox` binary under test.
 pub fn ox_bin() -> &'static str {
@@ -52,4 +53,11 @@ pub fn anthropic_text_sse(text: &str) -> String {
         data: {{"type":"message_stop"}}
 
     "#}
+}
+
+/// Builds a 200 OK SSE `ResponseTemplate` with `body`.
+pub fn sse_response(body: String) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(body)
 }
