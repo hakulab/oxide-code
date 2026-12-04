@@ -733,6 +733,7 @@ mod tests {
 
     use ox_core::agent::AgentEvent;
     use ox_core::client::Usage;
+    use ox_core::compaction::CompactionTrigger;
 
     use crate::app::App;
     use crate::style::theme::{RenderCtx, Theme};
@@ -944,8 +945,6 @@ mod tests {
 
     #[test]
     fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
-        use ox_core::compaction::CompactionTrigger;
-
         let theme = Theme::default();
         let mut app = App::new("m")
             .with_context_window(100_000)

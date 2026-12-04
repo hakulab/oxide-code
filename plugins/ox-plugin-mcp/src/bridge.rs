@@ -468,8 +468,11 @@ where
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixStream;
 
     use super::*;
+    use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
 
     #[tokio::test]
     async fn serve_handles_initialize_unknown_method_and_shutdown() {
@@ -522,9 +525,6 @@ mod tests {
 
     #[tokio::test]
     async fn serve_with_socket_handles_tools_list_and_cleans_up_socket() {
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-        use tokio::net::UnixStream;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("mcp.sock");
 
@@ -577,9 +577,6 @@ mod tests {
 
     #[tokio::test]
     async fn serve_with_socket_rejects_socket_shutdown_and_sets_permissions() {
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-        use tokio::net::UnixStream;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("mcp.sock");
 
@@ -669,8 +666,6 @@ mod tests {
 
     #[tokio::test]
     async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
-        use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
-
         let mock_mcp_script = indoc! {r#"
             while IFS= read -r line; do
               id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -798,8 +793,6 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients() {
-        use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
-
         let mock_good_script = indoc! {r#"
             while IFS= read -r line; do
               id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')

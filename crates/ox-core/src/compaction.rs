@@ -596,7 +596,9 @@ mod tests {
     use serde_json::json;
     use tempfile::tempdir;
 
+    use crate::client::StopReason;
     use crate::message::AttachmentSource;
+    use crate::test_support::ScriptedWire;
 
     use super::*;
 
@@ -867,8 +869,6 @@ mod tests {
 
     #[tokio::test]
     async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
-        use crate::test_support::ScriptedWire;
-
         let dir = tempdir().expect("create tempdir");
         let wire = ScriptedWire::new(Vec::new());
         let cfg = CompactionConfig {
@@ -894,9 +894,6 @@ mod tests {
 
     #[tokio::test]
     async fn incremental_compaction_preserves_prior_files_and_active_skills() {
-        use crate::client::StopReason;
-        use crate::test_support::ScriptedWire;
-
         let dir = tempdir().expect("create tempdir");
         let skills_dir = dir.path().join("skills");
         std::fs::create_dir_all(skills_dir.join("rust-style")).unwrap();

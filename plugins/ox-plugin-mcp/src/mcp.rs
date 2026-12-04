@@ -691,6 +691,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::config::CommandSpec;
 
     #[test]
     fn parse_sse_json_rpc_extracts_matching_id() {
@@ -886,8 +887,6 @@ mod tests {
 
     #[tokio::test]
     async fn stdio_client_handles_eof_notifications_blank_lines_and_timeout() {
-        use crate::config::CommandSpec;
-
         let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
             args: Vec::new(),

@@ -1184,18 +1184,31 @@ fn message_text(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use std::sync::Arc;
 
-    use ox_core::agent::{AgentEvent, AgentStopReason};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent, MouseEventKind,
+    };
+    use indoc::indoc;
+    use tempfile::TempDir;
+
+    use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
     use ox_core::client::{StopReason, Usage};
+    use ox_core::compaction::CompactionTrigger;
     use ox_core::message::Message;
+    use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 
     use crate::input::command::CommandEffect;
     use crate::input::keymap::{CommandId, KeyChord};
     use crate::input::overlay::{Overlay, OverlayOutcome};
+    use crate::style::config::{
+        TuiConfigPatch, TuiInputPatch, TuiMousePatch, TuiTriggerPatch, resolve_tui_config,
+    };
     use crate::style::theme::Theme;
 
-    use super::{App, AppAction, AppStatus, ToolCallStatus, TranscriptEntry};
+    use super::{
+        App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    };
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -1607,12 +1620,6 @@ mod tests {
 
     #[test]
     fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
-        use std::sync::Arc;
-
-        use indoc::indoc;
-        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-        use tempfile::TempDir;
-
         let temp = TempDir::new().expect("tempdir");
         let skill_dir = temp.path().join("review");
         std::fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -1833,8 +1840,6 @@ mod tests {
 
     #[test]
     fn mouse_wheel_scrolls_transcript_and_ignores_events_while_overlay_is_open() {
-        use crossterm::event::{MouseEvent, MouseEventKind};
-
         let mut app = App::new("gemini-4-hydrogen");
         assert!(app.mouse_capture());
         let disabled = App::new("gemini-4-hydrogen").with_mouse_capture(false);
@@ -1873,12 +1878,6 @@ mod tests {
 
     #[test]
     fn tui_config_overrides_mouse_capture_and_scroll_lines() {
-        use crossterm::event::{MouseEvent, MouseEventKind};
-
-        use crate::style::config::{
-            TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config,
-        };
-
         let patch = TuiConfigPatch {
             input: Some(TuiInputPatch {
                 mouse: Some(TuiMousePatch {
@@ -1918,8 +1917,6 @@ mod tests {
 
     #[test]
     fn subagent_status_upsert_remove_and_clear() {
-        use super::{SubagentState, SubagentStatus};
-
         let mut app = App::new("gemini-4-hydrogen");
         assert_eq!(app.subagents(), []);
 
@@ -2020,8 +2017,6 @@ mod tests {
 
     #[test]
     fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
-        use ox_core::agent::SteeringMode;
-
         let mut app = App::new("gemini-4-hydrogen");
 
         // Ctrl+Enter while idle does nothing.
@@ -2259,12 +2254,6 @@ mod tests {
 
     #[test]
     fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
-        use std::sync::Arc;
-
-        use indoc::indoc;
-        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-        use tempfile::TempDir;
-
         let temp = TempDir::new().expect("tempdir");
         let skill_dir = temp.path().join("review");
         std::fs::create_dir_all(&skill_dir).unwrap();
@@ -2303,10 +2292,6 @@ mod tests {
 
     #[test]
     fn shell_prefix_empty_and_inverted_default_and_popup_navigation_and_set_input() {
-        use crate::style::config::{
-            TuiConfigPatch, TuiInputPatch, TuiTriggerPatch, resolve_tui_config,
-        };
-
         let mut app = App::new("gemini-4-hydrogen");
 
         // Empty shell commands return None.
@@ -2399,8 +2384,6 @@ mod tests {
 
     #[test]
     fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() {
-        use indoc::indoc;
-
         let mut app = App::new("test-model");
         app.set_input("/copy code".into());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -2430,8 +2413,6 @@ mod tests {
 
     #[test]
     fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
-        use indoc::indoc;
-
         let mut app = App::new("test-model");
         app.apply_agent_event(AgentEvent::TextDelta(
             indoc! {"
@@ -2618,8 +2599,6 @@ mod tests {
 
     #[test]
     fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
-        use ox_core::compaction::CompactionTrigger;
-
         let mut app = App::new("test-model");
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
             input_tokens: 12_000,

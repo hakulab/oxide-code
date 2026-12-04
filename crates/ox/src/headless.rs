@@ -333,6 +333,7 @@ mod tests {
     use ox_core::client::{
         ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
     };
+    use ox_core::compaction::CompactionTrigger;
     use ox_core::config::AttachmentsConfig;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::memory::MemoryConfig;
@@ -942,8 +943,6 @@ mod tests {
 
     #[tokio::test]
     async fn render_agent_stream_reports_compaction_to_stderr() {
-        use ox_core::compaction::CompactionTrigger;
-
         let events = vec![
             AgentEvent::TextDelta("before".into()),
             AgentEvent::Compacted {

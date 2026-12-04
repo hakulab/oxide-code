@@ -909,11 +909,16 @@ mod tests {
         Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, SteeringMode,
         steering_channel,
     };
+    use crate::attachments::AttachmentResolver;
+    use crate::catalog::{CatalogModel, InputModality};
     use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
+    use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG};
+    use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-    use crate::message::{ContentBlock, Message, Role};
+    use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+    use crate::plugin::{PluginManager, PluginManifest, RpcError};
     use crate::session::{SessionError, SessionStore};
-    use crate::test_support::ScriptedWire;
+    use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire};
     use crate::tools::{ToolContext, ToolRegistry};
 
     #[tokio::test]
@@ -2961,13 +2966,6 @@ mod tests {
 
     #[tokio::test]
     async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
-        use crate::attachments::AttachmentResolver;
-        use crate::catalog::{CatalogModel, InputModality};
-        use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
-        use crate::message::AttachmentSource;
-        use crate::plugin::{PluginManager, PluginManifest};
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let model = CatalogModel {
             id: "text-only".into(),
             name: None,
@@ -3116,10 +3114,6 @@ mod tests {
 
     #[tokio::test]
     async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_plugin() {
-        use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG};
-        use crate::plugin::{PluginManager, PluginManifest, RpcError};
-        use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = tempdir().expect("create tempdir");
         let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
         {
@@ -3203,8 +3197,6 @@ mod tests {
 
     #[tokio::test]
     async fn auto_compact_triggers_in_run_loop_when_context_fill_reaches_threshold() {
-        use crate::compaction::CompactionTrigger;
-
         let dir = tempdir().expect("create tempdir");
         // Turn 1: tool call + high usage exceeding threshold -> triggers auto-compact before turn 2.
         // Compaction call: returns summary.
@@ -3273,8 +3265,6 @@ mod tests {
 
     #[tokio::test]
     async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usage() {
-        use crate::compaction::CompactionTrigger;
-
         let dir = tempdir().expect("create tempdir");
 
         // compaction.enabled = false skips auto-compaction even when context fill exceeds threshold.
@@ -3377,8 +3367,6 @@ mod tests {
 
     #[tokio::test]
     async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
-        use crate::compaction::CompactionTrigger;
-
         let dir = tempdir().expect("create tempdir");
         let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
         {

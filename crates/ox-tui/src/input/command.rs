@@ -712,10 +712,26 @@ fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use indoc::indoc;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    use ox_core::plugin::{NoopHostCallback, PluginClient, PluginCommand, PluginManifest};
+    use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+    use ox_core::state::{ModelUsageSummary, UsageSummary};
+
+    use crate::app::TranscriptEntry;
     use crate::input::keymap::{CommandId, KeyChord, Keymap};
     use crate::input::overlay::Overlay;
 
-    use super::{CommandEffect, CommandRegistry};
+    use super::{
+        CommandContext, CommandEffect, CommandRegistry, CommandSource, StatsRange,
+        format_usage_summary_markdown,
+    };
 
     #[test]
     fn with_builtins_dispatches_help_palette_clear_quit_aliases_and_unknown() {
@@ -860,8 +876,6 @@ mod tests {
     }
 
     fn write_sample_skills(root: &std::path::Path) {
-        use indoc::indoc;
-
         for (dir, content) in [
             (
                 "review",
@@ -927,12 +941,6 @@ mod tests {
 
     #[test]
     fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_prompts() {
-        use std::sync::Arc;
-
-        use indoc::indoc;
-        use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-        use tempfile::TempDir;
-
         let temp = TempDir::new().expect("tempdir");
         write_sample_skills(temp.path());
 
@@ -1021,8 +1029,6 @@ mod tests {
 
     #[test]
     fn stats_slash_command_parses_ranges_and_rejects_unknown() {
-        use super::StatsRange;
-
         let registry = CommandRegistry::with_builtins();
         assert_eq!(
             registry.dispatch_stateless("/stats"),
@@ -1054,10 +1060,6 @@ mod tests {
 
     #[test]
     fn format_usage_summary_markdown_renders_empty_and_populated_tables() {
-        use ox_core::state::{ModelUsageSummary, UsageSummary};
-
-        use super::{StatsRange, format_usage_summary_markdown};
-
         let empty = format_usage_summary_markdown(StatsRange::Day, &UsageSummary::default());
         assert!(empty.contains("## Usage Statistics (Last 24 hours)"));
         assert!(empty.contains("No usage recorded for this period."));
@@ -1090,8 +1092,6 @@ mod tests {
 
     #[test]
     fn stats_range_since_ms_computes_windows_and_saturates() {
-        use super::StatsRange;
-
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         let now = 40 * DAY_MS;
         assert_eq!(StatsRange::Day.since_ms(now), Some(39 * DAY_MS));
@@ -1106,11 +1106,6 @@ mod tests {
 
     #[test]
     fn copy_slash_command_parses_message_and_code_block_variants() {
-        use indoc::indoc;
-
-        use crate::app::TranscriptEntry;
-        use crate::input::command::CommandContext;
-
         let registry = CommandRegistry::with_builtins();
         let keymap = Keymap::default();
         let entries = vec![TranscriptEntry::Assistant(
@@ -1159,11 +1154,6 @@ mod tests {
 
     #[test]
     fn export_slash_command_handles_empty_default_and_explicit_paths() {
-        use std::path::{Path, PathBuf};
-
-        use crate::app::TranscriptEntry;
-        use crate::input::command::CommandContext;
-
         let registry = CommandRegistry::with_builtins();
         let keymap = Keymap::default();
         let empty_ctx = CommandContext {
@@ -1221,12 +1211,6 @@ mod tests {
         name: &str,
         commands: Vec<ox_core::plugin::PluginCommand>,
     ) -> std::sync::Arc<ox_core::plugin::PluginClient> {
-        use std::sync::Arc;
-        use std::time::Duration;
-
-        use ox_core::plugin::{NoopHostCallback, PluginClient, PluginManifest};
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
         let (client_io, server_io) = tokio::io::duplex(4096);
         let (client_read, client_write) = tokio::io::split(client_io);
         let (server_read, mut server_write) = tokio::io::split(server_io);
@@ -1271,10 +1255,6 @@ mod tests {
 
     #[tokio::test]
     async fn register_plugin_commands_overrides_stats_but_protects_core_builtins() {
-        use ox_core::plugin::PluginCommand;
-
-        use super::CommandSource;
-
         let stats_plugin = mock_plugin(
             "ox-stats",
             vec![

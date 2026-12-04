@@ -341,7 +341,7 @@ mod tests {
     use ox_core::agent::{AgentEvent, AgentStopReason};
     use ox_core::client::{StopReason, Usage};
 
-    use crate::app::App;
+    use crate::app::{App, SubagentState, SubagentStatus};
     use crate::input::overlay::Overlay;
     use crate::style::config::{
         Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
@@ -1024,8 +1024,6 @@ mod tests {
 
     #[test]
     fn render_subagent_strip_appears_above_input_only_when_active() {
-        use crate::app::{SubagentState, SubagentStatus};
-
         let mut app = App::new("gemini-4-hydrogen");
         let idle_screen = render_to_string(&app, 80, 12);
         assert!(!idle_screen.contains("reviewer"));
