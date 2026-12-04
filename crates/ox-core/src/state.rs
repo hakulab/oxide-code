@@ -1,17 +1,18 @@
 //! SQLite-backed local state and usage telemetry store (`$XDG_STATE_HOME/ox/state.db`).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use indoc::indoc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
-use crate::fs;
+use crate::sqlite;
 use crate::xdg;
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub use crate::sqlite::now_millis;
+
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Errors produced while opening or querying a [`StateStore`].
@@ -112,15 +113,6 @@ pub fn default_state_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("state.db"))
 }
 
-/// Returns the current wall-clock time in Unix epoch milliseconds.
-pub fn now_millis() -> i64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    i64::try_from(millis).unwrap_or(i64::MAX)
-}
-
 /// SQLite-backed store for local usage statistics and typed key-value state.
 #[derive(Debug)]
 pub struct StateStore {
@@ -133,14 +125,8 @@ impl StateStore {
     /// enabling WAL mode.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StateError> {
         let path = path.as_ref();
-        fs::ensure_parent_dir(path).map_err(|source| StateError::CreateDir {
-            path: path.parent().unwrap_or(path).to_path_buf(),
-            source,
-        })?;
-
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let conn =
+            sqlite::open_sqlite(path, |path, source| StateError::CreateDir { path, source })?;
         Self::initialize(conn, Some(path.to_path_buf()))
     }
 
@@ -152,8 +138,7 @@ impl StateStore {
 
     /// Opens an ephemeral in-memory SQLite state store.
     pub fn open_in_memory() -> Result<Self, StateError> {
-        let conn = Connection::open_in_memory()?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let conn = sqlite::open_in_memory()?;
         Self::initialize(conn, None)
     }
 
@@ -171,12 +156,14 @@ impl StateStore {
         let cache_write_tokens = i64::try_from(event.cache_write_tokens).unwrap_or(i64::MAX);
 
         self.conn.execute(
-            "INSERT INTO usage_events (
-                 ts_ms, session_id, provider, model,
-                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                 cost_micros, duration_ms
-             )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            indoc! {"
+                INSERT INTO usage_events (
+                    ts_ms, session_id, provider, model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    cost_micros, duration_ms
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "},
             params![
                 event.ts_ms,
                 event.session_id,
@@ -197,20 +184,20 @@ impl StateStore {
     /// Queries aggregated usage statistics for events with `ts_ms >= since_ms`, or all events when
     /// `since_ms` is `None`.
     pub fn query_usage_since(&self, since_ms: Option<i64>) -> Result<UsageSummary, StateError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT
-                 model,
-                 COUNT(*) AS turns,
-                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-                 COALESCE(SUM(cost_micros), 0) AS cost_micros
-             FROM usage_events
-             WHERE (?1 IS NULL OR ts_ms >= ?1)
-             GROUP BY model
-             ORDER BY turns DESC, model ASC",
-        )?;
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT
+                model,
+                COUNT(*) AS turns,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                COALESCE(SUM(cost_micros), 0) AS cost_micros
+            FROM usage_events
+            WHERE (?1 IS NULL OR ts_ms >= ?1)
+            GROUP BY model
+            ORDER BY turns DESC, model ASC
+        "})?;
 
         let rows = stmt.query_map(params![since_ms], |row| {
             let turns: i64 = row.get(1)?;
@@ -257,33 +244,12 @@ impl StateStore {
 
     /// Reads and deserializes a JSON value from `state_kv`, returning `None` if `key` is absent.
     pub fn get_kv<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StateError> {
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT value_json FROM state_kv WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
-
-        raw.map(|json| serde_json::from_str(&json))
-            .transpose()
-            .map_err(StateError::from)
+        get_kv_with(&self.conn, key)
     }
 
     /// Serializes `value` as JSON and inserts or replaces `key` in `state_kv`.
     pub fn set_kv<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StateError> {
-        let json = serde_json::to_string(value)?;
-        let now = now_millis();
-        self.conn.execute(
-            "INSERT INTO state_kv (key, value_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET
-                 value_json = excluded.value_json,
-                 updated_at = excluded.updated_at",
-            params![key, json, now],
-        )?;
-        Ok(())
+        set_kv_with(&self.conn, key, value)
     }
 
     /// Atomically reads, transforms, and writes `key` inside an `IMMEDIATE` SQLite transaction.
@@ -293,69 +259,84 @@ impl StateStore {
         F: FnOnce(Option<T>) -> T,
     {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let raw: Option<String> = tx
-            .query_row(
-                "SELECT value_json FROM state_kv WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let current = raw.map(|json| serde_json::from_str(&json)).transpose()?;
-
+        let current = get_kv_with(&tx, key)?;
         let next = update(current);
-        let json = serde_json::to_string(&next)?;
-        let now = now_millis();
-        tx.execute(
-            "INSERT INTO state_kv (key, value_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET
-                 value_json = excluded.value_json,
-                 updated_at = excluded.updated_at",
-            params![key, json, now],
-        )?;
+        set_kv_with(&tx, key, &next)?;
         tx.commit()?;
         Ok(next)
     }
 
-    fn initialize(conn: Connection, path: Option<PathBuf>) -> Result<Self, StateError> {
-        let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > CURRENT_SCHEMA_VERSION {
-            return Err(StateError::UnsupportedSchemaVersion {
-                version,
-                max_supported: CURRENT_SCHEMA_VERSION,
-            });
-        }
+    fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, StateError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version =
+            sqlite::check_schema_version(&tx, CURRENT_SCHEMA_VERSION, |version, max_supported| {
+                StateError::UnsupportedSchemaVersion {
+                    version,
+                    max_supported,
+                }
+            })?;
 
         if version == 0 {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS usage_events (
-                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     ts_ms INTEGER NOT NULL,
-                     session_id TEXT,
-                     provider TEXT NOT NULL,
-                     model TEXT NOT NULL,
-                     input_tokens INTEGER NOT NULL DEFAULT 0,
-                     output_tokens INTEGER NOT NULL DEFAULT 0,
-                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                     cost_micros INTEGER,
-                     duration_ms INTEGER
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_usage_events_ts_ms
-                     ON usage_events (ts_ms);
-                 CREATE INDEX IF NOT EXISTS idx_usage_events_model_ts_ms
-                     ON usage_events (model, ts_ms);
-                 CREATE TABLE IF NOT EXISTS state_kv (
-                     key TEXT PRIMARY KEY,
-                     value_json TEXT NOT NULL,
-                     updated_at INTEGER NOT NULL
-                 );
-                 PRAGMA user_version = 1;",
-            )?;
+            tx.execute_batch(indoc! {"
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_ms INTEGER NOT NULL,
+                    session_id TEXT,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_micros INTEGER,
+                    duration_ms INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_usage_events_ts_ms
+                    ON usage_events (ts_ms);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_model_ts_ms
+                    ON usage_events (model, ts_ms);
+                CREATE TABLE IF NOT EXISTS state_kv (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                PRAGMA user_version = 1;
+            "})?;
         }
 
+        tx.commit()?;
         Ok(Self { conn, path })
     }
+}
+
+fn get_kv_with<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>, StateError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM state_kv WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    raw.map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(StateError::from)
+}
+
+fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<(), StateError> {
+    let json = serde_json::to_string(value)?;
+    let now = now_millis();
+    conn.execute(
+        indoc! {"
+            INSERT INTO state_kv (key, value_json, updated_at)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+        "},
+        params![key, json, now],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

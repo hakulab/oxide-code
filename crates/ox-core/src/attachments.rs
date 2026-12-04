@@ -291,7 +291,7 @@ pub fn media_type_matches(pattern: &str, media_type: &str) -> bool {
     false
 }
 
-fn strip_mime_params(raw: &str) -> &str {
+pub(crate) fn strip_mime_params(raw: &str) -> &str {
     raw.split(';').next().unwrap_or("").trim()
 }
 
@@ -402,10 +402,8 @@ impl AttachmentResolver {
 
         let size_bytes = attachment_size_bytes(source);
         let max_bytes = self.effective_max_bytes();
-        let within_limit = size_bytes <= max_bytes;
-        let native_supported = self.model.supports_media_type(media_type);
 
-        match self.config.policy {
+        let try_plugin = match self.config.policy {
             AttachmentPolicy::Error => {
                 if !is_text_media_type(media_type) {
                     return Err(AttachmentError::Rejected {
@@ -413,42 +411,29 @@ impl AttachmentResolver {
                     });
                 }
                 Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-                Ok(vec![block.clone()])
+                return Ok(vec![block.clone()]);
             }
 
-            AttachmentPolicy::NativeOnly => {
-                self.ensure_supported(media_type)?;
-                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-                Ok(vec![block.clone()])
-            }
+            AttachmentPolicy::NativeOnly => false,
 
             AttachmentPolicy::Auto => {
-                if native_supported && within_limit {
-                    return Ok(vec![block.clone()]);
-                }
-                if let Some(converted) = self
-                    .try_convert_with_plugin(media_type, filename.as_deref(), source)
-                    .await?
-                {
-                    return Ok(converted);
-                }
-                self.ensure_supported(media_type)?;
-                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-                Ok(vec![block.clone()])
+                !(self.model.supports_media_type(media_type) && size_bytes <= max_bytes)
             }
 
-            AttachmentPolicy::PluginFirst => {
-                if let Some(converted) = self
-                    .try_convert_with_plugin(media_type, filename.as_deref(), source)
-                    .await?
-                {
-                    return Ok(converted);
-                }
-                self.ensure_supported(media_type)?;
-                Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-                Ok(vec![block.clone()])
-            }
+            AttachmentPolicy::PluginFirst => true,
+        };
+
+        if try_plugin
+            && let Some(converted) = self
+                .try_convert_with_plugin(media_type, filename.as_deref(), source)
+                .await?
+        {
+            return Ok(converted);
         }
+
+        self.ensure_supported(media_type)?;
+        Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
+        Ok(vec![block.clone()])
     }
 
     fn ensure_supported(&self, media_type: &str) -> Result<(), AttachmentError> {

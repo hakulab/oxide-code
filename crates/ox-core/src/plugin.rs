@@ -338,18 +338,6 @@ pub struct HostAskPermissionParams {
     pub reason: Option<String>,
 }
 
-/// Parameters for the standardized `host/emit_hint` callback notification or request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostEmitHintParams {
-    /// Stable identifier used for rate limiting and dismissal persistence.
-    pub id: String,
-    /// Single-line tip text rendered in the TUI hint bar.
-    pub text: String,
-    /// Optional selection priority (higher values win, defaults to `0`).
-    #[serde(default)]
-    pub priority: i32,
-}
-
 /// Result returned by the host for a `host/ask_permission` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostAskPermissionResult {
@@ -411,7 +399,7 @@ pub enum HostRequest {
     /// Host model completion (`host/complete`).
     Complete(HostCompleteParams),
     /// Dynamic contextual TUI hint (`host/emit_hint`).
-    EmitHint(HostEmitHintParams),
+    EmitHint(PluginHint),
 }
 
 impl HostRequest {
@@ -636,18 +624,6 @@ impl PluginClient {
         })
     }
 
-    /// Invokes a plugin command via `command/execute`.
-    pub async fn execute_command(&self, name: &str, args: &str) -> Result<Value, PluginError> {
-        self.request(
-            "command/execute",
-            json!({
-                "name": name,
-                "args": args,
-            }),
-        )
-        .await
-    }
-
     /// Queries the plugin's current slash commands via optional `command/list`.
     ///
     /// If the plugin does not implement `command/list` (returns `-32601`), falls back to the static
@@ -861,7 +837,7 @@ impl PluginManager {
             if !crate::attachments::media_type_matches(pattern, media_type) {
                 continue;
             }
-            let trimmed = pattern.split(';').next().unwrap_or("").trim();
+            let trimmed = crate::attachments::strip_mime_params(pattern);
             if !trimmed.contains('*') {
                 return self.get(plugin_name);
             }
@@ -1006,7 +982,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spawn_initialize_call_tool_execute_command_and_shutdown() {
+    async fn spawn_initialize_call_tool_invoke_command_and_shutdown() {
         let fixture_path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
         let mut cfg = PluginConfig {
@@ -1036,8 +1012,18 @@ mod tests {
             .unwrap();
         assert_eq!(tool_out, ToolOutput::ok("tool ok"));
 
-        let cmd_out = client.execute_command("hello", "world").await.unwrap();
-        assert_eq!(cmd_out, json!({ "status": "ran", "env": "from-env" }));
+        let cmd_out = client
+            .invoke_command("hello", "world", &PluginCommandContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            cmd_out,
+            PluginCommandOutput {
+                content: "ran: from-env".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+            }
+        );
 
         client.shutdown().await.unwrap();
     }
@@ -1663,7 +1649,7 @@ mod tests {
         let decoded: PluginManifest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.hints, manifest.hints);
 
-        let params: HostEmitHintParams = serde_json::from_value(json!({
+        let params: PluginHint = serde_json::from_value(json!({
             "id": "hint.dynamic",
             "text": "Dynamic plugin tip",
         }))
@@ -1683,7 +1669,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             parsed,
-            Some(HostRequest::EmitHint(HostEmitHintParams {
+            Some(HostRequest::EmitHint(PluginHint {
                 id: "hint.dynamic".into(),
                 text: "Dynamic plugin tip".into(),
                 priority: 42,

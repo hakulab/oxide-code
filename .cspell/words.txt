@@ -38,6 +38,7 @@ substituters
 syntect
 taplo
 tspan
+unpoisoned
 usize
 WakaTime
 xhigh

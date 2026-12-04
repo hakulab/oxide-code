@@ -3,18 +3,18 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use indoc::indoc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use crate::fs;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::sqlite::{self, now_millis};
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -151,22 +151,17 @@ impl SessionStore {
     /// Opens or creates a SQLite session store at `path`, creating missing parent directories,
     /// enabling WAL mode and foreign keys, and applying pending schema migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SessionError> {
-        let path = path.as_ref();
-        fs::ensure_parent_dir(path).map_err(|source| SessionError::CreateDir {
-            path: path.parent().unwrap_or(path).to_path_buf(),
+        let conn = sqlite::open_sqlite(path.as_ref(), |path, source| SessionError::CreateDir {
+            path,
             source,
         })?;
-
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::initialize(conn)
     }
 
     /// Opens an ephemeral in-memory SQLite session store with foreign keys enabled and schema
     /// migrations applied.
     pub fn open_in_memory() -> Result<Self, SessionError> {
-        let conn = Connection::open_in_memory()?;
+        let conn = sqlite::open_in_memory()?;
         Self::initialize(conn)
     }
 
@@ -201,10 +196,12 @@ impl SessionStore {
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
         self.conn
             .query_row(
-                "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                        created_at, updated_at
-                 FROM sessions
-                 WHERE id = ?1",
+                indoc! {"
+                    SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                           created_at, updated_at
+                    FROM sessions
+                    WHERE id = ?1
+                "},
                 params![id],
                 row_to_session,
             )
@@ -214,12 +211,12 @@ impl SessionStore {
 
     /// Lists all sessions ordered by `updated_at` descending, breaking ties by `id` ascending.
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>, SessionError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                    created_at, updated_at
-             FROM sessions
-             ORDER BY updated_at DESC, id ASC",
-        )?;
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                   created_at, updated_at
+            FROM sessions
+            ORDER BY updated_at DESC, id ASC
+        "})?;
 
         let rows = stmt.query_map([], row_to_session)?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -238,9 +235,11 @@ impl SessionStore {
     pub fn update_title(&self, id: &str, title: &str) -> Result<(), SessionError> {
         let now = now_millis();
         let affected = self.conn.execute(
-            "UPDATE sessions
-             SET title = ?1, updated_at = ?2
-             WHERE id = ?3",
+            indoc! {"
+                UPDATE sessions
+                SET title = ?1, updated_at = ?2
+                WHERE id = ?3
+            "},
             params![title, now, id],
         )?;
 
@@ -346,12 +345,12 @@ impl SessionStore {
 
     /// Loads all messages for `session_id` ordered by `seq` ascending.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>, SessionError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, seq, role, content, created_at
-             FROM messages
-             WHERE session_id = ?1
-             ORDER BY seq ASC",
-        )?;
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, session_id, seq, role, content, created_at
+            FROM messages
+            WHERE session_id = ?1
+            ORDER BY seq ASC
+        "})?;
 
         let rows = stmt.query_map(params![session_id], |row| {
             Ok((
@@ -419,11 +418,13 @@ impl SessionStore {
     ) -> Result<Option<CompactionRecord>, SessionError> {
         self.conn
             .query_row(
-                "SELECT id, session_id, up_to_seq, summary, trigger, created_at
-                 FROM compactions
-                 WHERE session_id = ?1
-                 ORDER BY up_to_seq DESC, id DESC
-                 LIMIT 1",
+                indoc! {"
+                    SELECT id, session_id, up_to_seq, summary, trigger, created_at
+                    FROM compactions
+                    WHERE session_id = ?1
+                    ORDER BY up_to_seq DESC, id DESC
+                    LIMIT 1
+                "},
                 params![session_id],
                 |row| {
                     Ok(CompactionRecord {
@@ -451,12 +452,12 @@ impl SessionStore {
                 .collect());
         };
 
-        let mut stmt = self.conn.prepare(
-            "SELECT role, content
-             FROM messages
-             WHERE session_id = ?1 AND seq > ?2
-             ORDER BY seq ASC",
-        )?;
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT role, content
+            FROM messages
+            WHERE session_id = ?1 AND seq > ?2
+            ORDER BY seq ASC
+        "})?;
         let rows = stmt.query_map(params![session_id, compaction.up_to_seq], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -636,12 +637,12 @@ fn resolve_user_turn_seq(
     session_id: &str,
     user_turn_index: usize,
 ) -> Result<i64, SessionError> {
-    let mut stmt = tx.prepare(
-        "SELECT seq, role, content
-         FROM messages
-         WHERE session_id = ?1
-         ORDER BY seq ASC",
-    )?;
+    let mut stmt = tx.prepare(indoc! {"
+        SELECT seq, role, content
+        FROM messages
+        WHERE session_id = ?1
+        ORDER BY seq ASC
+    "})?;
     let rows = stmt.query_map(params![session_id], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -689,27 +690,21 @@ fn fork_session_in_tx(
         });
     };
 
-    let effective_seq: Option<i64> = match up_to_seq {
-        Some(limit) => tx.query_row(
-            "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND seq <= ?2",
-            params![source_id, limit],
-            |row| row.get(0),
-        )?,
-
-        None => tx.query_row(
-            "SELECT MAX(seq) FROM messages WHERE session_id = ?1",
-            params![source_id],
-            |row| row.get(0),
-        )?,
-    };
+    let effective_seq: Option<i64> = tx.query_row(
+        "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND (?2 IS NULL OR seq <= ?2)",
+        params![source_id, up_to_seq],
+        |row| row.get(0),
+    )?;
 
     let new_id = generate_session_id();
     tx.execute(
-        "INSERT INTO sessions (
-             id, title, model, working_dir, parent_session_id, forked_from_seq,
-             created_at, updated_at
-         )
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        indoc! {"
+            INSERT INTO sessions (
+                id, title, model, working_dir, parent_session_id, forked_from_seq,
+                created_at, updated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "},
         params![
             new_id,
             title,
@@ -722,37 +717,26 @@ fn fork_session_in_tx(
         ],
     )?;
 
-    match up_to_seq {
-        Some(limit) => {
-            tx.execute(
-                "INSERT INTO messages (session_id, seq, role, content, created_at)
-                 SELECT ?1, seq, role, content, created_at
-                 FROM messages
-                 WHERE session_id = ?2 AND seq <= ?3
-                 ORDER BY seq ASC",
-                params![new_id, source_id, limit],
-            )?;
-        }
-
-        None => {
-            tx.execute(
-                "INSERT INTO messages (session_id, seq, role, content, created_at)
-                 SELECT ?1, seq, role, content, created_at
-                 FROM messages
-                 WHERE session_id = ?2
-                 ORDER BY seq ASC",
-                params![new_id, source_id],
-            )?;
-        }
-    }
+    tx.execute(
+        indoc! {"
+            INSERT INTO messages (session_id, seq, role, content, created_at)
+            SELECT ?1, seq, role, content, created_at
+            FROM messages
+            WHERE session_id = ?2 AND (?3 IS NULL OR seq <= ?3)
+            ORDER BY seq ASC
+        "},
+        params![new_id, source_id, up_to_seq],
+    )?;
 
     if let Some(limit) = effective_seq {
         tx.execute(
-            "INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-             SELECT ?1, up_to_seq, summary, trigger, created_at
-             FROM compactions
-             WHERE session_id = ?2 AND up_to_seq <= ?3
-             ORDER BY id ASC",
+            indoc! {"
+                INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+                SELECT ?1, up_to_seq, summary, trigger, created_at
+                FROM compactions
+                WHERE session_id = ?2 AND up_to_seq <= ?3
+                ORDER BY id ASC
+            "},
             params![new_id, source_id, limit],
         )?;
     }
@@ -762,68 +746,68 @@ fn fork_session_in_tx(
 
 fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > CURRENT_SCHEMA_VERSION {
-        return Err(SessionError::UnsupportedSchemaVersion {
-            version,
-            max_supported: CURRENT_SCHEMA_VERSION,
-        });
-    }
+    let version =
+        sqlite::check_schema_version(&tx, CURRENT_SCHEMA_VERSION, |version, max_supported| {
+            SessionError::UnsupportedSchemaVersion {
+                version,
+                max_supported,
+            }
+        })?;
 
     if version < 1 {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 model TEXT NOT NULL,
-                 working_dir TEXT NOT NULL,
-                 parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-                 forked_from_seq INTEGER,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
 
-             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
-                 ON sessions (updated_at DESC, id ASC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+                ON sessions (updated_at DESC, id ASC);
 
-             CREATE TABLE IF NOT EXISTS messages (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                 seq INTEGER NOT NULL,
-                 role TEXT NOT NULL,
-                 content TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 UNIQUE (session_id, seq)
-             );
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
 
-             CREATE TABLE IF NOT EXISTS blobs (
-                 sha256 TEXT PRIMARY KEY,
-                 media_type TEXT NOT NULL,
-                 size_bytes INTEGER NOT NULL,
-                 data BLOB NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
+            CREATE TABLE IF NOT EXISTS blobs (
+                sha256 TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
 
-             PRAGMA user_version = 1;",
-        )?;
+            PRAGMA user_version = 1;
+        "})?;
     }
 
     if version < 2 {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS compactions (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                 up_to_seq INTEGER NOT NULL,
-                 summary TEXT NOT NULL,
-                 trigger TEXT NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
 
-             CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
-                 ON compactions (session_id, up_to_seq DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
+                ON compactions (session_id, up_to_seq DESC, id DESC);
 
-             PRAGMA user_version = 2;",
-        )?;
+            PRAGMA user_version = 2;
+        "})?;
     }
 
     tx.commit()?;
@@ -916,13 +900,6 @@ fn role_from_str(raw: &str) -> Result<Role, SessionError> {
             role: other.to_owned(),
         }),
     }
-}
-
-fn now_millis() -> i64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis());
-    i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]

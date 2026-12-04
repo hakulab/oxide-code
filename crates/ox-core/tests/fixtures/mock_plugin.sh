@@ -7,8 +7,8 @@ while IFS= read -r line; do
     *'"method":"tool/call"'*)
       printf '{"jsonrpc":"2.0","id":2,"result":{"content":"tool ok","is_error":false}}\n'
       ;;
-    *'"method":"command/execute"'*)
-      printf '{"jsonrpc":"2.0","id":3,"result":{"status":"ran","env":"%s"}}\n' "$PLUGIN_TEST_ENV"
+    *'"method":"command/invoke"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"content":"ran: %s"}}\n' "$PLUGIN_TEST_ENV"
       ;;
     *'"method":"shutdown"'*)
       printf '{"jsonrpc":"2.0","id":4,"result":{}}\n'

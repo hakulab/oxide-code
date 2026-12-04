@@ -1,46 +1,19 @@
 //! Offline integration tests for `PluginClient::spawn` over real OS subprocesses.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
-use indoc::indoc;
 use serde_json::{Value, json};
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
 
-/// POSIX shell plugin script that handles `initialize`, `tool/call`, and `shutdown`.
-const ECHO_PLUGIN_SCRIPT: &str = indoc! {r#"
-    while IFS= read -r line; do
-        case "$line" in
-            *'"method":"initialize"'*)
-                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"name":"sh-echo","version":"0.1.0","tools":[{"name":"env_echo","description":"Echoes OX_TEST_ENV","input_schema":{"type":"object"}}]}}'
-                ;;
-            *'"method":"tool/call"'*)
-                id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                printf '{"jsonrpc":"2.0","id":%s,"result":{"content":"env=%s","is_error":false}}\n' "$id" "$OX_TEST_ENV"
-                ;;
-            *'"method":"shutdown"'*)
-                id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                exit 0
-                ;;
-        esac
-    done
-"#};
-
-/// POSIX shell plugin script that completes `initialize` and then exits immediately.
-const CRASH_PLUGIN_SCRIPT: &str = indoc! {r#"
-    IFS= read -r _
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"name":"sh-crash","version":"0.1.0","tools":[{"name":"boom","description":"Crashes","input_schema":{"type":"object"}}]}}'
-    exit 1
-"#};
-
-/// POSIX shell plugin script that completes `initialize` and then hangs forever.
-const HANG_PLUGIN_SCRIPT: &str = indoc! {r#"
-    IFS= read -r _
-    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"name":"sh-hang","version":"0.1.0","tools":[{"name":"hang","description":"Hangs","input_schema":{"type":"object"}}]}}'
-    exec sleep 60
-"#};
+fn fixture_command(script: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(script);
+    vec!["sh".to_owned(), path.to_string_lossy().into_owned()]
+}
 
 #[tokio::test]
 async fn spawn_tool_call_and_shutdown() {
@@ -49,11 +22,7 @@ async fn spawn_tool_call_and_shutdown() {
 
     let config = PluginConfig {
         name: "sh-echo".to_owned(),
-        command: vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            ECHO_PLUGIN_SCRIPT.to_owned(),
-        ],
+        command: fixture_command("echo_plugin.sh"),
         timeout_ms: Some(5_000),
         env,
         config: Value::Null,
@@ -81,11 +50,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     // 1. Unexpected child exit yields PluginError::Closed.
     let crash_config = PluginConfig {
         name: "sh-crash".to_owned(),
-        command: vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            CRASH_PLUGIN_SCRIPT.to_owned(),
-        ],
+        command: fixture_command("crash_plugin.sh"),
         timeout_ms: Some(5_000),
         env: BTreeMap::new(),
         config: Value::Null,
@@ -106,11 +71,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     // 2. Hung child yields PluginError::Timeout and is cleaned up on drop.
     let hang_config = PluginConfig {
         name: "sh-hang".to_owned(),
-        command: vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            HANG_PLUGIN_SCRIPT.to_owned(),
-        ],
+        command: fixture_command("hang_plugin.sh"),
         timeout_ms: Some(200),
         env: BTreeMap::new(),
         config: Value::Null,
