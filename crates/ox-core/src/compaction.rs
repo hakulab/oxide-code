@@ -47,25 +47,19 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 fn default_compaction_prompt(is_incremental: bool) -> String {
     if is_incremental {
         formatdoc! {"
-            You are updating an existing compaction summary with newly completed conversation turns.
-            Merge the previous summary and the new turns into a single up-to-date structured handoff
-            with these sections:
+            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
 
             {COMPACTION_SECTIONS}
 
-            Drop obsolete details, preserve exact file paths, symbol names, commands, and error
-            messages, and omit raw tool output dumps.
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
         "}
     } else {
         formatdoc! {"
-            You are compacting an ongoing coding agent conversation so work can continue without
-            losing critical state. Summarize the conversation into a concise, structured handoff
-            with these sections:
+            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
 
             {COMPACTION_SECTIONS}
 
-            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool
-            output dumps and redundant chatter.
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
         "}
     }
 }
@@ -355,14 +349,14 @@ fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) 
         let Ok(body) = skills.load_body(name) else {
             continue;
         };
-        let entry = formatdoc! {"
-            <skill name=\"{name}\">
+        let entry = formatdoc! {r#"
+            <skill name="{name}">
             {body}
             </skill>
-        "};
+        "#};
         let entry_chars = entry.chars().count();
         if total_chars.saturating_add(entry_chars) > MAX_PRESERVED_SKILLS_CHARS {
-            let pointer = format!("<!-- omitted over budget: call load_skill(\"{name}\") -->");
+            let pointer = format!(r#"<!-- omitted over budget: call load_skill("{name}") -->"#);
             if !entries.is_empty() {
                 entries.push('\n');
             }
@@ -599,7 +593,7 @@ fn extract_path_arg(arguments: &Value) -> Option<&str> {
 
 fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
     let mut rest = text;
-    let marker = "<skill name=\"";
+    let marker = r#"<skill name=""#;
     while let Some(pos) = rest.find(marker) {
         let after = &rest[pos + marker.len()..];
         let Some(end) = after.find('"') else {

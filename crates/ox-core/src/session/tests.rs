@@ -845,46 +845,11 @@ fn fork_session_clamps_seq_and_survives_parent_deletion() {
 }
 
 #[test]
-fn v1_to_v2_migration_and_compaction_persistence_rewind_fork() {
+fn compaction_persistence_rewind_and_fork() {
     let dir = tempdir().expect("create tempdir");
     let db_path = dir.path().join("sessions.db");
 
-    // Seed a v1 database manually to verify v1 -> v2 migration.
-    {
-        let conn = Connection::open(&db_path).expect("open raw sqlite");
-        conn.execute_batch(
-            "CREATE TABLE sessions (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 model TEXT NOT NULL,
-                 working_dir TEXT NOT NULL,
-                 parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-                 forked_from_seq INTEGER,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE messages (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                 seq INTEGER NOT NULL,
-                 role TEXT NOT NULL,
-                 content TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 UNIQUE (session_id, seq)
-             );
-             CREATE TABLE blobs (
-                 sha256 TEXT PRIMARY KEY,
-                 media_type TEXT NOT NULL,
-                 size_bytes INTEGER NOT NULL,
-                 data BLOB NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
-             PRAGMA user_version = 1;",
-        )
-        .expect("seed v1 schema");
-    }
-
-    let store = SessionStore::open(&db_path).expect("migrate v1 to v2");
+    let store = SessionStore::open(&db_path).expect("open session store");
     store
         .create_session("s1", "Compaction test", "mock-model", "/work")
         .expect("create session");

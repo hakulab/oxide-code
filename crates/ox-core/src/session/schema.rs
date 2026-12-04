@@ -13,7 +13,7 @@ use crate::sqlite;
 
 use super::SessionError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -59,12 +59,6 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                 created_at INTEGER NOT NULL
             );
 
-            PRAGMA user_version = 1;
-        "})?;
-    }
-
-    if version < 2 {
-        tx.execute_batch(indoc! {"
             CREATE TABLE IF NOT EXISTS compactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -77,7 +71,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
             CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
                 ON compactions (session_id, up_to_seq DESC, id DESC);
 
-            PRAGMA user_version = 2;
+            PRAGMA user_version = 1;
         "})?;
     }
 
@@ -103,8 +97,10 @@ pub(super) fn store_message_blobs(
                 let size_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
                 let size_bytes_i64 = i64::try_from(raw.len()).unwrap_or(i64::MAX);
                 tx.execute(
-                    "INSERT OR IGNORE INTO blobs (sha256, media_type, size_bytes, data, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    indoc! {"
+                        INSERT OR IGNORE INTO blobs (sha256, media_type, size_bytes, data, created_at)
+                        VALUES (?1, ?2, ?3, ?4, ?5)
+                    "},
                     params![sha256, media_type, size_bytes_i64, raw, now],
                 )?;
                 persisted.push(ContentBlock::Attachment {

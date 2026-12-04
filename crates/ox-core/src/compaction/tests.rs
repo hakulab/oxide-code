@@ -174,7 +174,7 @@ fn extract_active_skills_skips_always_and_respects_budget() {
     ];
 
     let block = extract_active_skills_block(&prefix, None, &registry).expect("skills block");
-    assert!(block.contains("<skill name=\"on-demand\">"));
+    assert!(block.contains(r#"<skill name="on-demand">"#));
     assert!(block.contains("On-demand body."));
     assert!(!block.contains("always-one"));
 }
@@ -254,16 +254,16 @@ fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() 
     .unwrap();
 
     let registry = SkillRegistry::discover(&[skills_dir]);
-    let prior = indoc! {"
+    let prior = indoc! {r#"
         ## Goal
         Continue work.
 
         <active-skills>
-        <skill name=\"alpha-small\">
+        <skill name="alpha-small">
         Small body.
         </skill>
         </active-skills>
-    "};
+    "#};
     let prefix = vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolCall {
@@ -275,9 +275,9 @@ fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() 
     }];
 
     let block = extract_active_skills_block(&prefix, Some(prior), &registry).expect("skills block");
-    assert!(block.contains("<skill name=\"alpha-small\">"));
+    assert!(block.contains(r#"<skill name="alpha-small">"#));
     assert!(block.contains("Small body."));
-    assert!(block.contains("load_skill(\"beta-huge\")"));
+    assert!(block.contains(r#"load_skill("beta-huge")"#));
     assert!(!block.contains(&huge_body));
 }
 
@@ -345,7 +345,7 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
         hook_guidance: None,
     };
 
-    let prior_msg = Message::user(indoc! {"
+    let prior_msg = Message::user(indoc! {r#"
         <compaction-summary>
         ## Goal
         Initial summary
@@ -355,12 +355,12 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
         </modified-files>
 
         <active-skills>
-        <skill name=\"rust-style\">
+        <skill name="rust-style">
         Use indoc for multiline strings.
         </skill>
         </active-skills>
         </compaction-summary>
-    "});
+    "#});
     let messages = vec![
         prior_msg,
         Message {
@@ -384,6 +384,6 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     assert!(outcome.summary.contains("Merged summary"));
     assert!(outcome.summary.contains("src/lib.rs"));
     assert!(outcome.summary.contains("src/main.rs"));
-    assert!(outcome.summary.contains("<skill name=\"rust-style\">"));
+    assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
     assert!(outcome.summary.contains("Use indoc for multiline strings."));
 }

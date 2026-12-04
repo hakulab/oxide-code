@@ -175,8 +175,10 @@ impl SessionStore {
     ) -> Result<SessionRecord, SessionError> {
         let now = now_millis();
         self.conn.execute(
-            "INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            indoc! {"
+                INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "},
             params![id, title, model, working_dir, now, now],
         )?;
 
@@ -277,8 +279,10 @@ impl SessionStore {
         )?;
 
         tx.execute(
-            "INSERT INTO messages (session_id, seq, role, content, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            indoc! {"
+                INSERT INTO messages (session_id, seq, role, content, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+            "},
             params![session_id, seq, role, content_json, now],
         )?;
         let id = tx.last_insert_rowid();
@@ -394,8 +398,10 @@ impl SessionStore {
         touch_session(&tx, session_id, now)?;
 
         tx.execute(
-            "INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            indoc! {"
+                INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+            "},
             params![session_id, up_to_seq, summary, trigger, now],
         )?;
         let id = tx.last_insert_rowid();
