@@ -362,6 +362,7 @@ mod tests {
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: None,
             workdir: dir.path().to_path_buf(),
+            model: None,
             memory_cfg: MemoryConfig::default(),
             skills: Arc::clone(&skills),
             plugin_sections: sections.clone(),
@@ -376,6 +377,7 @@ mod tests {
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: None,
             workdir: dir.path().to_path_buf(),
+            model: None,
             memory_cfg: MemoryConfig::default(),
             skills,
             plugin_sections: sections,

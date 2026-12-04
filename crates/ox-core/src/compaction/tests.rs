@@ -12,9 +12,10 @@ use crate::test_support::ScriptedWire;
 
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionTrigger,
-    MAX_PRESERVED_SKILLS_CHARS, compact_messages, default_compaction_prompt,
-    estimate_message_tokens, extract_active_skills_block, extract_files, find_cut_point,
-    resolve_compaction_prompt,
+    MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
+    default_compaction_prompt, estimate_message_tokens, extract_active_skills_block, extract_files,
+    find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
+    format_transcript, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
 
 #[test]
@@ -224,7 +225,7 @@ fn resolve_compaction_prompt_follows_precedence() {
 }
 
 #[test]
-fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() {
+fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     std::fs::create_dir_all(skills_dir.join("alpha-small")).unwrap();
@@ -277,7 +278,8 @@ fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() 
     let block = extract_active_skills_block(&prefix, Some(prior), &registry).expect("skills block");
     assert!(block.contains(r#"<skill name="alpha-small">"#));
     assert!(block.contains("Small body."));
-    assert!(block.contains(r#"load_skill("beta-huge")"#));
+    assert!(block.contains(r#"<skill name="beta-huge">"#));
+    assert!(block.contains("\n[truncated]"));
     assert!(!block.contains(&huge_body));
 }
 
@@ -386,4 +388,105 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     assert!(outcome.summary.contains("src/main.rs"));
     assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
     assert!(outcome.summary.contains("Use indoc for multiline strings."));
+}
+
+#[test]
+fn resolve_compaction_prompt_with_model_renders_placeholders() {
+    let dir = tempdir().unwrap();
+    let cfg = CompactionConfig {
+        prompt: Some("{{default}}\n\nCWD={{cwd}} MODEL={{model}}".to_owned()),
+        ..CompactionConfig::default()
+    };
+
+    let rendered =
+        resolve_compaction_prompt_with_model(dir.path(), Some("gpt-test"), &cfg, false).unwrap();
+    assert!(rendered.contains("compacting an ongoing coding agent conversation"));
+    assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
+    assert!(rendered.contains("MODEL=gpt-test"));
+}
+
+#[test]
+fn format_active_skills_block_uses_fair_water_filling_budget() {
+    let dir = tempdir().unwrap();
+    let skills_root = dir.path().join("skills");
+
+    let small_dir = skills_root.join("a-small");
+    std::fs::create_dir_all(&small_dir).unwrap();
+    std::fs::write(
+        small_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: a-small
+            description: Small skill
+            ---
+            Keep this small skill intact.
+        "},
+    )
+    .unwrap();
+
+    let large_dir = skills_root.join("b-large");
+    std::fs::create_dir_all(&large_dir).unwrap();
+    let large_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 500);
+    std::fs::write(
+        large_dir.join("SKILL.md"),
+        format!("---\nname: b-large\ndescription: Large skill\n---\n{large_body}\n"),
+    )
+    .unwrap();
+
+    let registry = SkillRegistry::discover(&[skills_root]);
+    let names = BTreeSet::from(["a-small".to_owned(), "b-large".to_owned()]);
+    let block = format_active_skills_block(&names, &registry).expect("skills block");
+
+    assert!(block.contains("Keep this small skill intact."));
+    assert!(block.contains(r#"<skill name="b-large">"#));
+    assert!(block.contains("\n[truncated]"));
+}
+
+#[test]
+fn format_transcript_fairly_budgets_tool_outputs() {
+    let small_output = "small tool output";
+    let large_output = "y".repeat(MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 1_000);
+    let prefix = vec![Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::ToolResult {
+                call_id: "c1".into(),
+                content: small_output.to_owned(),
+                is_error: false,
+            },
+            ContentBlock::ToolResult {
+                call_id: "c2".into(),
+                content: large_output,
+                is_error: false,
+            },
+        ],
+    }];
+
+    let transcript = format_transcript(&prefix, None, None);
+    assert!(transcript.contains(small_output));
+    assert!(transcript.contains("\n[truncated]"));
+    assert!(transcript.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
+}
+
+#[test]
+fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
+    let dir = tempdir().unwrap();
+    let skills_root = dir.path().join("skills");
+
+    let skill_dir = skills_root.join("big-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let body = "z".repeat(256);
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!("---\nname: big-skill\ndescription: Oversized skill\n---\n{body}\n"),
+    )
+    .unwrap();
+
+    let registry = SkillRegistry::discover(&[skills_root]);
+    let names = BTreeSet::from(["big-skill".to_owned()]);
+    let block =
+        format_active_skills_block_with_budget(&names, &registry, 64).expect("skills block");
+
+    assert!(block.contains(r#"<!-- omitted over budget: call load_skill("big-skill") -->"#));
+    assert!(!block.contains(&body));
 }
