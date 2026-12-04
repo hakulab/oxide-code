@@ -6,6 +6,13 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use serde_json::json;
+
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::ContentBlock;
@@ -14,12 +21,6 @@ use ox_tui::{
     StatusLineStyle, Theme, TriggerCandidate, TuiConfig, build_statusline, render,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use serde_json::json;
 
 const THEME_COLS: u16 = 88;
 const THEME_ROWS: u16 = 28;
