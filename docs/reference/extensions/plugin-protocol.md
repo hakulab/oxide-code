@@ -291,4 +291,4 @@ Standardized `host/*` callback methods:
 | `host/ask_permission` | `{ tool_name, arguments, reason? }` | `{ decision, reason? }`          |
 | `host/invoke_tool`    | `{ name, arguments }`               | `{ content, is_error? }`         |
 | `host/complete`       | `{ prompt, system?, max_tokens? }`  | `{ content }`                    |
-| `host/emit_hint`      | `{ id, text, priority? }`           | `{}` (or sent as a notification) |
+| `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted }`                   |
