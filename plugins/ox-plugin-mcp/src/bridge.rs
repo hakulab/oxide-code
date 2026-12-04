@@ -207,9 +207,6 @@ impl McpBridge {
             return Err(err);
         }
 
-        for tool in &mut tools {
-            tool.deferred = true;
-        }
         let prompt_sections: Vec<PromptSection> =
             build_mcp_tools_prompt_section(&tools).into_iter().collect();
 

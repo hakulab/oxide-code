@@ -445,12 +445,13 @@ fn format_active_skills_block_with_budget(
         </active-skills>"})
 }
 
-/// Prunes active deferred tools after compaction using fair water-filling over their serialized
+/// Prunes active deferred tools after compaction using greedy selection over their serialized
 /// [`ToolSpec`](crate::message::ToolSpec) character lengths.
 ///
 /// Candidates are ordered by `last_used_turn` descending (breaking ties by tool name ascending).
-/// Every tool whose serialized schema fits within its fair allocation is preserved; oversized or
-/// evicted tools return to the compact deferred index and can be reloaded via `load_tool_schemas`.
+/// Each tool whose serialized schema fits within the remaining `max_chars` budget is preserved,
+/// while evicted tools return to the compact deferred index and can be reloaded via
+/// `load_tool_schemas`.
 pub fn prune_deferred_tools(
     active: &BTreeMap<String, usize>,
     tools: &ToolRegistry,
@@ -474,12 +475,11 @@ pub fn prune_deferred_tools(
 
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let lengths: Vec<usize> = candidates.iter().map(|(_, _, len)| *len).collect();
-    let allocations = allocate_fair_budgets(&lengths, max_chars);
-
+    let mut used = 0usize;
     let mut kept = BTreeMap::new();
-    for ((name, last_used_turn, len), alloc) in candidates.into_iter().zip(allocations) {
-        if len <= alloc {
+    for (name, last_used_turn, len) in candidates {
+        if used.saturating_add(len) <= max_chars {
+            used += len;
             kept.insert(name, last_used_turn);
         }
     }

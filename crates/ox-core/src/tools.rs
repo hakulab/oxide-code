@@ -323,4 +323,105 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ToolError::NotFound(name) if name == "unknown"));
     }
+
+    struct StubDeferredTool {
+        name: &'static str,
+        deferred: bool,
+    }
+
+    #[async_trait]
+    impl Tool for StubDeferredTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: "stub".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: self.deferred,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::ok("ok"))
+        }
+    }
+
+    #[test]
+    fn registry_has_deferred_and_active_specs_filter_correctly() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubDeferredTool {
+            name: "eager",
+            deferred: false,
+        }));
+        assert!(!registry.has_deferred());
+
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__alpha",
+            deferred: true,
+        }));
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__beta",
+            deferred: true,
+        }));
+        assert!(registry.has_deferred());
+
+        let active_none: Vec<String> = registry
+            .active_specs(&BTreeSet::new())
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(active_none, vec!["eager"]);
+
+        let active_alpha = BTreeSet::from(["mcp__alpha".to_owned()]);
+        let active_some: Vec<String> = registry
+            .active_specs(&active_alpha)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(active_some, vec!["eager", "mcp__alpha"]);
+    }
+
+    #[test]
+    fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubDeferredTool {
+            name: "eager",
+            deferred: false,
+        }));
+        registry.register(Arc::new(StubDeferredTool {
+            name: "mcp__alpha",
+            deferred: true,
+        }));
+
+        // Missing or non-array `names`
+        let (out, activated) = execute_load_tool_schemas(&json!({}), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Empty `names` array
+        let (out, activated) = execute_load_tool_schemas(&json!({ "names": [] }), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Blank string entry
+        let (out, activated) = execute_load_tool_schemas(&json!({ "names": ["  "] }), &registry);
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        // All unknown
+        let (out, activated) =
+            execute_load_tool_schemas(&json!({ "names": ["missing"] }), &registry);
+        assert!(out.is_error);
+        assert!(out.content.contains("missing"));
+        assert_eq!(activated, Vec::<String>::new());
+
+        // Mix of deferred, eager, duplicate, and unknown
+        let (out, activated) = execute_load_tool_schemas(
+            &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
+            &registry,
+        );
+        assert!(!out.is_error);
+        assert_eq!(activated, vec!["mcp__alpha"]);
+        assert!(out.content.contains("mcp__alpha"));
+        assert!(out.content.contains("Unknown tools: missing"));
+    }
 }

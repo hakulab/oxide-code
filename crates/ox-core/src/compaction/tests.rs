@@ -545,4 +545,34 @@ fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
     assert_eq!(kept.get("srv__small"), Some(&1));
     assert!(!kept.contains_key("srv__huge"));
     assert!(!kept.contains_key("srv__missing"));
+
+    // Greedy recency selection: two large schemas competing for a budget that fits only one
+    // preserves the more recently used tool instead of evicting both.
+    registry.register(Arc::new(SizedDeferredTool {
+        name: "srv__older",
+        description: "a".repeat(300),
+    }));
+    registry.register(Arc::new(SizedDeferredTool {
+        name: "srv__newer",
+        description: "b".repeat(300),
+    }));
+    registry.register(Arc::new(SizedDeferredTool {
+        name: "srv__alpha",
+        description: "c".repeat(300),
+    }));
+
+    let mut recency_active = BTreeMap::new();
+    recency_active.insert("srv__older".to_owned(), 1);
+    recency_active.insert("srv__newer".to_owned(), 5);
+    let kept_recent = prune_deferred_tools(&recency_active, &registry, 500);
+    assert_eq!(kept_recent.len(), 1);
+    assert_eq!(kept_recent.get("srv__newer"), Some(&5));
+
+    // Equal `last_used_turn` breaks ties alphabetically (`srv__alpha` before `srv__newer`).
+    let mut tie_active = BTreeMap::new();
+    tie_active.insert("srv__newer".to_owned(), 5);
+    tie_active.insert("srv__alpha".to_owned(), 5);
+    let kept_tie = prune_deferred_tools(&tie_active, &registry, 500);
+    assert_eq!(kept_tie.len(), 1);
+    assert_eq!(kept_tie.get("srv__alpha"), Some(&5));
 }
