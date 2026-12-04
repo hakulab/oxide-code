@@ -454,15 +454,15 @@ fn build_statusline_supports_compact_and_powerline_styles() {
     assert!(!ascii_text.contains('\u{e0b2}'));
 
     // Serde deserialization for all four styles.
-    let parsed_pill: StatusLineConfig = toml::from_str("style = \"pill\"").expect("parse pill");
+    let parsed_pill: StatusLineConfig = toml::from_str(r#"style = "pill""#).expect("parse pill");
     assert_eq!(parsed_pill.style, StatusLineStyle::Pill);
-    let parsed_plain: StatusLineConfig = toml::from_str("style = \"plain\"").expect("parse plain");
+    let parsed_plain: StatusLineConfig = toml::from_str(r#"style = "plain""#).expect("parse plain");
     assert_eq!(parsed_plain.style, StatusLineStyle::Plain);
     let parsed_compact: StatusLineConfig =
-        toml::from_str("style = \"compact\"").expect("parse compact");
+        toml::from_str(r#"style = "compact""#).expect("parse compact");
     assert_eq!(parsed_compact.style, StatusLineStyle::Compact);
     let parsed_powerline: StatusLineConfig =
-        toml::from_str("style = \"powerline\"").expect("parse powerline");
+        toml::from_str(r#"style = "powerline""#).expect("parse powerline");
     assert_eq!(parsed_powerline.style, StatusLineStyle::Powerline);
     let parsed_omitted: StatusLineConfig = toml::from_str("").expect("parse default style");
     assert_eq!(parsed_omitted.style, StatusLineStyle::Pill);

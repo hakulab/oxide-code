@@ -457,13 +457,13 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: indoc! {"
-                <skill name=\"review\">
+            text: indoc! {r#"
+                <skill name="review">
                 Check error handling.
                 </skill>
 
                 crates/ox-tui
-            "}
+            "#}
             .trim_end()
             .into(),
             attachments: Vec::new(),
@@ -1099,7 +1099,7 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     else {
         panic!("expected submit action");
     };
-    assert!(submitted.contains("<skill name=\"review\">"));
+    assert!(submitted.contains(r#"<skill name="review">"#));
     assert!(submitted.contains("Check edge cases carefully."));
     assert!(submitted.ends_with("please $review $HOME"));
 }

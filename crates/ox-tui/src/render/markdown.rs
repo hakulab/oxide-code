@@ -13,13 +13,12 @@ use ratatui::text::{Line, Span};
 use crate::render::highlight::{HighlightState, highlight_code_line};
 use crate::style::theme::Theme;
 
-use links::push_autolinked_spans;
-use table::{ParsedTable, render_table};
-
-pub use cache::{
+pub use self::cache::{
     MarkdownCache, render_markdown_incremental, render_markdown_incremental_with_options,
 };
-pub use links::{Hyperlink, extract_links, format_osc8};
+use self::links::push_autolinked_spans;
+pub use self::links::{Hyperlink, extract_links, format_osc8};
+use self::table::{ParsedTable, render_table};
 
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";

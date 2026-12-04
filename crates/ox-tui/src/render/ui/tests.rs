@@ -488,7 +488,7 @@ fn render_tool_styles_cover_compact_and_card_states() {
             "card expanded",
             ToolStyle::Card,
             true,
-            "│ args: {\"k\":1}",
+            r#"│ args: {"k":1}"#,
             "│ out: out1",
             "│ err: err1",
         ),

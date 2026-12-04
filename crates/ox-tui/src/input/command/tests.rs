@@ -247,11 +247,11 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
     assert_eq!(
         registry.dispatch_stateless("/review"),
         Some(CommandEffect::SubmitPrompt(
-            indoc! {"
-                <skill name=\"review\">
+            indoc! {r#"
+                <skill name="review">
                 Inspect all modified files carefully.
                 </skill>
-            "}
+            "#}
             .trim_end()
             .into()
         ))
@@ -259,13 +259,13 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
     assert_eq!(
         registry.dispatch_stateless("/review focus on error handling"),
         Some(CommandEffect::SubmitPrompt(
-            indoc! {"
-                <skill name=\"review\">
+            indoc! {r#"
+                <skill name="review">
                 Inspect all modified files carefully.
                 </skill>
 
                 focus on error handling
-            "}
+            "#}
             .trim_end()
             .into()
         ))

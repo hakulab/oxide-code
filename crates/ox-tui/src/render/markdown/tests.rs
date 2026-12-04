@@ -140,7 +140,7 @@ fn render_markdown_styles_italic_and_strikethrough() {
 fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() {
     let theme = Theme::default();
     let prefix = Some(("ox> ", theme.message.assistant_prefix));
-    let full = indoc! {"
+    let full = indoc! {r#"
         # Plan
 
         > Important note
@@ -151,13 +151,13 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
 
         ```rust
         fn hello() {
-            println!(\"hi\");
+            println!("hi");
         }
         ```
 
         Done with **streaming**.
 
-    "};
+    "#};
 
     let mut cache = MarkdownCache::new();
     for end in 0..=full.len() {
@@ -701,12 +701,12 @@ fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
 
 #[test]
 fn extract_code_blocks_handles_fenced_unlabeled_and_multiple_blocks() {
-    let md = indoc! {"
+    let md = indoc! {r#"
         Intro text with `inline code`.
 
         ```rust title=main.rs
         fn main() {
-            println!(\"hi\");
+            println!("hi");
         }
         ```
 
@@ -715,7 +715,7 @@ fn extract_code_blocks_handles_fenced_unlabeled_and_multiple_blocks() {
         ```
         plain text block
         ```
-    "};
+    "#};
 
     let blocks = extract_code_blocks(md);
     assert_eq!(

@@ -168,11 +168,11 @@ pub fn format_usage_summary_markdown(range: StatsRange, summary: &UsageSummary) 
 #[must_use]
 pub(crate) fn format_skill_block(name: &str, body: &str) -> String {
     let body = body.trim();
-    indoc::formatdoc! {"
-        <skill name=\"{name}\">
+    indoc::formatdoc! {r#"
+        <skill name="{name}">
         {body}
         </skill>
-    "}
+    "#}
     .trim_end()
     .to_owned()
 }
