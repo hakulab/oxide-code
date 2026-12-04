@@ -145,70 +145,72 @@ impl McpConfig {
     pub fn add_stdio_cli(&mut self, spec: &str) -> Result<(), ConfigError> {
         let (name, cmd) = split_cli_spec(spec)?;
         let parts: Vec<String> = cmd.split_whitespace().map(str::to_owned).collect();
-        self.servers.insert(
-            name.to_owned(),
-            McpServerConfig::Stdio(StdioServerConfig {
-                command: CommandSpec::List(parts),
-                args: Vec::new(),
-                env: BTreeMap::new(),
-                timeout_ms: None,
-            }),
-        );
-        self.validate()
+        let server = McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(parts),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: None,
+        });
+        validate_server(name, &server)?;
+        self.servers.insert(name.to_owned(), server);
+        Ok(())
     }
 
     /// Parses an `--http NAME=URL` CLI argument and inserts it into `servers`.
     pub fn add_http_cli(&mut self, spec: &str) -> Result<(), ConfigError> {
         let (name, url) = split_cli_spec(spec)?;
-        self.servers.insert(
-            name.to_owned(),
-            McpServerConfig::Http(HttpServerConfig {
-                url: url.trim().to_owned(),
-                headers: BTreeMap::new(),
-                timeout_ms: None,
-            }),
-        );
-        self.validate()
+        let server = McpServerConfig::Http(HttpServerConfig {
+            url: url.trim().to_owned(),
+            headers: BTreeMap::new(),
+            timeout_ms: None,
+        });
+        validate_server(name, &server)?;
+        self.servers.insert(name.to_owned(), server);
+        Ok(())
     }
 
     /// Validates all configured server entries.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (name, server) in &self.servers {
-            if name.is_empty()
-                || name.contains("__")
-                || name.contains(crate::protocol::COMMAND_NAME_SEPARATOR)
-            {
-                return Err(ConfigError::InvalidServer {
-                    name: name.clone(),
-                    reason: format!(
-                        "server name must be non-empty and must not contain `__` or `{}`",
-                        crate::protocol::COMMAND_NAME_SEPARATOR
-                    ),
-                });
-            }
-            match server {
-                McpServerConfig::Stdio(stdio) => {
-                    if stdio.argv().is_empty() || stdio.argv()[0].is_empty() {
-                        return Err(ConfigError::InvalidServer {
-                            name: name.clone(),
-                            reason: "stdio command must contain an executable".to_owned(),
-                        });
-                    }
-                }
-
-                McpServerConfig::Http(http) => {
-                    if !(http.url.starts_with("http://") || http.url.starts_with("https://")) {
-                        return Err(ConfigError::InvalidServer {
-                            name: name.clone(),
-                            reason: "HTTP server URL must start with http:// or https://"
-                                .to_owned(),
-                        });
-                    }
-                }
-            }
+            validate_server(name, server)?;
         }
         Ok(())
     }
+}
+
+fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigError> {
+    if name.is_empty()
+        || name.contains("__")
+        || name.contains(crate::protocol::COMMAND_NAME_SEPARATOR)
+    {
+        return Err(ConfigError::InvalidServer {
+            name: name.to_owned(),
+            reason: format!(
+                "server name must be non-empty and must not contain `__` or `{}`",
+                crate::protocol::COMMAND_NAME_SEPARATOR
+            ),
+        });
+    }
+    match server {
+        McpServerConfig::Stdio(stdio) => {
+            if stdio.argv().is_empty() || stdio.argv()[0].is_empty() {
+                return Err(ConfigError::InvalidServer {
+                    name: name.to_owned(),
+                    reason: "stdio command must contain an executable".to_owned(),
+                });
+            }
+        }
+
+        McpServerConfig::Http(http) => {
+            if !(http.url.starts_with("http://") || http.url.starts_with("https://")) {
+                return Err(ConfigError::InvalidServer {
+                    name: name.to_owned(),
+                    reason: "HTTP server URL must start with http:// or https://".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn split_cli_spec(spec: &str) -> Result<(&str, &str), ConfigError> {
@@ -310,6 +312,7 @@ mod tests {
         assert!(config.add_http_cli("bad=ftp://example.com").is_err());
         assert!(config.add_stdio_cli("bad__name=echo hi").is_err());
         assert!(config.add_stdio_cli("bad:name=echo hi").is_err());
+        assert_eq!(config.servers.len(), 2);
     }
 
     #[test]

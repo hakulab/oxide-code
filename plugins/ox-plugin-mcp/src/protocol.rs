@@ -5,11 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use ox_jsonrpc::{
-    INTERNAL_ERROR as RPC_INTERNAL_ERROR, INVALID_PARAMS as RPC_INVALID_PARAMS,
-    METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, PARSE_ERROR as RPC_PARSE_ERROR,
-    Request as RpcRequest, Response as RpcResponse, RpcError,
-};
+pub use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
 
 /// Separator placed between the MCP server name and the MCP tool name.
 pub const TOOL_NAME_SEPARATOR: &str = "__";
@@ -152,7 +148,10 @@ mod tests {
 
         let err = RpcResponse::err(json!(2), RpcError::method_not_found("foo"));
         assert!(err.result.is_none());
-        assert_eq!(err.error.expect("error present").code, RPC_METHOD_NOT_FOUND);
+        assert_eq!(
+            err.error.expect("error present").code,
+            ox_jsonrpc::METHOD_NOT_FOUND
+        );
     }
 
     #[test]

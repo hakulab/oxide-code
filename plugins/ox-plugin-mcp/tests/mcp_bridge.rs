@@ -8,8 +8,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig};
-
-const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+use ox_plugin_mcp::mcp::MCP_PROTOCOL_VERSION;
 
 #[tokio::test]
 async fn mcp_bridge_http_initialize_list_call_shutdown() {
