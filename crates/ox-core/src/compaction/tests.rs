@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use indoc::{formatdoc, indoc};
 use serde_json::json;
@@ -17,6 +18,30 @@ use super::{
     find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
     format_transcript, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
+
+fn write_skill(
+    skills_root: &Path,
+    name: &str,
+    description: &str,
+    extra_frontmatter: &str,
+    body: &str,
+) {
+    let dir = skills_root.join(name);
+    std::fs::create_dir_all(&dir).expect("create skill dir");
+    let extra = if extra_frontmatter.is_empty() {
+        String::new()
+    } else {
+        format!("{extra_frontmatter}\n")
+    };
+    let content = formatdoc! {"
+        ---
+        name: {name}
+        description: {description}
+        {extra}---
+        {body}
+    "};
+    std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
+}
 
 #[test]
 fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
@@ -123,31 +148,20 @@ fn extract_files_tracks_modified_read_and_prior_summary() {
 fn extract_active_skills_skips_always_and_respects_budget() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
-    std::fs::create_dir_all(skills_dir.join("always-one")).unwrap();
-    std::fs::create_dir_all(skills_dir.join("on-demand")).unwrap();
-    std::fs::write(
-        skills_dir.join("always-one/SKILL.md"),
-        indoc! {"
-            ---
-            name: always-one
-            description: Always active
-            activation: always
-            ---
-            Always body.
-        "},
-    )
-    .unwrap();
-    std::fs::write(
-        skills_dir.join("on-demand/SKILL.md"),
-        indoc! {"
-            ---
-            name: on-demand
-            description: Loaded on demand
-            ---
-            On-demand body.
-        "},
-    )
-    .unwrap();
+    write_skill(
+        &skills_dir,
+        "always-one",
+        "Always active",
+        "activation: always",
+        "Always body.",
+    );
+    write_skill(
+        &skills_dir,
+        "on-demand",
+        "Loaded on demand",
+        "",
+        "On-demand body.",
+    );
 
     let registry = SkillRegistry::discover(&[skills_dir]);
     let prefix = vec![
@@ -228,31 +242,15 @@ fn resolve_compaction_prompt_follows_precedence() {
 fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
-    std::fs::create_dir_all(skills_dir.join("alpha-small")).unwrap();
-    std::fs::create_dir_all(skills_dir.join("beta-huge")).unwrap();
-    std::fs::write(
-        skills_dir.join("alpha-small/SKILL.md"),
-        indoc! {"
-            ---
-            name: alpha-small
-            description: Small prior skill
-            ---
-            Small body.
-        "},
-    )
-    .unwrap();
+    write_skill(
+        &skills_dir,
+        "alpha-small",
+        "Small prior skill",
+        "",
+        "Small body.",
+    );
     let huge_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 64);
-    std::fs::write(
-        skills_dir.join("beta-huge/SKILL.md"),
-        formatdoc! {"
-            ---
-            name: beta-huge
-            description: Oversized skill
-            ---
-            {huge_body}
-        "},
-    )
-    .unwrap();
+    write_skill(&skills_dir, "beta-huge", "Oversized skill", "", &huge_body);
 
     let registry = SkillRegistry::discover(&[skills_dir]);
     let prior = indoc! {r#"
@@ -312,18 +310,13 @@ async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
 async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
-    std::fs::create_dir_all(skills_dir.join("rust-style")).unwrap();
-    std::fs::write(
-        skills_dir.join("rust-style/SKILL.md"),
-        indoc! {"
-            ---
-            name: rust-style
-            description: Rust style guide
-            ---
-            Use indoc for multiline strings.
-        "},
-    )
-    .unwrap();
+    write_skill(
+        &skills_dir,
+        "rust-style",
+        "Rust style guide",
+        "",
+        "Use indoc for multiline strings.",
+    );
     let skills = SkillRegistry::discover(&[skills_dir]);
 
     let wire = ScriptedWire::new(vec![Ok(vec![
@@ -409,29 +402,15 @@ fn resolve_compaction_prompt_with_model_renders_placeholders() {
 fn format_active_skills_block_uses_fair_water_filling_budget() {
     let dir = tempdir().unwrap();
     let skills_root = dir.path().join("skills");
-
-    let small_dir = skills_root.join("a-small");
-    std::fs::create_dir_all(&small_dir).unwrap();
-    std::fs::write(
-        small_dir.join("SKILL.md"),
-        indoc! {"
-            ---
-            name: a-small
-            description: Small skill
-            ---
-            Keep this small skill intact.
-        "},
-    )
-    .unwrap();
-
-    let large_dir = skills_root.join("b-large");
-    std::fs::create_dir_all(&large_dir).unwrap();
+    write_skill(
+        &skills_root,
+        "a-small",
+        "Small skill",
+        "",
+        "Keep this small skill intact.",
+    );
     let large_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 500);
-    std::fs::write(
-        large_dir.join("SKILL.md"),
-        format!("---\nname: b-large\ndescription: Large skill\n---\n{large_body}\n"),
-    )
-    .unwrap();
+    write_skill(&skills_root, "b-large", "Large skill", "", &large_body);
 
     let registry = SkillRegistry::discover(&[skills_root]);
     let names = BTreeSet::from(["a-small".to_owned(), "b-large".to_owned()]);
@@ -472,15 +451,8 @@ fn format_transcript_fairly_budgets_tool_outputs() {
 fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
     let dir = tempdir().unwrap();
     let skills_root = dir.path().join("skills");
-
-    let skill_dir = skills_root.join("big-skill");
-    std::fs::create_dir_all(&skill_dir).unwrap();
     let body = "z".repeat(256);
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        format!("---\nname: big-skill\ndescription: Oversized skill\n---\n{body}\n"),
-    )
-    .unwrap();
+    write_skill(&skills_root, "big-skill", "Oversized skill", "", &body);
 
     let registry = SkillRegistry::discover(&[skills_root]);
     let names = BTreeSet::from(["big-skill".to_owned()]);

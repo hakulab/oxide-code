@@ -7,45 +7,48 @@ use super::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
 #[test]
 fn default_keymap_maps_core_bindings_and_reserves_esc() {
     let keymap = Keymap::default();
-
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-        Some(CommandId::Quit)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        Some(CommandId::QuitIfEmpty)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
-        Some(CommandId::ClearScreen)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
-        Some(CommandId::ToggleExpand)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        Some(CommandId::DismissOverlay)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(
+    let expected = [
+        (KeyCode::Char('c'), KeyModifiers::CONTROL, CommandId::Quit),
+        (
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL,
+            CommandId::QuitIfEmpty,
+        ),
+        (
+            KeyCode::Char('l'),
+            KeyModifiers::CONTROL,
+            CommandId::ClearScreen,
+        ),
+        (
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+            CommandId::ToggleExpand,
+        ),
+        (KeyCode::Esc, KeyModifiers::NONE, CommandId::DismissOverlay),
+        (
             KeyCode::Char('P'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT
-        )),
-        Some(CommandId::OpenPalette)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
-        Some(CommandId::SteerInterrupt)
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            CommandId::OpenPalette,
+        ),
+        (
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+            CommandId::SteerInterrupt,
+        ),
+        (
             KeyCode::Char('p'),
-            KeyModifiers::SUPER | KeyModifiers::SHIFT
-        )),
-        Some(CommandId::OpenPalette)
-    );
+            KeyModifiers::SUPER | KeyModifiers::SHIFT,
+            CommandId::OpenPalette,
+        ),
+    ];
+
+    for (code, modifiers, command) in expected {
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(code, modifiers)),
+            Some(command),
+            "expected ({code:?}, {modifiers:?}) -> {command:?}"
+        );
+    }
 }
 
 #[test]
@@ -305,58 +308,34 @@ fn from_config_overrides_unbinds_and_validates() {
 #[test]
 fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
     let keymap = Keymap::default();
-    let format_chords = |cmd| -> Vec<String> {
-        keymap
+    let cases: &[(CommandId, &[&str])] = &[
+        (CommandId::MoveWordLeft, &["Ctrl+Left", "Alt+Left"]),
+        (CommandId::MoveWordRight, &["Ctrl+Right", "Alt+Right"]),
+        (CommandId::MoveLineStart, &["Home", "Ctrl+A", "Cmd+Left"]),
+        (CommandId::MoveLineEnd, &["End", "Ctrl+E", "Cmd+Right"]),
+        (CommandId::MoveCursorHome, &["Ctrl+Home", "Cmd+Up"]),
+        (CommandId::MoveCursorEnd, &["Ctrl+End", "Cmd+Down"]),
+        (
+            CommandId::KillWordLeft,
+            &["Ctrl+Backspace", "Ctrl+W", "Alt+Backspace"],
+        ),
+        (CommandId::KillWordRight, &["Ctrl+Delete", "Alt+Delete"]),
+        (CommandId::KillToLineStart, &["Ctrl+U", "Cmd+Backspace"]),
+        (
+            CommandId::InsertNewline,
+            &["Shift+Enter", "Ctrl+J", "Alt+Enter"],
+        ),
+        (CommandId::OpenPalette, &["Ctrl+Shift+P", "Shift+Cmd+P"]),
+    ];
+
+    for &(cmd, expected) in cases {
+        let actual: Vec<String> = keymap
             .chords_for(cmd)
             .into_iter()
             .map(|c| c.to_string())
-            .collect()
-    };
-
-    assert_eq!(
-        format_chords(CommandId::MoveWordLeft),
-        ["Ctrl+Left", "Alt+Left"]
-    );
-    assert_eq!(
-        format_chords(CommandId::MoveWordRight),
-        ["Ctrl+Right", "Alt+Right"]
-    );
-    assert_eq!(
-        format_chords(CommandId::MoveLineStart),
-        ["Home", "Ctrl+A", "Cmd+Left"]
-    );
-    assert_eq!(
-        format_chords(CommandId::MoveLineEnd),
-        ["End", "Ctrl+E", "Cmd+Right"]
-    );
-    assert_eq!(
-        format_chords(CommandId::MoveCursorHome),
-        ["Ctrl+Home", "Cmd+Up"]
-    );
-    assert_eq!(
-        format_chords(CommandId::MoveCursorEnd),
-        ["Ctrl+End", "Cmd+Down"]
-    );
-    assert_eq!(
-        format_chords(CommandId::KillWordLeft),
-        ["Ctrl+Backspace", "Ctrl+W", "Alt+Backspace"]
-    );
-    assert_eq!(
-        format_chords(CommandId::KillWordRight),
-        ["Ctrl+Delete", "Alt+Delete"]
-    );
-    assert_eq!(
-        format_chords(CommandId::KillToLineStart),
-        ["Ctrl+U", "Cmd+Backspace"]
-    );
-    assert_eq!(
-        format_chords(CommandId::InsertNewline),
-        ["Shift+Enter", "Ctrl+J", "Alt+Enter"]
-    );
-    assert_eq!(
-        format_chords(CommandId::OpenPalette),
-        ["Ctrl+Shift+P", "Shift+Cmd+P"]
-    );
+            .collect();
+        assert_eq!(actual, expected, "chords_for({cmd:?})");
+    }
 }
 
 #[test]
@@ -397,50 +376,39 @@ fn key_sequence_parses_formats_and_rejects_empty() {
 #[test]
 fn default_keymap_resolves_multi_key_sequences_and_prefixes() {
     let keymap = Keymap::default();
+    let esc = KeyChord::plain(KeyCode::Esc);
+    let cases: &[(&[KeyChord], KeyMatch)] = &[
+        (&[], KeyMatch::None),
+        (&[esc], KeyMatch::ExactAndPrefix(CommandId::DismissOverlay)),
+        (&[esc, esc], KeyMatch::Exact(CommandId::OpenRewind)),
+        (&[KeyChord::ctrl('x')], KeyMatch::Prefix),
+        (
+            &[KeyChord::ctrl('x'), KeyChord::ctrl('e')],
+            KeyMatch::Exact(CommandId::OpenEditor),
+        ),
+        (
+            &[KeyChord::ctrl('g')],
+            KeyMatch::Exact(CommandId::OpenEditor),
+        ),
+        (&[KeyChord::ctrl('x'), KeyChord::ctrl('a')], KeyMatch::None),
+    ];
 
-    assert_eq!(
-        keymap.resolve_sequence(&[]),
-        KeyMatch::None,
-        "empty prefix should not match"
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::plain(KeyCode::Esc)]),
-        KeyMatch::ExactAndPrefix(CommandId::DismissOverlay)
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::plain(KeyCode::Esc), KeyChord::plain(KeyCode::Esc),]),
-        KeyMatch::Exact(CommandId::OpenRewind)
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::ctrl('x')]),
-        KeyMatch::Prefix
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::ctrl('x'), KeyChord::ctrl('e')]),
-        KeyMatch::Exact(CommandId::OpenEditor)
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::ctrl('g')]),
-        KeyMatch::Exact(CommandId::OpenEditor)
-    );
-    assert_eq!(
-        keymap.resolve_sequence(&[KeyChord::ctrl('x'), KeyChord::ctrl('a')]),
-        KeyMatch::None
-    );
+    for (seq, expected) in cases {
+        assert_eq!(keymap.resolve_sequence(seq), *expected, "seq: {seq:?}");
+    }
 
-    let editor_sequences: Vec<String> = keymap
-        .sequences_for(CommandId::OpenEditor)
-        .into_iter()
-        .map(|seq| seq.to_string())
-        .collect();
-    assert_eq!(editor_sequences, ["Ctrl+G", "Ctrl+X Ctrl+E"]);
-
-    let rewind_sequences: Vec<String> = keymap
-        .sequences_for(CommandId::OpenRewind)
-        .into_iter()
-        .map(|seq| seq.to_string())
-        .collect();
-    assert_eq!(rewind_sequences, ["Esc Esc"]);
+    let format_sequences = |cmd| -> Vec<String> {
+        keymap
+            .sequences_for(cmd)
+            .into_iter()
+            .map(|seq| seq.to_string())
+            .collect()
+    };
+    assert_eq!(
+        format_sequences(CommandId::OpenEditor),
+        ["Ctrl+G", "Ctrl+X Ctrl+E"]
+    );
+    assert_eq!(format_sequences(CommandId::OpenRewind), ["Esc Esc"]);
 }
 
 #[test]

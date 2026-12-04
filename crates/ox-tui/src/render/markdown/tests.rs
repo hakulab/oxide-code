@@ -1,5 +1,6 @@
 use indoc::indoc;
 use ratatui::style::Modifier;
+use ratatui::text::Line;
 
 use crate::style::theme::Theme;
 
@@ -8,6 +9,13 @@ use super::{
     CodeBlockSnippet, MarkdownCache, THEMATIC_BREAK_RULE, extract_code_blocks, render_markdown,
     render_markdown_incremental,
 };
+
+fn rendered_lines(lines: &[Line<'_>]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect()
+}
 
 #[test]
 fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
@@ -101,10 +109,7 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
     .trim_end();
 
     let lines = render_markdown(md, None, &theme);
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert_eq!(
         rendered,
@@ -140,36 +145,103 @@ fn render_markdown_styles_italic_and_strikethrough() {
 fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() {
     let theme = Theme::default();
     let prefix = Some(("ox> ", theme.message.assistant_prefix));
-    let full = indoc! {r#"
-        # Plan
+    let cases = [
+        (
+            "mixed blocks with prefix",
+            prefix,
+            indoc! {r#"
+                # Plan
 
-        > Important note
+                > Important note
 
-        ---
+                ---
 
-        - Step one with `ox`
+                - Step one with `ox`
 
-        ```rust
-        fn hello() {
-            println!("hi");
+                ```rust
+                fn hello() {
+                    println!("hi");
+                }
+                ```
+
+                Done with **streaming**.
+
+            "#},
+        ),
+        (
+            "tables and multiline code",
+            prefix,
+            indoc! {"
+                | Key | Value |
+                | :--- | ---: |
+                | `a` | 1 |
+
+                ```rust
+                /* multi
+                line */
+                fn run() -> usize { 42 }
+                ```
+
+                Done.
+
+            "},
+        ),
+        (
+            "leading pipe-free table",
+            None,
+            indoc! {"
+                a | b
+                ---|---
+                1 | 2
+
+                Done.
+
+            "},
+        ),
+        (
+            "inline links",
+            prefix,
+            indoc! {"
+                See [docs](https://example.com) and http://example.com/path.
+
+                Ref hakula139/oxide-code#1007 and `https://ignored.example.com`.
+
+                Done.
+
+            "},
+        ),
+        (
+            "multiline inline formatting",
+            None,
+            indoc! {"
+                Start with **bold across
+                two lines** and *italic
+                lines* and ~~struck
+                lines~~ and [link
+                label](https://example.com).
+
+                Next paragraph.
+
+            "},
+        ),
+    ];
+
+    for (name, case_prefix, full) in cases {
+        let mut cache = MarkdownCache::new();
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let slice = &full[..end];
+            let incremental = render_markdown_incremental(&mut cache, slice, case_prefix, &theme);
+            let expected = render_markdown(slice, case_prefix, &theme);
+            assert_eq!(
+                incremental, expected,
+                "{name}: mismatch at byte offset {end}"
+            );
         }
-        ```
-
-        Done with **streaming**.
-
-    "#};
-
-    let mut cache = MarkdownCache::new();
-    for end in 0..=full.len() {
-        if !full.is_char_boundary(end) {
-            continue;
-        }
-        let slice = &full[..end];
-        let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
-        let expected = render_markdown(slice, prefix, &theme);
-        assert_eq!(incremental, expected, "mismatch at byte offset {end}");
+        assert_eq!(cache.cached_len(), full.len(), "{name}: final cached_len");
     }
-    assert_eq!(cache.cached_len(), full.len());
 }
 
 #[test]
@@ -288,12 +360,7 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
 
     for (name, md, ascii, expected) in cases {
         let lines = super::render_markdown_with_options(md, None, &theme, Some(20), ascii);
-        let rendered: Vec<String> = lines
-            .iter()
-            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect();
-
-        assert_eq!(rendered, expected, "{name}");
+        assert_eq!(rendered_lines(&lines), expected, "{name}");
     }
 }
 
@@ -310,10 +377,7 @@ fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 5);
 
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert_eq!(rendered[0], "┌──────┬────────┬───────┐");
     assert_eq!(rendered[1], "│ Left │ Center │ Right │");
@@ -391,10 +455,7 @@ fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking(
     let lines = super::render_markdown_with_width(md, None, &theme, Some(20));
     assert_eq!(lines.len(), 5);
 
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert!(rendered[3].contains('…'));
     for (idx, row) in rendered.iter().enumerate() {
@@ -419,70 +480,10 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 6);
 
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert_eq!(rendered[0].chars().count(), rendered[3].chars().count());
     assert_eq!(rendered[0].chars().count(), rendered[4].chars().count());
-}
-
-#[test]
-fn render_markdown_incremental_matches_full_for_tables_and_multiline_code() {
-    let theme = Theme::default();
-    let prefix = Some(("ox> ", theme.message.assistant_prefix));
-    let full = indoc! {"
-        | Key | Value |
-        | :--- | ---: |
-        | `a` | 1 |
-
-        ```rust
-        /* multi
-        line */
-        fn run() -> usize { 42 }
-        ```
-
-        Done.
-
-    "};
-
-    let mut cache = MarkdownCache::new();
-    for end in 0..=full.len() {
-        if !full.is_char_boundary(end) {
-            continue;
-        }
-        let slice = &full[..end];
-        let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
-        let expected = render_markdown(slice, prefix, &theme);
-        assert_eq!(incremental, expected, "mismatch at byte offset {end}");
-    }
-    assert_eq!(cache.cached_len(), full.len());
-}
-
-#[test]
-fn render_markdown_incremental_matches_full_for_leading_pipe_free_table() {
-    let theme = Theme::default();
-    let full = indoc! {"
-        a | b
-        ---|---
-        1 | 2
-
-        Done.
-
-    "};
-
-    let mut cache = MarkdownCache::new();
-    for end in 0..=full.len() {
-        if !full.is_char_boundary(end) {
-            continue;
-        }
-        let slice = &full[..end];
-        let incremental = render_markdown_incremental(&mut cache, slice, None, &theme);
-        let expected = render_markdown(slice, None, &theme);
-        assert_eq!(incremental, expected, "mismatch at byte offset {end}");
-    }
-    assert_eq!(cache.cached_len(), full.len());
 }
 
 #[test]
@@ -592,32 +593,6 @@ fn render_markdown_underlines_links_inside_gfm_tables() {
 }
 
 #[test]
-fn render_markdown_incremental_matches_full_with_inline_links() {
-    let theme = Theme::default();
-    let prefix = Some(("ox> ", theme.message.assistant_prefix));
-    let full = indoc! {"
-        See [docs](https://example.com) and http://example.com/path.
-
-        Ref hakula139/oxide-code#1007 and `https://ignored.example.com`.
-
-        Done.
-
-    "};
-
-    let mut cache = MarkdownCache::new();
-    for end in 0..=full.len() {
-        if !full.is_char_boundary(end) {
-            continue;
-        }
-        let slice = &full[..end];
-        let incremental = render_markdown_incremental(&mut cache, slice, prefix, &theme);
-        let expected = render_markdown(slice, prefix, &theme);
-        assert_eq!(incremental, expected, "mismatch at byte offset {end}");
-    }
-    assert_eq!(cache.cached_len(), full.len());
-}
-
-#[test]
 fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
     let theme = Theme::default();
     let md = indoc! {"
@@ -629,39 +604,9 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
     .trim_end();
 
     let lines = render_markdown(md, None, &theme);
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "│ let x = 1;"]);
-}
-
-#[test]
-fn render_markdown_incremental_matches_full_for_multiline_inline_formatting() {
-    let theme = Theme::default();
-    let full = indoc! {"
-        Start with **bold across
-        two lines** and *italic
-        lines* and ~~struck
-        lines~~ and [link
-        label](https://example.com).
-
-        Next paragraph.
-
-    "};
-
-    let mut cache = MarkdownCache::new();
-    for end in 0..=full.len() {
-        if !full.is_char_boundary(end) {
-            continue;
-        }
-        let slice = &full[..end];
-        let incremental = render_markdown_incremental(&mut cache, slice, None, &theme);
-        let expected = render_markdown(slice, None, &theme);
-        assert_eq!(incremental, expected, "mismatch at byte offset {end}");
-    }
-    assert_eq!(cache.cached_len(), full.len());
 }
 
 #[test]
@@ -682,10 +627,7 @@ fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
     "};
 
     let lines = render_markdown(md, None, &theme);
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect();
+    let rendered = rendered_lines(&lines);
 
     assert_eq!(rendered[0], "Hello 世界");
     assert_eq!(rendered[1], "");
