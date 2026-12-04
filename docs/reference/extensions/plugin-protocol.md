@@ -139,7 +139,11 @@ Response:
 {"jsonrpc":"2.0","id":4,"result":{"content":"## Weekly Usage\n...","description":"Weekly usage summary","mode":"markdown"}}
 ```
 
-`mode` is optional and controls how the host handles `content`: `"markdown"` (default) renders a Markdown transcript entry, `"system"` appends a plain system notice, and `"prompt"` submits `content` as a user prompt to the agent.
+`mode` is optional and controls how the host handles `content`:
+
+- `"markdown"` (default): Renders a Markdown transcript entry.
+- `"system"`: Appends a plain system notice.
+- `"prompt"`: Submits `content` as a user prompt to the agent.
 
 ### `hook/invoke`
 
