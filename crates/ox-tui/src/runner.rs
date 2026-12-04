@@ -946,28 +946,39 @@ impl Drop for TerminalGuard {
 mod tests {
     use std::io;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
     use futures_util::stream;
-    use ox_core::agent::{Agent, AgentConfig};
-    use ox_core::client::{
-        ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage,
-        Wire,
-    };
-    use ox_core::tools::{ToolContext, ToolRegistry};
     use ratatui::Terminal;
     use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
     use ratatui::buffer::Cell;
     use ratatui::layout::{Position, Size};
     use tokio::sync::mpsc;
 
+    use ox_core::agent::{
+        Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, SteeringMode,
+        SteeringReceiver,
+    };
+    use ox_core::client::{
+        ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage,
+        Wire,
+    };
+    use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+    use ox_core::message::Message;
+    use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
+    use ox_core::state::StateStore;
+    use ox_core::tools::{ToolContext, ToolRegistry};
+
     use crate::app::{App, AppStatus, TranscriptEntry};
+    use crate::input::command::StatsRange;
 
     use super::{
-        EditorOutcome, enter_screen, leave_screen, open_in_external_editor_with, run_loop,
+        ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, enter_screen,
+        format_shell_output, handle_show_stats, leave_screen, open_in_external_editor_with,
+        record_turn_usage, run_local_shell_command, run_loop,
     };
 
     const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1450,8 +1461,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_forwards_mouse_wheel_events_to_app() {
-        use crossterm::event::{MouseEvent, MouseEventKind};
-
         let backend = TestBackend::new(80, 12);
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gemini-4-hydrogen");
@@ -1533,8 +1542,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_with_fork_handles_ok_none_and_error() {
-        use ox_core::message::Message;
-
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("test-model").with_messages(vec![
@@ -1607,8 +1614,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
-        use ox_core::agent::{AgentEvent, SteeringMode};
-
         let mut app = App::new("gemini-4-hydrogen");
         let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
         let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<(String, SteeringMode)>();
@@ -1699,9 +1704,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
-        use ox_core::agent::{AgentEvent, AgentStopReason};
-        use ox_core::message::Message;
-
         let backend = TestBackend::new(80, 12);
         let mut terminal = Terminal::new(backend).expect("create test terminal");
         let mut app = App::new("gemini-4-hydrogen");
@@ -1825,8 +1827,6 @@ mod tests {
 
     #[tokio::test]
     async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates_utf8() {
-        use super::{MAX_SHELL_OUTPUT_BYTES, format_shell_output, run_local_shell_command};
-
         let (output, code) =
             run_local_shell_command("printf 'out'; printf 'err' >&2; exit 7", None).await;
         assert_eq!(code, Some(7));
@@ -1843,16 +1843,6 @@ mod tests {
 
     #[test]
     fn record_turn_usage_and_handle_show_stats_cover_store_and_fallback() {
-        use std::sync::{Arc, Mutex};
-
-        use ox_core::client::Usage;
-        use ox_core::state::StateStore;
-
-        use crate::app::TranscriptEntry;
-        use crate::input::command::StatsRange;
-
-        use super::{handle_show_stats, record_turn_usage};
-
         let mut no_store_app = App::new("gemini-4-hydrogen");
         record_turn_usage(
             &no_store_app,
@@ -1969,12 +1959,6 @@ mod tests {
 
     #[test]
     fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
-        use ox_core::agent::{AgentEventStream, SteeringReceiver};
-        use ox_core::message::Message;
-        use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
-
-        use super::{ActiveTurn, LoopHandlers};
-
         let mut app = App::new("test-model");
         let mut active_turn = ActiveTurn {
             stream: None,
@@ -2072,9 +2056,6 @@ mod tests {
 
     #[test]
     fn apply_compact_result_replaces_messages_and_handles_errors() {
-        use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
-        use ox_core::message::Message;
-
         let mut app = App::new("test-model").with_messages(vec![
             Message::user("first"),
             Message::assistant("reply"),

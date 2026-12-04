@@ -412,6 +412,7 @@ mod tests {
 
     use super::*;
     use crate::client::{ClientError, ResponseEvent, StopReason};
+    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use crate::test_support::ScriptedWire;
 
     fn text_turn(
@@ -660,8 +661,6 @@ mod tests {
 
     #[tokio::test]
     async fn subagent_fires_subagent_stop_hook_on_completion() {
-        use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-
         let dir = tempdir().unwrap();
         let marker = dir.path().join("subagent_stopped.txt");
         let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done", 2, 1))]));
