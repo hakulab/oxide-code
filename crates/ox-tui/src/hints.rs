@@ -1,7 +1,6 @@
 //! Contextual, rate-limited hint engine for the TUI.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ox_core::state::StateStore;
 use serde::{Deserialize, Serialize};
@@ -299,16 +298,6 @@ impl HintEngine {
             (None, None) => None,
         }
     }
-}
-
-/// Returns the current Unix epoch timestamp in milliseconds.
-#[must_use]
-pub fn now_millis() -> u64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
 const fn matches_trigger(trigger: &HintTrigger, ctx: &HintContext) -> bool {

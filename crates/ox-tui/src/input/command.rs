@@ -454,15 +454,27 @@ impl CommandRegistry {
         let (name, args) = rest
             .split_once(char::is_whitespace)
             .map_or((rest, ""), |(cmd, tail)| (cmd, tail.trim()));
-        let canonical = self.aliases.get(name).map_or(name, String::as_str);
 
-        if let Some(cmd) = self.commands.get(canonical) {
-            Some((cmd.handler)(args, ctx))
+        if let Some(effect) = self.dispatch_by_name(name, args, ctx) {
+            Some(effect)
         } else {
             Some(CommandEffect::SystemMessage(format!(
                 "unknown command: {prefix}{name} (try {prefix}help)"
             )))
         }
+    }
+
+    /// Dispatches a registered command by canonical name or alias without parsing a prefix.
+    pub fn dispatch_by_name(
+        &self,
+        name: &str,
+        args: &str,
+        ctx: &CommandContext<'_>,
+    ) -> Option<CommandEffect> {
+        let canonical = self.aliases.get(name).map_or(name, String::as_str);
+        self.commands
+            .get(canonical)
+            .map(|cmd| (cmd.handler)(args, ctx))
     }
 
     /// Dispatches a slash command with an empty default [`CommandContext`].
@@ -676,26 +688,25 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
     CommandEffect::WriteFile { path, content }
 }
 
-fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
+/// Formats a `<skill name="...">` XML block with trimmed body content.
+#[must_use]
+pub(crate) fn format_skill_block(name: &str, body: &str) -> String {
     let body = body.trim();
-    if args.is_empty() {
-        indoc::formatdoc! {"
-            <skill name=\"{name}\">
-            {body}
-            </skill>
-        "}
-        .trim_end()
-        .to_owned()
-    } else {
-        indoc::formatdoc! {"
-            <skill name=\"{name}\">
-            {body}
-            </skill>
+    indoc::formatdoc! {"
+        <skill name=\"{name}\">
+        {body}
+        </skill>
+    "}
+    .trim_end()
+    .to_owned()
+}
 
-            {args}
-        "}
-        .trim_end()
-        .to_owned()
+fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
+    let block = format_skill_block(name, body);
+    if args.is_empty() {
+        block
+    } else {
+        format!("{block}\n\n{args}")
     }
 }
 

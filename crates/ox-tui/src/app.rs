@@ -15,9 +15,9 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{PluginClient, PluginCommandContext};
 use ox_core::session::is_user_turn;
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
+use ox_core::state::{StateStore, now_millis};
 
-use crate::hints::{ActiveHint, HintContext, HintEngine, now_millis};
+use crate::hints::{ActiveHint, HintContext, HintEngine};
 use crate::input::command::{CommandRegistry, StatsRange};
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
@@ -192,6 +192,22 @@ struct PendingChord {
     started_at: Instant,
 }
 
+/// Purpose-specific metadata attached to an active [`Overlay`].
+#[derive(Debug, Clone)]
+enum OverlayKind {
+    Generic,
+    ReverseSearch,
+    RewindPicker { prefill: bool },
+    CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
+}
+
+/// Active inline overlay paired with its completion handler metadata.
+#[derive(Debug, Clone)]
+struct ActiveOverlay {
+    overlay: Overlay,
+    kind: OverlayKind,
+}
+
 /// State of the interactive terminal UI.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -212,9 +228,6 @@ pub struct App {
     history: Vec<String>,
     history_index: Option<usize>,
     history_draft: Option<String>,
-    reverse_search_active: bool,
-    rewind_picker_prefill: Option<bool>,
-    copy_code_blocks: Option<Vec<CodeBlockSnippet>>,
     scroll: u16,
     status: AppStatus,
     usage: Usage,
@@ -233,7 +246,8 @@ pub struct App {
     plugins: Vec<Arc<PluginClient>>,
     skills: Option<Arc<SkillRegistry>>,
     active_trigger: Option<ActiveTrigger>,
-    overlay: Option<Overlay>,
+    cached_trigger_files: Option<Vec<String>>,
+    overlay: Option<ActiveOverlay>,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
@@ -264,9 +278,6 @@ impl App {
             history: Vec::new(),
             history_index: None,
             history_draft: None,
-            reverse_search_active: false,
-            rewind_picker_prefill: None,
-            copy_code_blocks: None,
             scroll: 0,
             status: AppStatus::Idle,
             usage: Usage::default(),
@@ -285,6 +296,7 @@ impl App {
             plugins: Vec::new(),
             skills: None,
             active_trigger: None,
+            cached_trigger_files: None,
             overlay: None,
             last_overlay_outcome: None,
             subagents: Vec::new(),
@@ -434,7 +446,7 @@ impl App {
             has_tool_error,
             has_collapsed_tools,
             has_long_input,
-            now_ms: now_millis(),
+            now_ms: u64::try_from(now_millis()).unwrap_or(0),
         };
 
         if let Some(store) = self.state_store.clone()
@@ -647,6 +659,7 @@ impl App {
         self.history_index = None;
         self.history_draft = None;
         self.active_trigger = None;
+        self.cached_trigger_files = None;
     }
 
     /// Appends a system notice to the transcript and scrolls to the bottom.
@@ -768,16 +781,17 @@ impl App {
     }
 
     /// Returns the active inline [`Overlay`], if any.
-    pub const fn overlay(&self) -> Option<&Overlay> {
-        self.overlay.as_ref()
+    pub fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref().map(|active| &active.overlay)
     }
 
     /// Opens an inline [`Overlay`] above the input box.
     pub fn open_overlay(&mut self, overlay: Overlay) {
-        self.reverse_search_active = false;
-        self.rewind_picker_prefill = None;
-        self.copy_code_blocks = None;
-        self.overlay = Some(overlay);
+        self.open_overlay_with_kind(overlay, OverlayKind::Generic);
+    }
+
+    fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
+        self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 
     /// Opens the searchable command palette populated from registered slash commands and keymap
@@ -1525,7 +1539,10 @@ mod tests {
         assert!(app.overlay().is_none());
         assert_eq!(
             app.last_overlay_outcome(),
-            Some(&OverlayOutcome::Selected("two".into()))
+            Some(&OverlayOutcome::Selected {
+                index: 1,
+                value: "two".into(),
+            })
         );
 
         // /quit exits cleanly
@@ -1943,7 +1960,7 @@ mod tests {
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
         assert!(matches!(
             app.entries().last(),
-            Some(TranscriptEntry::System(msg)) if msg.contains("cannot fork while a turn is in progress")
+            Some(TranscriptEntry::System(msg)) if msg.contains("Cannot fork while the agent is busy.")
         ));
     }
 
@@ -2081,7 +2098,7 @@ mod tests {
         assert_eq!(
             app.entries().last(),
             Some(&TranscriptEntry::System(
-                "cannot rewind while the agent is busy".into()
+                "Cannot rewind while the agent is busy.".into()
             ))
         );
     }
@@ -2476,7 +2493,7 @@ mod tests {
         assert_eq!(
             app.entries().last(),
             Some(&TranscriptEntry::System(
-                "cannot attach files while the agent is busy".into()
+                "Cannot attach files while the agent is busy.".into()
             ))
         );
 
@@ -2523,7 +2540,7 @@ mod tests {
         assert_eq!(
             app.entries().last(),
             Some(&TranscriptEntry::System(
-                "Cannot compact while agent is running.".into()
+                "Cannot compact while the agent is busy.".into()
             ))
         );
     }
@@ -2540,7 +2557,7 @@ mod tests {
         assert_eq!(
             app.entries().last(),
             Some(&TranscriptEntry::System(
-                "Cannot clear transcript while agent is running.".into()
+                "Cannot clear transcript while the agent is busy.".into()
             ))
         );
     }
