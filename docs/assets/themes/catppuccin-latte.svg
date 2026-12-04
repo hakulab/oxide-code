@@ -12,7 +12,11 @@
     <text x="359.2" y="21" fill="#6c6f85" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - catppuccin-latte</text>
     <g>
       <rect x="148.6" y="190" width="163.8" height="18" fill="#ccd0da"/>
-      <rect x="16.0" y="532" width="686.4" height="18" fill="#ccd0da"/>
+      <rect x="16.0" y="532" width="15.6" height="18" fill="#ccd0da"/>
+      <rect x="31.6" y="532" width="132.6" height="18" fill="#7287fd"/>
+      <rect x="164.2" y="532" width="23.4" height="18" fill="#ccd0da"/>
+      <rect x="187.6" y="532" width="31.2" height="18" fill="#1e66f5"/>
+      <rect x="218.8" y="532" width="483.6" height="18" fill="#ccd0da"/>
     </g>
     <g>
       <rect x="23.80" y="46.00" width="1.95" height="18" fill="#209fb5"/>
@@ -300,6 +304,10 @@
       <rect x="679.00" y="522.40" width="7.80" height="1.20" fill="#7287fd"/>
       <rect x="686.80" y="522.40" width="7.80" height="1.20" fill="#7287fd"/>
       <rect x="694.60" y="522.40" width="7.80" height="1.20" fill="#7287fd"/>
+      <path d="M 31.60 532.00 A 7.80 9.00 0 0 0 31.60 550.00 Z" fill="#7287fd"/>
+      <path d="M 164.20 532.00 A 7.80 9.00 0 0 1 164.20 550.00 Z" fill="#7287fd"/>
+      <path d="M 187.60 532.00 A 7.80 9.00 0 0 0 187.60 550.00 Z" fill="#1e66f5"/>
+      <path d="M 218.80 532.00 A 7.80 9.00 0 0 1 218.80 550.00 Z" fill="#1e66f5"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#4c4f69">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
@@ -316,7 +324,7 @@
       <text y="401" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#4c4f69"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#4c4f69"> Dark  </tspan></text>
       <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#4c4f69"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#4c4f69"> Light </tspan></text>
       <text y="509" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#209fb5" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#4c4f69">Show the semantic slots table                                                         </tspan></text>
-      <text y="545" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#4c4f69" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#9ca0b0"> · </tspan><tspan x="164.2" textLength="54.6" lengthAdjust="spacing" fill="#1e66f5">Ctx: 9%</tspan></text>
+      <text y="545" xml:space="preserve"><tspan x="31.6" textLength="132.6" lengthAdjust="spacing" fill="#eff1f5" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="187.6" textLength="31.2" lengthAdjust="spacing" fill="#eff1f5">◐ 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="561" rx="9.5" ry="9.5" fill="none" stroke="#bcc0cc" stroke-width="1"/>

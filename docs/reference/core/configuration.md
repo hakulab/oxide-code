@@ -200,11 +200,11 @@ Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process 
 
 ## `[tui]`
 
-Optional declarative TUI preset, layout, input box (including `[tui.input.mouse]`, `[tui.input.paste]`, and `[tui.input.triggers]`), transcript chrome, glyph, and contextual hint (`[tui.hints]`) settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
+Optional declarative TUI preset, layout, input box, transcript chrome, glyph, and contextual hint settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
 
 ## `[statusline]`
 
-Optional TUI statusline layout style (`style`: `"default"`, `"compact"`, or `"powerline"`), segment layout, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
+Optional TUI statusline layout style, segment configuration, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
 
 ## `[keybindings]`
 

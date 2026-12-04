@@ -77,6 +77,14 @@ enum VectorGlyph {
     },
     /// Left one-quarter vertical bar (`▎`, U+258E).
     LeftQuarterBlock,
+    /// Powerline right-pointing triangle (``, U+E0B0).
+    PowerlineRight,
+    /// Powerline left-pointing triangle (``, U+E0B2).
+    PowerlineLeft,
+    /// Rounded right pill cap (``, U+E0B4).
+    PillRight,
+    /// Rounded left pill cap (``, U+E0B6).
+    PillLeft,
 }
 
 /// Renders a Ratatui [`Buffer`] into a deterministic, self-contained SVG string.
@@ -214,6 +222,34 @@ fn write_vector_glyph(
                 r#"      <rect x="{x0:.2}" y="{y0:.2}" width="{w:.2}" height="{CELL_H}" fill="{fg}"{opacity}/>"#
             );
         }
+        VectorGlyph::PowerlineRight => {
+            _ = writeln!(
+                svg,
+                r#"      <polygon points="{x0:.2},{y0:.2} {x1:.2},{cy:.2} {x0:.2},{y1:.2}" fill="{fg}"{opacity}/>"#
+            );
+        }
+        VectorGlyph::PowerlineLeft => {
+            _ = writeln!(
+                svg,
+                r#"      <polygon points="{x1:.2},{y0:.2} {x0:.2},{cy:.2} {x1:.2},{y1:.2}" fill="{fg}"{opacity}/>"#
+            );
+        }
+        VectorGlyph::PillRight => {
+            let rx = CELL_W;
+            let ry = f64::from(CELL_H) / 2.0;
+            _ = writeln!(
+                svg,
+                r#"      <path d="M {x0:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 1 {x0:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
+            );
+        }
+        VectorGlyph::PillLeft => {
+            let rx = CELL_W;
+            let ry = f64::from(CELL_H) / 2.0;
+            _ = writeln!(
+                svg,
+                r#"      <path d="M {x1:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 0 {x1:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
+            );
+        }
         VectorGlyph::Box {
             up,
             down,
@@ -313,6 +349,10 @@ fn classify_vector_glyph(symbol: &str) -> Option<VectorGlyph> {
             right: true,
         }),
         "▎" => Some(VectorGlyph::LeftQuarterBlock),
+        "\u{e0b0}" => Some(VectorGlyph::PowerlineRight),
+        "\u{e0b2}" => Some(VectorGlyph::PowerlineLeft),
+        "\u{e0b4}" => Some(VectorGlyph::PillRight),
+        "\u{e0b6}" => Some(VectorGlyph::PillLeft),
         _ => None,
     }
 }
@@ -714,5 +754,27 @@ mod tests {
         );
 
         assert!(svg.contains(r#"text-decoration="underline">   </tspan>"#));
+    }
+
+    #[test]
+    fn renders_powerline_and_pill_caps_as_vectors() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
+        buf.set_string(0, 0, "\u{e0b0}\u{e0b2}\u{e0b4}\u{e0b6}", style);
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "powerline-pill-caps".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert_eq!(svg.matches("<polygon ").count(), 2);
+        assert_eq!(svg.matches("<path ").count(), 2);
+        assert!(svg.contains(r##"fill="#b4befe""##));
+        for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
+            assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
+        }
     }
 }

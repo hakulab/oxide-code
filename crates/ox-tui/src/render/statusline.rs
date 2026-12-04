@@ -204,7 +204,8 @@ fn render_segment_statusline(
     theme: &Theme,
 ) -> Line<'static> {
     match config.style {
-        StatusLineStyle::Default => render_default_bar(config, ctx, theme),
+        StatusLineStyle::Pill => render_pill_bar(config, ctx, theme),
+        StatusLineStyle::Plain => render_plain_bar(config, ctx, theme),
         StatusLineStyle::Compact => render_compact_bar(config, ctx, theme),
         StatusLineStyle::Powerline => render_powerline_bar(config, ctx, theme),
     }
@@ -236,7 +237,212 @@ fn append_right_aligned(
     spans.extend(right_spans);
 }
 
-fn render_default_bar(
+fn render_pill_bar(
+    config: &StatusLineConfig,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    let bar_style = theme.chrome.status_bar;
+    let left_spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
+    let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
+
+    let mut spans = Vec::new();
+    spans.push(Span::styled(" ", bar_style));
+    spans.extend(left_spans);
+    append_right_aligned(&mut spans, right_spans, ctx.width, 1, 1, Some(bar_style));
+
+    Line::from(spans)
+}
+
+fn render_pill_group(
+    segments: &[StatusSegment],
+    thresholds: ContextThresholds,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let bar_style = theme.chrome.status_bar;
+    let mut out = Vec::new();
+    let mut first = true;
+
+    for segment in segments {
+        let Some((label, pill_bg, body_style)) =
+            render_pill_segment(segment, thresholds, ctx, theme)
+        else {
+            continue;
+        };
+        if !first {
+            out.push(Span::styled(" ", bar_style));
+        }
+        if ctx.ascii {
+            let cap_style = bar_style.patch(theme.chrome.muted);
+            out.push(Span::styled("[", cap_style));
+            out.push(Span::styled(label, body_style));
+            out.push(Span::styled("]", cap_style));
+        } else if let Some(bg) = pill_bg {
+            let cap_style = bar_style.fg(bg);
+            out.push(Span::styled("\u{e0b6}", cap_style));
+            out.push(Span::styled(label, body_style));
+            out.push(Span::styled("\u{e0b4}", cap_style));
+        } else {
+            out.push(Span::styled(label, body_style));
+        }
+        first = false;
+    }
+
+    out
+}
+
+fn pill_body_style(
+    bg: Option<ratatui::style::Color>,
+    fg: Option<ratatui::style::Color>,
+    bold: bool,
+    fallback: Style,
+) -> (Option<ratatui::style::Color>, Style) {
+    let Some(bg) = bg else {
+        let style = if bold {
+            fallback.add_modifier(Modifier::BOLD)
+        } else {
+            fallback
+        };
+        return (None, style);
+    };
+    let mut style = Style::default().bg(bg);
+    if let Some(fg) = fg {
+        style = style.fg(fg);
+    }
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    (Some(bg), style)
+}
+
+fn render_pill_segment(
+    segment: &StatusSegment,
+    thresholds: ContextThresholds,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Option<(String, Option<ratatui::style::Color>, Style)> {
+    let bar_style = theme.chrome.status_bar;
+    match segment {
+        StatusSegment::Model => {
+            let label = if ctx.ascii {
+                ctx.model_display.to_owned()
+            } else {
+                format!("◆ {}", ctx.model_display)
+            };
+            let (bg, style) = pill_body_style(
+                theme.overlay.selected.bg,
+                theme.overlay.selected.fg,
+                true,
+                bar_style,
+            );
+            Some((label, bg, style))
+        }
+
+        StatusSegment::Context => Some(render_pill_context(thresholds, ctx, theme)),
+
+        StatusSegment::Expanded => ctx.expanded.then(|| {
+            let label = if ctx.ascii {
+                "expanded".to_owned()
+            } else {
+                "▾ expanded".to_owned()
+            };
+            let (bg, style) =
+                pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+            (label, bg, style)
+        }),
+
+        StatusSegment::Status => render_pill_status(ctx, theme),
+
+        StatusSegment::Command(cmd) => {
+            let output = ctx.command_outputs.get(cmd)?;
+            let first_line = output.lines().next().unwrap_or_default().trim();
+            if first_line.is_empty() {
+                None
+            } else {
+                let (bg, style) =
+                    pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+                Some((first_line.to_owned(), bg, style))
+            }
+        }
+    }
+}
+
+fn context_tier_style(pct: u64, thresholds: ContextThresholds, theme: &Theme) -> Style {
+    if pct >= u64::from(thresholds.error_pct) {
+        theme.tool.error
+    } else if pct >= u64::from(thresholds.warn_pct) {
+        theme.tool.running
+    } else {
+        theme.tool.ok
+    }
+}
+
+fn render_pill_context(
+    thresholds: ContextThresholds,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> (String, Option<ratatui::style::Color>, Style) {
+    let bar_style = theme.chrome.status_bar;
+    if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
+        let pct = ctx.used_tokens.saturating_mul(100) / window;
+        let seg_style = context_tier_style(pct, thresholds, theme);
+        let label = if ctx.ascii {
+            format!("{pct}%")
+        } else {
+            format!("◐ {pct}%")
+        };
+        let (bg, style) =
+            pill_body_style(seg_style.fg, theme.overlay.selected.fg, false, seg_style);
+        (label, bg, style)
+    } else {
+        let used = format_tokens_k(ctx.used_tokens);
+        let label = if ctx.ascii {
+            used
+        } else {
+            format!("◐ {used}")
+        };
+        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+        (label, bg, style)
+    }
+}
+
+fn render_pill_status(
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Option<(String, Option<ratatui::style::Color>, Style)> {
+    let (label, seg_style) = match ctx.status {
+        AppStatus::Idle => return None,
+        AppStatus::Thinking => (
+            if ctx.ascii {
+                "thinking".to_owned()
+            } else {
+                "◌ thinking".to_owned()
+            },
+            theme.tool.running,
+        ),
+        AppStatus::Streaming => (
+            if ctx.ascii {
+                "streaming".to_owned()
+            } else {
+                "▸ streaming".to_owned()
+            },
+            theme.tool.ok,
+        ),
+        AppStatus::RunningTool(name) => (
+            if ctx.ascii {
+                name.clone()
+            } else {
+                format!("› {name}")
+            },
+            theme.tool.running,
+        ),
+    };
+    let (bg, style) = pill_body_style(seg_style.fg, theme.overlay.selected.fg, false, seg_style);
+    Some((label, bg, style))
+}
+
+fn render_plain_bar(
     config: &StatusLineConfig,
     ctx: &StatusContext<'_>,
     theme: &Theme,
@@ -335,11 +541,17 @@ fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
     }
 }
 
-fn apply_pill_bg(span: &Span<'static>, pill_style: Style) -> Span<'static> {
-    let style = match pill_style.bg {
+fn apply_pill_bg(span: &Span<'static>, pill_style: Style, theme: &Theme) -> Span<'static> {
+    let mut style = match pill_style.bg {
         Some(bg) => span.style.bg(bg),
         None => span.style,
     };
+    if pill_style.bg.is_some()
+        && pill_style.bg == theme.overlay.selected.bg
+        && let Some(fg) = theme.overlay.selected.fg
+    {
+        style = style.fg(fg);
+    }
     Span::styled(span.content.clone(), style)
 }
 
@@ -368,7 +580,7 @@ fn build_powerline_left(
             theme.chrome.status_bar
         };
         out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(item, pill));
+        out.push(apply_pill_bg(item, pill, theme));
         out.push(Span::styled(" ", pill));
         out.push(Span::styled(chevron, chevron_style(pill, next_bg)));
     }
@@ -390,7 +602,7 @@ fn build_powerline_right(
         };
         out.push(Span::styled(chevron, chevron_style(pill, prev_bg)));
         out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(item, pill));
+        out.push(apply_pill_bg(item, pill, theme));
         out.push(Span::styled(" ", pill));
     }
     out
@@ -469,13 +681,7 @@ fn render_context_segment(
 
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
-        let style = if pct >= u64::from(thresholds.error_pct) {
-            theme.tool.error
-        } else if pct >= u64::from(thresholds.warn_pct) {
-            theme.tool.running
-        } else {
-            theme.tool.ok
-        };
+        let style = context_tier_style(pct, thresholds, theme);
         let label = if compact {
             format!("{pct}%")
         } else {
@@ -549,6 +755,7 @@ mod tests {
     fn default_config_uses_model_context_and_busy_status_segments() {
         let cfg = StatusLineConfig::default();
         assert_eq!(cfg.command, None);
+        assert_eq!(cfg.style, StatusLineStyle::Pill);
         assert_eq!(cfg.left, vec![StatusSegment::Model, StatusSegment::Context]);
         assert_eq!(
             cfg.right,
@@ -648,8 +855,8 @@ mod tests {
 
         let idle_line = build_statusline(&app, render_ctx(&theme, false), 80);
         let idle_text: String = idle_line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(idle_text.contains("gemini-4-hydrogen"));
-        assert!(idle_text.contains("Ctx: 0k"));
+        assert!(idle_text.contains("◆ gemini-4-hydrogen"));
+        assert!(idle_text.contains("◐ 0k"));
         assert!(!idle_text.contains("idle"));
         assert!(!idle_text.contains("expanded"));
 
@@ -660,8 +867,8 @@ mod tests {
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        assert!(thinking_text.contains("expanded"));
-        assert!(thinking_text.contains("thinking"));
+        assert!(thinking_text.contains("▾ expanded"));
+        assert!(thinking_text.contains("◌ thinking"));
 
         app.apply_agent_event(AgentEvent::TextDelta("hello".into()));
         let streaming_line = build_statusline(&app, render_ctx(&theme, false), 80);
@@ -670,7 +877,7 @@ mod tests {
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        assert!(streaming_text.contains("streaming"));
+        assert!(streaming_text.contains("▸ streaming"));
 
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "t1".into(),
@@ -679,7 +886,7 @@ mod tests {
         });
         let tool_line = build_statusline(&app, render_ctx(&theme, false), 80);
         let tool_text: String = tool_line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(tool_text.contains("read"));
+        assert!(tool_text.contains("› read"));
     }
 
     #[test]
@@ -687,7 +894,9 @@ mod tests {
         let theme = Theme::default();
 
         // < 50%: ok
-        let mut app = App::new("m").with_context_window(100_000);
+        let mut app = App::new("m")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
             input_tokens: 1_500,
             output_tokens: 0,
@@ -738,7 +947,9 @@ mod tests {
         use ox_core::compaction::CompactionTrigger;
 
         let theme = Theme::default();
-        let mut app = App::new("m").with_context_window(100_000);
+        let mut app = App::new("m")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
 
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {
             input_tokens: 40_000,
@@ -791,10 +1002,12 @@ mod tests {
     #[test]
     fn build_statusline_respects_custom_context_thresholds() {
         let theme = Theme::default();
-        let config = StatusLineConfig::default().with_context_thresholds(ContextThresholds {
-            warn_pct: 20,
-            error_pct: 40,
-        });
+        let config = StatusLineConfig::default()
+            .with_style(StatusLineStyle::Plain)
+            .with_context_thresholds(ContextThresholds {
+                warn_pct: 20,
+                error_pct: 40,
+            });
         let mut app = App::new("m")
             .with_context_window(100_000)
             .with_statusline(config);
@@ -985,13 +1198,20 @@ mod tests {
         assert!(!ascii_text.contains('\u{e0b0}'));
         assert!(!ascii_text.contains('\u{e0b2}'));
 
-        // Serde deserialization for all three styles.
+        // Serde deserialization for all four styles.
+        let parsed_pill: StatusLineConfig = toml::from_str("style = \"pill\"").expect("parse pill");
+        assert_eq!(parsed_pill.style, StatusLineStyle::Pill);
+        let parsed_plain: StatusLineConfig =
+            toml::from_str("style = \"plain\"").expect("parse plain");
+        assert_eq!(parsed_plain.style, StatusLineStyle::Plain);
         let parsed_compact: StatusLineConfig =
             toml::from_str("style = \"compact\"").expect("parse compact");
         assert_eq!(parsed_compact.style, StatusLineStyle::Compact);
         let parsed_powerline: StatusLineConfig =
             toml::from_str("style = \"powerline\"").expect("parse powerline");
         assert_eq!(parsed_powerline.style, StatusLineStyle::Powerline);
+        let parsed_omitted: StatusLineConfig = toml::from_str("").expect("parse default style");
+        assert_eq!(parsed_omitted.style, StatusLineStyle::Pill);
 
         // Narrow widths (width = 5 and width = 0) never panic and keep at least 1-space gap.
         for width in [5_u16, 0_u16] {
@@ -1009,6 +1229,83 @@ mod tests {
                 narrow_pl.spans.iter().map(|s| s.content.as_ref()).collect();
             assert!(narrow_pl_text.contains("gemini-4"));
             assert!(narrow_pl_text.contains("thinking"));
+        }
+    }
+
+    #[test]
+    fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
+        let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+
+        let mut app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 62_000,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        app.submit_user_message("hi".into(), Vec::new());
+
+        // Unicode mode: rounded pill caps and 1-cell Unicode icons.
+        let line = build_statusline(&app, render_ctx(&theme, true), 80);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.contains("\u{e0b6}◆ gemini-4\u{e0b4}"));
+        assert!(text.contains("\u{e0b6}◐ 62%\u{e0b4}"));
+        assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
+        assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
+
+        // Model pill uses overlay.selected bg + fg + BOLD.
+        let model_span = line
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "◆ gemini-4")
+            .expect("model pill span");
+        assert_eq!(model_span.style.bg, theme.overlay.selected.bg);
+        assert_eq!(model_span.style.fg, theme.overlay.selected.fg);
+        assert!(model_span.style.add_modifier.contains(Modifier::BOLD));
+
+        // Context pill (62% >= 50%) uses tool.running fg as bg and overlay.selected.fg as fg.
+        let ctx_span = line
+            .spans
+            .iter()
+            .find(|s| s.content.as_ref() == "◐ 62%")
+            .expect("context pill span");
+        assert_eq!(ctx_span.style.bg, theme.tool.running.fg);
+        assert_eq!(ctx_span.style.fg, theme.overlay.selected.fg);
+
+        // ASCII fallback: square brackets and no Unicode icons.
+        let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
+        let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
+        let mut ascii_app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_tui_config(ascii_tui)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        ascii_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 62_000,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        ascii_app.submit_user_message("hi".into(), Vec::new());
+
+        let ascii_line = build_statusline(&ascii_app, render_ctx(&theme, true), 80);
+        let ascii_text: String = ascii_line
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(ascii_text.contains("[gemini-4]"));
+        assert!(ascii_text.contains("[62%]"));
+        assert!(ascii_text.contains("[expanded]"));
+        assert!(ascii_text.contains("[thinking]"));
+        assert!(!ascii_text.contains('\u{e0b6}'));
+        assert!(!ascii_text.contains('\u{e0b4}'));
+
+        // Narrow widths never panic and preserve segments.
+        for width in [5_u16, 0_u16] {
+            let narrow = build_statusline(&app, render_ctx(&theme, true), width);
+            let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(narrow_text.contains("◆ gemini-4"));
+            assert!(narrow_text.contains("◌ thinking"));
         }
     }
 
@@ -1035,7 +1332,8 @@ mod tests {
         let theme = Theme::default();
 
         for style in [
-            StatusLineStyle::Default,
+            StatusLineStyle::Pill,
+            StatusLineStyle::Plain,
             StatusLineStyle::Compact,
             StatusLineStyle::Powerline,
         ] {
@@ -1056,6 +1354,6 @@ mod tests {
             .map(|s| s.content.as_ref())
             .collect();
         assert!(fallback_text.contains("gemini-4-hydrogen"));
-        assert!(fallback_text.contains("Ctx: 0k"));
+        assert!(fallback_text.contains("◐ 0k"));
     }
 }

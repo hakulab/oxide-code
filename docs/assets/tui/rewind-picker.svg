@@ -16,7 +16,11 @@
       <rect x="257.8" y="154" width="54.6" height="18" fill="#313244"/>
       <rect x="164.2" y="226" width="187.2" height="18" fill="#313244"/>
       <rect x="23.8" y="316" width="499.2" height="18" fill="#b4befe"/>
-      <rect x="16.0" y="424" width="686.4" height="18" fill="#313244"/>
+      <rect x="16.0" y="424" width="15.6" height="18" fill="#313244"/>
+      <rect x="31.6" y="424" width="132.6" height="18" fill="#b4befe"/>
+      <rect x="164.2" y="424" width="23.4" height="18" fill="#313244"/>
+      <rect x="187.6" y="424" width="31.2" height="18" fill="#89b4fa"/>
+      <rect x="218.8" y="424" width="483.6" height="18" fill="#313244"/>
     </g>
     <g>
       <rect x="23.80" y="46.00" width="1.95" height="18" fill="#74c7ec"/>
@@ -335,6 +339,10 @@
       <rect x="679.00" y="414.40" width="7.80" height="1.20" fill="#45475a"/>
       <rect x="686.80" y="414.40" width="7.80" height="1.20" fill="#45475a"/>
       <rect x="694.60" y="414.40" width="7.80" height="1.20" fill="#45475a"/>
+      <path d="M 31.60 424.00 A 7.80 9.00 0 0 0 31.60 442.00 Z" fill="#b4befe"/>
+      <path d="M 164.20 424.00 A 7.80 9.00 0 0 1 164.20 442.00 Z" fill="#b4befe"/>
+      <path d="M 187.60 424.00 A 7.80 9.00 0 0 0 187.60 442.00 Z" fill="#89b4fa"/>
+      <path d="M 218.80 424.00 A 7.80 9.00 0 0 1 218.80 442.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Inspect the overlay layout in crates/ox-tui/src/render/ui.rs.                        </tspan></text>
@@ -350,7 +358,7 @@
       <text y="347" xml:space="preserve"><tspan x="23.8" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">  #3: Add unit tests for Esc Esc rewind selection.                                    </tspan></text>
       <text y="365" xml:space="preserve"><tspan x="16.0" fill="#b4befe">╰</tspan><tspan x="694.6" fill="#b4befe">╯</tspan></text>
       <text y="401" xml:space="preserve"><tspan x="16.0" textLength="195.0" lengthAdjust="spacing" fill="#6c7086">❯ Ask anything... (/help)</tspan></text>
-      <text y="437" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="164.2" textLength="54.6" lengthAdjust="spacing" fill="#89b4fa">Ctx: 9%</tspan></text>
+      <text y="437" xml:space="preserve"><tspan x="31.6" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="187.6" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">◐ 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="453" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>
