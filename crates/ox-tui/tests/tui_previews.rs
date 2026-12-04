@@ -389,12 +389,13 @@ fn build_composer_chrome_svg() -> String {
 fn build_statusline_styles_svg() -> String {
     let theme = mocha_theme();
     let rows = [
-        ("default", StatusLineStyle::Default, 1_u16),
-        ("compact", StatusLineStyle::Compact, 4_u16),
-        ("powerline", StatusLineStyle::Powerline, 7_u16),
+        ("pill (default)", StatusLineStyle::Pill, 1_u16),
+        ("plain", StatusLineStyle::Plain, 4_u16),
+        ("compact", StatusLineStyle::Compact, 7_u16),
+        ("powerline", StatusLineStyle::Powerline, 10_u16),
     ];
 
-    let backend = TestBackend::new(FEATURE_COLS, 10);
+    let backend = TestBackend::new(FEATURE_COLS, 13);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| {
@@ -402,15 +403,16 @@ fn build_statusline_styles_svg() -> String {
             let render_ctx = RenderCtx {
                 theme: &theme,
                 width: FEATURE_COLS,
-                expanded: false,
+                expanded: true,
             };
             for (label, style, y) in rows {
                 let mut app = base_app(theme.clone(), false).with_statusline(StatusLineConfig {
                     style,
                     ..StatusLineConfig::default()
                 });
+                _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
                 app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-                    input_tokens: 48_200,
+                    input_tokens: 124_000,
                     output_tokens: 0,
                     reasoning_tokens: 0,
                     cache_read_tokens: 0,
@@ -421,7 +423,10 @@ fn build_statusline_styles_svg() -> String {
                     Rect::new(0, y, FEATURE_COLS, 1),
                 );
                 let line = build_statusline(&app, render_ctx, FEATURE_COLS);
-                frame.render_widget(Paragraph::new(line), Rect::new(0, y + 1, FEATURE_COLS, 1));
+                frame.render_widget(
+                    Paragraph::new(line).style(theme.chrome.status_bar),
+                    Rect::new(0, y + 1, FEATURE_COLS, 1),
+                );
             }
         })
         .expect("statusline comparison frame must render");

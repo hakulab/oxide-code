@@ -382,7 +382,7 @@ mod tests {
         assert!(screen.contains("Type a prompt below"));
         assert!(screen.contains("❯ Ask anything... (/help)"));
         assert!(screen.contains("gemini-4-hydrogen"));
-        assert!(screen.contains("Ctx: 0k"));
+        assert!(screen.contains("◐ 0k"));
         assert!(!screen.contains("idle"));
         // padding_x (0) + prompt width (2) = x=2
         assert_eq!(cursor.x, 2);
@@ -438,7 +438,7 @@ mod tests {
         assert!(!compact_screen.contains("ox> Done"));
         assert!(compact_screen.contains("• item ok"));
         assert!(compact_screen.contains("· max turns (2) reached"));
-        assert!(compact_screen.contains("Ctx: 0.1k"));
+        assert!(compact_screen.contains("◐ 0.1k"));
 
         // Toggle Ctrl+O to expand tool arguments and full output
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -677,7 +677,7 @@ mod tests {
             if expect_top_status {
                 assert!(rows[0].contains("gemini-4-hydrogen"), "{name}");
             } else {
-                assert!(!rows[0].contains("Ctx: 0k"), "{name}");
+                assert!(!rows[0].contains("◐ 0k"), "{name}");
             }
         }
 
@@ -1352,7 +1352,7 @@ mod tests {
         let no_status_screen = render_to_string(&no_status_app, 80, 12);
         assert!(no_status_screen.contains("Type a prompt below"));
         assert!(no_status_screen.contains("Ask anything..."));
-        assert!(!no_status_screen.contains("Ctx: 0k"));
+        assert!(!no_status_screen.contains("◐ 0k"));
 
         // Omitting Transcript renders input and statusline without transcript placeholder.
         let mut no_transcript_cfg = TuiConfig::default();
@@ -1368,7 +1368,12 @@ mod tests {
         let nerd_patch =
             crate::style::config::load_builtin_tui_preset("nerd").expect("nerd preset");
         nerd_cfg.apply(&nerd_patch);
-        let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(nerd_cfg);
+        let mut nerd_app = App::new("gemini-4-hydrogen")
+            .with_tui_config(nerd_cfg)
+            .with_statusline(
+                crate::render::statusline::StatusLineConfig::default()
+                    .with_style(crate::render::statusline::StatusLineStyle::Plain),
+            );
         nerd_app.submit_user_message("hello".into(), Vec::new());
         nerd_app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c1".into(),

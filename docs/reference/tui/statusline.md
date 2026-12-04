@@ -4,22 +4,23 @@ The `ox` TUI renders a single-row statusline at the bottom of the screen in one 
 
 ## Built-in Segment Mode
 
-By default, the statusline displays a clean, icon-free layout split into left and right groups:
+By default, the statusline renders rounded pill badges split into left and right groups:
 
-- **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `Ctx: <pct>%` when the context window size is known, or `Ctx: <used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
+- **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`), plus the active agent state (`thinking`, `streaming`, or the running tool name) only while busy.
 
 `StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `style`, `left`, and `right` fields so callers can choose a layout style and reorder or customize the bar.
 
 ### Layout Styles (`statusline.style`)
 
-| Style       | Description                                                                                     |
-| ----------- | ----------------------------------------------------------------------------------------------- |
-| `default`   | Spaced segments with a leading margin, configured `status_separator`, and `Ctx: <pct>%` labels  |
-| `compact`   | Condensed layout with no leading margin, single-space separators, and short `<pct>%` labels     |
-| `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII) |
+| Style       | Description                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `pill`      | Default. Rounded pill badges with theme-derived backgrounds and 1-cell Unicode icons (falling back to `[` / `]` in ASCII) |
+| `plain`     | Spaced segments with a leading margin, configured `status_separator`, and `Ctx: <pct>%` labels                            |
+| `compact`   | Condensed layout with no leading margin, single-space separators, and short `<pct>%` labels                               |
+| `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII)                           |
 
-![Comparison of default, compact, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
+![Comparison of pill, plain, compact, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
 
 ### Built-in Segments
 
@@ -33,7 +34,7 @@ By default, the statusline displays a clean, icon-free layout split into left an
 
 ```toml
 [statusline]
-style = "default"
+style = "pill"
 left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
 right = ["expanded", "status"]
 

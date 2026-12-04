@@ -29,9 +29,11 @@ impl Default for ContextThresholds {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusLineStyle {
-    /// Spaced segments with a leading margin and theme separator.
+    /// Rounded pill badges with theme-derived backgrounds and semantic icons.
     #[default]
-    Default,
+    Pill,
+    /// Spaced segments with a leading margin and theme separator.
+    Plain,
     /// Condensed single-space layout with shorter context labels.
     Compact,
     /// Alternating pill backgrounds joined by powerline chevron transitions.
@@ -62,7 +64,7 @@ pub enum StatusSegment {
 pub struct StatusLineConfig {
     /// Full external command replacement (`statusline.command`).
     pub command: Option<Vec<String>>,
-    /// Visual layout style for built-in segment mode (`default`, `compact`, or `powerline`).
+    /// Visual layout style for built-in segment mode (`pill`, `plain`, `compact`, or `powerline`).
     #[serde(default)]
     pub style: StatusLineStyle,
     /// Left-aligned segments in built-in segment mode.
@@ -80,7 +82,7 @@ impl Default for StatusLineConfig {
     fn default() -> Self {
         Self {
             command: None,
-            style: StatusLineStyle::Default,
+            style: StatusLineStyle::Pill,
             left: default_left_segments(),
             right: default_right_segments(),
             context_thresholds: ContextThresholds::default(),
@@ -103,7 +105,7 @@ impl StatusLineConfig {
     pub const fn with_segments(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
         Self {
             command: None,
-            style: StatusLineStyle::Default,
+            style: StatusLineStyle::Pill,
             left,
             right,
             context_thresholds: ContextThresholds {
