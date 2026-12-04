@@ -21,6 +21,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | Document                                         | Topic                                                                  |
 | ------------------------------------------------ | ---------------------------------------------------------------------- |
 | [CLI](reference/core/cli.md)                     | Shipped subcommands, flags, and SQLite session storage                 |
+| [Compaction](reference/core/compaction.md)       | Automatic and manual compaction, preservation, and session boundaries  |
 | [Configuration](reference/core/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
 | [Models](reference/core/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
 | [Sessions](reference/core/sessions.md)           | SQLite session schema, `seq` invariants, and rewind semantics          |
