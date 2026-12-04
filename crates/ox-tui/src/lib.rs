@@ -10,8 +10,8 @@ mod style;
 pub mod transcript;
 
 pub use app::{
-    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, SubagentState, SubagentStatus,
-    ToolCallStatus, TranscriptEntry,
+    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, SubagentState,
+    SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 pub use clipboard::{
     CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer, copy_to_clipboard,

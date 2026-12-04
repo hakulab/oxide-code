@@ -24,6 +24,10 @@ Built-in interactive TUI slash commands and default keybindings.
 
 Active plugins can register additional slash commands and override `/stats` (core built-ins such as `/clear`, `/clear-screen`, `/compact`, `/copy`, `/export`, `/fork`, `/help`, `/palette`, `/quit`, and `/rewind` cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
 
+![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.svg)
+
+![Interactive rewind picker selecting an earlier user turn](../../assets/tui/rewind-picker.svg)
+
 ## Input Triggers and Local Shell
 
 Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` (see [TUI](tui.md#tuiinputtriggers)):
@@ -39,6 +43,8 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 When `skill` and `command` share the same prefix (for example `skill = "/"` alongside `command = "/"`), line-start completion merges `[cmd]` and `[skill]` candidates into one popup (commands win exact name collisions), while mid-prompt completion shows only `[skill]` candidates.
 
 While the non-blocking completion popup is open, `Up` and `Down` navigate candidates, `Tab` or `Enter` inserts the highlighted candidate, and `Esc` dismisses the popup.
+
+![Inline trigger completion popup showing filtered file candidates](../../assets/tui/trigger-completion.svg)
 
 ## Keybindings
 

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="718.4" height="238" viewBox="0 0 718.4 238" role="img" aria-label="ox - statusline styles">
+  <defs>
+    <clipPath id="window-clip"><rect x="0" y="0" width="718.4" height="238" rx="10" ry="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#window-clip)">
+    <rect x="0" y="0" width="718.4" height="238" fill="#1e1e2e"/>
+    <rect x="0" y="0" width="718.4" height="34" fill="#181825"/>
+    <line x1="0" y1="34" x2="718.4" y2="34" stroke="#45475a" stroke-width="1"/>
+    <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
+    <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
+    <circle cx="50" cy="17" r="5" fill="#27c93f"/>
+    <text x="359.2" y="21" fill="#a6adc8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - statusline styles</text>
+    <g>
+      <rect x="23.8" y="82" width="117.0" height="18" fill="#313244"/>
+      <rect x="16.0" y="136" width="117.0" height="18" fill="#313244"/>
+      <rect x="16.0" y="190" width="132.6" height="18" fill="#b4befe"/>
+      <rect x="148.6" y="190" width="93.6" height="18" fill="#313244"/>
+    </g>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
+      <text y="77" xml:space="preserve"><tspan x="16.0" textLength="54.6" lengthAdjust="spacing" fill="#6c7086">default</tspan></text>
+      <text y="95" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa">Ctx: 24%</tspan></text>
+      <text y="131" xml:space="preserve"><tspan x="16.0" textLength="54.6" lengthAdjust="spacing" fill="#6c7086">compact</tspan></text>
+      <text y="149" xml:space="preserve"><tspan x="16.0" textLength="117.0" lengthAdjust="spacing" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#89b4fa">24%</tspan></text>
+      <text y="185" xml:space="preserve"><tspan x="16.0" textLength="70.2" lengthAdjust="spacing" fill="#6c7086">powerline</tspan></text>
+      <text y="203" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#cdd6f4" font-weight="bold">Claude Opus 5.5</tspan><tspan x="148.6" fill="#b4befe"></tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa">Ctx: 24%</tspan><tspan x="234.4" fill="#313244"></tspan></text>
+    </g>
+  </g>
+  <rect x="0.5" y="0.5" width="717.4" height="237" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>
+</svg>

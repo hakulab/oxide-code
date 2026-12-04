@@ -1536,7 +1536,7 @@ mod tests {
         let md = indoc! {"
             Hello 世界
 
-            - 項目一
+            - 项目一
 
             ```rust
             let x = 1;
@@ -1555,7 +1555,7 @@ mod tests {
 
         assert_eq!(rendered[0], "Hello 世界");
         assert_eq!(rendered[1], "");
-        assert_eq!(rendered[2], "• 項目一");
+        assert_eq!(rendered[2], "• 项目一");
         assert_eq!(rendered[3], "");
         assert_eq!(rendered[4], "│ rust");
         assert_eq!(rendered[5], "│ let x = 1;");

@@ -376,18 +376,18 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
 
     let y = TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H + BASELINE_OFFSET;
     _ = write!(svg, r#"      <text y="{y}" xml:space="preserve">"#);
-    let mut prev_end_col: Option<u16> = None;
     for run in runs {
         if run.text.trim().is_empty() && !run.style.modifier.contains(Modifier::UNDERLINED) {
             continue;
         }
         let fg = run.style.fg;
-        if prev_end_col == Some(run.start_col) {
-            _ = write!(svg, r#"<tspan fill="{fg}""#);
-        } else {
-            let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
-            _ = write!(svg, r#"<tspan x="{run_x:.1}" fill="{fg}""#);
+        let run_x = f64::from(run.start_col).mul_add(CELL_W, f64::from(PAD_X));
+        _ = write!(svg, r#"<tspan x="{run_x:.1}""#);
+        if run.cols > 1 {
+            let run_w = f64::from(run.cols) * CELL_W;
+            _ = write!(svg, r#" textLength="{run_w:.1}" lengthAdjust="spacing""#);
         }
+        _ = write!(svg, r#" fill="{fg}""#);
         if run.style.modifier.contains(Modifier::BOLD) {
             _ = write!(svg, r#" font-weight="bold""#);
         }
@@ -402,7 +402,6 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
         }
         let escaped = escape_xml(&run.text);
         _ = write!(svg, ">{escaped}</tspan>");
-        prev_end_col = Some(run.start_col + run.cols);
     }
     _ = writeln!(svg, "</text>");
 }
@@ -653,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn omits_x_on_contiguous_styled_runs_and_emits_x_after_gaps_or_vector_glyphs() {
+    fn anchors_every_tspan_to_cell_grid_and_sets_text_length_on_multi_col_runs() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 20, 1));
         buf.set_string(0, 0, "see ", Style::default());
         buf.set_string(
@@ -682,14 +681,18 @@ mod tests {
             },
         );
 
-        // First run sets x, contiguous runs omit x.
+        // Every run anchors to its cell column; multi-column runs set textLength.
         assert!(svg.contains(
-            r##"<tspan x="16.0" fill="#e6e0e9">see </tspan><tspan fill="#88aaff">code</tspan><tspan fill="#e6e0e9" font-weight="bold">.</tspan>"##
+            r##"<tspan x="16.0" textLength="31.2" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="47.2" textLength="31.2" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="78.4" fill="#e6e0e9" font-weight="bold">.</tspan>"##
         ));
         // Run after skipped whitespace-only run emits x (16.0 + 11 * 7.8 = 101.8).
-        assert!(svg.contains(r##"<tspan x="101.8" fill="#ff8844">gap</tspan>"##));
-        // Run after vector glyph emits x (16.0 + 15 * 7.8 = 133.0).
-        assert!(svg.contains(r##"<tspan x="133.0" fill="#e6e0e9">end"##));
+        assert!(svg.contains(
+            r##"<tspan x="101.8" textLength="23.4" lengthAdjust="spacing" fill="#ff8844">gap</tspan>"##
+        ));
+        // Run after vector glyph emits x (16.0 + 15 * 7.8 = 133.0) and spans columns 15..20 (39.0).
+        assert!(svg.contains(
+            r##"<tspan x="133.0" textLength="39.0" lengthAdjust="spacing" fill="#e6e0e9">end"##
+        ));
     }
 
     #[test]
