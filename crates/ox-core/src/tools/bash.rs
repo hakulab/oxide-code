@@ -50,6 +50,7 @@ impl Tool for BashTool {
                 },
                 "required": ["command"]
             }),
+            deferred: false,
         }
     }
 

@@ -300,6 +300,7 @@ impl Tool for LoadSkillTool {
                 },
                 "required": ["name"]
             }),
+            deferred: false,
         }
     }
 

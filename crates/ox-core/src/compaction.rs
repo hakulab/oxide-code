@@ -1,6 +1,6 @@
 //! Conversation history compaction, file / skill preservation, and plugin dispatch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,7 @@ use crate::plugin::{CompactionRpcParams, PluginManager};
 use crate::prompt::render_template;
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{SkillActivation, SkillRegistry};
+use crate::tools::ToolRegistry;
 
 /// Opening sentinel tag wrapping a persisted compaction summary message.
 pub const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
@@ -26,6 +27,9 @@ pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
 
 /// Maximum total characters of active on-demand skill bodies preserved across compaction.
 pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
+
+/// Maximum total characters of active deferred tool schemas preserved across compaction.
+pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
 /// Maximum total characters of tool output bodies included in a compaction transcript.
 pub const MAX_COMPACTION_TOOL_OUTPUTS_CHARS: usize = 64_000;
@@ -439,6 +443,47 @@ fn format_active_skills_block_with_budget(
         <active-skills>
         {entries}
         </active-skills>"})
+}
+
+/// Prunes active deferred tools after compaction using fair water-filling over their serialized
+/// [`ToolSpec`](crate::message::ToolSpec) character lengths.
+///
+/// Candidates are ordered by `last_used_turn` descending (breaking ties by tool name ascending).
+/// Every tool whose serialized schema fits within its fair allocation is preserved; oversized or
+/// evicted tools return to the compact deferred index and can be reloaded via `load_tool_schemas`.
+pub fn prune_deferred_tools(
+    active: &BTreeMap<String, usize>,
+    tools: &ToolRegistry,
+    max_chars: usize,
+) -> BTreeMap<String, usize> {
+    let mut candidates: Vec<(String, usize, usize)> = active
+        .iter()
+        .filter_map(|(name, &last_used_turn)| {
+            let spec = tools.get(name)?.spec();
+            if !spec.deferred {
+                return None;
+            }
+            let len = serde_json::to_string(&spec).map_or(0, |s| s.chars().count());
+            Some((name.clone(), last_used_turn, len))
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return BTreeMap::new();
+    }
+
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let lengths: Vec<usize> = candidates.iter().map(|(_, _, len)| *len).collect();
+    let allocations = allocate_fair_budgets(&lengths, max_chars);
+
+    let mut kept = BTreeMap::new();
+    for ((name, last_used_turn, len), alloc) in candidates.into_iter().zip(allocations) {
+        if len <= alloc {
+            kept.insert(name, last_used_turn);
+        }
+    }
+    kept
 }
 
 /// Parameters for executing a compaction pass over a conversation history.

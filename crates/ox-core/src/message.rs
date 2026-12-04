@@ -123,6 +123,17 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema describing the tool's input object.
     pub input_schema: Value,
+    /// When `true`, the full schema is omitted from model requests until explicitly loaded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deferred: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires &T signature"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[cfg(test)]
@@ -200,6 +211,19 @@ mod tests {
         let spec: ToolSpec = serde_json::from_str(raw).unwrap();
         assert_eq!(spec.name, "list_files");
         assert_eq!(spec.input_schema["required"][0], "path");
+        assert!(!spec.deferred);
+
+        let serialized = serde_json::to_string(&spec).unwrap();
+        assert!(!serialized.contains("deferred"));
+
+        let deferred_spec = ToolSpec {
+            deferred: true,
+            ..spec
+        };
+        let deferred_json = serde_json::to_string(&deferred_spec).unwrap();
+        assert!(deferred_json.contains(r#""deferred":true"#));
+        let round_tripped: ToolSpec = serde_json::from_str(&deferred_json).unwrap();
+        assert!(round_tripped.deferred);
     }
 
     #[test]

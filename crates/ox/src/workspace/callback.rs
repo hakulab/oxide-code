@@ -243,6 +243,7 @@ mod tests {
                 name: self.name.into(),
                 description: "stub tool".into(),
                 input_schema: json!({ "type": "object" }),
+                deferred: false,
             }
         }
 

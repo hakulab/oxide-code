@@ -38,6 +38,7 @@ impl Tool for WriteTool {
                 },
                 "required": ["path", "content"]
             }),
+            deferred: false,
         }
     }
 

@@ -51,6 +51,7 @@ impl Tool for EditTool {
                 },
                 "required": ["path", "old_text", "new_text"]
             }),
+            deferred: false,
         }
     }
 

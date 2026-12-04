@@ -22,6 +22,26 @@ pub struct ToolDefinition {
     pub description: String,
     /// JSON Schema describing the tool arguments.
     pub input_schema: Value,
+    /// When `true`, the host omits the full schema from model requests until explicitly loaded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deferred: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires &T signature"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Named section contributed to the host's system prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSection {
+    /// Unique section identifier.
+    pub name: String,
+    /// Markdown or plain-text body rendered into the system prompt.
+    pub content: String,
 }
 
 /// Argument declaration for a plugin-provided slash command.
@@ -64,6 +84,9 @@ pub struct PluginManifest {
     /// Slash commands provided by the plugin.
     #[serde(default)]
     pub commands: Vec<PluginCommand>,
+    /// Static system prompt sections contributed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_sections: Vec<PromptSection>,
 }
 
 /// Parameters for the `tool/call` host request.

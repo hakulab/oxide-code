@@ -642,6 +642,7 @@ mod tests {
                 name: "read_file".into(),
                 description: "Read a file.".into(),
                 input_schema: serde_json::json!({"type": "object"}),
+                deferred: false,
             }],
             max_output_tokens: Some(256),
             reasoning_effort: Some(ReasoningEffort::Medium),

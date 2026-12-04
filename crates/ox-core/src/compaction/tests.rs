@@ -490,3 +490,59 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
     assert!(block.contains(r#"<!-- omitted over budget: call load_skill("big-skill") -->"#));
     assert!(!block.contains(&body));
 }
+
+#[test]
+fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use serde_json::{Value, json};
+
+    use super::prune_deferred_tools;
+    use crate::message::ToolSpec;
+    use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+    struct SizedDeferredTool {
+        name: &'static str,
+        description: String,
+    }
+
+    #[async_trait]
+    impl Tool for SizedDeferredTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: self.description.clone(),
+                input_schema: json!({ "type": "object" }),
+                deferred: true,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::ok("ok"))
+        }
+    }
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(SizedDeferredTool {
+        name: "srv__small",
+        description: "small".to_owned(),
+    }));
+    registry.register(Arc::new(SizedDeferredTool {
+        name: "srv__huge",
+        description: "x".repeat(500),
+    }));
+
+    let mut active = BTreeMap::new();
+    active.insert("srv__small".to_owned(), 1);
+    active.insert("srv__huge".to_owned(), 2);
+    active.insert("srv__missing".to_owned(), 3);
+
+    // Budget fits `srv__small` (~85 chars) but not `srv__huge` (~585 chars).
+    let kept = prune_deferred_tools(&active, &registry, 250);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept.get("srv__small"), Some(&1));
+    assert!(!kept.contains_key("srv__huge"));
+    assert!(!kept.contains_key("srv__missing"));
+}

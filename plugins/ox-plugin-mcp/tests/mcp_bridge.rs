@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig};
+use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PromptSectionsParams};
 use ox_plugin_mcp::mcp::MCP_PROTOCOL_VERSION;
 
 #[tokio::test]
@@ -91,6 +91,19 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
     let tools = &client.manifest().tools;
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "remote__ping");
+    assert!(tools[0].deferred);
+
+    let manifest_sections = &client.manifest().prompt_sections;
+    assert_eq!(manifest_sections.len(), 1);
+    assert_eq!(manifest_sections[0].name, "mcp_tools");
+    assert!(manifest_sections[0].content.contains("remote__ping"));
+    assert!(manifest_sections[0].content.contains("load_tool_schemas"));
+
+    let rpc_sections = client
+        .prompt_sections(&PromptSectionsParams::default())
+        .await
+        .expect("query prompt/sections");
+    assert_eq!(rpc_sections, *manifest_sections);
 
     let output = client
         .call_tool("remote__ping", json!({ "msg": "hello" }))
