@@ -4,7 +4,7 @@ mod dispatch;
 mod events;
 mod types;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,6 +51,9 @@ struct SessionMeta {
     skills: Option<Arc<SkillRegistry>>,
 }
 
+/// Default number of lines scrolled by `PageUp` and `PageDown` before a frame is rendered.
+const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
+
 /// Conversation transcript, message history, scroll, and Markdown render cache.
 #[derive(Debug)]
 struct TranscriptState {
@@ -60,6 +63,7 @@ struct TranscriptState {
     clear_keep_turns: usize,
     messages: Vec<Message>,
     scroll: u16,
+    viewport_height: Cell<u16>,
     expanded: bool,
     markdown_caches: RefCell<Vec<MarkdownCache>>,
 }
@@ -139,6 +143,7 @@ impl App {
                 clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
                 messages: Vec::new(),
                 scroll: 0,
+                viewport_height: Cell::new(0),
                 expanded: false,
                 markdown_caches: RefCell::new(Vec::new()),
             },
@@ -429,6 +434,25 @@ impl App {
     /// Returns the scroll offset in lines from the bottom of the transcript.
     pub const fn scroll(&self) -> u16 {
         self.transcript.scroll
+    }
+
+    /// Returns the inner height in lines of the last rendered transcript viewport, or `0` before
+    /// the first frame.
+    pub fn viewport_height(&self) -> u16 {
+        self.transcript.viewport_height.get()
+    }
+
+    pub(crate) fn set_viewport_height(&self, height: u16) {
+        self.transcript.viewport_height.set(height);
+    }
+
+    pub(crate) fn page_scroll_step(&self) -> u16 {
+        let height = self.transcript.viewport_height.get();
+        if height == 0 {
+            DEFAULT_PAGE_SCROLL_STEP
+        } else {
+            height.saturating_sub(2).max(1)
+        }
     }
 
     /// Returns `true` when collapsible tool outputs are expanded.

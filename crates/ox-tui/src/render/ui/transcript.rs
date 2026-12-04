@@ -64,6 +64,7 @@ pub(super) fn render_transcript(
     } else {
         (render_area.width, usize::from(render_area.height))
     };
+    app.set_viewport_height(u16::try_from(inner_height).unwrap_or(u16::MAX));
 
     let ctx = TranscriptCtx {
         render: ctx,

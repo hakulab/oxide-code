@@ -71,8 +71,8 @@ While the non-blocking completion popup is open, `Up` and `Down` navigate candid
 | `Shift+Enter`, `Ctrl+J`, `Alt+Enter`        | `insert-newline`     | Insert a literal newline in the input buffer                                                                |
 | `Up`                                        | `scroll-up`          | Scroll transcript up by 1 line                                                                              |
 | `Down`                                      | `scroll-down`        | Scroll transcript down by 1 line                                                                            |
-| `PageUp`                                    | `page-up`            | Scroll transcript up by 5 lines                                                                             |
-| `PageDown`                                  | `page-down`          | Scroll transcript down by 5 lines                                                                           |
+| `PageUp`                                    | `page-up`            | Scroll transcript up by one page                                                                            |
+| `PageDown`                                  | `page-down`          | Scroll transcript down by one page                                                                          |
 | `Ctrl+Shift+P`, `Cmd+Shift+P`               | `open-palette`       | Open searchable command palette (same as `/palette`)                                                        |
 | `Ctrl+G`, `Ctrl+X Ctrl+E`                   | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
 | `Esc Esc`                                   | `open-rewind`        | Open the interactive rewind picker (same as `/rewind`)                                                      |
