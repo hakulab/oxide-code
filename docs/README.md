@@ -8,10 +8,11 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ## Guides
 
-| Document                                     | Topic                                                |
-| -------------------------------------------- | ---------------------------------------------------- |
-| [Getting Started](guides/getting-started.md) | Building `ox`, minimal configuration, and first runs |
-| [Nix](guides/nix.md)                         | Running `ox` with Nix, overlay, and Home Manager     |
+| Document                                       | Topic                                                                   |
+| ---------------------------------------------- | ----------------------------------------------------------------------- |
+| [Getting Started](guides/getting-started.md)   | Building `ox`, minimal configuration, and first runs                    |
+| [Building Plugins](guides/building-plugins.md) | Extending `ox` with out-of-process JSON-RPC 2.0 plugins in any language |
+| [Nix](guides/nix.md)                           | Running `ox` with Nix, overlay, and Home Manager                        |
 
 ## Reference
 
