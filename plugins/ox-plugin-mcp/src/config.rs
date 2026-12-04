@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
+
 /// Default per-request timeout for MCP server calls (30 seconds).
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
@@ -180,14 +182,13 @@ impl McpConfig {
 
 fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigError> {
     if name.is_empty()
-        || name.contains("__")
-        || name.contains(crate::protocol::COMMAND_NAME_SEPARATOR)
+        || name.contains(TOOL_NAME_SEPARATOR)
+        || name.contains(COMMAND_NAME_SEPARATOR)
     {
         return Err(ConfigError::InvalidServer {
             name: name.to_owned(),
             reason: format!(
-                "server name must be non-empty and must not contain `__` or `{}`",
-                crate::protocol::COMMAND_NAME_SEPARATOR
+                "server name must be non-empty and must not contain `{TOOL_NAME_SEPARATOR}` or `{COMMAND_NAME_SEPARATOR}`"
             ),
         });
     }

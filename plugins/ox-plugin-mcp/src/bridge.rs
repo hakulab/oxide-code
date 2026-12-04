@@ -17,7 +17,8 @@ use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{
     CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, RpcError, RpcRequest,
-    RpcResponse, ToolCallParams, ToolDefinition, split_command_name, split_tool_name,
+    RpcResponse, ToolCallParams, ToolCallResult, ToolDefinition, split_command_name,
+    split_tool_name,
 };
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
@@ -274,10 +275,7 @@ impl McpBridge {
             .map_err(|err| RpcError::internal_error(err.to_string()))
     }
 
-    async fn call_tool(
-        &self,
-        params: ToolCallParams,
-    ) -> Result<crate::protocol::ToolCallResult, RpcError> {
+    async fn call_tool(&self, params: ToolCallParams) -> Result<ToolCallResult, RpcError> {
         let Some((server_name, tool_name)) = split_tool_name(&params.name) else {
             return Err(RpcError::invalid_params(format!(
                 "tool name `{}` must be qualified as `<server>__<tool>`",
@@ -492,7 +490,10 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0]["result"]["name"], json!("ox-plugin-mcp"));
-        assert_eq!(lines[1]["error"]["code"], json!(-32601));
+        assert_eq!(
+            lines[1]["error"]["code"],
+            json!(ox_jsonrpc::METHOD_NOT_FOUND)
+        );
         assert_eq!(lines[2]["result"], json!({}));
     }
 
