@@ -1,0 +1,580 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use futures_util::StreamExt as _;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+
+use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken};
+use ox_core::client::StopReason;
+use ox_core::message::{Message, Role};
+use ox_jsonrpc::{
+    Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
+};
+
+use crate::prompt::PromptInput;
+
+const ACP_PROTOCOL_VERSION: u32 = 1;
+
+pub(crate) async fn serve_stdio<R, W, F>(reader: R, writer: W, factory: F) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+{
+    let mut server = Server {
+        reader: BufReader::new(reader),
+        writer,
+        factory,
+        sessions: HashMap::new(),
+        next_session_id: 1,
+    };
+    server.run().await
+}
+
+struct SessionState {
+    cwd: Option<PathBuf>,
+    messages: Vec<Message>,
+}
+
+struct Server<R, W, F> {
+    reader: BufReader<R>,
+    writer: W,
+    factory: F,
+    sessions: HashMap<String, SessionState>,
+    next_session_id: u64,
+}
+
+impl<R, W, F> Server<R, W, F>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+{
+    async fn run(&mut self) -> Result<()> {
+        while let Some(line) = ox_jsonrpc::read_line(&mut self.reader).await? {
+            if self.handle_line(&line).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
+        match ox_jsonrpc::parse_request(line) {
+            Ok(req) => Ok(Some(req)),
+
+            Err(err_resp) => {
+                ox_jsonrpc::write_message(&mut self.writer, &err_resp).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn handle_line(&mut self, line: &str) -> Result<bool> {
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(false);
+        };
+
+        match req.method.as_str() {
+            "initialize" => {
+                self.handle_initialize(req.id).await?;
+                Ok(false)
+            }
+
+            "session/new" => {
+                self.handle_session_new(req.id, req.params).await?;
+                Ok(false)
+            }
+
+            "session/prompt" => self.handle_session_prompt(req.id, req.params).await,
+
+            "session/cancel" => {
+                self.handle_session_cancel(req.id, req.params).await?;
+                Ok(false)
+            }
+
+            "shutdown" => {
+                if let Some(id) = req.id {
+                    self.write_result(id, json!({})).await?;
+                }
+                Ok(true)
+            }
+
+            other => {
+                self.write_error(req.id, RpcError::method_not_found(other))
+                    .await?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn handle_initialize(&mut self, id: Option<Value>) -> Result<()> {
+        if let Some(id) = id {
+            let result = json!({
+                "protocolVersion": ACP_PROTOCOL_VERSION,
+                "serverInfo": {
+                    "name": "ox",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "promptCapabilities": {
+                        "embeddedContext": true,
+                        "image": true,
+                        "audio": true,
+                    },
+                },
+            });
+            self.write_result(id, result).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_new(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
+        let parsed: SessionNewParams = match params {
+            Some(value) => match serde_json::from_value(value) {
+                Ok(parsed) => parsed,
+
+                Err(err) => {
+                    self.write_error(
+                        id,
+                        RpcError::invalid_params(format!("invalid params: {err}")),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            },
+
+            None => SessionNewParams::default(),
+        };
+
+        let session_id = format!("session-{}", self.next_session_id);
+        self.next_session_id += 1;
+        self.sessions.insert(
+            session_id.clone(),
+            SessionState {
+                cwd: parsed.cwd,
+                messages: Vec::new(),
+            },
+        );
+
+        if let Some(id) = id {
+            self.write_result(id, json!({ "sessionId": session_id }))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_prompt(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<bool> {
+        let Some(parsed) = self
+            .parse_params::<SessionPromptParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(false);
+        };
+
+        let Some(session) = self.sessions.get(&parsed.session_id) else {
+            self.write_error(
+                id,
+                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+            )
+            .await?;
+            return Ok(false);
+        };
+
+        let content = match parsed.prompt.into_content_blocks() {
+            Ok(content) => content,
+
+            Err(err) => {
+                self.write_error(id, RpcError::invalid_params(err)).await?;
+                return Ok(false);
+            }
+        };
+
+        let mut messages = session.messages.clone();
+        messages.push(Message {
+            role: Role::User,
+            content,
+        });
+        let cwd = session.cwd.clone();
+
+        let agent = match (self.factory)(cwd) {
+            Ok(agent) => agent,
+
+            Err(err) => {
+                self.write_error(
+                    id,
+                    RpcError::internal_error(format!("failed to create agent: {err}")),
+                )
+                .await?;
+                return Ok(false);
+            }
+        };
+
+        let cancel = CancellationToken::new();
+        let stream = agent.run_with_cancel(messages, cancel.clone());
+        let outcome = match self
+            .drive_prompt_stream(&parsed.session_id, stream, cancel)
+            .await?
+        {
+            PromptStreamOutcome::Completed(outcome) => outcome,
+
+            PromptStreamOutcome::Error(err) => {
+                self.write_error(id, RpcError::internal_error(err)).await?;
+                return Ok(false);
+            }
+        };
+
+        if let Some(updated) = outcome.final_messages
+            && let Some(session) = self.sessions.get_mut(&parsed.session_id)
+        {
+            session.messages = updated;
+        }
+
+        if let Some(id) = id {
+            self.write_result(id, json!({ "stopReason": outcome.stop_reason }))
+                .await?;
+        }
+        if outcome.should_exit
+            && let Some(sid) = outcome.shutdown_id
+        {
+            self.write_result(sid, json!({})).await?;
+        }
+        Ok(outcome.should_exit)
+    }
+
+    async fn drive_prompt_stream(
+        &mut self,
+        session_id: &str,
+        mut stream: ox_core::agent::AgentEventStream,
+        cancel: CancellationToken,
+    ) -> Result<PromptStreamOutcome> {
+        let mut stop_reason = "end_turn";
+        let mut final_messages = None;
+        let mut should_exit = false;
+        let mut shutdown_id = None;
+
+        loop {
+            tokio::select! {
+                event = stream.next() => {
+                    let Some(event) = event else {
+                        break;
+                    };
+
+                    match self.handle_agent_event(session_id, event).await? {
+                        EventOutcome::Continue => {}
+
+                        EventOutcome::Done { reason, messages } => {
+                            stop_reason = reason;
+                            final_messages = Some(messages);
+                            break;
+                        }
+
+                        EventOutcome::Error(err) => {
+                            return Ok(PromptStreamOutcome::Error(err));
+                        }
+                    }
+                }
+
+                line = ox_jsonrpc::read_line(&mut self.reader) => {
+                    let Some(line) = line? else {
+                        cancel.cancel();
+                        stop_reason = "cancelled";
+                        break;
+                    };
+
+                    match self.handle_in_flight_line(&line, session_id).await? {
+                        InFlightAction::Continue => {}
+
+                        InFlightAction::Cancel => {
+                            cancel.cancel();
+                            stop_reason = "cancelled";
+                            break;
+                        }
+
+                        InFlightAction::Shutdown(sid) => {
+                            cancel.cancel();
+                            shutdown_id = sid;
+                            should_exit = true;
+                            stop_reason = "cancelled";
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(PromptStreamOutcome::Completed(PromptCompletion {
+            stop_reason,
+            final_messages,
+            should_exit,
+            shutdown_id,
+        }))
+    }
+
+    async fn handle_in_flight_line(
+        &mut self,
+        line: &str,
+        session_id: &str,
+    ) -> Result<InFlightAction> {
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(InFlightAction::Continue);
+        };
+
+        if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
+            if let Some(cancel_id) = req.id {
+                self.write_result(cancel_id, json!({})).await?;
+            }
+            return Ok(InFlightAction::Cancel);
+        }
+
+        if req.method == "shutdown" {
+            return Ok(InFlightAction::Shutdown(req.id));
+        }
+
+        self.write_error(
+            req.id,
+            RpcError::invalid_request(format!(
+                "cannot handle `{}` while a prompt is in flight",
+                req.method
+            )),
+        )
+        .await?;
+
+        Ok(InFlightAction::Continue)
+    }
+
+    async fn handle_session_cancel(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        if !self.sessions.contains_key(&parsed.session_id) {
+            self.write_error(
+                id,
+                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if let Some(id) = id {
+            self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_agent_event(
+        &mut self,
+        session_id: &str,
+        event: AgentEvent,
+    ) -> Result<EventOutcome> {
+        match event {
+            AgentEvent::TextDelta(text) => {
+                if !text.is_empty() {
+                    self.write_session_update(
+                        session_id,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": text },
+                        }),
+                    )
+                    .await?;
+                }
+                Ok(EventOutcome::Continue)
+            }
+
+            AgentEvent::ThinkingDelta(text) => {
+                if !text.is_empty() {
+                    self.write_session_update(
+                        session_id,
+                        json!({
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": { "type": "text", "text": text },
+                        }),
+                    )
+                    .await?;
+                }
+                Ok(EventOutcome::Continue)
+            }
+
+            AgentEvent::ToolCallStart {
+                id: call_id,
+                name,
+                arguments,
+            } => {
+                self.write_session_update(
+                    session_id,
+                    json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "title": name,
+                        "status": "in_progress",
+                        "rawInput": arguments,
+                    }),
+                )
+                .await?;
+                Ok(EventOutcome::Continue)
+            }
+
+            AgentEvent::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            } => {
+                let status = if is_error { "failed" } else { "completed" };
+                self.write_session_update(
+                    session_id,
+                    json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "title": name,
+                        "status": status,
+                        "rawOutput": content,
+                    }),
+                )
+                .await?;
+                Ok(EventOutcome::Continue)
+            }
+
+            AgentEvent::Done {
+                reason, messages, ..
+            } => Ok(EventOutcome::Done {
+                reason: map_stop_reason(&reason),
+                messages,
+            }),
+
+            AgentEvent::Error(err) => Ok(EventOutcome::Error(err)),
+
+            AgentEvent::TurnUsage(_)
+            | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::Compacted { .. } => Ok(EventOutcome::Continue),
+        }
+    }
+
+    async fn parse_params<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        id: Option<&Value>,
+        params: Option<Value>,
+    ) -> Result<Option<T>> {
+        let Some(value) = params else {
+            self.write_error(id.cloned(), RpcError::invalid_params("missing params"))
+                .await?;
+            return Ok(None);
+        };
+
+        match serde_json::from_value(value) {
+            Ok(parsed) => Ok(Some(parsed)),
+
+            Err(err) => {
+                self.write_error(
+                    id.cloned(),
+                    RpcError::invalid_params(format!("invalid params: {err}")),
+                )
+                .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn write_session_update(&mut self, session_id: &str, update: Value) -> Result<()> {
+        let notification = RpcNotification::new(
+            "session/update",
+            json!({
+                "sessionId": session_id,
+                "update": update,
+            }),
+        );
+        ox_jsonrpc::write_message(&mut self.writer, &notification).await?;
+        Ok(())
+    }
+
+    async fn write_result(&mut self, id: Value, result: Value) -> Result<()> {
+        let response = RpcResponse::ok(id, result);
+        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
+        Ok(())
+    }
+
+    async fn write_error(&mut self, id: Option<Value>, error: RpcError) -> Result<()> {
+        let Some(id) = id else {
+            return Ok(());
+        };
+        let response = RpcResponse::err(id, error);
+        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
+        Ok(())
+    }
+}
+
+enum InFlightAction {
+    Continue,
+    Cancel,
+    Shutdown(Option<Value>),
+}
+
+enum EventOutcome {
+    Continue,
+    Done {
+        reason: &'static str,
+        messages: Vec<Message>,
+    },
+    Error(String),
+}
+
+struct PromptCompletion {
+    stop_reason: &'static str,
+    final_messages: Option<Vec<Message>>,
+    should_exit: bool,
+    shutdown_id: Option<Value>,
+}
+
+enum PromptStreamOutcome {
+    Completed(PromptCompletion),
+    Error(String),
+}
+
+fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
+    match reason {
+        AgentStopReason::Completed(StopReason::MaxTokens) => "max_tokens",
+        AgentStopReason::Completed(_) => "end_turn",
+        AgentStopReason::MaxTurnsReached => "max_turn_requests",
+    }
+}
+
+fn is_cancel_for(params: Option<&Value>, session_id: &str) -> bool {
+    params
+        .and_then(|value| serde_json::from_value::<SessionCancelParams>(value.clone()).ok())
+        .is_some_and(|cancel| cancel.session_id == session_id)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionNewParams {
+    cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionPromptParams {
+    session_id: String,
+    prompt: PromptInput,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionCancelParams {
+    session_id: String,
+}

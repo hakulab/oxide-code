@@ -181,6 +181,37 @@ impl Response {
     }
 }
 
+/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON or
+/// a non-`"2.0"` `jsonrpc` version.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is serialized directly to the wire and is comparable in size to Request"
+)]
+pub fn parse_request(line: &str) -> Result<Request, Response> {
+    let request = match serde_json::from_str::<Request>(line) {
+        Ok(request) => request,
+        Err(err) => {
+            return Err(Response::err(
+                Value::Null,
+                RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+            ));
+        }
+    };
+
+    if !request.is_valid_version() {
+        let id = request.id.unwrap_or(Value::Null);
+        return Err(Response::err(
+            id,
+            RpcError::invalid_request(format!(
+                "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {:?}",
+                request.jsonrpc
+            )),
+        ));
+    }
+
+    Ok(request)
+}
+
 /// Reads the next non-empty NDJSON line from `reader`, returning `Ok(None)` on EOF.
 pub async fn read_line<R>(reader: &mut R) -> io::Result<Option<String>>
 where
@@ -309,5 +340,33 @@ mod tests {
         assert!(text.ends_with('\n'));
         let decoded: Request = serde_json::from_str(text.trim()).expect("parse written request");
         assert_eq!(decoded, req);
+    }
+
+    #[test]
+    fn parse_request_validates_json_and_version() {
+        let valid =
+            parse_request(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).expect("valid request");
+        assert_eq!(valid.id, Some(json!(1)));
+        assert_eq!(valid.method, "ping");
+
+        let bad_json = parse_request("not json").expect_err("parse error");
+        assert_eq!(bad_json.id, Value::Null);
+        assert_eq!(bad_json.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
+
+        let bad_version = parse_request(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#)
+            .expect_err("invalid version");
+        assert_eq!(bad_version.id, json!(9));
+        assert_eq!(
+            bad_version.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
+
+        let bad_version_no_id = parse_request(r#"{"jsonrpc":"1.0","method":"ping"}"#)
+            .expect_err("invalid version without id");
+        assert_eq!(bad_version_no_id.id, Value::Null);
+        assert_eq!(
+            bad_version_no_id.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
     }
 }

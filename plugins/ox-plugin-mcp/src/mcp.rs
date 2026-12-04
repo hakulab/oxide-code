@@ -15,14 +15,14 @@ use tokio::sync::Mutex;
 
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
-    CommandInvokeResult, PluginCommand, PluginCommandArg, RPC_METHOD_NOT_FOUND, ToolCallResult,
-    ToolDefinition, qualify_command_name, qualify_tool_name,
+    CommandInvokeResult, PluginCommand, PluginCommandArg, ToolCallResult, ToolDefinition,
+    qualify_command_name, qualify_tool_name,
 };
 
 /// MCP protocol version advertised during `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-const MAX_TOOLS_PAGES: usize = 100;
+const MAX_LIST_PAGES: usize = 100;
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
@@ -148,7 +148,7 @@ impl McpClient {
         let mut seen_cursors = HashSet::new();
         let mut items = Vec::new();
 
-        for _ in 0..MAX_TOOLS_PAGES {
+        for _ in 0..MAX_LIST_PAGES {
             let params = match &cursor {
                 Some(next) => json!({ "cursor": next }),
                 None => json!({}),
@@ -157,7 +157,7 @@ impl McpClient {
                 Ok(val) => val,
 
                 Err(McpError::Rpc {
-                    code: RPC_METHOD_NOT_FOUND,
+                    code: ox_jsonrpc::METHOD_NOT_FOUND,
                     ..
                 }) if ignore_method_not_found => return Ok(Vec::new()),
 
@@ -534,7 +534,10 @@ fn parse_sse_json_rpc(body: &str, expected_id: u64) -> Result<Value, McpError> {
 
 fn extract_rpc_result(msg: &Value) -> Result<Value, McpError> {
     if let Some(error) = msg.get("error") {
-        let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+        let code = error
+            .get("code")
+            .and_then(Value::as_i64)
+            .unwrap_or(ox_jsonrpc::INTERNAL_ERROR);
         let message = error
             .get("message")
             .and_then(Value::as_str)

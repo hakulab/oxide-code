@@ -1,11 +1,13 @@
 //! Plugin JSON-RPC 2.0 server loop bridging `oxide-code` to MCP servers.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixListener;
@@ -14,9 +16,9 @@ use tokio::sync::{Mutex, oneshot};
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{
-    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, RPC_INTERNAL_ERROR,
-    RPC_INVALID_PARAMS, RPC_PARSE_ERROR, RpcError, RpcRequest, RpcResponse, ToolCallParams,
-    ToolDefinition, split_command_name, split_tool_name,
+    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, RpcError, RpcRequest,
+    RpcResponse, ToolCallParams, ToolCallResult, ToolDefinition, split_command_name,
+    split_tool_name,
 };
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
@@ -51,7 +53,7 @@ impl McpBridge {
                 Ok(manifest) => (Some(json_response(id, manifest)), false),
 
                 Err(err) => (
-                    Some(RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err))),
+                    Some(RpcResponse::err(id, RpcError::internal_error(err))),
                     false,
                 ),
             },
@@ -96,35 +98,47 @@ impl McpBridge {
         }
     }
 
-    async fn handle_tool_call(&mut self, id: Value, raw_params: Value) -> RpcResponse {
+    async fn dispatch_initialized<'a, P, R, F, Fut>(
+        &'a mut self,
+        id: Value,
+        method: &str,
+        raw_params: Value,
+        handler: F,
+    ) -> RpcResponse
+    where
+        P: DeserializeOwned,
+        R: Serialize,
+        F: FnOnce(&'a Self, P) -> Fut,
+        Fut: Future<Output = Result<R, RpcError>> + 'a,
+    {
         if let Err(err) = self.ensure_initialized().await {
             return RpcResponse::err(id, err);
         }
-        let params: ToolCallParams = match serde_json::from_value(raw_params) {
+        let params: P = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
 
             Err(err) => {
                 return RpcResponse::err(
                     id,
-                    RpcError::new(
-                        RPC_INVALID_PARAMS,
-                        format!("invalid tool/call params: {err}"),
-                    ),
+                    RpcError::invalid_params(format!("invalid {method} params: {err}")),
                 );
             }
         };
-        match self.call_tool(params).await {
+        match handler(self, params).await {
             Ok(result) => json_response(id, result),
 
             Err(err) => RpcResponse::err(id, err),
         }
     }
 
+    async fn handle_tool_call(&mut self, id: Value, raw_params: Value) -> RpcResponse {
+        self.dispatch_initialized(id, "tool/call", raw_params, Self::call_tool)
+            .await
+    }
+
     async fn ensure_initialized(&mut self) -> Result<(), RpcError> {
         if !self.initialized {
-            self.initialize()
-                .await
-                .map_err(|err| RpcError::new(RPC_INTERNAL_ERROR, err))?;
+            self.initialize().await.map_err(RpcError::internal_error)?;
         }
         Ok(())
     }
@@ -193,33 +207,14 @@ impl McpBridge {
             return RpcResponse::err(id, err);
         }
         if let Err(err) = self.refresh_commands().await {
-            return RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err));
+            return RpcResponse::err(id, RpcError::internal_error(err));
         }
         RpcResponse::ok(id, json!({ "commands": &self.commands }))
     }
 
     async fn handle_command_invoke(&mut self, id: Value, raw_params: Value) -> RpcResponse {
-        if let Err(err) = self.ensure_initialized().await {
-            return RpcResponse::err(id, err);
-        }
-        let params: CommandInvokeParams = match serde_json::from_value(raw_params) {
-            Ok(parsed) => parsed,
-
-            Err(err) => {
-                return RpcResponse::err(
-                    id,
-                    RpcError::new(
-                        RPC_INVALID_PARAMS,
-                        format!("invalid command/invoke params: {err}"),
-                    ),
-                );
-            }
-        };
-        match self.invoke_command(params).await {
-            Ok(result) => json_response(id, result),
-
-            Err(err) => RpcResponse::err(id, err),
-        }
+        self.dispatch_initialized(id, "command/invoke", raw_params, Self::invoke_command)
+            .await
     }
 
     async fn refresh_commands(&mut self) -> Result<(), String> {
@@ -240,20 +235,16 @@ impl McpBridge {
         params: CommandInvokeParams,
     ) -> Result<CommandInvokeResult, RpcError> {
         let Some((server_name, prompt_name)) = split_command_name(&params.name) else {
-            return Err(RpcError::new(
-                RPC_INVALID_PARAMS,
-                format!(
-                    "command name `{}` must be qualified as `<server>:<prompt>`",
-                    params.name
-                ),
-            ));
+            return Err(RpcError::invalid_params(format!(
+                "command name `{}` must be qualified as `<server>:<prompt>`",
+                params.name
+            )));
         };
 
         let Some(client) = self.clients.get(server_name) else {
-            return Err(RpcError::new(
-                RPC_INVALID_PARAMS,
-                format!("unknown MCP server `{server_name}`"),
-            ));
+            return Err(RpcError::invalid_params(format!(
+                "unknown MCP server `{server_name}`"
+            )));
         };
 
         if let Some(cmd) = self.commands.iter().find(|c| c.name == params.name) {
@@ -270,48 +261,38 @@ impl McpBridge {
                 .map(|arg| arg.name.as_str())
                 .collect();
             if !missing.is_empty() {
-                return Err(RpcError::new(
-                    RPC_INVALID_PARAMS,
-                    format!(
-                        "missing required arguments for `{}`: {}",
-                        params.name,
-                        missing.join(", ")
-                    ),
-                ));
+                return Err(RpcError::invalid_params(format!(
+                    "missing required arguments for `{}`: {}",
+                    params.name,
+                    missing.join(", ")
+                )));
             }
         }
 
         client
             .get_prompt(prompt_name, &params.arguments)
             .await
-            .map_err(|err| RpcError::new(RPC_INTERNAL_ERROR, err.to_string()))
+            .map_err(|err| RpcError::internal_error(err.to_string()))
     }
 
-    async fn call_tool(
-        &self,
-        params: ToolCallParams,
-    ) -> Result<crate::protocol::ToolCallResult, RpcError> {
+    async fn call_tool(&self, params: ToolCallParams) -> Result<ToolCallResult, RpcError> {
         let Some((server_name, tool_name)) = split_tool_name(&params.name) else {
-            return Err(RpcError::new(
-                RPC_INVALID_PARAMS,
-                format!(
-                    "tool name `{}` must be qualified as `<server>__<tool>`",
-                    params.name
-                ),
-            ));
+            return Err(RpcError::invalid_params(format!(
+                "tool name `{}` must be qualified as `<server>__<tool>`",
+                params.name
+            )));
         };
 
         let Some(client) = self.clients.get(server_name) else {
-            return Err(RpcError::new(
-                RPC_INVALID_PARAMS,
-                format!("unknown MCP server `{server_name}`"),
-            ));
+            return Err(RpcError::invalid_params(format!(
+                "unknown MCP server `{server_name}`"
+            )));
         };
 
         client
             .call_tool(tool_name, params.arguments)
             .await
-            .map_err(|err| RpcError::new(RPC_INTERNAL_ERROR, err.to_string()))
+            .map_err(|err| RpcError::internal_error(err.to_string()))
     }
 
     /// Shuts down all connected MCP servers cleanly.
@@ -329,7 +310,7 @@ impl McpBridge {
 fn json_response(id: Value, value: impl Serialize) -> RpcResponse {
     match serde_json::to_value(value) {
         Ok(val) => RpcResponse::ok(id, val),
-        Err(err) => RpcResponse::err(id, RpcError::new(RPC_INTERNAL_ERROR, err.to_string())),
+        Err(err) => RpcResponse::err(id, RpcError::internal_error(err.to_string())),
     }
 }
 
@@ -352,6 +333,10 @@ where
 }
 
 /// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
+///
+/// The socket file permissions are restricted to `0o600` after binding. Callers should place
+/// `listen_path` inside a private directory with `0o700` permissions so other local users cannot
+/// connect between `bind` and `chmod`.
 pub async fn serve_with_socket<R, W>(
     reader: R,
     writer: W,
@@ -452,26 +437,12 @@ where
     let mut reader = BufReader::new(reader);
 
     while let Some(line) = ox_jsonrpc::read_line(&mut reader).await? {
-        let (response, should_exit) = match serde_json::from_str::<RpcRequest>(&line) {
-            Ok(req) if !req.is_valid_version() => (
-                Some(RpcResponse::err(
-                    req.id.unwrap_or(Value::Null),
-                    RpcError::new(
-                        ox_jsonrpc::INVALID_REQUEST,
-                        format!("invalid JSON-RPC version: {}", req.jsonrpc),
-                    ),
-                )),
-                false,
-            ),
-
+        let (response, should_exit) = match ox_jsonrpc::parse_request(&line) {
             Ok(req) if !allow_shutdown && req.method == "shutdown" => (
                 req.id.map(|id| {
                     RpcResponse::err(
                         id,
-                        RpcError::new(
-                            RPC_INVALID_PARAMS,
-                            "shutdown is not permitted over Unix socket",
-                        ),
+                        RpcError::invalid_request("shutdown is not permitted over Unix socket"),
                     )
                 }),
                 false,
@@ -479,13 +450,7 @@ where
 
             Ok(req) => bridge.lock().await.handle_request(req).await,
 
-            Err(err) => (
-                Some(RpcResponse::err(
-                    Value::Null,
-                    RpcError::new(RPC_PARSE_ERROR, format!("invalid JSON-RPC request: {err}")),
-                )),
-                false,
-            ),
+            Err(err_resp) => (Some(err_resp), false),
         };
 
         if let Some(resp) = response {
@@ -525,7 +490,10 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0]["result"]["name"], json!("ox-plugin-mcp"));
-        assert_eq!(lines[1]["error"]["code"], json!(-32601));
+        assert_eq!(
+            lines[1]["error"]["code"],
+            json!(ox_jsonrpc::METHOD_NOT_FOUND)
+        );
         assert_eq!(lines[2]["result"], json!({}));
     }
 
@@ -547,9 +515,9 @@ mod tests {
             .map(|l| serde_json::from_str(l).expect("json line"))
             .collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0]["error"]["code"], json!(RPC_PARSE_ERROR));
-        assert_eq!(lines[1]["error"]["code"], json!(RPC_INVALID_PARAMS));
-        assert_eq!(lines[2]["error"]["code"], json!(RPC_INVALID_PARAMS));
+        assert_eq!(lines[0]["error"]["code"], json!(ox_jsonrpc::PARSE_ERROR));
+        assert_eq!(lines[1]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
+        assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
     }
 
     #[tokio::test]
@@ -672,7 +640,7 @@ mod tests {
         let mut line = String::new();
         reader.read_line(&mut line).await.expect("read error");
         let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
-        assert_eq!(resp["error"]["code"], json!(RPC_INVALID_PARAMS));
+        assert_eq!(resp["error"]["code"], json!(ox_jsonrpc::INVALID_REQUEST));
 
         // Bridge must still be alive and serving requests on the socket.
         write_half
@@ -765,7 +733,7 @@ mod tests {
             json!("gh:review")
         );
         // command/invoke missing required arg `pr` returns -32602 naming `pr`
-        assert_eq!(lines[2]["error"]["code"], json!(RPC_INVALID_PARAMS));
+        assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
         assert!(
             lines[2]["error"]["message"]
                 .as_str()
@@ -775,7 +743,7 @@ mod tests {
         // command/invoke with required arg succeeds
         assert_eq!(lines[3]["result"]["content"], json!("Please review PR #42"));
         // unqualified command name returns -32602
-        assert_eq!(lines[4]["error"]["code"], json!(RPC_INVALID_PARAMS));
+        assert_eq!(lines[4]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
         // shutdown succeeds
         assert_eq!(lines[5]["result"], json!({}));
     }
@@ -819,7 +787,7 @@ mod tests {
                 .await;
             assert!(!should_exit);
             let err = resp.expect("response").error.expect("error");
-            assert_eq!(err.code, RPC_INVALID_PARAMS);
+            assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
             assert!(
                 err.message.contains(expected_msg),
                 "expected `{expected_msg}` in `{}`",
@@ -872,7 +840,7 @@ mod tests {
             .await;
         assert!(!should_exit);
         let err = resp.expect("response").error.expect("error");
-        assert_eq!(err.code, RPC_INTERNAL_ERROR);
+        assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR);
         assert!(err.message.contains("b_bad"));
         assert!(!bridge.initialized);
         assert!(bridge.clients.is_empty());
