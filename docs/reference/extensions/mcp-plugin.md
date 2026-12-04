@@ -76,10 +76,12 @@ Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisi
 
 ## Protocol Behavior
 
-- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination, and treating servers that return `-32601` for `prompts/list` as having no prompts), and returns the aggregated `PluginManifest`.
+- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], and returns the aggregated `PluginManifest`.
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 - **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits.
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
+
+[^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
