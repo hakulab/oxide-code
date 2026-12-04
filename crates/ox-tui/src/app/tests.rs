@@ -1601,3 +1601,38 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
         .expect("toggle_expand palette entry");
     assert_eq!(entry.shortcut, None);
 }
+
+#[test]
+fn page_scroll_step_adapts_to_viewport_height() {
+    let app = App::new("test-model");
+    assert_eq!(app.viewport_height(), 0);
+    assert_eq!(app.page_scroll_step(), 5);
+
+    for height in [1, 2, 3] {
+        app.set_viewport_height(height);
+        assert_eq!(app.viewport_height(), height);
+        assert_eq!(app.page_scroll_step(), 1);
+    }
+
+    app.set_viewport_height(24);
+    assert_eq!(app.viewport_height(), 24);
+    assert_eq!(app.page_scroll_step(), 22);
+}
+
+#[test]
+fn page_up_and_page_down_use_viewport_page_scroll_step() {
+    let mut app = App::new("test-model");
+    app.set_viewport_height(24);
+
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(app.scroll(), 22);
+
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(app.scroll(), 44);
+
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.scroll(), 22);
+
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.scroll(), 0);
+}

@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use indoc::{formatdoc, writedoc};
+
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
 
@@ -101,9 +103,17 @@ pub fn format_transcript_markdown(
 
 fn format_entry(entry: &TranscriptEntry) -> Option<String> {
     match entry {
-        TranscriptEntry::User(text) => Some(format!("## User\n\n{text}\n")),
+        TranscriptEntry::User(text) => Some(formatdoc! {"
+            ## User
 
-        TranscriptEntry::Assistant(text) => Some(format!("## Assistant\n\n{text}\n")),
+            {text}
+        "}),
+
+        TranscriptEntry::Assistant(text) => Some(formatdoc! {"
+            ## Assistant
+
+            {text}
+        "}),
 
         TranscriptEntry::ToolCall {
             name,
@@ -132,15 +142,24 @@ fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> Str
         ToolCallStatus::Error(_) => "error",
     };
 
-    let mut out =
-        format!("<details>\n<summary>Tool: <code>{name}</code> ({status_label})</summary>\n");
+    let mut out = formatdoc! {"
+        <details>
+        <summary>Tool: <code>{name}</code> ({status_label})</summary>
+    "};
 
     let trimmed_args = arguments.trim();
     if !trimmed_args.is_empty() {
         let fence = safe_fence(trimmed_args);
-        _ = write!(
+        _ = writedoc!(
             out,
-            "\n**Arguments**\n\n{fence}json\n{trimmed_args}\n{fence}\n"
+            "
+
+            ### Arguments
+
+            {fence}json
+            {trimmed_args}
+            {fence}
+            "
         );
     }
 
@@ -150,14 +169,34 @@ fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> Str
         ToolCallStatus::Ok(body) => {
             if !body.is_empty() {
                 let fence = safe_fence(body);
-                _ = write!(out, "\n**Output**\n\n{fence}\n{body}\n{fence}\n");
+                _ = writedoc!(
+                    out,
+                    "
+
+                    ### Output
+
+                    {fence}
+                    {body}
+                    {fence}
+                    "
+                );
             }
         }
 
         ToolCallStatus::Error(err) => {
             if !err.is_empty() {
                 let fence = safe_fence(err);
-                _ = write!(out, "\n**Error**\n\n{fence}\n{err}\n{fence}\n");
+                _ = writedoc!(
+                    out,
+                    "
+
+                    ### Error
+
+                    {fence}
+                    {err}
+                    {fence}
+                    "
+                );
             }
         }
     }
@@ -169,7 +208,14 @@ fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> Str
 fn format_shell_entry(command: &str, output: &str, exit_code: Option<i32>) -> String {
     let mut out = String::from("## Shell\n\n");
     let cmd_fence = safe_fence(command);
-    _ = write!(out, "{cmd_fence}sh\n{command}\n{cmd_fence}\n");
+    _ = writedoc!(
+        out,
+        "
+        {cmd_fence}sh
+        {command}
+        {cmd_fence}
+        "
+    );
 
     if let Some(code) = exit_code {
         _ = writeln!(out, "\nExit code: `{code}`");
@@ -177,7 +223,15 @@ fn format_shell_entry(command: &str, output: &str, exit_code: Option<i32>) -> St
 
     if !output.is_empty() {
         let out_fence = safe_fence(output);
-        _ = write!(out, "\n{out_fence}\n{output}\n{out_fence}\n");
+        _ = writedoc!(
+            out,
+            "
+
+            {out_fence}
+            {output}
+            {out_fence}
+            "
+        );
     }
 
     out
@@ -312,13 +366,13 @@ mod tests {
             <details>
             <summary>Tool: <code>bash</code> (ok)</summary>
 
-            **Arguments**
+            ### Arguments
 
             ```json
             {"cmd":"ls"}
             ```
 
-            **Output**
+            ### Output
 
             ```
             Cargo.toml

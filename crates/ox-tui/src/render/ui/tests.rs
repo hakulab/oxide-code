@@ -1056,3 +1056,19 @@ fn render_handles_empty_or_partial_layout_slots_and_nerd_preset() {
         "expected Nerd Font status separator in screen:\n{nerd_screen}"
     );
 }
+
+#[test]
+fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs() {
+    let borderless_app = App::new("gemini-4-hydrogen");
+    assert_eq!(borderless_app.viewport_height(), 0);
+    _ = render_to_string(&borderless_app, 80, 20);
+    let borderless_height = borderless_app.viewport_height();
+    assert!(borderless_height > 2);
+
+    let mut bordered_cfg = TuiConfig::default();
+    bordered_cfg.chrome.transcript_border = true;
+    let bordered_app = App::new("gemini-4-hydrogen").with_tui_config(bordered_cfg);
+    assert_eq!(bordered_app.viewport_height(), 0);
+    _ = render_to_string(&bordered_app, 80, 20);
+    assert_eq!(bordered_app.viewport_height(), borderless_height - 2);
+}

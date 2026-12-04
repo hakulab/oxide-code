@@ -25,8 +25,6 @@ use super::{
     message_text,
 };
 
-/// Number of lines scrolled by `PageUp` and `PageDown`.
-const PAGE_SCROLL_STEP: u16 = 5;
 /// Maximum character length of a user prompt preview in the `/rewind` picker.
 const REWIND_PREVIEW_MAX_CHARS: usize = 60;
 /// Maximum character length of a code preview line in the `/copy code` picker.
@@ -376,11 +374,13 @@ impl App {
                 None
             }
             CommandId::PageUp => {
-                self.transcript.scroll = self.transcript.scroll.saturating_add(PAGE_SCROLL_STEP);
+                let step = self.page_scroll_step();
+                self.transcript.scroll = self.transcript.scroll.saturating_add(step);
                 None
             }
             CommandId::PageDown => {
-                self.transcript.scroll = self.transcript.scroll.saturating_sub(PAGE_SCROLL_STEP);
+                let step = self.page_scroll_step();
+                self.transcript.scroll = self.transcript.scroll.saturating_sub(step);
                 None
             }
             other => {
