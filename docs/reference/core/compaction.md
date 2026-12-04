@@ -25,7 +25,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 Critical session state is reconstructed deterministically alongside the model-generated summary:
 
-- **System prompt (`Request.system`)**: Rebuilt from disk on every turn, keeping system prompt sections, `AGENTS.md`, project memory index, and `always` skills current outside the summary.
+- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, project memory index, and `always` skills current.
 - **Active on-demand skills (`<active-skills>`)**: `ox` collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, reloads their bodies from disk (skipping `always` skills), and embeds them up to a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`). Skills beyond the budget are recorded as `load_skill("<name>")` pointers. After compaction, `loaded_skills` is reset so `on_files` and `on_tools` skills re-fire when matching activity recurs.
 - **File tracking (`<modified-files>` and `<read-files>`)**: Extracted directly from tool calls in the compacted prefix (`write`, `edit`, `multi_edit`, `patch`, `apply_patch` for modified files, and `read`, `view`, `read_file` for read files) merged with any prior summary lists. Paths present in `<modified-files>` are omitted from `<read-files>`.
 
