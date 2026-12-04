@@ -117,15 +117,15 @@ fn trigger_candidates() -> Vec<TriggerCandidate> {
 }
 
 fn record_typing_scene(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 2 (~2.0s): Typing a prompt in chunks + @ trigger completion popup.
+    // Scene 2: Natural typing bursts, hesitation around @, and scan pause on completion popup.
     app.set_input("Explain ".to_owned());
-    recorder.capture(app, 220);
+    recorder.capture(app, 160);
 
     app.set_input("Explain @crates/".to_owned());
-    recorder.capture(app, 220);
+    recorder.capture(app, 400);
 
     app.set_input("Explain @crates/ox-tui/".to_owned());
-    recorder.capture(app, 240);
+    recorder.capture(app, 150);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -135,7 +135,7 @@ fn record_typing_scene(app: &mut App, recorder: &mut FrameRecorder) {
         candidates: trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 420);
+    recorder.capture(app, 750);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -145,15 +145,15 @@ fn record_typing_scene(app: &mut App, recorder: &mut FrameRecorder) {
         candidates: trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 480);
+    recorder.capture(app, 300);
 
     app.set_active_trigger(None);
     app.set_input("Explain @crates/ox-tui/src/render/statusline.rs".to_owned());
-    recorder.capture(app, 420);
+    recorder.capture(app, 450);
 }
 
 fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 3 (~3.5s): Agent turn running (thinking -> read tool -> streaming Markdown -> 14%).
+    // Scene 3: Agent turn (thinking -> read tool -> brisk streaming -> 2.2s reading pause).
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Explain @crates/ox-tui/src/render/statusline.rs".to_owned(),
@@ -163,14 +163,14 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
         "Inspecting crates/ox-tui/src/render/statusline.rs to summarize the pill renderer."
             .to_owned(),
     ));
-    recorder.capture(app, 520);
+    recorder.capture(app, 650);
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".to_owned(),
         name: "read".to_owned(),
         arguments: json!({ "path": "crates/ox-tui/src/render/statusline.rs" }),
     });
-    recorder.capture(app, 520);
+    recorder.capture(app, 700);
 
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_1".to_owned(),
@@ -183,13 +183,13 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Rounded Pill Statusline\n\n".to_owned(),
     ));
-    recorder.capture(app, 320);
+    recorder.capture(app, 180);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Renders rounded pill segments via `build_statusline` using `StatusLineStyle::Pill`.\n\n"
             .to_owned(),
     ));
-    recorder.capture(app, 380);
+    recorder.capture(app, 210);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -199,7 +199,7 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
         "}
         .to_owned(),
     ));
-    recorder.capture(app, 380);
+    recorder.capture(app, 160);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -210,7 +210,7 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
         "}
         .to_owned(),
     ));
-    recorder.capture(app, 400);
+    recorder.capture(app, 240);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -220,7 +220,7 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
         "}
         .to_owned(),
     ));
-    recorder.capture(app, 380);
+    recorder.capture(app, 190);
 
     app.apply_agent_event(AgentEvent::TextDelta("| Context | `◐ 14%` |\n".to_owned()));
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -236,25 +236,25 @@ fn record_agent_turn_scene(app: &mut App, recorder: &mut FrameRecorder) {
         turns: 1,
         messages,
     });
-    recorder.capture(app, 600);
+    recorder.capture(app, 2200);
 }
 
 fn record_overlays_scene(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 4 (~2.0s): Command Palette (Ctrl+Shift+P) -> type "co" -> highlight /compact.
+    // Scene 4: Command Palette (Ctrl+Shift+P) -> type "co" -> reading pause on /compact.
     app.open_palette();
-    recorder.capture(app, 450);
+    recorder.capture(app, 650);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-    recorder.capture(app, 350);
+    recorder.capture(app, 120);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
-    recorder.capture(app, 550);
+    recorder.capture(app, 220);
 
     // Highlight /compact (index 1 under "co").
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    recorder.capture(app, 700);
+    recorder.capture(app, 1200);
 
-    // Scene 5 (~1.8s): Close palette, open /rewind (Esc Esc) picker -> highlight turn.
+    // Scene 5: Close palette, open /rewind (Esc Esc) picker -> highlight turn -> reading pause.
     let now = Instant::now();
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     _ = app.handle_key_at(esc, now);
@@ -263,18 +263,18 @@ fn record_overlays_scene(app: &mut App, recorder: &mut FrameRecorder) {
     recorder.capture(app, 650);
 
     _ = app.handle_key_at(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), now);
-    recorder.capture(app, 650);
+    recorder.capture(app, 1100);
 
-    // Close rewind picker -> Scene 6 (1500ms hold): Clean final hero frame.
+    // Close rewind picker -> Scene 6 (2.2s hold): Clean final hero frame before looping.
     _ = app.handle_key_at(esc, now);
-    recorder.capture(app, 1500);
+    recorder.capture(app, 2200);
 }
 
 fn main() {
     let mut recorder = FrameRecorder::new(OUTPUT_DIR);
     let mut app = base_app();
 
-    // Scene 1 (600ms): Clean initial composer with rounded pill statusline (4% context).
+    // Scene 1 (900ms): Clean initial composer with rounded pill statusline (4% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 8_000,
         output_tokens: 0,
@@ -282,7 +282,7 @@ fn main() {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
     }));
-    recorder.capture(&app, 600);
+    recorder.capture(&app, 900);
 
     record_typing_scene(&mut app, &mut recorder);
     record_agent_turn_scene(&mut app, &mut recorder);
