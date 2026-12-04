@@ -55,8 +55,8 @@ Declarative prompt overrides and custom compaction prompts are rendered through 
 - **Single-pass rendering**: Substituted values are emitted directly without re-scanning, so placeholder syntax inside a variable value stays literal.
 - **Unknown or invalid placeholders**: Unrecognized names and non-matching syntax (such as `{{ matrix.os }}`, `{{UPPER}}`, or unclosed `{{x`) are preserved verbatim.
 
-| Placeholder   | Description                                                                   |
-| ------------- | ----------------------------------------------------------------------------- |
-| `{{default}}` | Existing section content (or the built-in compaction prompt) before override. |
-| `{{cwd}}`     | Active workspace directory path.                                              |
-| `{{model}}`   | Active model identifier when available.                                       |
+| Placeholder   | Description                                                                  |
+| ------------- | ---------------------------------------------------------------------------- |
+| `{{default}}` | Existing section content (or the built-in compaction prompt) before override |
+| `{{cwd}}`     | Active workspace directory path                                              |
+| `{{model}}`   | Active model identifier when available                                       |

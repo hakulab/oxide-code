@@ -14,8 +14,8 @@ use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionTrigger,
     MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
     default_compaction_prompt, estimate_message_tokens, extract_active_skills_block, extract_files,
-    find_cut_point, format_active_skills_block, format_transcript, resolve_compaction_prompt,
-    resolve_compaction_prompt_with_model,
+    find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
+    format_transcript, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
 
 #[test]
@@ -225,7 +225,7 @@ fn resolve_compaction_prompt_follows_precedence() {
 }
 
 #[test]
-fn extract_active_skills_emits_pointer_over_budget_and_preserves_prior_skills() {
+fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     std::fs::create_dir_all(skills_dir.join("alpha-small")).unwrap();
@@ -466,4 +466,27 @@ fn format_transcript_fairly_budgets_tool_outputs() {
     assert!(transcript.contains(small_output));
     assert!(transcript.contains("\n[truncated]"));
     assert!(transcript.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
+}
+
+#[test]
+fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
+    let dir = tempdir().unwrap();
+    let skills_root = dir.path().join("skills");
+
+    let skill_dir = skills_root.join("big-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    let body = "z".repeat(256);
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!("---\nname: big-skill\ndescription: Oversized skill\n---\n{body}\n"),
+    )
+    .unwrap();
+
+    let registry = SkillRegistry::discover(&[skills_root]);
+    let names = BTreeSet::from(["big-skill".to_owned()]);
+    let block =
+        format_active_skills_block_with_budget(&names, &registry, 64).expect("skills block");
+
+    assert!(block.contains(r#"<!-- omitted over budget: call load_skill("big-skill") -->"#));
+    assert!(!block.contains(&body));
 }

@@ -373,6 +373,14 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
 }
 
 fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) -> Option<String> {
+    format_active_skills_block_with_budget(names, skills, MAX_PRESERVED_SKILLS_CHARS)
+}
+
+fn format_active_skills_block_with_budget(
+    names: &BTreeSet<String>,
+    skills: &SkillRegistry,
+    max_chars: usize,
+) -> Option<String> {
     let mut loaded = Vec::new();
     for name in names {
         let Some(skill) = skills.get(name) else {
@@ -395,7 +403,7 @@ fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) 
         .iter()
         .map(|(name, _)| "<skill name=\"\">\n\n</skill>\n".len() + name.chars().count())
         .sum();
-    let body_budget = MAX_PRESERVED_SKILLS_CHARS.saturating_sub(wrapper_overhead);
+    let body_budget = max_chars.saturating_sub(wrapper_overhead);
     let body_lengths: Vec<usize> = loaded
         .iter()
         .map(|(_, body)| body.chars().count())
