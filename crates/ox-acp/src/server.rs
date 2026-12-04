@@ -172,28 +172,67 @@ where
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<bool> {
-        let Some(parsed) = self
-            .parse_params::<SessionPromptParams>(id.as_ref(), params)
-            .await?
-        else {
+        let Some(turn) = self.prepare_prompt_turn(id.as_ref(), params).await? else {
             return Ok(false);
+        };
+
+        let cancel = CancellationToken::new();
+        let stream = turn.agent.run_with_cancel(turn.messages, cancel.clone());
+        let outcome = match self
+            .drive_prompt_stream(&turn.session_id, stream, cancel)
+            .await?
+        {
+            PromptStreamOutcome::Completed(outcome) => outcome,
+
+            PromptStreamOutcome::Error(err) => {
+                self.write_error(id, RpcError::internal_error(err)).await?;
+                return Ok(false);
+            }
+        };
+
+        if let Some(updated) = outcome.final_messages
+            && let Some(session) = self.sessions.get_mut(&turn.session_id)
+        {
+            session.messages = updated;
+        }
+
+        if let Some(id) = id {
+            self.write_result(id, json!({ "stopReason": outcome.stop_reason }))
+                .await?;
+        }
+        if outcome.should_exit
+            && let Some(sid) = outcome.shutdown_id
+        {
+            self.write_result(sid, json!({})).await?;
+        }
+        Ok(outcome.should_exit)
+    }
+
+    async fn prepare_prompt_turn(
+        &mut self,
+        id: Option<&Value>,
+        params: Option<Value>,
+    ) -> Result<Option<PreparedPromptTurn>> {
+        let Some(parsed) = self.parse_params::<SessionPromptParams>(id, params).await? else {
+            return Ok(None);
         };
 
         let Some(session) = self.sessions.get(&parsed.session_id) else {
             self.write_error(
-                id,
+                id.cloned(),
                 RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
             )
             .await?;
-            return Ok(false);
+            return Ok(None);
         };
 
         let content = match parsed.prompt.into_content_blocks() {
             Ok(content) => content,
 
             Err(err) => {
-                self.write_error(id, RpcError::invalid_params(err)).await?;
-                return Ok(false);
+                self.write_error(id.cloned(), RpcError::invalid_params(err))
+                    .await?;
+                return Ok(None);
             }
         };
 
@@ -209,44 +248,19 @@ where
 
             Err(err) => {
                 self.write_error(
-                    id,
+                    id.cloned(),
                     RpcError::internal_error(format!("failed to create agent: {err}")),
                 )
                 .await?;
-                return Ok(false);
+                return Ok(None);
             }
         };
 
-        let cancel = CancellationToken::new();
-        let stream = agent.run_with_cancel(messages, cancel.clone());
-        let outcome = match self
-            .drive_prompt_stream(&parsed.session_id, stream, cancel)
-            .await?
-        {
-            PromptStreamOutcome::Completed(outcome) => outcome,
-
-            PromptStreamOutcome::Error(err) => {
-                self.write_error(id, RpcError::internal_error(err)).await?;
-                return Ok(false);
-            }
-        };
-
-        if let Some(updated) = outcome.final_messages
-            && let Some(session) = self.sessions.get_mut(&parsed.session_id)
-        {
-            session.messages = updated;
-        }
-
-        if let Some(id) = id {
-            self.write_result(id, json!({ "stopReason": outcome.stop_reason }))
-                .await?;
-        }
-        if outcome.should_exit
-            && let Some(sid) = outcome.shutdown_id
-        {
-            self.write_result(sid, json!({})).await?;
-        }
-        Ok(outcome.should_exit)
+        Ok(Some(PreparedPromptTurn {
+            session_id: parsed.session_id,
+            messages,
+            agent,
+        }))
     }
 
     async fn drive_prompt_stream(
@@ -384,30 +398,14 @@ where
     ) -> Result<EventOutcome> {
         match event {
             AgentEvent::TextDelta(text) => {
-                if !text.is_empty() {
-                    self.write_session_update(
-                        session_id,
-                        json!({
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": { "type": "text", "text": text },
-                        }),
-                    )
+                self.write_text_chunk(session_id, "agent_message_chunk", &text)
                     .await?;
-                }
                 Ok(EventOutcome::Continue)
             }
 
             AgentEvent::ThinkingDelta(text) => {
-                if !text.is_empty() {
-                    self.write_session_update(
-                        session_id,
-                        json!({
-                            "sessionUpdate": "agent_thought_chunk",
-                            "content": { "type": "text", "text": text },
-                        }),
-                    )
+                self.write_text_chunk(session_id, "agent_thought_chunk", &text)
                     .await?;
-                }
                 Ok(EventOutcome::Continue)
             }
 
@@ -491,6 +489,25 @@ where
         }
     }
 
+    async fn write_text_chunk(
+        &mut self,
+        session_id: &str,
+        session_update: &str,
+        text: &str,
+    ) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": session_update,
+                "content": { "type": "text", "text": text },
+            }),
+        )
+        .await
+    }
+
     async fn write_session_update(&mut self, session_id: &str, update: Value) -> Result<()> {
         let notification = RpcNotification::new(
             "session/update",
@@ -517,6 +534,12 @@ where
         ox_jsonrpc::write_message(&mut self.writer, &response).await?;
         Ok(())
     }
+}
+
+struct PreparedPromptTurn {
+    session_id: String,
+    messages: Vec<Message>,
+    agent: Agent,
 }
 
 enum InFlightAction {

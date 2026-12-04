@@ -28,6 +28,13 @@ pub(crate) enum SessionMode {
     ForkLatest,
 }
 
+/// Session creation metadata shared across interactive and headless entrypoints.
+pub(crate) struct SessionContext<'a> {
+    pub(crate) model: &'a str,
+    pub(crate) workdir: &'a Path,
+    pub(crate) prompt: &'a str,
+}
+
 /// Active session state prepared before running the agent loop.
 #[derive(Debug)]
 pub(crate) struct ActiveSession {
@@ -116,18 +123,16 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 pub(crate) fn prepare_session(
     store: &SessionStore,
     mode: &SessionMode,
-    model: &str,
-    workdir: &Path,
-    prompt: &str,
+    ctx: &SessionContext<'_>,
     mut stderr: impl Write,
 ) -> Result<ActiveSession> {
     match mode {
         SessionMode::New => {
             let id = generate_session_id();
-            let title = derive_session_title(prompt);
-            let working_dir = workdir.display().to_string();
+            let title = derive_session_title(ctx.prompt);
+            let working_dir = ctx.workdir.display().to_string();
             store
-                .create_session(&id, &title, model, &working_dir)
+                .create_session(&id, &title, ctx.model, &working_dir)
                 .with_context(|| format!("failed to create session {id}"))?;
             writeln!(stderr, "[session] created {id}")?;
             Ok(ActiveSession {
@@ -273,10 +278,18 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        SessionMode, default_session_db_path_from, derive_session_title, format_timestamp_millis,
-        generate_session_id, persist_new_messages, prepare_session, resolve_session_db_path,
-        run_sessions_delete, run_sessions_list,
+        SessionContext, SessionMode, default_session_db_path_from, derive_session_title,
+        format_timestamp_millis, generate_session_id, persist_new_messages, prepare_session,
+        resolve_session_db_path, run_sessions_delete, run_sessions_list,
     };
+
+    fn session_ctx<'a>(workdir: &'a Path, prompt: &'a str) -> SessionContext<'a> {
+        SessionContext {
+            model: "gemini-4-hydrogen",
+            workdir,
+            prompt,
+        }
+    }
 
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {
@@ -355,9 +368,7 @@ mod tests {
         let created = prepare_session(
             &store,
             &SessionMode::New,
-            "gemini-4-hydrogen",
-            workdir,
-            "explain rust ownership",
+            &session_ctx(workdir, "explain rust ownership"),
             &mut stderr,
         )
         .expect("create session");
@@ -386,9 +397,7 @@ mod tests {
         let resumed = prepare_session(
             &store,
             &SessionMode::Resume(created.id.clone()),
-            "gemini-4-hydrogen",
-            workdir,
-            "follow up",
+            &session_ctx(workdir, "follow up"),
             &mut stderr,
         )
         .expect("resume session");
@@ -403,9 +412,7 @@ mod tests {
         let continued = prepare_session(
             &store,
             &SessionMode::Continue,
-            "gemini-4-hydrogen",
-            workdir,
-            "another follow up",
+            &session_ctx(workdir, "another follow up"),
             &mut stderr,
         )
         .expect("continue session");
@@ -416,9 +423,7 @@ mod tests {
         let err = prepare_session(
             &store,
             &SessionMode::Resume("missing-id".into()),
-            "gemini-4-hydrogen",
-            workdir,
-            "hi",
+            &session_ctx(workdir, "hi"),
             &mut stderr,
         )
         .expect_err("missing session must fail");
@@ -429,9 +434,7 @@ mod tests {
         let err = prepare_session(
             &empty_store,
             &SessionMode::Continue,
-            "gemini-4-hydrogen",
-            workdir,
-            "hi",
+            &session_ctx(workdir, "hi"),
             &mut stderr,
         )
         .expect_err("continue on empty store must fail");
@@ -447,9 +450,7 @@ mod tests {
         let created = prepare_session(
             &store,
             &SessionMode::New,
-            "gemini-4-hydrogen",
-            workdir,
-            "explain rust ownership",
+            &session_ctx(workdir, "explain rust ownership"),
             &mut stderr,
         )
         .expect("create session");
@@ -467,9 +468,7 @@ mod tests {
         let forked = prepare_session(
             &store,
             &SessionMode::Fork(created.id.clone()),
-            "gemini-4-hydrogen",
-            workdir,
-            "forked follow up",
+            &session_ctx(workdir, "forked follow up"),
             &mut stderr,
         )
         .expect("fork session by id");
@@ -484,9 +483,7 @@ mod tests {
         let forked_latest = prepare_session(
             &store,
             &SessionMode::ForkLatest,
-            "gemini-4-hydrogen",
-            workdir,
-            "fork latest",
+            &session_ctx(workdir, "fork latest"),
             &mut stderr,
         )
         .expect("fork latest session");
@@ -498,9 +495,7 @@ mod tests {
         let err = prepare_session(
             &empty_store,
             &SessionMode::ForkLatest,
-            "gemini-4-hydrogen",
-            workdir,
-            "hi",
+            &session_ctx(workdir, "hi"),
             &mut stderr,
         )
         .expect_err("fork latest on empty store must fail");
@@ -564,9 +559,7 @@ mod tests {
         let created = prepare_session(
             &store,
             &SessionMode::New,
-            "gemini-4-hydrogen",
-            workdir,
-            "inspect image",
+            &session_ctx(workdir, "inspect image"),
             &mut stderr,
         )
         .expect("create session");
@@ -607,9 +600,7 @@ mod tests {
         let resumed = prepare_session(
             &store,
             &SessionMode::Resume(created.id.clone()),
-            "gemini-4-hydrogen",
-            workdir,
-            "follow up",
+            &session_ctx(workdir, "follow up"),
             &mut stderr,
         )
         .expect("resume session");
@@ -619,9 +610,7 @@ mod tests {
         let forked = prepare_session(
             &store,
             &SessionMode::Fork(created.id),
-            "gemini-4-hydrogen",
-            workdir,
-            "forked follow up",
+            &session_ctx(workdir, "forked follow up"),
             &mut stderr,
         )
         .expect("fork session");
@@ -637,9 +626,7 @@ mod tests {
         let created = prepare_session(
             &store,
             &SessionMode::New,
-            "gemini-4-hydrogen",
-            workdir,
-            "initial task",
+            &session_ctx(workdir, "initial task"),
             &mut stderr,
         )
         .expect("create session");
@@ -669,9 +656,7 @@ mod tests {
         let resumed = prepare_session(
             &store,
             &SessionMode::Resume(created.id.clone()),
-            "gemini-4-hydrogen",
-            workdir,
-            "turn 3",
+            &session_ctx(workdir, "turn 3"),
             &mut stderr,
         )
         .expect("resume compacted session");
@@ -695,9 +680,7 @@ mod tests {
         let created = prepare_session(
             &store,
             &SessionMode::New,
-            "gemini-4-hydrogen",
-            workdir,
-            "initial task",
+            &session_ctx(workdir, "initial task"),
             &mut stderr,
         )
         .expect("create session");
@@ -727,9 +710,7 @@ mod tests {
         let forked = prepare_session(
             &store,
             &SessionMode::Fork(created.id.clone()),
-            "gemini-4-hydrogen",
-            workdir,
-            "turn 3",
+            &session_ctx(workdir, "turn 3"),
             &mut stderr,
         )
         .expect("fork compacted session");

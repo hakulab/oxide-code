@@ -1,7 +1,6 @@
 //! Headless agent execution, single-turn completion, and stream rendering.
 
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -9,19 +8,14 @@ use futures_util::StreamExt as _;
 
 use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
 use ox_core::attachments::load_attachment_from_path;
-use ox_core::catalog::CatalogModel;
-use ox_core::client::{ReasoningEffort, Request, ResponseEvent, Wire};
-use ox_core::config::AttachmentsConfig;
-use ox_core::hooks::HookConfig;
-use ox_core::memory::MemoryConfig;
+use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::PluginConfig;
 use ox_core::session::SessionStore;
-use ox_core::skills::SkillRegistry;
-use ox_core::trust::TrustDecision;
 
 use crate::RunArgs;
-use crate::sessions::{SessionMode, open_session_store, persist_new_messages, prepare_session};
+use crate::sessions::{
+    SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
+};
 use crate::workspace::{
     AssembleAgentParams, WorkspaceResolveOptions, WorkspaceRuntime, assemble_agent,
     discover_skills, shutdown_plugins,
@@ -38,54 +32,42 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let attachments = args
         .attach
         .iter()
-        .map(|path| load_attachment_from_path(path, ws.runtime.attachments.max_bytes))
+        .map(|path| load_attachment_from_path(path, ws.runtime.extensions.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
     let skills = discover_skills(&ws.workdir, ws.trust);
     let agent_cfg = AgentConfig {
-        model: ws.runtime.wire_model,
+        model: ws.runtime.model.wire_model,
         system: args.workspace.provider.system,
-        max_output_tokens: ws.runtime.max_output_tokens,
-        reasoning_effort: ws.runtime.reasoning_effort,
+        max_output_tokens: ws.runtime.model.max_output_tokens,
+        reasoning_effort: ws.runtime.model.reasoning_effort,
         max_turns: args.workspace.max_turns,
-        context_window: ws.runtime.context_window,
-        compaction: ws.runtime.compaction,
+        context_window: ws.runtime.model.context_window,
+        compaction: ws.runtime.extensions.compaction,
     };
     run_agent(AgentRunParams {
-        wire: ws.wire,
-        workdir: ws.workdir,
-        agent_cfg,
+        agent: AssembleAgentParams {
+            wire: ws.wire,
+            workdir: ws.workdir,
+            agent_cfg,
+            hooks: ws.runtime.extensions.hooks,
+            plugins: ws.runtime.extensions.plugins,
+            skills,
+            memory_cfg: ws.runtime.extensions.memory,
+            trust: ws.trust,
+            attachments_cfg: ws.runtime.extensions.attachments,
+            catalog_model: ws.runtime.model.catalog_model,
+            state_db_path: ox_core::state::default_state_db_path(),
+            hint_tx: None,
+        },
         prompt: args.prompt,
         attachments,
-        attachments_cfg: ws.runtime.attachments,
-        catalog_model: ws.runtime.catalog_model,
         store,
         session_mode: session_mode.as_ref(),
-        hooks: ws.runtime.hooks,
-        plugins: ws.runtime.plugins,
-        skills,
-        memory_cfg: ws.runtime.memory,
-        trust: ws.trust,
     })
     .await
 }
 
-pub(crate) async fn run_complete(
-    wire: &dyn Wire,
-    model: String,
-    system: Option<String>,
-    prompt: String,
-    max_output_tokens: Option<u32>,
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Result<()> {
-    let req = Request {
-        model,
-        system,
-        messages: vec![Message::user(prompt)],
-        tools: Vec::new(),
-        max_output_tokens,
-        reasoning_effort,
-    };
-
+pub(crate) async fn run_complete(wire: &dyn Wire, req: Request) -> Result<()> {
     let mut stream = wire.stream(req).await?;
     while let Some(event) = stream.next().await {
         if let ResponseEvent::TextDelta(text) = event? {
@@ -99,20 +81,11 @@ pub(crate) async fn run_complete(
 }
 
 struct AgentRunParams<'a> {
-    wire: Arc<dyn Wire>,
-    workdir: PathBuf,
-    agent_cfg: AgentConfig,
+    agent: AssembleAgentParams,
     prompt: String,
     attachments: Vec<ContentBlock>,
-    attachments_cfg: AttachmentsConfig,
-    catalog_model: Option<CatalogModel>,
     store: Option<Arc<Mutex<SessionStore>>>,
     session_mode: Option<&'a SessionMode>,
-    hooks: Vec<HookConfig>,
-    plugins: Vec<PluginConfig>,
-    skills: Arc<SkillRegistry>,
-    memory_cfg: MemoryConfig,
-    trust: TrustDecision,
 }
 
 async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
@@ -125,30 +98,20 @@ async fn run_agent_with_io(
     mut stderr: impl std::io::Write,
 ) -> Result<()> {
     let AgentRunParams {
-        wire,
-        workdir,
-        agent_cfg,
+        agent,
         prompt,
         attachments,
-        attachments_cfg,
-        catalog_model,
         store,
         session_mode,
-        hooks,
-        plugins,
-        skills,
-        memory_cfg,
-        trust,
     } = params;
 
-    let (mut messages, prior_count, session_id) = prepare_headless_session(
-        store.as_ref(),
-        session_mode,
-        &agent_cfg.model,
-        &workdir,
-        &prompt,
-        &mut stderr,
-    )?;
+    let session_ctx = SessionContext {
+        model: &agent.agent_cfg.model,
+        workdir: &agent.workdir,
+        prompt: &prompt,
+    };
+    let (mut messages, prior_count, session_id) =
+        prepare_headless_session(store.as_ref(), session_mode, &session_ctx, &mut stderr)?;
     let mut user_content = Vec::with_capacity(1 + attachments.len());
     user_content.push(ContentBlock::Text { text: prompt });
     user_content.extend(attachments);
@@ -157,21 +120,7 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
-    let (mut agent, plugin_clients) = assemble_agent(AssembleAgentParams {
-        wire,
-        workdir,
-        agent_cfg,
-        hooks,
-        plugins,
-        skills,
-        memory_cfg,
-        trust,
-        attachments_cfg,
-        catalog_model,
-        state_db_path: ox_core::state::default_state_db_path(),
-        hint_tx: None,
-    })
-    .await?;
+    let (mut agent, plugin_clients) = assemble_agent(agent).await?;
     if let (Some(store), Some(id)) = (&store, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
@@ -190,9 +139,7 @@ async fn run_agent_with_io(
 fn prepare_headless_session(
     store: Option<&Arc<Mutex<SessionStore>>>,
     session_mode: Option<&SessionMode>,
-    model: &str,
-    workdir: &std::path::Path,
-    prompt: &str,
+    ctx: &SessionContext<'_>,
     stderr: &mut impl std::io::Write,
 ) -> Result<(Vec<Message>, usize, Option<String>)> {
     let (Some(store), Some(session_mode)) = (store, session_mode) else {
@@ -201,7 +148,7 @@ fn prepare_headless_session(
     let guard = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let session = prepare_session(&guard, session_mode, model, workdir, prompt, stderr)?;
+    let session = prepare_session(&guard, session_mode, ctx, stderr)?;
     let count = session.prior_messages.len();
     Ok((session.prior_messages, count, Some(session.id)))
 }
@@ -230,33 +177,51 @@ fn persist_run_messages(
     Ok(())
 }
 
-async fn render_agent_stream(
-    mut stream: ox_core::agent::AgentEventStream,
-    mut stdout: impl std::io::Write,
-    mut stderr: impl std::io::Write,
-) -> Result<(Vec<Message>, bool)> {
-    let mut wrote_text = false;
-    let mut ends_with_newline = false;
-    let mut final_messages = None;
-    let mut compacted = false;
+struct StreamRenderer<WOut, WErr> {
+    stdout: WOut,
+    stderr: WErr,
+    wrote_text: bool,
+    ends_with_newline: bool,
+    final_messages: Option<Vec<Message>>,
+    compacted: bool,
+}
 
-    while let Some(event) = stream.next().await {
+impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
+    fn new(stdout: WOut, stderr: WErr) -> Self {
+        Self {
+            stdout,
+            stderr,
+            wrote_text: false,
+            ends_with_newline: false,
+            final_messages: None,
+            compacted: false,
+        }
+    }
+
+    fn ensure_newline(&mut self) -> Result<()> {
+        if self.wrote_text && !self.ends_with_newline {
+            writeln!(self.stdout)?;
+            self.ends_with_newline = true;
+        }
+        Ok(())
+    }
+
+    fn handle_event(&mut self, event: AgentEvent) -> Result<()> {
         match event {
             AgentEvent::TextDelta(text) => {
                 if !text.is_empty() {
-                    write!(stdout, "{text}")?;
-                    stdout.flush()?;
-                    wrote_text = true;
-                    ends_with_newline = text.ends_with('\n');
+                    write!(self.stdout, "{text}")?;
+                    self.stdout.flush()?;
+                    self.wrote_text = true;
+                    self.ends_with_newline = text.ends_with('\n');
                 }
+                Ok(())
             }
 
             AgentEvent::ToolCallStart { name, .. } => {
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                    ends_with_newline = true;
-                }
-                writeln!(stderr, "[tool] {name}")?;
+                self.ensure_newline()?;
+                writeln!(self.stderr, "[tool] {name}")?;
+                Ok(())
             }
 
             AgentEvent::ToolResult {
@@ -266,8 +231,9 @@ async fn render_agent_stream(
                 ..
             } => {
                 if is_error {
-                    writeln!(stderr, "[tool:error] {name}: {content}")?;
+                    writeln!(self.stderr, "[tool:error] {name}: {content}")?;
                 }
+                Ok(())
             }
 
             AgentEvent::Compacted {
@@ -276,16 +242,14 @@ async fn render_agent_stream(
                 summary_chars,
                 trigger,
             } => {
-                compacted = true;
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                    ends_with_newline = true;
-                }
+                self.compacted = true;
+                self.ensure_newline()?;
                 let trigger_label = trigger.as_str();
                 writeln!(
-                    stderr,
+                    self.stderr,
                     "[compacted] ({trigger_label}) {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
                 )?;
+                Ok(())
             }
 
             AgentEvent::Done {
@@ -293,30 +257,43 @@ async fn render_agent_stream(
                 turns,
                 messages,
             } => {
-                final_messages = Some(messages);
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                }
+                self.final_messages = Some(messages);
+                self.ensure_newline()?;
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
-                    writeln!(stderr, "warning: max turns ({turns}) reached")?;
+                    writeln!(self.stderr, "warning: max turns ({turns}) reached")?;
                 }
+                Ok(())
             }
 
             AgentEvent::Error(err) => {
-                if wrote_text && !ends_with_newline {
-                    writeln!(stdout)?;
-                }
-                return Err(anyhow!("{err}"));
+                self.ensure_newline()?;
+                Err(anyhow!("{err}"))
             }
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::TurnUsage(_)
-            | AgentEvent::SteeringInjected { .. } => {}
+            | AgentEvent::SteeringInjected { .. } => Ok(()),
         }
     }
 
-    let messages = final_messages.context("agent stream ended unexpectedly without completing")?;
-    Ok((messages, compacted))
+    fn finish(self) -> Result<(Vec<Message>, bool)> {
+        let messages = self
+            .final_messages
+            .context("agent stream ended unexpectedly without completing")?;
+        Ok((messages, self.compacted))
+    }
+}
+
+async fn render_agent_stream(
+    mut stream: ox_core::agent::AgentEventStream,
+    stdout: impl std::io::Write,
+    stderr: impl std::io::Write,
+) -> Result<(Vec<Message>, bool)> {
+    let mut renderer = StreamRenderer::new(stdout, stderr);
+    while let Some(event) = stream.next().await {
+        renderer.handle_event(event)?;
+    }
+    renderer.finish()
 }
 
 #[cfg(test)]
@@ -344,6 +321,7 @@ mod tests {
 
     use crate::SessionArgs;
     use crate::sessions::SessionMode;
+    use crate::workspace::AssembleAgentParams;
 
     use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
 
@@ -434,20 +412,24 @@ mod tests {
         session_mode: Option<&'a SessionMode>,
     ) -> AgentRunParams<'a> {
         AgentRunParams {
-            wire: Arc::clone(wire) as Arc<dyn Wire>,
-            workdir: workdir.to_path_buf(),
-            agent_cfg,
+            agent: AssembleAgentParams {
+                wire: Arc::clone(wire) as Arc<dyn Wire>,
+                workdir: workdir.to_path_buf(),
+                agent_cfg,
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
+                attachments_cfg: AttachmentsConfig::default(),
+                catalog_model: None,
+                state_db_path: None,
+                hint_tx: None,
+            },
             prompt: prompt.into(),
             attachments: Vec::new(),
-            attachments_cfg: AttachmentsConfig::default(),
-            catalog_model: None,
             store,
             session_mode,
-            hooks: Vec::new(),
-            plugins: Vec::new(),
-            skills: Arc::new(SkillRegistry::new()),
-            memory_cfg: MemoryConfig::default(),
-            trust: TrustDecision::Untrusted,
         }
     }
 
@@ -643,20 +625,24 @@ mod tests {
         let mut stderr = Vec::new();
         run_agent_with_io(
             AgentRunParams {
-                wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                workdir: dir.path().to_path_buf(),
-                agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
+                agent: AssembleAgentParams {
+                    wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                    workdir: dir.path().to_path_buf(),
+                    agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
+                    hooks,
+                    plugins,
+                    skills: Arc::new(SkillRegistry::new()),
+                    memory_cfg: MemoryConfig::default(),
+                    trust: TrustDecision::Untrusted,
+                    attachments_cfg: AttachmentsConfig::default(),
+                    catalog_model: None,
+                    state_db_path: None,
+                    hint_tx: None,
+                },
                 prompt: "run plugin".into(),
                 attachments: Vec::new(),
-                attachments_cfg: AttachmentsConfig::default(),
-                catalog_model: None,
                 store: None,
                 session_mode: None,
-                hooks,
-                plugins,
-                skills: Arc::new(SkillRegistry::new()),
-                memory_cfg: MemoryConfig::default(),
-                trust: TrustDecision::Untrusted,
             },
             &mut stdout,
             &mut stderr,
@@ -743,28 +729,18 @@ mod tests {
 
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        run_agent_with_io(
-            AgentRunParams {
-                wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                workdir: dir.path().to_path_buf(),
-                agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
-                prompt: "use plugin".into(),
-                attachments: Vec::new(),
-                attachments_cfg: AttachmentsConfig::default(),
-                catalog_model: None,
-                store: None,
-                session_mode: None,
-                hooks: Vec::new(),
-                plugins,
-                skills: Arc::new(SkillRegistry::new()),
-                memory_cfg: MemoryConfig::default(),
-                trust: TrustDecision::Untrusted,
-            },
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect("end-to-end plugin run should succeed");
+        let mut params = test_run_params(
+            &wire,
+            dir.path(),
+            AgentConfig::new("gemini-4-hydrogen"),
+            "use plugin",
+            None,
+            None,
+        );
+        params.agent.plugins = plugins;
+        run_agent_with_io(params, &mut stdout, &mut stderr)
+            .await
+            .expect("end-to-end plugin run should succeed");
 
         assert_eq!(String::from_utf8(stdout).expect("utf8"), "All wired\n");
         let requests = wire.recorded_requests();

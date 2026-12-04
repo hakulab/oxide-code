@@ -1,0 +1,147 @@
+//! Skill discovery and system prompt assembly.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Result;
+
+use ox_core::agent::SystemPromptRefresher;
+use ox_core::memory::{MemoryConfig, MemoryStore};
+use ox_core::prompt::{PromptSection, SystemPromptBuilder};
+use ox_core::skills::SkillRegistry;
+use ox_core::trust::TrustDecision;
+
+pub(crate) struct SystemPromptInputs {
+    pub(crate) explicit_system: Option<String>,
+    pub(crate) workdir: PathBuf,
+    pub(crate) memory_cfg: MemoryConfig,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) plugin_sections: Vec<PromptSection>,
+    pub(crate) trust: TrustDecision,
+}
+
+pub(crate) fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<SkillRegistry> {
+    let roots = match trust {
+        TrustDecision::Allowed => SkillRegistry::default_roots(workdir),
+        TrustDecision::Untrusted => SkillRegistry::default_roots(workdir)
+            .into_iter()
+            .filter(|root| !root.starts_with(workdir))
+            .collect(),
+    };
+    Arc::new(SkillRegistry::discover(&roots))
+}
+
+pub(crate) fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<String>> {
+    let mut builder = SystemPromptBuilder::new();
+
+    if let Some(instructions) = inputs.explicit_system.as_deref()
+        && !instructions.trim().is_empty()
+    {
+        builder = builder.with_section("instructions", instructions);
+    }
+
+    if let Ok(store) = MemoryStore::resolve(&inputs.workdir, &inputs.memory_cfg)
+        && (inputs.trust == TrustDecision::Allowed || !store.dir().starts_with(&inputs.workdir))
+        && let Some(memory) = store.prompt_section()
+    {
+        builder = builder.with_section("memory", memory);
+    }
+
+    if let Some(skill_index) = inputs.skills.prompt_index() {
+        builder = builder.with_section("skills", skill_index);
+    }
+
+    builder.extend_sections(inputs.plugin_sections.iter().cloned());
+
+    if inputs.trust == TrustDecision::Allowed {
+        builder.apply_overrides_from_dir(inputs.workdir.join(".ox").join("prompts"))?;
+    }
+
+    let rendered = builder.render();
+    if rendered.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(rendered))
+    }
+}
+
+pub(crate) fn make_system_refresher(inputs: SystemPromptInputs) -> SystemPromptRefresher {
+    Arc::new(move || build_system_prompt(&inputs).ok().flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use indoc::indoc;
+    use tempfile::TempDir;
+
+    use ox_core::memory::{MemoryConfig, MemoryMode};
+    use ox_core::trust::TrustDecision;
+
+    use super::{SystemPromptInputs, build_system_prompt, discover_skills};
+
+    #[test]
+    fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let memory_dir = dir.path().join(".ox").join("memory");
+        std::fs::create_dir_all(&memory_dir).expect("create memory dir");
+        std::fs::write(memory_dir.join("MEMORY.md"), "- Remember clippy rules\n")
+            .expect("write MEMORY.md");
+
+        let skill_dir = dir.path().join(".ox").join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: demo
+                description: Demo skill
+                ---
+                Use demo instructions.
+            "},
+        )
+        .expect("write SKILL.md");
+
+        let prompts_dir = dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("instructions.md"), "Overridden base")
+            .expect("write prompt override");
+
+        let memory_cfg = MemoryConfig {
+            mode: MemoryMode::Local,
+            dir: None,
+        };
+
+        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed);
+        assert!(trusted_skills.get("demo").is_some());
+        let trusted_prompt = build_system_prompt(&SystemPromptInputs {
+            explicit_system: Some("Base instructions".to_owned()),
+            workdir: dir.path().to_path_buf(),
+            memory_cfg: memory_cfg.clone(),
+            skills: trusted_skills,
+            plugin_sections: Vec::new(),
+            trust: TrustDecision::Allowed,
+        })
+        .expect("build trusted system prompt")
+        .expect("non-empty prompt");
+        assert!(trusted_prompt.contains("Overridden base"));
+        assert!(!trusted_prompt.contains("Base instructions"));
+        assert!(trusted_prompt.contains("Remember clippy rules"));
+        assert!(trusted_prompt.contains("- demo: Demo skill"));
+
+        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted);
+        assert!(untrusted_skills.get("demo").is_none());
+        let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
+            explicit_system: Some("Base instructions".to_owned()),
+            workdir: dir.path().to_path_buf(),
+            memory_cfg,
+            skills: untrusted_skills,
+            plugin_sections: Vec::new(),
+            trust: TrustDecision::Untrusted,
+        })
+        .expect("build untrusted system prompt")
+        .expect("non-empty prompt");
+        assert!(untrusted_prompt.contains("Base instructions"));
+        assert!(!untrusted_prompt.contains("Overridden base"));
+        assert!(!untrusted_prompt.contains("Remember clippy rules"));
+    }
+}

@@ -26,24 +26,39 @@ const CONFIG_FILENAME: &str = "config.toml";
 const MODELS_FILENAME: &str = "models.toml";
 
 #[derive(Debug)]
-pub(crate) struct ResolvedRuntime {
+pub(crate) struct ModelRuntime {
     pub(crate) provider: ProviderConfig,
     pub(crate) wire_model: String,
-    pub(crate) model_display_name: Option<String>,
+    pub(crate) display_name: Option<String>,
     pub(crate) max_output_tokens: Option<u32>,
     pub(crate) context_window: Option<u64>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
+    pub(crate) catalog_model: Option<CatalogModel>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) plugins: Vec<PluginConfig>,
-    pub(crate) theme: Option<String>,
-    pub(crate) tui_preset: Option<String>,
     pub(crate) memory: MemoryConfig,
-    pub(crate) statusline: StatusLineConfig,
-    pub(crate) keybindings: KeybindingsConfig,
-    pub(crate) tui: TuiConfigPatch,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
-    pub(crate) catalog_model: Option<CatalogModel>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TuiRuntime {
+    pub(crate) theme: Option<String>,
+    pub(crate) preset: Option<String>,
+    pub(crate) statusline: StatusLineConfig,
+    pub(crate) keybindings: KeybindingsConfig,
+    pub(crate) config: TuiConfigPatch,
+}
+
+#[derive(Debug)]
+pub(crate) struct ResolvedRuntime {
+    pub(crate) model: ModelRuntime,
+    pub(crate) extensions: WorkspaceExtensions,
+    pub(crate) tui: TuiRuntime,
 }
 
 #[derive(Default)]
@@ -234,36 +249,77 @@ pub(crate) async fn resolve_provider_with_default(
     let reasoning_effort = catalog.clamp_reasoning_effort(&model, lookup.reasoning_effort_arg);
 
     Ok(ResolvedRuntime {
-        provider: ProviderConfig {
-            wire: ProviderWire::Google,
-            base_url: lookup.base_url,
-            api_key: lookup.api_key,
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
+        model: ModelRuntime {
+            provider: ProviderConfig {
+                wire: ProviderWire::Google,
+                base_url: lookup.base_url,
+                api_key: lookup.api_key,
+                api_key_file: None,
+                auth_command: None,
+                extra_headers: BTreeMap::new(),
+                extra_ca_certs: Vec::new(),
+                no_proxy: false,
+                timeout_ms: None,
+                max_retries: None,
+                retry_base_delay_ms: None,
+            },
+            wire_model: model,
+            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
+            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
+            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
+            reasoning_effort,
+            catalog_model: catalog_entry.cloned(),
         },
-        wire_model: model,
-        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-        max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
-        context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
-        reasoning_effort,
-        hooks: Vec::new(),
-        plugins: Vec::new(),
-        theme: None,
-        tui_preset: None,
-        memory: MemoryConfig::default(),
-        statusline: StatusLineConfig::default(),
-        keybindings: KeybindingsConfig::new(),
-        tui: TuiConfigPatch::default(),
-        attachments: AttachmentsConfig::default(),
-        compaction: CompactionConfig::default(),
-        catalog_model: catalog_entry.cloned(),
+        extensions: WorkspaceExtensions::default(),
+        tui: TuiRuntime::default(),
     })
+}
+
+fn select_model_key<'a>(
+    cfg: &'a Config,
+    path: &Path,
+    model_arg: Option<&'a str>,
+    profile_arg: Option<&'a str>,
+) -> Result<&'a str> {
+    match (model_arg, profile_arg) {
+        (Some(name), _) => {
+            if cfg.models.contains_key(name) {
+                Ok(name)
+            } else {
+                Ok(cfg.profiles.get(name).map_or(name, String::as_str))
+            }
+        }
+
+        (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
+            format!(
+                "profile `{profile}` not found and no default_model set in {}",
+                path.display()
+            )
+        }),
+
+        (None, None) => cfg.default_model.as_deref().with_context(|| {
+            format!(
+                "no --model specified and no default_model set in {}",
+                path.display()
+            )
+        }),
+    }
+}
+
+fn apply_provider_overrides(
+    provider_cfg: &mut ProviderConfig,
+    base_url: Option<String>,
+    api_key: Option<String>,
+) {
+    if let Some(url) = base_url {
+        provider_cfg.base_url = Some(url);
+    }
+    let has_config_credentials = provider_cfg.api_key.is_some()
+        || provider_cfg.api_key_file.is_some()
+        || provider_cfg.auth_command.is_some();
+    if !has_config_credentials && let Some(key) = api_key {
+        provider_cfg.api_key = Some(key);
+    }
 }
 
 fn resolve_runtime_from_config(
@@ -284,30 +340,7 @@ fn resolve_runtime_from_config(
     });
     let cfg = loaded.config;
 
-    let model_key = match (lookup.model_arg, lookup.profile_arg) {
-        (Some(name), _) => {
-            if cfg.models.contains_key(name) {
-                name
-            } else {
-                cfg.profiles.get(name).map_or(name, String::as_str)
-            }
-        }
-
-        (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
-            format!(
-                "profile `{profile}` not found and no default_model set in {}",
-                path.display()
-            )
-        })?,
-
-        (None, None) => cfg.default_model.as_deref().with_context(|| {
-            format!(
-                "no --model specified and no default_model set in {}",
-                path.display()
-            )
-        })?,
-    };
-
+    let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
     let model_cfg = cfg
         .models
         .get(model_key)
@@ -323,16 +356,7 @@ fn resolve_runtime_from_config(
             )
         })?
         .clone();
-
-    if let Some(url) = lookup.base_url {
-        provider_cfg.base_url = Some(url);
-    }
-    let has_config_credentials = provider_cfg.api_key.is_some()
-        || provider_cfg.api_key_file.is_some()
-        || provider_cfg.auth_command.is_some();
-    if !has_config_credentials && let Some(key) = lookup.api_key {
-        provider_cfg.api_key = Some(key);
-    }
+    apply_provider_overrides(&mut provider_cfg, lookup.base_url, lookup.api_key);
 
     let catalog_entry = catalog.get(&model_cfg.model);
     let max_output_tokens = model_cfg
@@ -345,23 +369,29 @@ fn resolve_runtime_from_config(
     );
 
     Ok(ResolvedRuntime {
-        provider: provider_cfg,
-        wire_model: model_cfg.model.clone(),
-        model_display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-        max_output_tokens,
-        context_window,
-        reasoning_effort,
-        hooks: cfg.hooks,
-        plugins: cfg.plugins,
-        theme: resolved_theme,
-        tui_preset: resolved_tui_preset,
-        memory: cfg.memory,
-        statusline: cfg.statusline,
-        keybindings: cfg.keybindings,
-        tui: cfg.tui,
-        attachments: cfg.attachments,
-        compaction: cfg.compaction,
-        catalog_model: catalog_entry.cloned(),
+        model: ModelRuntime {
+            provider: provider_cfg,
+            wire_model: model_cfg.model.clone(),
+            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
+            max_output_tokens,
+            context_window,
+            reasoning_effort,
+            catalog_model: catalog_entry.cloned(),
+        },
+        extensions: WorkspaceExtensions {
+            hooks: cfg.hooks,
+            plugins: cfg.plugins,
+            memory: cfg.memory,
+            attachments: cfg.attachments,
+            compaction: cfg.compaction,
+        },
+        tui: TuiRuntime {
+            theme: resolved_theme,
+            preset: resolved_tui_preset,
+            statusline: cfg.statusline,
+            keybindings: cfg.keybindings,
+            config: cfg.tui,
+        },
     })
 }
 
@@ -521,19 +551,19 @@ mod tests {
         })
         .await
         .expect("resolve default model");
-        assert_eq!(runtime.provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
         assert_eq!(
-            runtime.provider.base_url.as_deref(),
+            runtime.model.provider.base_url.as_deref(),
             Some("https://override.invalid")
         );
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
-        assert_eq!(runtime.max_output_tokens, Some(2048));
-        assert!(runtime.context_window.is_some());
-        assert_eq!(runtime.reasoning_effort, None);
-        assert_eq!(runtime.theme.as_deref(), Some("catppuccin-mocha"));
-        assert_eq!(runtime.hooks.len(), 1);
-        assert_eq!(runtime.plugins.len(), 1);
+        assert_eq!(runtime.model.provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.model.max_output_tokens, Some(2048));
+        assert!(runtime.model.context_window.is_some());
+        assert_eq!(runtime.model.reasoning_effort, None);
+        assert_eq!(runtime.tui.theme.as_deref(), Some("catppuccin-mocha"));
+        assert_eq!(runtime.extensions.hooks.len(), 1);
+        assert_eq!(runtime.extensions.plugins.len(), 1);
 
         // Explicit model with existing config credentials does not get overwritten by cli api_key
         let runtime = resolve_provider(ProviderLookup {
@@ -544,12 +574,15 @@ mod tests {
         })
         .await
         .expect("resolve explicit model");
-        assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("from-config"));
-        assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
-        assert!(runtime.max_output_tokens.is_some());
-        assert!(runtime.context_window.is_some());
-        assert_eq!(runtime.reasoning_effort, None);
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Anthropic);
+        assert_eq!(
+            runtime.model.provider.api_key.as_deref(),
+            Some("from-config")
+        );
+        assert_eq!(runtime.model.wire_model, "claude-sonnet-5-5");
+        assert!(runtime.model.max_output_tokens.is_some());
+        assert!(runtime.model.context_window.is_some());
+        assert_eq!(runtime.model.reasoning_effort, None);
     }
 
     #[tokio::test]
@@ -616,19 +649,19 @@ mod tests {
         })
         .await
         .expect("resolve without config");
-        assert_eq!(runtime.provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
         assert_eq!(
-            runtime.provider.base_url.as_deref(),
+            runtime.model.provider.base_url.as_deref(),
             Some("https://example.invalid")
         );
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("key"));
-        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
-        assert!(runtime.max_output_tokens.is_some());
-        assert!(runtime.context_window.is_some());
-        assert_eq!(runtime.reasoning_effort, None);
-        assert_eq!(runtime.hooks, []);
-        assert_eq!(runtime.plugins, []);
-        assert_eq!(runtime.theme, None);
+        assert_eq!(runtime.model.provider.api_key.as_deref(), Some("key"));
+        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
+        assert!(runtime.model.max_output_tokens.is_some());
+        assert!(runtime.model.context_window.is_some());
+        assert_eq!(runtime.model.reasoning_effort, None);
+        assert_eq!(runtime.extensions.hooks, []);
+        assert_eq!(runtime.extensions.plugins, []);
+        assert_eq!(runtime.tui.theme, None);
 
         let err = resolve_provider_with_default(ProviderLookup::default())
             .await
@@ -677,9 +710,12 @@ mod tests {
         })
         .await
         .expect("auto-discover default config");
-        assert_eq!(runtime.provider.wire, ProviderWire::Google);
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("default-key"));
-        assert_eq!(runtime.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
+        assert_eq!(
+            runtime.model.provider.api_key.as_deref(),
+            Some("default-key")
+        );
+        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
 
         // Explicit config takes precedence over default config
         let runtime = resolve_provider_with_default(ProviderLookup {
@@ -689,9 +725,12 @@ mod tests {
         })
         .await
         .expect("explicit config overrides default");
-        assert_eq!(runtime.provider.wire, ProviderWire::Anthropic);
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("explicit-key"));
-        assert_eq!(runtime.wire_model, "claude-sonnet-5-5");
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Anthropic);
+        assert_eq!(
+            runtime.model.provider.api_key.as_deref(),
+            Some("explicit-key")
+        );
+        assert_eq!(runtime.model.wire_model, "claude-sonnet-5-5");
 
         // Missing explicit config returns an error even when default config exists
         let err = resolve_provider_with_default(ProviderLookup {
@@ -712,9 +751,9 @@ mod tests {
         })
         .await
         .expect("missing default config falls back to built-in defaults");
-        assert_eq!(runtime.provider.wire, ProviderWire::Google);
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(runtime.wire_model, "gpt-6.2");
+        assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
+        assert_eq!(runtime.model.provider.api_key.as_deref(), Some("cli-key"));
+        assert_eq!(runtime.model.wire_model, "gpt-6.2");
     }
 
     #[tokio::test]
@@ -750,7 +789,7 @@ mod tests {
         })
         .await
         .expect("resolve non-reasoning model without effort");
-        assert_eq!(runtime.reasoning_effort, None);
+        assert_eq!(runtime.model.reasoning_effort, None);
 
         let runtime = resolve_provider_with_default(ProviderLookup {
             project_root: Some(dir.path()),
@@ -760,7 +799,7 @@ mod tests {
         })
         .await
         .expect("resolve non-reasoning model with high effort");
-        assert_eq!(runtime.reasoning_effort, None);
+        assert_eq!(runtime.model.reasoning_effort, None);
 
         let runtime = resolve_provider_with_default(ProviderLookup {
             project_root: Some(dir.path()),
@@ -770,7 +809,7 @@ mod tests {
         })
         .await
         .expect("resolve bounded model with clamped effort");
-        assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(runtime.model.reasoning_effort, Some(ReasoningEffort::High));
 
         let runtime = resolve_provider_with_default(ProviderLookup {
             project_root: Some(dir.path()),
@@ -780,7 +819,10 @@ mod tests {
         })
         .await
         .expect("resolve bounded model with supported effort");
-        assert_eq!(runtime.reasoning_effort, Some(ReasoningEffort::Medium));
+        assert_eq!(
+            runtime.model.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
     }
 
     #[tokio::test]
@@ -842,7 +884,7 @@ mod tests {
             })
             .await
             .expect("no-config catalog clamp");
-            assert_eq!(runtime.reasoning_effort, expected, "{model_arg}");
+            assert_eq!(runtime.model.reasoning_effort, expected, "{model_arg}");
         }
 
         // Config-backed path clamps both model_cfg.reasoning_effort and CLI reasoning_effort_arg.
@@ -887,7 +929,7 @@ mod tests {
             .await
             .expect("config-backed catalog clamp");
             assert_eq!(
-                runtime.reasoning_effort, expected,
+                runtime.model.reasoning_effort, expected,
                 "{model_arg:?} / {effort_arg:?}"
             );
         }
@@ -937,9 +979,9 @@ mod tests {
         })
         .await
         .expect("load directory-only default config root");
-        assert_eq!(runtime.provider.wire, ProviderWire::OpenAi);
-        assert_eq!(runtime.provider.api_key.as_deref(), Some("dir-key"));
-        assert_eq!(runtime.wire_model, "gpt-dir");
+        assert_eq!(runtime.model.provider.wire, ProviderWire::OpenAi);
+        assert_eq!(runtime.model.provider.api_key.as_deref(), Some("dir-key"));
+        assert_eq!(runtime.model.wire_model, "gpt-dir");
     }
 
     #[tokio::test]
@@ -981,11 +1023,11 @@ mod tests {
         })
         .await
         .expect("resolve via --profile");
-        assert_eq!(by_profile.wire_model, "claude-sonnet-5-5");
-        assert!(by_profile.context_window.is_some());
-        assert!(by_profile.max_output_tokens.is_some());
+        assert_eq!(by_profile.model.wire_model, "claude-sonnet-5-5");
+        assert!(by_profile.model.context_window.is_some());
+        assert!(by_profile.model.max_output_tokens.is_some());
         assert_eq!(
-            by_profile.statusline.command,
+            by_profile.tui.statusline.command,
             Some(vec!["echo".into(), "custom-status".into()])
         );
 
@@ -996,7 +1038,7 @@ mod tests {
         })
         .await
         .expect("resolve profile name via --model");
-        assert_eq!(by_model_alias.wire_model, "claude-sonnet-5-5");
+        assert_eq!(by_model_alias.model.wire_model, "claude-sonnet-5-5");
 
         let fallback_profile = resolve_provider(ProviderLookup {
             config_path: Some(file.path().to_path_buf()),
@@ -1005,7 +1047,7 @@ mod tests {
         })
         .await
         .expect("unknown profile falls back to default_model");
-        assert_eq!(fallback_profile.wire_model, "gemini-4-hydrogen");
+        assert_eq!(fallback_profile.model.wire_model, "gemini-4-hydrogen");
 
         let no_default = NamedTempFile::new().expect("create temp config without default_model");
         let toml_no_default = indoc! {r#"
@@ -1103,10 +1145,10 @@ mod tests {
         .await
         .expect("resolve runtime with discovered tui preset");
         assert_eq!(
-            runtime.tui_preset.as_deref(),
+            runtime.tui.preset.as_deref(),
             Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
         );
-        let discovered_patch = resolve_tui_preset(runtime.tui_preset.as_deref())
+        let discovered_patch = resolve_tui_preset(runtime.tui.preset.as_deref())
             .expect("discovered preset")
             .expect("discovered preset patch");
         assert_eq!(
