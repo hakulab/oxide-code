@@ -77,8 +77,13 @@ pub enum Overlay {
 /// Result produced when an [`Overlay`] completes or is dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayOutcome {
-    /// User chose an item from [`Overlay::Select`].
-    Selected(String),
+    /// User chose an item from [`Overlay::Select`], carrying its original index and text.
+    Selected {
+        /// Zero-based index of the chosen item in the unfiltered `items` list.
+        index: usize,
+        /// Text of the chosen item.
+        value: String,
+    },
     /// User answered [`Overlay::Confirm`].
     Confirmed(bool),
     /// User submitted text from [`Overlay::Input`].
@@ -177,15 +182,27 @@ impl Overlay {
     }
 }
 
-fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
+fn filter_items_indexed<'a>(items: &'a [String], filter: &str) -> Vec<(usize, &'a str)> {
     if filter.is_empty() {
-        return items.iter().map(String::as_str).collect();
+        return items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| (idx, item.as_str()))
+            .collect();
     }
     let needle = filter.to_lowercase();
     items
         .iter()
-        .filter(|item| item.to_lowercase().contains(&needle))
-        .map(String::as_str)
+        .enumerate()
+        .filter(|(_, item)| item.to_lowercase().contains(&needle))
+        .map(|(idx, item)| (idx, item.as_str()))
+        .collect()
+}
+
+fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
+    filter_items_indexed(items, filter)
+        .into_iter()
+        .map(|(_, item)| item)
         .collect()
 }
 
@@ -195,7 +212,7 @@ fn handle_select_key(
     filter: &mut String,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    let filtered = filter_items(items, filter);
+    let filtered = filter_items_indexed(items, filter);
 
     match key.code {
         KeyCode::Up => {
@@ -212,7 +229,10 @@ fn handle_select_key(
 
         KeyCode::Enter => filtered
             .get(*selected)
-            .map(|item| OverlayOutcome::Selected((*item).to_owned())),
+            .map(|&(index, item)| OverlayOutcome::Selected {
+                index,
+                value: item.to_owned(),
+            }),
 
         KeyCode::Backspace => {
             filter.pop();
@@ -230,7 +250,7 @@ fn handle_select_key(
         KeyCode::Char(ch)
             if !key
                 .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
         {
             filter.push(ch);
             *selected = 0;
@@ -332,63 +352,90 @@ fn handle_palette_key(
 }
 
 fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent) -> bool {
-    let before = value.clone();
+    let before_len = value.len();
     let mut editor = TextCursor::new(value, cursor);
     match (key.code, key.modifiers) {
         (KeyCode::Backspace, KeyModifiers::NONE) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
             editor.backspace();
+            value.len() != before_len
         }
 
         (KeyCode::Delete, KeyModifiers::NONE) | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
             editor.delete();
+            value.len() != before_len
         }
 
         (KeyCode::Left, KeyModifiers::NONE) | (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
             editor.move_left();
+            false
         }
 
         (KeyCode::Right, KeyModifiers::NONE) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
             editor.move_right();
+            false
         }
 
-        (KeyCode::Home, KeyModifiers::NONE) => editor.move_home(),
+        (KeyCode::Home, KeyModifiers::NONE) => {
+            editor.move_home();
+            false
+        }
 
-        (KeyCode::End, KeyModifiers::NONE) => editor.move_end(),
+        (KeyCode::End, KeyModifiers::NONE) => {
+            editor.move_end();
+            false
+        }
 
-        (KeyCode::Char('a'), KeyModifiers::CONTROL) => editor.move_line_start(),
+        (KeyCode::Char('a'), KeyModifiers::CONTROL) => {
+            editor.move_line_start();
+            false
+        }
 
-        (KeyCode::Char('e'), KeyModifiers::CONTROL) => editor.move_line_end(),
+        (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
+            editor.move_line_end();
+            false
+        }
 
         (KeyCode::Char('b'), KeyModifiers::ALT) | (KeyCode::Left, KeyModifiers::CONTROL) => {
             editor.move_word_left();
+            false
         }
 
         (KeyCode::Char('f'), KeyModifiers::ALT) | (KeyCode::Right, KeyModifiers::CONTROL) => {
             editor.move_word_right();
+            false
         }
 
-        (KeyCode::Char('u'), KeyModifiers::CONTROL) => editor.kill_to_line_start(),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
+            editor.kill_to_line_start();
+            value.len() != before_len
+        }
 
-        (KeyCode::Char('k'), KeyModifiers::CONTROL) => editor.kill_to_line_end(),
+        (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
+            editor.kill_to_line_end();
+            value.len() != before_len
+        }
 
         (KeyCode::Char('w'), KeyModifiers::CONTROL)
         | (KeyCode::Backspace, KeyModifiers::ALT | KeyModifiers::CONTROL) => {
             editor.kill_word_left();
+            value.len() != before_len
         }
 
         (KeyCode::Char('d'), KeyModifiers::ALT) | (KeyCode::Delete, KeyModifiers::CONTROL) => {
             editor.kill_word_right();
+            value.len() != before_len
         }
 
         (KeyCode::Char(ch), mods)
-            if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            if !mods
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
         {
             editor.insert_char(ch);
+            true
         }
 
-        _ => {}
+        _ => false,
     }
-    *value != before
 }
 
 #[cfg(test)]
@@ -424,7 +471,10 @@ mod tests {
         assert_eq!(overlay.filtered_items(), vec!["gpt-6.2"]);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Selected("gpt-6.2".into()))
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "gpt-6.2".into(),
+            })
         );
 
         // Backspace restores items
@@ -523,12 +573,18 @@ mod tests {
         overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Selected("gamma".into()))
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "gamma".into(),
+            })
         );
         overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Selected("alpha".into()))
+            Some(OverlayOutcome::Selected {
+                index: 0,
+                value: "alpha".into(),
+            })
         );
 
         // Ctrl+R on an empty filter result is a safe no-op.

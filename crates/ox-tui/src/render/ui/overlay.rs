@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::style::theme::RenderCtx;
 
-use super::ASCII_BORDER_SET;
+use super::{ASCII_BORDER_SET, visible_window};
 
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
@@ -74,18 +74,10 @@ pub(super) fn render_overlay(
             } else {
                 let max_visible = usize::from(MAX_OVERLAY_ITEMS);
                 let clamped_selected = (*selected).min(items.len().saturating_sub(1));
-                let window_start = if clamped_selected >= max_visible {
-                    clamped_selected + 1 - max_visible
-                } else {
-                    0
-                };
-                for (idx, item) in items
-                    .iter()
-                    .enumerate()
-                    .skip(window_start)
-                    .take(max_visible)
-                {
-                    let is_selected = idx == clamped_selected;
+                let range = visible_window(items.len(), clamped_selected, max_visible);
+                let start = range.start;
+                for (offset, item) in items[range].iter().enumerate() {
+                    let is_selected = start + offset == clamped_selected;
                     let prefix = if is_selected { "> " } else { "  " };
                     let style = if is_selected {
                         ctx.theme.overlay.selected
@@ -201,19 +193,10 @@ fn render_palette_overlay(
         let clamped_selected = palette
             .selected
             .min(palette.entries.len().saturating_sub(1));
-        let window_start = if clamped_selected >= max_visible {
-            clamped_selected + 1 - max_visible
-        } else {
-            0
-        };
-        for (idx, entry) in palette
-            .entries
-            .iter()
-            .enumerate()
-            .skip(window_start)
-            .take(max_visible)
-        {
-            let is_selected = idx == clamped_selected;
+        let range = visible_window(palette.entries.len(), clamped_selected, max_visible);
+        let start = range.start;
+        for (offset, entry) in palette.entries[range].iter().enumerate() {
+            let is_selected = start + offset == clamped_selected;
             let prefix = if is_selected { "> " } else { "  " };
             let name_style = if is_selected {
                 ctx.theme.overlay.selected

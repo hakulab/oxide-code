@@ -4,6 +4,8 @@ mod input;
 mod overlay;
 mod transcript;
 
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::symbols;
@@ -195,6 +197,20 @@ fn build_layout_plan(
     (slots, constraints)
 }
 
+pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) -> Range<usize> {
+    let window = len.min(max_visible);
+    if window == 0 {
+        return 0..0;
+    }
+    let clamped = selected.min(len.saturating_sub(1));
+    let start = if clamped >= window {
+        clamped + 1 - window
+    } else {
+        0
+    };
+    start..(start + window).min(len)
+}
+
 fn render_completion_popup(
     trigger: &ActiveTrigger,
     ctx: RenderCtx<'_>,
@@ -203,16 +219,14 @@ fn render_completion_popup(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let total = trigger.candidates.len();
-    let window = total.min(MAX_COMPLETION_ROWS);
-    let start = if trigger.selected >= window {
-        trigger.selected + 1 - window
-    } else {
-        0
-    };
-    let end = (start + window).min(total);
+    let range = visible_window(
+        trigger.candidates.len(),
+        trigger.selected,
+        MAX_COMPLETION_ROWS,
+    );
+    let start = range.start;
 
-    let lines: Vec<Line<'static>> = trigger.candidates[start..end]
+    let lines: Vec<Line<'static>> = trigger.candidates[range]
         .iter()
         .enumerate()
         .map(|(offset, candidate)| {
@@ -320,11 +334,12 @@ fn render_subagent_strip(
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ox_core::agent::{AgentEvent, AgentStopReason};
-    use ox_core::client::{StopReason, Usage};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Position;
+
+    use ox_core::agent::{AgentEvent, AgentStopReason};
+    use ox_core::client::{StopReason, Usage};
 
     use crate::app::App;
     use crate::input::overlay::Overlay;

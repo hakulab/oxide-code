@@ -14,11 +14,15 @@ use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{PasteResult, parse_pasted_file_paths};
-use crate::input::trigger::{TriggerContext, TriggerRouter, expand_inline_skills};
+use crate::input::trigger::{
+    TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
+    expand_inline_skills,
+};
 use crate::render::markdown::CodeBlockSnippet;
 
 use super::{
-    App, AppAction, PendingAttachment, PendingChord, format_attachment_label, message_text,
+    App, AppAction, OverlayKind, PendingAttachment, PendingChord, format_attachment_label,
+    message_text,
 };
 
 /// Number of lines scrolled by `PageUp` and `PageDown`.
@@ -185,41 +189,34 @@ impl App {
     }
 
     fn handle_overlay_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        let outcome = self.overlay.as_mut()?.handle_key(key)?;
-        self.overlay = None;
-        let was_reverse_search = std::mem::take(&mut self.reverse_search_active);
-        let rewind_prefill = self.rewind_picker_prefill.take();
-        let copy_blocks = self.copy_code_blocks.take();
-        if was_reverse_search && let OverlayOutcome::Selected(ref selected) = outcome {
-            self.set_input(selected.clone());
-        }
-        let rewind_selection = rewind_prefill.and_then(|prefill| match &outcome {
-            OverlayOutcome::Selected(label) => {
-                parse_numbered_item_index(label).map(|turn_index| (turn_index, prefill))
-            }
-            _ => None,
-        });
-        let copy_selection = copy_blocks.and_then(|blocks| match &outcome {
-            OverlayOutcome::Selected(label) => {
-                let idx = parse_numbered_item_index(label)?;
-                blocks.get(idx).map(|block| block.code.clone())
-            }
-            _ => None,
-        });
+        let outcome = self.overlay.as_mut()?.overlay.handle_key(key)?;
+        let kind = self.overlay.take()?.kind;
         let palette_target = match &outcome {
             OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
             _ => None,
         };
+        let action = match (kind, &outcome) {
+            (OverlayKind::ReverseSearch, OverlayOutcome::Selected { value, .. }) => {
+                self.set_input(value.clone());
+                None
+            }
+            (OverlayKind::RewindPicker { prefill }, OverlayOutcome::Selected { index, .. }) => {
+                self.apply_rewind(*index, prefill);
+                Some(AppAction::Rewind {
+                    turn_index: *index,
+                    prefill,
+                })
+            }
+            (OverlayKind::CopyCodeBlock { blocks }, OverlayOutcome::Selected { index, .. }) => {
+                blocks
+                    .get(*index)
+                    .map(|block| AppAction::CopyToClipboard(block.code.clone()))
+            }
+            _ => None,
+        };
         self.last_overlay_outcome = Some(outcome);
-        if let Some((turn_index, prefill)) = rewind_selection {
-            self.apply_rewind(turn_index, prefill);
-            return Some(AppAction::Rewind {
-                turn_index,
-                prefill,
-            });
-        }
-        if let Some(code) = copy_selection {
-            return Some(AppAction::CopyToClipboard(code));
+        if action.is_some() {
+            return action;
         }
         if let Some(target) = palette_target {
             return self.execute_palette_target(target);
@@ -242,6 +239,7 @@ impl App {
             }
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 self.active_trigger = None;
+                self.cached_trigger_files = None;
                 true
             }
             (KeyCode::Tab | KeyCode::Enter, KeyModifiers::NONE) => {
@@ -255,11 +253,13 @@ impl App {
                         .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
                 {
                     self.active_trigger = None;
+                    self.cached_trigger_files = None;
                     return false;
                 }
                 let Some(trigger) = self.active_trigger.take() else {
                     return false;
                 };
+                self.cached_trigger_files = None;
                 if let Some(candidate) = trigger.selected_candidate() {
                     let replacement = format!("{} ", candidate.insert_text);
                     self.input
@@ -275,15 +275,33 @@ impl App {
     fn refresh_trigger(&mut self) {
         if self.overlay.is_some() {
             self.active_trigger = None;
+            self.cached_trigger_files = None;
             return;
         }
-        let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
+        let triggers = self.tui_config.input.triggers;
+        let router = TriggerRouter::from_config(&triggers);
+        let text = self.input.as_str();
+        let cursor = self.input.cursor();
+        let token_prefix = current_token_prefix(text, cursor);
+        if token_prefix == Some(triggers.file) {
+            if self.cached_trigger_files.is_none()
+                && let Some(cwd) = self.cwd.as_deref()
+            {
+                self.cached_trigger_files = Some(collect_workspace_files(Path::new(cwd)));
+            }
+        } else {
+            self.cached_trigger_files = None;
+        }
         let ctx = TriggerContext {
             commands: &self.commands,
             skills: self.skills.as_deref(),
             cwd: self.cwd.as_deref().map(Path::new),
+            cached_files: self.cached_trigger_files.as_deref(),
         };
-        let next = router.detect(self.input.as_str(), self.input.cursor(), &ctx);
+        let next = router.detect(text, cursor, &ctx);
+        if next.as_ref().is_none_or(|t| t.prefix != triggers.file) {
+            self.cached_trigger_files = None;
+        }
         self.active_trigger = next;
     }
 
@@ -304,12 +322,7 @@ impl App {
                 }
             }
             CommandId::DismissOverlay => {
-                if self.overlay.take().is_some() {
-                    self.reverse_search_active = false;
-                    self.rewind_picker_prefill = None;
-                    self.copy_code_blocks = None;
-                    self.last_overlay_outcome = Some(OverlayOutcome::Dismissed);
-                } else if !self.is_busy() && self.active_hint().is_some() {
+                if !self.is_busy() && self.active_hint().is_some() {
                     self.dismiss_active_hint();
                 }
                 None
@@ -453,6 +466,7 @@ impl App {
 
     fn handle_submit(&mut self) -> Option<AppAction> {
         self.active_trigger = None;
+        self.cached_trigger_files = None;
         if self.input.as_str().trim().is_empty() && self.pending_attachments.is_empty() {
             return None;
         }
@@ -490,7 +504,7 @@ impl App {
 
         if self.is_busy() {
             if !self.pending_attachments.is_empty() {
-                self.push_system_message("cannot attach files while the agent is busy");
+                self.push_system_message("Cannot attach files while the agent is busy.");
                 return None;
             }
             let text = self.take_expanded_input();
@@ -533,7 +547,7 @@ impl App {
 
     fn open_rewind_picker(&mut self, prefill: bool) {
         if self.is_busy() {
-            self.push_system_message("cannot rewind while the agent is busy");
+            self.push_system_message("Cannot rewind while the agent is busy.");
             return;
         }
         let items: Vec<String> = self
@@ -550,8 +564,10 @@ impl App {
             self.push_system_message("no user turns to rewind to");
             return;
         }
-        self.open_overlay(Overlay::select("Rewind to turn", items));
-        self.rewind_picker_prefill = Some(prefill);
+        self.open_overlay_with_kind(
+            Overlay::select("Rewind to turn", items),
+            OverlayKind::RewindPicker { prefill },
+        );
     }
 
     fn record_history(&mut self, text: &str) {
@@ -604,16 +620,18 @@ impl App {
             return;
         }
         let items: Vec<String> = self.history.iter().rev().cloned().collect();
-        self.open_overlay(Overlay::select("Reverse search", items));
-        self.reverse_search_active = true;
+        self.open_overlay_with_kind(
+            Overlay::select("Reverse search", items),
+            OverlayKind::ReverseSearch,
+        );
     }
 
-    fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+    fn command_context(&self) -> CommandContext<'_> {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let ctx = CommandContext {
+        CommandContext {
             entries: &self.entries,
             model: self.model_display_name.as_deref().unwrap_or(&self.model),
             session_id: self.session_id.as_deref(),
@@ -621,15 +639,20 @@ impl App {
             keymap: &self.keymap,
             registry: &self.commands,
             now_secs,
-        };
+        }
+    }
+
+    fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+        let ctx = self.command_context();
         self.commands.dispatch_with_prefix(input, prefix, &ctx)
     }
 
     fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
         match target {
             PaletteTarget::SlashCommand(name) => {
-                let input = format!("/{name}");
-                self.dispatch_command(&input, '/')
+                let ctx = self.command_context();
+                self.commands
+                    .dispatch_by_name(&name, "", &ctx)
                     .and_then(|effect| self.apply_command_effect(effect))
             }
 
@@ -646,7 +669,7 @@ impl App {
 
             CommandEffect::ClearTranscript => {
                 if self.is_busy() {
-                    self.push_system_message("Cannot clear transcript while agent is running.");
+                    self.push_system_message("Cannot clear transcript while the agent is busy.");
                 } else {
                     self.entries.clear();
                     self.visible_start = 0;
@@ -692,6 +715,7 @@ impl App {
 
             CommandEffect::SubmitPrompt(prompt) => {
                 if self.is_busy() {
+                    self.push_system_message("Cannot submit prompt while the agent is busy.");
                     None
                 } else {
                     Some(AppAction::Submit {
@@ -703,7 +727,7 @@ impl App {
 
             CommandEffect::Fork(turn) => {
                 if self.is_busy() {
-                    self.push_system_message("cannot fork while a turn is in progress");
+                    self.push_system_message("Cannot fork while the agent is busy.");
                     None
                 } else {
                     Some(AppAction::Fork(turn))
@@ -712,7 +736,7 @@ impl App {
 
             CommandEffect::Compact(focus) => {
                 if self.is_busy() {
-                    self.push_system_message("Cannot compact while agent is running.");
+                    self.push_system_message("Cannot compact while the agent is busy.");
                     None
                 } else {
                     Some(AppAction::Compact(focus))
@@ -727,8 +751,10 @@ impl App {
                     .enumerate()
                     .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
                     .collect();
-                self.open_overlay(Overlay::select("Copy code block", items));
-                self.copy_code_blocks = Some(blocks);
+                self.open_overlay_with_kind(
+                    Overlay::select("Copy code block", items),
+                    OverlayKind::CopyCodeBlock { blocks },
+                );
                 None
             }
 
@@ -788,9 +814,7 @@ fn truncate_rewind_preview(text: &str) -> String {
     truncate_preview(text, REWIND_PREVIEW_MAX_CHARS)
 }
 
-fn parse_numbered_item_index(label: &str) -> Option<usize> {
-    let rest = label.strip_prefix('#')?;
-    let (num, _) = rest.split_once(':')?;
-    let one_based: usize = num.parse().ok()?;
-    one_based.checked_sub(1)
+fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
+    let (start, end) = current_token_range(text, cursor);
+    text[start..end].chars().next()
 }

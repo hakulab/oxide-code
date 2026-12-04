@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ox_core::skills::SkillRegistry;
 
-use crate::input::command::CommandRegistry;
+use crate::input::command::{CommandRegistry, format_skill_block};
 use crate::style::config::TuiTriggerConfig;
 
 /// Maximum number of relative file paths collected during bounded workspace discovery.
@@ -34,7 +34,7 @@ pub enum TriggerScope {
     Inline,
 }
 
-/// Single completion candidate returned by a [`TriggerProvider`].
+/// Single completion candidate returned by [`TriggerRouter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerCandidate {
     /// Display label and deduplication key (without the trigger prefix).
@@ -47,7 +47,7 @@ pub struct TriggerCandidate {
     pub source_tag: &'static str,
 }
 
-/// Read-only context supplied to [`TriggerProvider::candidates`].
+/// Read-only context supplied to [`TriggerRouter::detect`].
 #[derive(Debug, Clone, Copy)]
 pub struct TriggerContext<'a> {
     /// Active slash command registry.
@@ -56,20 +56,8 @@ pub struct TriggerContext<'a> {
     pub skills: Option<&'a SkillRegistry>,
     /// Optional active working directory for workspace file completion.
     pub cwd: Option<&'a Path>,
-}
-
-/// Pluggable completion provider registered with [`TriggerRouter`].
-pub trait TriggerProvider: Send + Sync {
-    /// Source category of candidates produced by this provider.
-    fn source(&self) -> TriggerSource;
-    /// Positional scope where this provider activates.
-    fn scope(&self) -> TriggerScope;
-    /// Trigger prefix character (for example `'/'`, `'$'`, or `'@'`).
-    fn prefix(&self) -> char;
-    /// Deduplication priority (lower value wins on exact `label` collision).
-    fn priority(&self) -> u8;
-    /// Returns matching candidates for `query` (the text after `prefix`).
-    fn candidates(&self, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate>;
+    /// Optional pre-collected workspace file list cached for the active file trigger.
+    pub cached_files: Option<&'a [String]>,
 }
 
 /// Active completion popup state produced by [`TriggerRouter::detect`].
@@ -119,38 +107,25 @@ impl ActiveTrigger {
     }
 }
 
-/// Routes composer trigger tokens to all matching [`TriggerProvider`] implementations.
+/// Routes composer trigger tokens to the built-in command, skill, and file providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TriggerRouter {
-    providers: Vec<Box<dyn TriggerProvider>>,
-}
-
-impl std::fmt::Debug for TriggerRouter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TriggerRouter")
-            .field("provider_count", &self.providers.len())
-            .finish()
-    }
+    config: TuiTriggerConfig,
 }
 
 impl TriggerRouter {
-    /// Builds a router with the built-in command, skill, and file providers from `cfg`.
+    /// Builds a router with the built-in command, skill, and file triggers from `cfg`.
     #[must_use]
-    pub fn from_config(cfg: &TuiTriggerConfig) -> Self {
-        let providers: Vec<Box<dyn TriggerProvider>> = vec![
-            Box::new(CommandTriggerProvider {
-                prefix: cfg.command,
-            }),
-            Box::new(SkillTriggerProvider { prefix: cfg.skill }),
-            Box::new(FileTriggerProvider { prefix: cfg.file }),
-        ];
-        Self { providers }
+    pub const fn from_config(cfg: &TuiTriggerConfig) -> Self {
+        Self { config: *cfg }
     }
 
     /// Detects an active trigger token ending at `cursor` in `text`.
     ///
     /// Scans backward from `cursor` to the start of the input or the previous whitespace
-    /// character, collects every provider matching the token's leading character and scope, and
-    /// merges their candidates while deduplicating exact `label` collisions by provider priority.
+    /// character, collects every built-in trigger matching the token's leading character and
+    /// scope, and merges their candidates while deduplicating exact `label` collisions in
+    /// priority order (command, skill, file).
     #[must_use]
     pub fn detect(
         &self,
@@ -158,48 +133,52 @@ impl TriggerRouter {
         cursor: usize,
         ctx: &TriggerContext<'_>,
     ) -> Option<ActiveTrigger> {
-        let end_byte = clamp_char_boundary(text, cursor);
-        let before = &text[..end_byte];
-        let token_start = before
-            .char_indices()
-            .rev()
-            .find(|(_, ch)| ch.is_whitespace())
-            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        let (token_start, end_byte) = current_token_range(text, cursor);
         let token = &text[token_start..end_byte];
         let mut chars = token.chars();
         let prefix = chars.next()?;
         let query = chars.as_str();
         let at_line_start = text[..token_start].trim().is_empty();
 
-        let mut matching: Vec<&dyn TriggerProvider> = self
-            .providers
-            .iter()
-            .map(Box::as_ref)
-            .filter(|provider| {
-                provider.prefix() == prefix
-                    && match provider.scope() {
-                        TriggerScope::LineStart => at_line_start,
-                        TriggerScope::Inline => true,
-                    }
-            })
-            .collect();
-
-        if matching.is_empty() {
-            return None;
-        }
-        matching.sort_by_key(|provider| provider.priority());
+        let sources = [
+            (
+                TriggerSource::Command,
+                TriggerScope::LineStart,
+                self.config.command,
+            ),
+            (
+                TriggerSource::Skill,
+                TriggerScope::Inline,
+                self.config.skill,
+            ),
+            (TriggerSource::File, TriggerScope::Inline, self.config.file),
+        ];
 
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
-        for provider in matching {
-            for candidate in provider.candidates(query, ctx) {
+        let mut matched_any = false;
+        for (source, scope, trigger_prefix) in sources {
+            let scope_ok = match scope {
+                TriggerScope::LineStart => at_line_start,
+                TriggerScope::Inline => true,
+            };
+            if trigger_prefix != prefix || !scope_ok {
+                continue;
+            }
+            matched_any = true;
+            let source_candidates = match source {
+                TriggerSource::Command => command_candidates(prefix, query, ctx),
+                TriggerSource::Skill => skill_candidates(prefix, query, ctx),
+                TriggerSource::File => file_candidates(prefix, query, ctx),
+            };
+            for candidate in source_candidates {
                 if seen.insert(candidate.label.clone()) {
                     candidates.push(candidate);
                 }
             }
         }
 
-        if candidates.is_empty() {
+        if !matched_any || candidates.is_empty() {
             return None;
         }
 
@@ -214,130 +193,80 @@ impl TriggerRouter {
     }
 }
 
-struct CommandTriggerProvider {
+fn command_candidates(
     prefix: char,
+    query: &str,
+    ctx: &TriggerContext<'_>,
+) -> Vec<TriggerCandidate> {
+    let needle = query.to_ascii_lowercase();
+    let mut matches: Vec<TriggerCandidate> = ctx
+        .commands
+        .specs()
+        .into_iter()
+        .filter(|spec| spec.name.to_ascii_lowercase().contains(&needle))
+        .map(|spec| TriggerCandidate {
+            label: spec.name.clone(),
+            insert_text: format!("{prefix}{}", spec.name),
+            description: spec.description.clone(),
+            source_tag: "[cmd]",
+        })
+        .collect();
+    sort_by_prefix_then_label(&mut matches, &needle);
+    matches
 }
 
-impl TriggerProvider for CommandTriggerProvider {
-    fn source(&self) -> TriggerSource {
-        TriggerSource::Command
-    }
-
-    fn scope(&self) -> TriggerScope {
-        TriggerScope::LineStart
-    }
-
-    fn prefix(&self) -> char {
-        self.prefix
-    }
-
-    fn priority(&self) -> u8 {
-        0
-    }
-
-    fn candidates(&self, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
-        let needle = query.to_ascii_lowercase();
-        let mut matches: Vec<TriggerCandidate> = ctx
-            .commands
-            .specs()
-            .into_iter()
-            .filter(|spec| spec.name.to_ascii_lowercase().contains(&needle))
-            .map(|spec| TriggerCandidate {
-                label: spec.name.clone(),
-                insert_text: format!("{}{}", self.prefix, spec.name),
-                description: spec.description.clone(),
-                source_tag: "[cmd]",
-            })
-            .collect();
-        sort_by_prefix_then_label(&mut matches, &needle);
-        matches
-    }
+fn skill_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
+    let Some(skills) = ctx.skills else {
+        return Vec::new();
+    };
+    let needle = query.to_ascii_lowercase();
+    let mut matches: Vec<TriggerCandidate> = skills
+        .user_invocable()
+        .into_iter()
+        .filter(|skill| skill.name.to_ascii_lowercase().contains(&needle))
+        .map(|skill| TriggerCandidate {
+            label: skill.name.clone(),
+            insert_text: format!("{prefix}{}", skill.name),
+            description: skill.description.clone(),
+            source_tag: "[skill]",
+        })
+        .collect();
+    sort_by_prefix_then_label(&mut matches, &needle);
+    matches
 }
 
-struct SkillTriggerProvider {
-    prefix: char,
+fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
+    let needle = query.to_ascii_lowercase();
+    let owned_files;
+    let files: &[String] = if let Some(cached) = ctx.cached_files {
+        cached
+    } else if let Some(root) = ctx.cwd {
+        owned_files = collect_workspace_files(root);
+        &owned_files
+    } else {
+        return Vec::new();
+    };
+
+    let mut matches: Vec<TriggerCandidate> = files
+        .iter()
+        .filter(|rel| rel.to_ascii_lowercase().contains(&needle))
+        .map(|rel| TriggerCandidate {
+            insert_text: format!("{prefix}{rel}"),
+            label: rel.clone(),
+            description: String::new(),
+            source_tag: "[file]",
+        })
+        .collect();
+    sort_by_prefix_then_label(&mut matches, &needle);
+    matches
 }
 
-impl TriggerProvider for SkillTriggerProvider {
-    fn source(&self) -> TriggerSource {
-        TriggerSource::Skill
-    }
-
-    fn scope(&self) -> TriggerScope {
-        TriggerScope::Inline
-    }
-
-    fn prefix(&self) -> char {
-        self.prefix
-    }
-
-    fn priority(&self) -> u8 {
-        1
-    }
-
-    fn candidates(&self, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
-        let Some(skills) = ctx.skills else {
-            return Vec::new();
-        };
-        let needle = query.to_ascii_lowercase();
-        let mut matches: Vec<TriggerCandidate> = skills
-            .user_invocable()
-            .into_iter()
-            .filter(|skill| skill.name.to_ascii_lowercase().contains(&needle))
-            .map(|skill| TriggerCandidate {
-                label: skill.name.clone(),
-                insert_text: format!("{}{}", self.prefix, skill.name),
-                description: skill.description.clone(),
-                source_tag: "[skill]",
-            })
-            .collect();
-        sort_by_prefix_then_label(&mut matches, &needle);
-        matches
-    }
-}
-
-struct FileTriggerProvider {
-    prefix: char,
-}
-
-impl TriggerProvider for FileTriggerProvider {
-    fn source(&self) -> TriggerSource {
-        TriggerSource::File
-    }
-
-    fn scope(&self) -> TriggerScope {
-        TriggerScope::Inline
-    }
-
-    fn prefix(&self) -> char {
-        self.prefix
-    }
-
-    fn priority(&self) -> u8 {
-        2
-    }
-
-    fn candidates(&self, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
-        let Some(root) = ctx.cwd else {
-            return Vec::new();
-        };
-        let needle = query.to_ascii_lowercase();
-        let mut files = Vec::new();
-        walk_workspace_files(root, root, &mut files);
-
-        let mut matches: Vec<TriggerCandidate> = files
-            .into_iter()
-            .filter(|rel| rel.to_ascii_lowercase().contains(&needle))
-            .map(|rel| TriggerCandidate {
-                insert_text: format!("{}{rel}", self.prefix),
-                label: rel,
-                description: String::new(),
-                source_tag: "[file]",
-            })
-            .collect();
-        sort_by_prefix_then_label(&mut matches, &needle);
-        matches
-    }
+/// Collects up to [`MAX_FILE_WALK_ENTRIES`] relative workspace file paths under `root`.
+#[must_use]
+pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    walk_workspace_files(root, root, &mut files);
+    files
 }
 
 fn walk_workspace_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -377,6 +306,17 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
     });
 }
 
+/// Returns the byte range `(start, end)` of the whitespace-delimited token ending at `cursor`.
+pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
+    let end = clamp_char_boundary(text, cursor);
+    let start = text[..end]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    (start, end)
+}
+
 fn clamp_char_boundary(text: &str, cursor: usize) -> usize {
     let mut idx = cursor.min(text.len());
     while idx > 0 && !text.is_char_boundary(idx) {
@@ -413,16 +353,7 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
         let Ok(body) = skills.load_body(name) else {
             continue;
         };
-        let body = body.trim();
-        blocks.push(
-            indoc::formatdoc! {"
-                <skill name=\"{name}\">
-                {body}
-                </skill>
-            "}
-            .trim_end()
-            .to_owned(),
-        );
+        blocks.push(format_skill_block(name, &body));
     }
 
     if blocks.is_empty() {
@@ -495,6 +426,7 @@ mod tests {
             commands: &commands,
             skills: Some(&skills),
             cwd: Some(temp.path()),
+            cached_files: None,
         };
 
         // At line start, `/rev` matches the skill `[skill]`, while `/` merges `[cmd]` + `[skill]`
@@ -552,6 +484,7 @@ mod tests {
             commands: &commands,
             skills: None,
             cwd: Some(temp.path()),
+            cached_files: None,
         };
 
         let active = router

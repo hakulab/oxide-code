@@ -80,6 +80,7 @@ enum VectorGlyph {
 }
 
 /// Renders a Ratatui [`Buffer`] into a deterministic, self-contained SVG string.
+#[must_use]
 pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
     let area = buffer.area;
     let width = f64::from(area.width).mul_add(CELL_W, f64::from(PAD_X * 2));

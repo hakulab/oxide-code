@@ -26,18 +26,17 @@ pub use input::command::{
 pub use input::keymap::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
 pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use input::trigger::{
-    ActiveTrigger, TriggerCandidate, TriggerContext, TriggerProvider, TriggerRouter, TriggerScope,
-    TriggerSource, expand_inline_skills,
+    ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
+    expand_inline_skills,
 };
 pub use render::markdown::{
     CodeBlockSnippet, Hyperlink, MarkdownCache, extract_code_blocks, extract_links, format_osc8,
     render_markdown, render_markdown_incremental,
 };
 pub use render::statusline::{
-    CommandStatusLine, ContextInput, ContextThresholds, ModelInput, SegmentStatusLine,
-    StatusContext, StatusLineConfig, StatusLineInput, StatusLineProvider, StatusLineStyle,
-    StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line, render_statusline,
-    run_statusline_command,
+    ContextInput, ContextThresholds, ModelInput, StatusContext, StatusLineConfig, StatusLineInput,
+    StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line,
+    render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};

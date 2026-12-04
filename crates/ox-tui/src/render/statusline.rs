@@ -5,13 +5,14 @@ use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
+
+pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 
 use crate::app::{App, AppStatus};
 use crate::style::theme::{RenderCtx, Theme};
@@ -96,7 +97,7 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
     Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// Snapshot of UI state passed to a [`StatusLineProvider`] during rendering.
+/// Snapshot of UI state passed to statusline rendering helpers.
 #[derive(Debug, Clone)]
 pub struct StatusContext<'a> {
     /// Active wire model identifier.
@@ -178,67 +179,6 @@ impl<'a> StatusContext<'a> {
     }
 }
 
-/// Extension point for rendering the single-row TUI statusline.
-///
-/// The built-in [`SegmentStatusLine`] implements this trait as the default official provider,
-/// alongside [`CommandStatusLine`] and custom plugin providers.
-pub trait StatusLineProvider: std::fmt::Debug + Send + Sync {
-    /// Renders a single Ratatui [`Line`] from `ctx` and `theme`.
-    fn render(&self, ctx: &StatusContext<'_>, theme: &Theme) -> Line<'static>;
-}
-
-/// Built-in default [`StatusLineProvider`] rendering configurable left and right segments.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SegmentStatusLine {
-    /// Segment layout and context threshold configuration.
-    pub config: StatusLineConfig,
-}
-
-impl SegmentStatusLine {
-    /// Creates a [`SegmentStatusLine`] from `config`.
-    #[must_use]
-    pub const fn new(config: StatusLineConfig) -> Self {
-        Self { config }
-    }
-}
-
-impl StatusLineProvider for SegmentStatusLine {
-    fn render(&self, ctx: &StatusContext<'_>, theme: &Theme) -> Line<'static> {
-        match self.config.style {
-            StatusLineStyle::Default => render_default_bar(&self.config, ctx, theme),
-            StatusLineStyle::Compact => render_compact_bar(&self.config, ctx, theme),
-            StatusLineStyle::Powerline => render_powerline_bar(&self.config, ctx, theme),
-        }
-    }
-}
-
-/// External command [`StatusLineProvider`] that renders ANSI SGR output from a user command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandStatusLine {
-    /// Command and arguments invoked when no cached output is provided.
-    pub command: Vec<String>,
-}
-
-impl CommandStatusLine {
-    /// Creates a [`CommandStatusLine`] for `command`.
-    #[must_use]
-    pub const fn new(command: Vec<String>) -> Self {
-        Self { command }
-    }
-}
-
-impl StatusLineProvider for CommandStatusLine {
-    fn render(&self, ctx: &StatusContext<'_>, _theme: &Theme) -> Line<'static> {
-        if let Some(raw) = ctx.external_output {
-            return parse_ansi_line(raw);
-        }
-        let input = ctx.to_input();
-        run_statusline_command(&self.command, &input)
-            .map(|raw| parse_ansi_line(&raw))
-            .unwrap_or_default()
-    }
-}
-
 /// Renders the statusline for `app` into `area`.
 pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let line = build_statusline(app, ctx, area.width);
@@ -250,12 +190,50 @@ pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area:
 #[must_use]
 pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'static> {
     let status_ctx = StatusContext::from_app(app, ctx, width);
-    if let Some(command) = app.statusline().command.as_ref()
-        && status_ctx.external_output.is_some()
+    if app.statusline().command.is_some()
+        && let Some(raw) = status_ctx.external_output
     {
-        return CommandStatusLine::new(command.clone()).render(&status_ctx, ctx.theme);
+        return parse_ansi_line(raw);
     }
-    SegmentStatusLine::new(app.statusline().clone()).render(&status_ctx, ctx.theme)
+    render_segment_statusline(app.statusline(), &status_ctx, ctx.theme)
+}
+
+fn render_segment_statusline(
+    config: &StatusLineConfig,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    match config.style {
+        StatusLineStyle::Default => render_default_bar(config, ctx, theme),
+        StatusLineStyle::Compact => render_compact_bar(config, ctx, theme),
+        StatusLineStyle::Powerline => render_powerline_bar(config, ctx, theme),
+    }
+}
+
+fn append_right_aligned(
+    spans: &mut Vec<Span<'static>>,
+    right_spans: Vec<Span<'static>>,
+    width: u16,
+    trailing_pad: usize,
+    min_gap: usize,
+    gap_style: Option<Style>,
+) {
+    if right_spans.is_empty() {
+        return;
+    }
+    let left_width: usize = spans.iter().map(Span::width).sum();
+    let right_width: usize = right_spans.iter().map(Span::width).sum();
+    let total = usize::from(width);
+    let pad = total
+        .saturating_sub(left_width)
+        .saturating_sub(right_width)
+        .saturating_sub(trailing_pad);
+    let gap = " ".repeat(pad.max(min_gap));
+    spans.push(match gap_style {
+        Some(style) => Span::styled(gap, style),
+        None => Span::raw(gap),
+    });
+    spans.extend(right_spans);
 }
 
 fn render_default_bar(
@@ -283,18 +261,7 @@ fn render_default_bar(
     let mut spans = Vec::new();
     spans.push(Span::raw(" "));
     spans.extend(left_spans);
-
-    if !right_spans.is_empty() {
-        let left_width: usize = spans.iter().map(Span::width).sum();
-        let right_width: usize = right_spans.iter().map(Span::width).sum();
-        let total = usize::from(ctx.width);
-        let pad = total
-            .saturating_sub(left_width)
-            .saturating_sub(right_width)
-            .saturating_sub(1);
-        spans.push(Span::raw(" ".repeat(pad.max(2))));
-        spans.extend(right_spans);
-    }
+    append_right_aligned(&mut spans, right_spans, ctx.width, 1, 2, None);
 
     Line::from(spans)
 }
@@ -322,14 +289,7 @@ fn render_compact_bar(
     );
 
     let mut spans = left_spans;
-    if !right_spans.is_empty() {
-        let left_width: usize = spans.iter().map(Span::width).sum();
-        let right_width: usize = right_spans.iter().map(Span::width).sum();
-        let total = usize::from(ctx.width);
-        let pad = total.saturating_sub(left_width).saturating_sub(right_width);
-        spans.push(Span::raw(" ".repeat(pad.max(1))));
-        spans.extend(right_spans);
-    }
+    append_right_aligned(&mut spans, right_spans, ctx.width, 0, 1, None);
 
     Line::from(spans)
 }
@@ -355,18 +315,14 @@ fn render_powerline_bar(
 
     let mut spans = build_powerline_left(&left_items, left_chevron, theme);
     let right_spans = build_powerline_right(&right_items, right_chevron, theme);
-
-    if !right_spans.is_empty() {
-        let left_width: usize = spans.iter().map(Span::width).sum();
-        let right_width: usize = right_spans.iter().map(Span::width).sum();
-        let total = usize::from(ctx.width);
-        let pad = total.saturating_sub(left_width).saturating_sub(right_width);
-        spans.push(Span::styled(
-            " ".repeat(pad.max(1)),
-            theme.chrome.status_bar,
-        ));
-        spans.extend(right_spans);
-    }
+    append_right_aligned(
+        &mut spans,
+        right_spans,
+        ctx.width,
+        0,
+        1,
+        Some(theme.chrome.status_bar),
+    );
 
     Line::from(spans)
 }
@@ -567,9 +523,10 @@ pub fn parse_ansi_line(input: &str) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::{Color, Modifier, Style};
+
     use ox_core::agent::AgentEvent;
     use ox_core::client::Usage;
-    use ratatui::style::{Color, Modifier, Style};
 
     use crate::app::App;
     use crate::style::theme::{RenderCtx, Theme};
