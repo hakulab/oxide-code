@@ -20,6 +20,7 @@ export default defineConfig({
     starlight({
       title: 'oxide-code',
       description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+
       social: [
         {
           icon: 'github',
@@ -27,11 +28,14 @@ export default defineConfig({
           href: SITE_CONFIG.repoUrl,
         },
       ],
+
       customCss: ['./src/styles/global.css'],
+
       components: {
         Head: './src/components/Head.astro',
         ThemeSelect: './src/components/ThemeToggle.astro',
       },
+
       expressiveCode: {
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
         styleOverrides: {
@@ -40,6 +44,7 @@ export default defineConfig({
           borderRadius: '0.5rem',
         },
       },
+
       plugins: [
         catppuccin({
           dark: { flavor: 'mocha', accent: 'blue' },
@@ -49,6 +54,7 @@ export default defineConfig({
           exclude: ['/assets/**'],
         }),
       ],
+
       sidebar: [
         {
           label: 'Guides',

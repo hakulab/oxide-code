@@ -60,24 +60,6 @@ import { Icon } from '@astrojs/starlight/components';
     light: 'Theme: Light',
   };
 
-  function parseTheme(value: unknown): ThemePreference {
-    return value === 'dark' || value === 'light' ? value : 'auto';
-  }
-
-  function loadTheme(): ThemePreference {
-    return parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY));
-  }
-
-  function storeTheme(pref: ThemePreference): void {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, pref === 'auto' ? '' : pref);
-    }
-  }
-
-  function getPreferredColorScheme(): 'dark' | 'light' {
-    return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-  }
-
   function applyTheme(pref: ThemePreference): void {
     const label = THEME_LABELS[pref];
     document
@@ -90,6 +72,24 @@ import { Icon } from '@astrojs/starlight/components';
 
     document.documentElement.dataset.theme = pref === 'auto' ? getPreferredColorScheme() : pref;
     storeTheme(pref);
+  }
+
+  function getPreferredColorScheme(): 'dark' | 'light' {
+    return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+
+  function storeTheme(pref: ThemePreference): void {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, pref === 'auto' ? '' : pref);
+    }
+  }
+
+  function loadTheme(): ThemePreference {
+    return parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY));
+  }
+
+  function parseTheme(value: unknown): ThemePreference {
+    return value === 'dark' || value === 'light' ? value : 'auto';
   }
 
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
