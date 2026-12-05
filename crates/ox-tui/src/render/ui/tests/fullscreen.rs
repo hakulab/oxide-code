@@ -1,0 +1,175 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::App;
+use crate::style::config::TuiConfig;
+
+use super::render_to_string;
+
+#[test]
+fn render_fullscreen_rewind_shows_transcript_and_footer() {
+    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
+        ox_core::message::Message::user("first prompt"),
+        ox_core::message::Message::assistant("first answer"),
+        ox_core::message::Message::user("second prompt"),
+        ox_core::message::Message::assistant("second answer"),
+    ]);
+
+    for ch in "/rewind".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let rendered = render_to_string(&app, 100, 16);
+    assert!(rendered.contains("first prompt"));
+    assert!(rendered.contains("second prompt"));
+    assert!(rendered.contains("Rewind [turn 2/2]"));
+    assert!(rendered.contains("Enter rewind"));
+    assert!(rendered.contains("f fork"));
+    assert!(!rendered.contains("gemini-4-hydrogen"));
+
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let rendered_prev = render_to_string(&app, 100, 16);
+    assert!(rendered_prev.contains("Rewind [turn 1/2]"));
+}
+
+#[test]
+fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("session-1", "Refactor TUI", "claude-sonnet", "/work/ox")
+            .unwrap();
+        guard
+            .append_message(
+                "session-1",
+                &ox_core::message::Message::user("preview hello"),
+            )
+            .unwrap();
+        guard
+            .append_message(
+                "session-1",
+                &ox_core::message::Message::assistant("preview reply"),
+            )
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/work/ox")
+        .with_session_id("session-1")
+        .with_session_store(store);
+
+    for ch in "/resume".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    // Wide terminal (>= 100 cols): shows both list and preview side by side.
+    let wide = render_to_string(&app, 110, 16);
+    assert!(wide.contains("[Current Folder]"));
+    assert!(wide.contains("Refactor TUI"));
+    assert!(wide.contains("[current]"));
+    assert!(wide.contains("preview hello"));
+    assert!(wide.contains("Enter resume"));
+
+    // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
+    let narrow_list = render_to_string(&app, 80, 16);
+    assert!(narrow_list.contains("Refactor TUI"));
+    assert!(narrow_list.contains("Ctrl+E preview"));
+    assert!(!narrow_list.contains("preview hello"));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let narrow_preview = render_to_string(&app, 80, 16);
+    assert!(narrow_preview.contains("preview hello"));
+}
+
+#[test]
+fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let fork_id = {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s-active", "", "claude-sonnet", "/a/b/c/ox")
+            .unwrap();
+        guard
+            .append_message("s-active", &ox_core::message::Message::user("only one"))
+            .unwrap();
+        let forked = guard.fork_session("s-active", None).unwrap();
+        guard
+            .create_session("s-empty", "Empty Session", "claude-sonnet", "/a/b/c/ox")
+            .unwrap();
+        forked
+    };
+
+    let mut ascii_cfg = TuiConfig::default();
+    let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+    ascii_cfg.apply(&ascii_patch);
+
+    let mut app = App::new("claude-sonnet")
+        .with_tui_config(ascii_cfg)
+        .with_cwd("/a/b/c/ox")
+        .with_session_id("s-active")
+        .with_session_store(store);
+
+    for ch in "/resume".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    // Wide layout with ASCII border, untitled session, fork badge, and shortened path.
+    let wide = render_to_string(&app, 110, 16);
+    assert!(wide.contains("(untitled)"));
+    assert!(wide.contains("[fork]"));
+    assert!(wide.contains("1 msg"));
+    assert!(wide.contains("…/c/ox"));
+
+    // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
+    for ch in "s-empty".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let wide_empty = render_to_string(&app, 110, 16);
+    assert!(wide_empty.contains("No messages in this session yet."));
+
+    // Narrow preview-only mode on the empty session.
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let narrow_empty_preview = render_to_string(&app, 80, 16);
+    assert!(narrow_empty_preview.contains("Empty Session"));
+    assert!(narrow_empty_preview.contains("No messages in this session yet."));
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+
+    // Rename footer.
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    let rename_screen = render_to_string(&app, 100, 16);
+    assert!(rename_screen.contains("Rename: Empty Session_"));
+    assert!(rename_screen.contains("(Enter save · Esc cancel)"));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Delete-confirm footer (on non-active session).
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    let delete_screen = render_to_string(&app, 100, 16);
+    assert!(delete_screen.contains("Delete session s-empty? [y/N]"));
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Clear query, then filter to s-active for the notice footer.
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    for ch in "s-active".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    let notice_screen = render_to_string(&app, 100, 16);
+    assert!(notice_screen.contains("Cannot delete the active session."));
+
+    // Empty filtered list in both narrow and wide layouts.
+    for ch in "zzz-no-match".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let empty_wide = render_to_string(&app, 110, 16);
+    assert!(empty_wide.contains("No matching sessions."));
+    assert!(empty_wide.contains("Press Tab to search all projects."));
+    assert!(empty_wide.contains("No session selected."));
+    assert_ne!(fork_id, "");
+}

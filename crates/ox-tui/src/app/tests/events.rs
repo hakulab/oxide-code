@@ -1,0 +1,306 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::client::{StopReason, Usage};
+use ox_core::compaction::CompactionTrigger;
+use ox_core::message::Message;
+
+use super::super::{
+    App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+};
+use crate::style::theme::Theme;
+
+use super::{key, type_text};
+
+#[test]
+fn with_theme_sets_active_theme() {
+    let mocha = Theme::by_name("catppuccin-mocha").expect("builtin catppuccin-mocha theme");
+    let app = App::new("gemini-4-hydrogen").with_theme(mocha.clone());
+    assert_eq!(app.theme(), &mocha);
+}
+
+#[test]
+fn new_initializes_idle_state() {
+    let app = App::new("gemini-4-hydrogen");
+    assert_eq!(app.model(), "gemini-4-hydrogen");
+    assert_eq!(app.entries(), []);
+    assert_eq!(app.messages(), []);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor(), 0);
+    assert_eq!(app.scroll(), 0);
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(app.usage(), Usage::default());
+    assert!(!app.expanded());
+    assert!(app.overlay().is_none());
+    assert!(app.last_overlay_outcome().is_none());
+    assert!(!app.should_quit());
+    assert!(!app.is_busy());
+}
+
+#[test]
+fn submit_user_message_records_entry_and_sets_thinking() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    let messages = app.submit_user_message("hello".into(), Vec::new());
+    assert_eq!(messages.len(), 1);
+    assert_eq!(app.entries(), &[TranscriptEntry::User("hello".into())]);
+    assert_eq!(app.status(), &AppStatus::Thinking);
+    assert_eq!(app.scroll(), 0);
+    assert!(app.is_busy());
+}
+
+#[test]
+fn apply_agent_event_handles_streaming_tools_usage_and_done() {
+    let mut app = App::new("gemini-4-hydrogen");
+
+    app.apply_agent_event(AgentEvent::ThinkingDelta(String::new()));
+    app.apply_agent_event(AgentEvent::ThinkingDelta("plan ".into()));
+    app.apply_agent_event(AgentEvent::ThinkingDelta("steps".into()));
+    assert_eq!(app.status(), &AppStatus::Thinking);
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "a.txt"}),
+    });
+    assert_eq!(app.status(), &AppStatus::RunningTool("read".into()));
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "read".into(),
+        content: "contents".into(),
+        is_error: false,
+    });
+    assert_eq!(app.status(), &AppStatus::Thinking);
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "orphan".into(),
+        name: "bash".into(),
+        content: "boom".into(),
+        is_error: true,
+    });
+
+    app.apply_agent_event(AgentEvent::TextDelta(String::new()));
+    app.apply_agent_event(AgentEvent::TextDelta("Hello ".into()));
+    app.apply_agent_event(AgentEvent::TextDelta("world".into()));
+    assert_eq!(app.status(), &AppStatus::Streaming);
+
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 100,
+        output_tokens: 40,
+        reasoning_tokens: 10,
+        cache_read_tokens: 5,
+        cache_write_tokens: 2,
+    }));
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 50,
+        output_tokens: 20,
+        ..Usage::default()
+    }));
+
+    let history = vec![Message::user("hi"), Message::assistant("Hello world")];
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: history.clone(),
+    });
+
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(app.messages(), history.as_slice());
+    assert_eq!(
+        app.usage(),
+        Usage {
+            input_tokens: 150,
+            output_tokens: 60,
+            reasoning_tokens: 10,
+            cache_read_tokens: 5,
+            cache_write_tokens: 2,
+        }
+    );
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::Thinking("plan steps".into()),
+            TranscriptEntry::ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: r#"{"path":"a.txt"}"#.into(),
+                status: ToolCallStatus::Ok("contents".into()),
+            },
+            TranscriptEntry::ToolCall {
+                id: "orphan".into(),
+                name: "bash".into(),
+                arguments: String::new(),
+                status: ToolCallStatus::Error("boom".into()),
+            },
+            TranscriptEntry::Assistant("Hello world".into()),
+        ]
+    );
+}
+
+#[test]
+fn apply_agent_event_handles_max_turns_and_error() {
+    let mut app = App::new("gemini-4-hydrogen");
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::MaxTurnsReached,
+        turns: 3,
+        messages: Vec::new(),
+    });
+    app.apply_agent_event(AgentEvent::Error("wire timeout".into()));
+
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::System("max turns (3) reached".into()),
+            TranscriptEntry::System("error: wire timeout".into()),
+        ]
+    );
+}
+
+#[test]
+fn clear_screen_hides_earlier_turns_without_mutating_history() {
+    let mut app = App::new("gemini-4-hydrogen").with_clear_keep_turns(2);
+    assert_eq!(app.clear_keep_turns(), 2);
+
+    let mut history = Vec::new();
+    for i in 1..=4 {
+        let prompt = format!("turn-{i}");
+        let reply = format!("reply-{i}");
+        app.submit_user_message(prompt.clone(), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(reply.clone()));
+        history.push(Message::user(prompt));
+        history.push(Message::assistant(reply));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: history.clone(),
+        });
+    }
+
+    // Scroll up, then trigger Ctrl+L.
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
+        Some(AppAction::ClearScreen)
+    );
+    assert_eq!(app.scroll(), 0);
+    assert_eq!(app.hidden_turns(), 2);
+    assert_eq!(app.entries().len(), 8);
+    assert_eq!(app.messages().len(), 8);
+    assert_eq!(
+        app.visible_entries(),
+        &[
+            TranscriptEntry::User("turn-3".into()),
+            TranscriptEntry::Assistant("reply-3".into()),
+            TranscriptEntry::User("turn-4".into()),
+            TranscriptEntry::Assistant("reply-4".into()),
+        ]
+    );
+
+    // /clear-screen 1 keeps only the latest turn.
+    type_text(&mut app, "/clear-screen 1");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ClearScreen)
+    );
+    assert_eq!(app.hidden_turns(), 3);
+    assert_eq!(
+        app.visible_entries(),
+        &[
+            TranscriptEntry::User("turn-4".into()),
+            TranscriptEntry::Assistant("reply-4".into()),
+        ]
+    );
+
+    // /clear-screen 0 hides all turns while keeping history intact.
+    type_text(&mut app, "/clear-screen 0");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::ClearScreen)
+    );
+    assert_eq!(app.hidden_turns(), 4);
+    assert_eq!(app.visible_entries(), []);
+    assert_eq!(app.messages().len(), 8);
+
+    // Keeping more turns than exist shows everything.
+    app.clear_screen(Some(10));
+    assert_eq!(app.hidden_turns(), 0);
+    assert_eq!(app.visible_entries().len(), 8);
+}
+
+#[test]
+fn subagent_status_upsert_remove_and_clear() {
+    let mut app = App::new("gemini-4-hydrogen");
+    assert_eq!(app.subagents(), []);
+
+    app.upsert_subagent(SubagentStatus {
+        id: "a1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "a2".into(),
+        role: "tester".into(),
+        state: SubagentState::Waiting,
+    });
+    assert_eq!(app.subagents().len(), 2);
+
+    // Upsert updates existing entry in place without duplicating.
+    app.upsert_subagent(SubagentStatus {
+        id: "a1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Waiting,
+    });
+    assert_eq!(app.subagents().len(), 2);
+    assert_eq!(app.subagents()[0].state, SubagentState::Waiting);
+
+    assert!(app.remove_subagent("a1"));
+    assert!(!app.remove_subagent("missing"));
+    assert_eq!(app.subagents().len(), 1);
+    assert_eq!(app.subagents()[0].id, "a2");
+
+    app.clear_subagents();
+    assert_eq!(app.subagents(), []);
+}
+
+#[test]
+fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
+    let mut app = App::new("test-model");
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 12_000,
+        output_tokens: 500,
+        cache_read_tokens: 3_000,
+        ..Usage::default()
+    }));
+    assert_eq!(app.latest_context_tokens(), 15_500);
+
+    app.apply_agent_event(AgentEvent::Compacted {
+        before_messages: 12,
+        after_messages: 4,
+        summary_chars: 256,
+        trigger: CompactionTrigger::Auto,
+    });
+    assert_eq!(app.latest_context_tokens(), 0);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Compacted context (auto): 12 -> 4 messages (256 chars summary)".into()
+        ))
+    );
+
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 4_000,
+        ..Usage::default()
+    }));
+    assert_eq!(app.latest_context_tokens(), 4_000);
+
+    app.set_input("/clear".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.latest_context_tokens(), 0);
+}
