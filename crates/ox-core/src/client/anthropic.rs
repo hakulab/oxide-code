@@ -138,63 +138,74 @@ impl AnthropicSseParser {
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         match event {
-            AnthropicSseEvent::MessageStart { message } => {
-                if let Some(usage) = message.and_then(|m| m.usage) {
-                    self.input_tokens = usage.input.unwrap_or(0);
-                    self.cache_read_tokens = usage.cache_read.unwrap_or(0);
-                    self.cache_write_tokens = usage.cache_creation.unwrap_or(0);
-                }
-            }
-
+            AnthropicSseEvent::MessageStart { message } => self.handle_message_start(message),
             AnthropicSseEvent::ContentBlockStart { content_block } => {
                 self.handle_content_block_start(content_block, pending);
             }
-
             AnthropicSseEvent::ContentBlockDelta { delta } => {
                 self.handle_content_block_delta(delta, pending);
             }
-
             AnthropicSseEvent::ContentBlockStop => self.handle_content_block_stop(pending),
-
             AnthropicSseEvent::MessageDelta { delta, usage } => {
-                if let Some(reason) = delta.and_then(|d| d.stop_reason) {
-                    self.stop_reason = Some(match reason.as_str() {
-                        "end_turn" => StopReason::EndTurn,
-                        "tool_use" => StopReason::ToolUse,
-                        "max_tokens" => StopReason::MaxTokens,
-                        "stop_sequence" => StopReason::StopSequence,
-                        other => StopReason::Other(other.to_owned()),
-                    });
-                }
-                if let Some(usage) = usage {
-                    pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                        input_tokens: usage.input.unwrap_or(self.input_tokens),
-                        output_tokens: usage.output.unwrap_or(0),
-                        reasoning_tokens: usage
-                            .output_tokens_details
-                            .and_then(|d| d.thinking_tokens)
-                            .unwrap_or(0),
-                        cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
-                        cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
-                    })));
-                }
+                self.handle_message_delta(delta, usage, pending);
             }
-
-            AnthropicSseEvent::MessageStop => {
-                let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
-                pending.push_back(Ok(ResponseEvent::Done(reason)));
-            }
-
-            AnthropicSseEvent::Error { error } => {
-                let kind = error.error_type.as_deref().unwrap_or("unknown_error");
-                let message = error.message.as_deref().unwrap_or("no error message");
-                pending.push_back(Err(ClientError::StreamParse(format!(
-                    "Anthropic stream error ({kind}): {message}"
-                ))));
-            }
-
+            AnthropicSseEvent::MessageStop => self.handle_message_stop(pending),
+            AnthropicSseEvent::Error { error } => Self::handle_error(&error, pending),
             AnthropicSseEvent::Ping | AnthropicSseEvent::Other => {}
         }
+    }
+
+    fn handle_message_start(&mut self, message: Option<AnthropicMessageStart>) {
+        if let Some(usage) = message.and_then(|m| m.usage) {
+            self.input_tokens = usage.input.unwrap_or(0);
+            self.cache_read_tokens = usage.cache_read.unwrap_or(0);
+            self.cache_write_tokens = usage.cache_creation.unwrap_or(0);
+        }
+    }
+
+    fn handle_message_delta(
+        &mut self,
+        delta: Option<AnthropicMessageDelta>,
+        usage: Option<AnthropicUsage>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(reason) = delta.and_then(|d| d.stop_reason) {
+            self.stop_reason = Some(match reason.as_str() {
+                "end_turn" => StopReason::EndTurn,
+                "tool_use" => StopReason::ToolUse,
+                "max_tokens" => StopReason::MaxTokens,
+                "stop_sequence" => StopReason::StopSequence,
+                other => StopReason::Other(other.to_owned()),
+            });
+        }
+        if let Some(usage) = usage {
+            pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                input_tokens: usage.input.unwrap_or(self.input_tokens),
+                output_tokens: usage.output.unwrap_or(0),
+                reasoning_tokens: usage
+                    .output_tokens_details
+                    .and_then(|d| d.thinking_tokens)
+                    .unwrap_or(0),
+                cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
+                cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
+            })));
+        }
+    }
+
+    fn handle_message_stop(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
+        pending.push_back(Ok(ResponseEvent::Done(reason)));
+    }
+
+    fn handle_error(
+        error: &AnthropicStreamError,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let kind = error.error_type.as_deref().unwrap_or("unknown_error");
+        let message = error.message.as_deref().unwrap_or("no error message");
+        pending.push_back(Err(ClientError::StreamParse(format!(
+            "Anthropic stream error ({kind}): {message}"
+        ))));
     }
 
     fn handle_content_block_start(

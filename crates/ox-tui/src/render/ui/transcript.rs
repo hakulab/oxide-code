@@ -117,46 +117,20 @@ fn build_transcript_lines(
 
         match entry {
             TranscriptEntry::User(text) => render_user_entry(&mut lines, text, ctx),
-
             TranscriptEntry::Thinking(text) => render_thinking_entry(&mut lines, text, ctx),
-
             TranscriptEntry::Assistant(text) => {
-                let first_prefix = match ctx.config.chrome.message_style {
-                    MessageStyle::Prefix => {
-                        Some(("ox> ", ctx.render.theme.message.assistant_prefix))
-                    }
-                    MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
-                };
-                lines.extend(render_markdown_incremental_with_options(
-                    &mut markdown_caches[idx],
-                    text,
-                    first_prefix,
-                    ctx.render.theme,
-                    Some(ctx.inner_width),
-                    ctx.ascii,
-                ));
+                render_assistant_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
             }
-
             TranscriptEntry::ToolCall {
                 name,
                 arguments,
                 status,
                 ..
             } => render_tool_call(&mut lines, name, arguments, status, ctx),
-
             TranscriptEntry::System(text) => render_system_entry(&mut lines, text, ctx),
-
             TranscriptEntry::Markdown(text) => {
-                lines.extend(render_markdown_incremental_with_options(
-                    &mut markdown_caches[idx],
-                    text,
-                    None,
-                    ctx.render.theme,
-                    Some(ctx.inner_width),
-                    ctx.ascii,
-                ));
+                render_markdown_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
             }
-
             TranscriptEntry::Shell {
                 command,
                 output,
@@ -166,6 +140,42 @@ fn build_transcript_lines(
         }
     }
     lines
+}
+
+fn render_assistant_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    let first_prefix = match ctx.config.chrome.message_style {
+        MessageStyle::Prefix => Some(("ox> ", ctx.render.theme.message.assistant_prefix)),
+        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
+    };
+    out.extend(render_markdown_incremental_with_options(
+        cache,
+        text,
+        first_prefix,
+        ctx.render.theme,
+        Some(ctx.inner_width),
+        ctx.ascii,
+    ));
+}
+
+fn render_markdown_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    out.extend(render_markdown_incremental_with_options(
+        cache,
+        text,
+        None,
+        ctx.render.theme,
+        Some(ctx.inner_width),
+        ctx.ascii,
+    ));
 }
 
 fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) {

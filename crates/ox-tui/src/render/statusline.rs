@@ -344,49 +344,62 @@ fn render_pill_segment(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Option<(String, Option<ratatui::style::Color>, Style)> {
-    let bar_style = theme.chrome.status_bar;
     match segment {
-        StatusSegment::Model => {
-            let label = if ctx.ascii {
-                ctx.model_display.to_owned()
-            } else {
-                format!("◆ {}", ctx.model_display)
-            };
-            let (bg, style) = pill_body_style(
-                theme.overlay.selected.bg,
-                theme.overlay.selected.fg,
-                true,
-                bar_style,
-            );
-            Some((label, bg, style))
-        }
-
+        StatusSegment::Model => Some(render_pill_model(ctx, theme)),
         StatusSegment::Context => Some(render_pill_context(thresholds, ctx, theme)),
-
-        StatusSegment::Expanded => ctx.expanded.then(|| {
-            let label = if ctx.ascii {
-                "expanded".to_owned()
-            } else {
-                "▾ expanded".to_owned()
-            };
-            let (bg, style) =
-                pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-            (label, bg, style)
-        }),
-
+        StatusSegment::Expanded => render_pill_expanded(ctx, theme),
         StatusSegment::Status => render_pill_status(ctx, theme),
+        StatusSegment::Command(cmd) => render_pill_command(cmd, ctx, theme),
+    }
+}
 
-        StatusSegment::Command(cmd) => {
-            let output = ctx.command_outputs.get(cmd)?;
-            let first_line = output.lines().next().unwrap_or_default().trim();
-            if first_line.is_empty() {
-                None
-            } else {
-                let (bg, style) =
-                    pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-                Some((first_line.to_owned(), bg, style))
-            }
-        }
+fn render_pill_model(
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> (String, Option<ratatui::style::Color>, Style) {
+    let label = if ctx.ascii {
+        ctx.model_display.to_owned()
+    } else {
+        format!("◆ {}", ctx.model_display)
+    };
+    let (bg, style) = pill_body_style(
+        theme.overlay.selected.bg,
+        theme.overlay.selected.fg,
+        true,
+        theme.chrome.status_bar,
+    );
+    (label, bg, style)
+}
+
+fn render_pill_expanded(
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Option<(String, Option<ratatui::style::Color>, Style)> {
+    let bar_style = theme.chrome.status_bar;
+    ctx.expanded.then(|| {
+        let label = if ctx.ascii {
+            "expanded".to_owned()
+        } else {
+            "▾ expanded".to_owned()
+        };
+        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+        (label, bg, style)
+    })
+}
+
+fn render_pill_command(
+    cmd: &[String],
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Option<(String, Option<ratatui::style::Color>, Style)> {
+    let bar_style = theme.chrome.status_bar;
+    let output = ctx.command_outputs.get(cmd)?;
+    let first_line = output.lines().next().unwrap_or_default().trim();
+    if first_line.is_empty() {
+        None
+    } else {
+        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+        Some((first_line.to_owned(), bg, style))
     }
 }
 

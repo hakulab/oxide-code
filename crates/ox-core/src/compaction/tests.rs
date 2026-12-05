@@ -181,7 +181,9 @@ fn extract_active_skills_skips_always_and_respects_budget() {
                 content: indoc! {r#"
                     <skill name="on-demand">
                     On-demand body.
-                    </skill>"#}
+                    </skill>
+                "#}
+                .trim_end()
                 .into(),
                 is_error: false,
             }],

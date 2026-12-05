@@ -167,14 +167,7 @@ pub fn format_usage_summary_markdown(range: StatsRange, summary: &UsageSummary) 
 /// Formats a `<skill name="...">` XML block with trimmed body content.
 #[must_use]
 pub(crate) fn format_skill_block(name: &str, body: &str) -> String {
-    let body = body.trim();
-    indoc::formatdoc! {r#"
-        <skill name="{name}">
-        {body}
-        </skill>
-    "#}
-    .trim_end()
-    .to_owned()
+    ox_core::skills::format_skill_block(name, body.trim())
 }
 
 pub(super) fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {

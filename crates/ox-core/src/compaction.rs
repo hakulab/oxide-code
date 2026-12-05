@@ -16,7 +16,7 @@ use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{CompactionRpcParams, PluginManager};
 use crate::prompt::render_template;
 use crate::session::{SessionError, is_user_turn};
-use crate::skills::{SkillActivation, SkillRegistry};
+use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
 use crate::tools::ToolRegistry;
 
 /// Opening sentinel tag wrapping a persisted compaction summary message.
@@ -54,14 +54,16 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 
     ## Constraints
 
-    Explicit user requirements, conventions, or pitfalls to preserve."};
+    Explicit user requirements, conventions, or pitfalls to preserve.
+"};
 
 fn default_compaction_prompt(is_incremental: bool) -> String {
+    let sections = COMPACTION_SECTIONS.trim_end();
     if is_incremental {
         formatdoc! {"
             You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
 
-            {COMPACTION_SECTIONS}
+            {sections}
 
             Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
         "}
@@ -69,7 +71,7 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
         formatdoc! {"
             You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
 
-            {COMPACTION_SECTIONS}
+            {sections}
 
             Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
         "}
@@ -421,28 +423,27 @@ fn format_active_skills_block_with_budget(
         }
 
         if body_len <= alloc {
-            let entry = formatdoc! {r#"
-                <skill name="{name}">
-                {body}
-                </skill>"#};
+            let entry = format_skill_block(name, &body);
             entries.push_str(&entry);
         } else if alloc < MIN_PRESERVED_SKILL_CHARS {
             let pointer = format!(r#"<!-- omitted over budget: call load_skill("{name}") -->"#);
             entries.push_str(&pointer);
         } else {
             let truncated = truncate_chars_with_marker(&body, alloc, TRUNCATION_MARKER);
-            let entry = formatdoc! {r#"
-                <skill name="{name}">
-                {truncated}
-                </skill>"#};
+            let entry = format_skill_block(name, &truncated);
             entries.push_str(&entry);
         }
     }
 
-    Some(formatdoc! {"
-        <active-skills>
-        {entries}
-        </active-skills>"})
+    Some(
+        formatdoc! {"
+            <active-skills>
+            {entries}
+            </active-skills>
+        "}
+        .trim_end()
+        .to_owned(),
+    )
 }
 
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
@@ -678,18 +679,28 @@ fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) 
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(formatdoc! {"
-            <modified-files>
-            {list}
-            </modified-files>"});
+        sections.push(
+            formatdoc! {"
+                <modified-files>
+                {list}
+                </modified-files>
+            "}
+            .trim_end()
+            .to_owned(),
+        );
     }
 
     if !files.read.is_empty() {
         let list = files.read.iter().cloned().collect::<Vec<_>>().join("\n");
-        sections.push(formatdoc! {"
-            <read-files>
-            {list}
-            </read-files>"});
+        sections.push(
+            formatdoc! {"
+                <read-files>
+                {list}
+                </read-files>
+            "}
+            .trim_end()
+            .to_owned(),
+        );
     }
 
     if let Some(skills) = skills_block {
@@ -700,7 +711,10 @@ fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) 
     formatdoc! {"
         {SUMMARY_OPEN_TAG}
         {joined}
-        {SUMMARY_CLOSE_TAG}"}
+        {SUMMARY_CLOSE_TAG}
+    "}
+    .trim_end()
+    .to_owned()
 }
 
 fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {

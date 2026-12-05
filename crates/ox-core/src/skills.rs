@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use indoc::formatdoc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,6 +18,18 @@ use crate::xdg;
 
 /// Filename searched inside each skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";
+
+/// Formats a `<skill name="...">` XML block wrapping `body`.
+#[must_use]
+pub fn format_skill_block(name: &str, body: &str) -> String {
+    formatdoc! {r#"
+        <skill name="{name}">
+        {body}
+        </skill>
+    "#}
+    .trim_end()
+    .to_owned()
+}
 
 /// Errors produced while parsing or loading a skill.
 #[derive(Debug, thiserror::Error)]

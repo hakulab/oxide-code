@@ -243,54 +243,50 @@ pub async fn run() -> Result<()> {
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
         Some(Command::Acp(acp)) => run_acp(acp).await,
-
         Some(Command::Chat(chat)) => run_chat(chat).await,
-
-        Some(Command::Complete { common }) => {
-            let cwd = std::env::current_dir().ok();
-            let project_root = cwd
-                .as_deref()
-                .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
-            let runtime = resolve_provider(common.provider.to_lookup(project_root)).await?;
-            let wire = build_wire(runtime.model.provider)?;
-            let req = Request {
-                model: runtime.model.wire_model,
-                system: common.provider.system,
-                messages: vec![Message::user(common.prompt)],
-                tools: Vec::new(),
-                max_output_tokens: runtime.model.max_output_tokens,
-                reasoning_effort: runtime.model.reasoning_effort,
-            };
-            run_complete(&*wire, req).await
-        }
-
+        Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Run(args)) => run_headless(args).await,
-
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
         }
-
-        Some(Command::Mcp { action, socket }) => {
-            let socket_path = resolve_socket_path(socket)?;
-            match action {
-                McpCommand::List { json } => {
-                    run_mcp_list(&socket_path, json, std::io::stdout()).await
-                }
-
-                McpCommand::Call { tool, arguments } => {
-                    run_mcp_call(
-                        &socket_path,
-                        &tool,
-                        arguments.as_deref(),
-                        std::io::stdin(),
-                        std::io::stdout(),
-                    )
-                    .await
-                }
-            }
-        }
-
+        Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         None => run_chat(cli.chat).await,
+    }
+}
+
+async fn run_complete_command(common: PromptArgs) -> Result<()> {
+    let cwd = std::env::current_dir().ok();
+    let project_root = cwd
+        .as_deref()
+        .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
+    let runtime = resolve_provider(common.provider.to_lookup(project_root)).await?;
+    let wire = build_wire(runtime.model.provider)?;
+    let req = Request {
+        model: runtime.model.wire_model,
+        system: common.provider.system,
+        messages: vec![Message::user(common.prompt)],
+        tools: Vec::new(),
+        max_output_tokens: runtime.model.max_output_tokens,
+        reasoning_effort: runtime.model.reasoning_effort,
+    };
+    run_complete(&*wire, req).await
+}
+
+async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
+    let socket_path = resolve_socket_path(socket)?;
+    match action {
+        McpCommand::List { json } => run_mcp_list(&socket_path, json, std::io::stdout()).await,
+
+        McpCommand::Call { tool, arguments } => {
+            run_mcp_call(
+                &socket_path,
+                &tool,
+                arguments.as_deref(),
+                std::io::stdin(),
+                std::io::stdout(),
+            )
+            .await
+        }
     }
 }
 

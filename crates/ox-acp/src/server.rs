@@ -97,9 +97,7 @@ where
             }
 
             "shutdown" => {
-                if let Some(id) = req.id {
-                    self.write_result(id, json!({})).await?;
-                }
+                self.handle_shutdown(req.id).await?;
                 Ok(true)
             }
 
@@ -391,6 +389,13 @@ where
         Ok(())
     }
 
+    async fn handle_shutdown(&mut self, id: Option<Value>) -> Result<()> {
+        if let Some(id) = id {
+            self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
     async fn handle_agent_event(
         &mut self,
         session_id: &str,
@@ -414,17 +419,8 @@ where
                 name,
                 arguments,
             } => {
-                self.write_session_update(
-                    session_id,
-                    json!({
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": call_id,
-                        "title": name,
-                        "status": "in_progress",
-                        "rawInput": arguments,
-                    }),
-                )
-                .await?;
+                self.write_tool_call_start(session_id, &call_id, &name, arguments)
+                    .await?;
                 Ok(EventOutcome::Continue)
             }
 
@@ -434,18 +430,8 @@ where
                 content,
                 is_error,
             } => {
-                let status = if is_error { "failed" } else { "completed" };
-                self.write_session_update(
-                    session_id,
-                    json!({
-                        "sessionUpdate": "tool_call_update",
-                        "toolCallId": call_id,
-                        "title": name,
-                        "status": status,
-                        "rawOutput": content,
-                    }),
-                )
-                .await?;
+                self.write_tool_call_result(session_id, &call_id, &name, &content, is_error)
+                    .await?;
                 Ok(EventOutcome::Continue)
             }
 
@@ -462,6 +448,48 @@ where
             | AgentEvent::SteeringInjected { .. }
             | AgentEvent::Compacted { .. } => Ok(EventOutcome::Continue),
         }
+    }
+
+    async fn write_tool_call_start(
+        &mut self,
+        session_id: &str,
+        call_id: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<()> {
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": name,
+                "status": "in_progress",
+                "rawInput": arguments,
+            }),
+        )
+        .await
+    }
+
+    async fn write_tool_call_result(
+        &mut self,
+        session_id: &str,
+        call_id: &str,
+        name: &str,
+        content: &str,
+        is_error: bool,
+    ) -> Result<()> {
+        let status = if is_error { "failed" } else { "completed" };
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "title": name,
+                "status": status,
+                "rawOutput": content,
+            }),
+        )
+        .await
     }
 
     async fn parse_params<T: for<'de> Deserialize<'de>>(

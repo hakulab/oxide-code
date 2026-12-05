@@ -65,19 +65,17 @@ impl WorkspaceHostCallback {
         params: Value,
     ) -> Result<Value, RpcError> {
         match HostRequest::parse(method, params)? {
-            Some(HostRequest::Log(log_params)) => {
-                emit_plugin_log(&log_params);
-                Ok(json!({}))
-            }
-
+            Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
             Some(HostRequest::AskPermission(perm)) => self.handle_ask_permission(perm).await,
-
             Some(HostRequest::InvokeTool(invoke)) => self.handle_invoke_tool(invoke).await,
-
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
-
             Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
         }
+    }
+
+    fn handle_log(log_params: &HostLogParams) -> Value {
+        emit_plugin_log(log_params);
+        json!({})
     }
 
     async fn handle_ask_permission(

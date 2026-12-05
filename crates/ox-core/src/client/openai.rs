@@ -103,109 +103,135 @@ impl OpenAiSseParser {
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         match event.kind.as_str() {
-            "response.output_text.delta" => {
-                if let Some(delta) = event.delta
-                    && !delta.is_empty()
-                {
-                    pending.push_back(Ok(ResponseEvent::TextDelta(delta)));
-                }
-            }
-
+            "response.output_text.delta" => Self::handle_output_text_delta(event.delta, pending),
             "response.reasoning_summary_text.delta" => {
-                if let Some(delta) = event.delta
-                    && !delta.is_empty()
-                {
-                    pending.push_back(Ok(ResponseEvent::ReasoningDelta {
-                        text: delta,
-                        signature: None,
-                    }));
-                }
+                Self::handle_reasoning_summary_delta(event.delta, pending);
             }
-
-            "response.output_item.done" => {
-                if let Some(item) = event.item {
-                    self.handle_output_item_done(item, pending);
-                }
-            }
-
-            "response.completed" => {
-                let mut stop_reason = if self.saw_tool_call {
-                    StopReason::ToolUse
-                } else {
-                    StopReason::EndTurn
-                };
-
-                if let Some(resp) = event.response {
-                    Self::emit_usage(resp.usage, pending);
-                    if !self.saw_tool_call
-                        && resp
-                            .incomplete_details
-                            .as_ref()
-                            .and_then(|d| d.reason.as_deref())
-                            == Some("max_output_tokens")
-                    {
-                        stop_reason = StopReason::MaxTokens;
-                    }
-                }
-
-                pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
-            }
-
-            "response.incomplete" => {
-                let reason = event
-                    .response
-                    .as_ref()
-                    .and_then(|r| r.incomplete_details.as_ref())
-                    .and_then(|d| d.reason.as_deref());
-                let stop_reason = match reason {
-                    Some("max_output_tokens") => StopReason::MaxTokens,
-                    Some(other) => StopReason::Other(other.to_owned()),
-                    None => StopReason::Other("incomplete".into()),
-                };
-
-                Self::emit_usage(event.response.and_then(|r| r.usage), pending);
-                pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
-            }
-
-            "response.failed" => {
-                let msg = event
-                    .response
-                    .and_then(|r| r.error)
-                    .and_then(|e| e.message)
-                    .unwrap_or_else(|| "OpenAI response failed".into());
-                pending.push_back(Err(ClientError::StreamParse(msg)));
-            }
-
-            "error" => {
-                let msg = event
-                    .error
-                    .and_then(|e| e.message)
-                    .or(event.message)
-                    .unwrap_or_else(|| "OpenAI stream error".into());
-                pending.push_back(Err(ClientError::StreamParse(msg)));
-            }
-
+            "response.output_item.done" => self.handle_output_item_done(event.item, pending),
+            "response.completed" => self.handle_response_completed(event.response, pending),
+            "response.incomplete" => Self::handle_response_incomplete(event.response, pending),
+            "response.failed" => Self::handle_response_failed(event.response, pending),
+            "error" => Self::handle_error(event.error, event.message, pending),
             _ => {}
+        }
+    }
+
+    fn handle_output_text_delta(
+        delta: Option<String>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(delta) = delta
+            && !delta.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::TextDelta(delta)));
+        }
+    }
+
+    fn handle_reasoning_summary_delta(
+        delta: Option<String>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(delta) = delta
+            && !delta.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                text: delta,
+                signature: None,
+            }));
         }
     }
 
     fn handle_output_item_done(
         &mut self,
+        item: Option<ResponsesOutputItem>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let Some(item) = item else {
+            return;
+        };
+        match item.kind.as_str() {
+            "function_call" => self.emit_function_call(item, pending),
+            "reasoning" => Self::emit_reasoning(item, pending),
+            _ => {}
+        }
+    }
+
+    fn handle_response_completed(
+        &self,
+        response: Option<ResponsesCompletedBody>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let mut stop_reason = if self.saw_tool_call {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        };
+
+        if let Some(resp) = response {
+            Self::emit_usage(resp.usage, pending);
+            if !self.saw_tool_call
+                && resp
+                    .incomplete_details
+                    .as_ref()
+                    .and_then(|d| d.reason.as_deref())
+                    == Some("max_output_tokens")
+            {
+                stop_reason = StopReason::MaxTokens;
+            }
+        }
+
+        pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
+    }
+
+    fn handle_response_incomplete(
+        response: Option<ResponsesCompletedBody>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let reason = response
+            .as_ref()
+            .and_then(|r| r.incomplete_details.as_ref())
+            .and_then(|d| d.reason.as_deref());
+        let stop_reason = match reason {
+            Some("max_output_tokens") => StopReason::MaxTokens,
+            Some(other) => StopReason::Other(other.to_owned()),
+            None => StopReason::Other("incomplete".into()),
+        };
+
+        Self::emit_usage(response.and_then(|r| r.usage), pending);
+        pending.push_back(Ok(ResponseEvent::Done(stop_reason)));
+    }
+
+    fn handle_response_failed(
+        response: Option<ResponsesCompletedBody>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let msg = response
+            .and_then(|r| r.error)
+            .and_then(|e| e.message)
+            .unwrap_or_else(|| "OpenAI response failed".into());
+        pending.push_back(Err(ClientError::StreamParse(msg)));
+    }
+
+    fn handle_error(
+        error: Option<ResponsesErrorDetail>,
+        message: Option<String>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let msg = error
+            .and_then(|e| e.message)
+            .or(message)
+            .unwrap_or_else(|| "OpenAI stream error".into());
+        pending.push_back(Err(ClientError::StreamParse(msg)));
+    }
+
+    fn emit_reasoning(
         item: ResponsesOutputItem,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        match item.kind.as_str() {
-            "function_call" => self.emit_function_call(item, pending),
-
-            "reasoning" => {
-                if let Some(data) = item.encrypted_content
-                    && !data.is_empty()
-                {
-                    pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
-                }
-            }
-
-            _ => {}
+        if let Some(data) = item.encrypted_content
+            && !data.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
         }
     }
 

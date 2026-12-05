@@ -80,12 +80,7 @@ pub(super) fn render_overlay(
         }
 
         Overlay::Input { title, value, .. } => {
-            let widget = Paragraph::new(value.as_str()).block(overlay_block(
-                format!(" {title} (Enter confirm, Esc cancel) "),
-                ctx.theme.chrome.border_focused,
-                ascii,
-            ));
-            frame.render_widget(widget, area);
+            render_input_overlay(title, value, ctx, ascii, frame, area);
         }
 
         Overlay::Palette {
@@ -99,6 +94,22 @@ pub(super) fn render_overlay(
             render_palette_overlay(view, ctx, ascii, frame, area);
         }
     }
+}
+
+fn render_input_overlay(
+    title: &str,
+    value: &str,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let widget = Paragraph::new(value).block(overlay_block(
+        format!(" {title} (Enter confirm, Esc cancel) "),
+        ctx.theme.chrome.border_focused,
+        ascii,
+    ));
+    frame.render_widget(widget, area);
 }
 
 #[derive(Clone, Copy)]

@@ -54,25 +54,8 @@ impl McpBridge {
         };
 
         match req.method.as_str() {
-            "initialize" => match self.initialize().await {
-                Ok(manifest) => (Some(json_response(id, manifest)), false),
-
-                Err(err) => (
-                    Some(RpcResponse::err(id, RpcError::internal_error(err))),
-                    false,
-                ),
-            },
-
-            "tools/list" => {
-                if let Err(err) = self.ensure_initialized().await {
-                    return (Some(RpcResponse::err(id, err)), false);
-                }
-                (
-                    Some(RpcResponse::ok(id, json!({ "tools": &self.tools }))),
-                    false,
-                )
-            }
-
+            "initialize" => (Some(self.handle_initialize(id).await), false),
+            "tools/list" => (Some(self.handle_tools_list(id).await), false),
             "tool/call" => (
                 Some(
                     self.handle_tool_call(id, req.params.unwrap_or(Value::Null))
@@ -80,9 +63,7 @@ impl McpBridge {
                 ),
                 false,
             ),
-
             "command/list" => (Some(self.handle_command_list(id).await), false),
-
             "command/invoke" => (
                 Some(
                     self.handle_command_invoke(id, req.params.unwrap_or(Value::Null))
@@ -90,30 +71,37 @@ impl McpBridge {
                 ),
                 false,
             ),
-
-            "prompt/sections" => {
-                if let Err(err) = self.ensure_initialized().await {
-                    return (Some(RpcResponse::err(id, err)), false);
-                }
-                (
-                    Some(RpcResponse::ok(
-                        id,
-                        json!({ "sections": &self.prompt_sections }),
-                    )),
-                    false,
-                )
-            }
-
+            "prompt/sections" => (Some(self.handle_prompt_sections(id).await), false),
             "shutdown" => {
                 self.shutdown().await;
                 (Some(RpcResponse::ok(id, json!({}))), true)
             }
-
             other => (
                 Some(RpcResponse::err(id, RpcError::method_not_found(other))),
                 false,
             ),
         }
+    }
+
+    async fn handle_initialize(&mut self, id: Value) -> RpcResponse {
+        match self.initialize().await {
+            Ok(manifest) => json_response(id, manifest),
+            Err(err) => RpcResponse::err(id, RpcError::internal_error(err)),
+        }
+    }
+
+    async fn handle_tools_list(&mut self, id: Value) -> RpcResponse {
+        if let Err(err) = self.ensure_initialized().await {
+            return RpcResponse::err(id, err);
+        }
+        RpcResponse::ok(id, json!({ "tools": &self.tools }))
+    }
+
+    async fn handle_prompt_sections(&mut self, id: Value) -> RpcResponse {
+        if let Err(err) = self.ensure_initialized().await {
+            return RpcResponse::err(id, err);
+        }
+        RpcResponse::ok(id, json!({ "sections": &self.prompt_sections }))
     }
 
     async fn dispatch_initialized<'a, P, R, F, Fut>(
