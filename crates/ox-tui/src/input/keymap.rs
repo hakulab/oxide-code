@@ -660,25 +660,7 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     );
     insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
     insert_chord(bindings, KeyChord::ctrl('y'), CommandId::Yank);
-    insert_chord(bindings, KeyChord::ctrl('_'), CommandId::Undo);
-    insert_chord(
-        bindings,
-        KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
-        CommandId::Undo,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::new(
-            KeyCode::Char('z'),
-            KeyModifiers::SUPER | KeyModifiers::SHIFT,
-        ),
-        CommandId::Redo,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        CommandId::Redo,
-    );
+    bind_default_undo_redo(bindings);
 
     // History and search
     insert_chord(
@@ -712,6 +694,42 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
         bindings,
         KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
         CommandId::InsertNewline,
+    );
+}
+
+fn bind_default_undo_redo(bindings: &mut HashMap<KeySequence, CommandId>) {
+    insert_chord(bindings, KeyChord::ctrl('_'), CommandId::Undo);
+    insert_chord(
+        bindings,
+        KeyChord::new(
+            KeyCode::Char('-'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        CommandId::Undo,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
+        CommandId::Undo,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(
+            KeyCode::Char('z'),
+            KeyModifiers::SUPER | KeyModifiers::SHIFT,
+        ),
+        CommandId::Redo,
+    );
+    insert_chord(bindings, KeyChord::alt('_'), CommandId::Redo);
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        CommandId::Redo,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Char('-'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        CommandId::Redo,
     );
 }
 

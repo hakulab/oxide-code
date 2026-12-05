@@ -179,6 +179,13 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
     let expected = [
         (KeyChord::ctrl('_'), CommandId::Undo),
         (
+            KeyChord::new(
+                KeyCode::Char('-'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+            CommandId::Undo,
+        ),
+        (
             KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
             CommandId::Undo,
         ),
@@ -196,8 +203,13 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
             ),
             CommandId::Redo,
         ),
+        (KeyChord::alt('_'), CommandId::Redo),
         (
             KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            CommandId::Redo,
+        ),
+        (
+            KeyChord::new(KeyCode::Char('-'), KeyModifiers::ALT | KeyModifiers::SHIFT),
             CommandId::Redo,
         ),
         (KeyChord::plain(KeyCode::Up), CommandId::HistoryPrev),
@@ -369,8 +381,11 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
         ),
         (CommandId::KillWordRight, &["Ctrl+Delete", "Alt+Delete"]),
         (CommandId::KillToLineStart, &["Ctrl+U", "Cmd+Backspace"]),
-        (CommandId::Undo, &["Ctrl+_", "Cmd+Z"]),
-        (CommandId::Redo, &["Alt+Shift+_", "Shift+Cmd+Z"]),
+        (CommandId::Undo, &["Ctrl+Shift+-", "Ctrl+_", "Cmd+Z"]),
+        (
+            CommandId::Redo,
+            &["Alt+Shift+-", "Alt+Shift+_", "Alt+_", "Shift+Cmd+Z"],
+        ),
         (CommandId::HistoryPrev, &["Up", "Ctrl+P"]),
         (CommandId::HistoryNext, &["Down", "Ctrl+N"]),
         (CommandId::ScrollUp, &["Shift+Up"]),

@@ -323,10 +323,8 @@ impl<'a> TextCursor<'a> {
         let col = self.text[cur_line_start..*self.cursor].chars().count();
         let prev_line_end = cur_line_start - 1;
         let prev_line_start = self.text[..prev_line_end]
-            .char_indices()
-            .rev()
-            .find(|&(_, ch)| ch == '\n')
-            .map_or(0, |(idx, _)| idx + 1);
+            .rfind('\n')
+            .map_or(0, |idx| idx + 1);
         let prev_line = &self.text[prev_line_start..prev_line_end];
         let target_rel = prev_line
             .char_indices()
