@@ -6,18 +6,22 @@ mod demo_frames;
 #[path = "../tests/common/preview_scenes.rs"]
 mod preview_scenes;
 
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
-const STATIC_DIR: &str = "/tmp/ox/previews/svg";
-const DEMO_DIR: &str = "/tmp/ox/demo/frames";
+const DEFAULT_TMP_ROOT: &str = "/tmp/ox";
 
 fn main() {
-    let static_dir = Path::new(STATIC_DIR);
+    let tmp_root = env::var_os("OX_PREVIEW_TMP_DIR")
+        .map_or_else(|| PathBuf::from(DEFAULT_TMP_ROOT), PathBuf::from);
+    let static_dir = tmp_root.join("previews/svg");
+    let demo_dir = tmp_root.join("demo/frames");
+
     if static_dir.exists() {
-        fs::remove_dir_all(static_dir).expect("old static SVG directory must be removable");
+        fs::remove_dir_all(&static_dir).expect("old static SVG directory must be removable");
     }
-    fs::create_dir_all(static_dir).expect("static SVG directory must be creatable");
+    fs::create_dir_all(&static_dir).expect("static SVG directory must be creatable");
 
     let previews = preview_scenes::render_static_previews();
     for (rel_path, svg) in &previews.previews {
@@ -28,16 +32,16 @@ fn main() {
         fs::write(&out_path, svg).expect("static preview SVG must be writable");
     }
     println!(
-        "Wrote {} static preview SVGs to {STATIC_DIR} ({} checksums)",
+        "Wrote {} static preview SVGs to {} ({} checksums)",
         previews.previews.len(),
+        static_dir.display(),
         previews.sha256_manifest().lines().count()
     );
 
-    let demo_dir = Path::new(DEMO_DIR);
     if demo_dir.exists() {
-        fs::remove_dir_all(demo_dir).expect("old demo frame directory must be removable");
+        fs::remove_dir_all(&demo_dir).expect("old demo frame directory must be removable");
     }
-    fs::create_dir_all(demo_dir).expect("demo frame directory must be creatable");
+    fs::create_dir_all(&demo_dir).expect("demo frame directory must be creatable");
 
     let demo = demo_frames::render_demo_frames();
     for (filename, svg) in &demo.frames {
@@ -46,8 +50,9 @@ fn main() {
     fs::write(demo_dir.join("manifest.txt"), &demo.manifest)
         .expect("manifest.txt must be writable");
     println!(
-        "Wrote {} demo SVG frames to {DEMO_DIR} (sha256: {})",
+        "Wrote {} demo SVG frames to {} (sha256: {})",
         demo.frames.len(),
+        demo_dir.display(),
         demo.sha256().trim()
     );
 }

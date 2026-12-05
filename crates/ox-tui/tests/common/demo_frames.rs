@@ -50,29 +50,18 @@ impl DemoFrames {
     }
 }
 
-fn mocha_canvas() -> CanvasPalette {
-    CanvasPalette {
-        bg: "#1e1e2e",
-        fg: "#cdd6f4",
-        chrome_bg: "#181825",
-        border: "#45475a",
-        title_fg: "#a6adc8",
-    }
-}
+/// Renders all deterministic demo frames in memory.
+#[must_use]
+pub fn render_demo_frames() -> DemoFrames {
+    let mut recorder = FrameRecorder::new();
+    let mut app = base_app();
 
-fn base_app() -> App {
-    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
-    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-    tui_config.hints.enabled = false;
-    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    let mut app = App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_context_window(200_000)
-        .with_cwd("oxide-code");
-    app.set_elapsed_turn_secs_override(Some(0));
-    app
+    record_scene_1_initial(&mut app, &mut recorder);
+    record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
+    record_scene_3_skill_and_tools(&mut app, &mut recorder);
+    record_scene_4_summary_and_command(&mut app, &mut recorder);
+
+    recorder.finish()
 }
 
 struct FrameRecorder {
@@ -114,74 +103,19 @@ impl FrameRecorder {
     }
 }
 
-fn file_trigger_candidates() -> Vec<TriggerCandidate> {
-    vec![
-        TriggerCandidate {
-            label: "crates/ox-core/src/agent.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/agent.rs".to_owned(),
-            description: "Agent loop and tool execution".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/plugin.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/plugin.rs".to_owned(),
-            description: "JSON-RPC plugin host and timeouts".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/skills.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/skills.rs".to_owned(),
-            description: "Skill discovery and on-demand loading".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/tools.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/tools.rs".to_owned(),
-            description: "Built-in tool registry".to_owned(),
-            source_tag: "[file]",
-        },
-    ]
-}
-
-fn command_trigger_candidates() -> Vec<TriggerCandidate> {
-    vec![
-        TriggerCandidate {
-            label: "/stats".to_owned(),
-            insert_text: "/stats".to_owned(),
-            description: "Show token usage and session metrics".to_owned(),
-            source_tag: "[cmd]",
-        },
-        TriggerCandidate {
-            label: "/skills".to_owned(),
-            insert_text: "/skills".to_owned(),
-            description: "List loaded and available skills".to_owned(),
-            source_tag: "[cmd]",
-        },
-        TriggerCandidate {
-            label: "/diff".to_owned(),
-            insert_text: "/diff".to_owned(),
-            description: "Inspect uncommitted workspace changes".to_owned(),
-            source_tag: "[cmd]",
-        },
-    ]
-}
-
-fn keystroke_delay_ms(ch: char) -> u32 {
-    match ch {
-        ' ' => 75,
-        '/' | '@' => 80,
-        '.' | '-' | '_' => 60,
-        _ => 50,
-    }
-}
-
-fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {
-    let mut current = prefix.to_owned();
-    for ch in text.chars() {
-        current.push(ch);
-        app.set_input(current.clone());
-        recorder.capture(app, keystroke_delay_ms(ch));
-    }
+fn base_app() -> App {
+    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
+    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
+    tui_config.hints.enabled = false;
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
+    let mut app = App::new("claude-opus-5-5")
+        .with_model_display_name("Claude Opus 5.5")
+        .with_theme(theme)
+        .with_tui_config(tui_config)
+        .with_context_window(200_000)
+        .with_cwd("oxide-code");
+    app.set_elapsed_turn_secs_override(Some(0));
+    app
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
@@ -386,16 +320,82 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
     recorder.capture(app, 3800);
 }
 
-/// Renders all deterministic demo frames in memory.
-#[must_use]
-pub fn render_demo_frames() -> DemoFrames {
-    let mut recorder = FrameRecorder::new();
-    let mut app = base_app();
+fn mocha_canvas() -> CanvasPalette {
+    CanvasPalette {
+        bg: "#1e1e2e",
+        fg: "#cdd6f4",
+        chrome_bg: "#181825",
+        border: "#45475a",
+        title_fg: "#a6adc8",
+    }
+}
 
-    record_scene_1_initial(&mut app, &mut recorder);
-    record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
-    record_scene_3_skill_and_tools(&mut app, &mut recorder);
-    record_scene_4_summary_and_command(&mut app, &mut recorder);
+fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {
+    let mut current = prefix.to_owned();
+    for ch in text.chars() {
+        current.push(ch);
+        app.set_input(current.clone());
+        recorder.capture(app, keystroke_delay_ms(ch));
+    }
+}
 
-    recorder.finish()
+fn keystroke_delay_ms(ch: char) -> u32 {
+    match ch {
+        ' ' => 75,
+        '/' | '@' => 80,
+        '.' | '-' | '_' => 60,
+        _ => 50,
+    }
+}
+
+fn file_trigger_candidates() -> Vec<TriggerCandidate> {
+    vec![
+        TriggerCandidate {
+            label: "crates/ox-core/src/agent.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/agent.rs".to_owned(),
+            description: "Agent loop and tool execution".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/plugin.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/plugin.rs".to_owned(),
+            description: "JSON-RPC plugin host and timeouts".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/skills.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/skills.rs".to_owned(),
+            description: "Skill discovery and on-demand loading".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/tools.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/tools.rs".to_owned(),
+            description: "Built-in tool registry".to_owned(),
+            source_tag: "[file]",
+        },
+    ]
+}
+
+fn command_trigger_candidates() -> Vec<TriggerCandidate> {
+    vec![
+        TriggerCandidate {
+            label: "/stats".to_owned(),
+            insert_text: "/stats".to_owned(),
+            description: "Show token usage and session metrics".to_owned(),
+            source_tag: "[cmd]",
+        },
+        TriggerCandidate {
+            label: "/skills".to_owned(),
+            insert_text: "/skills".to_owned(),
+            description: "List loaded and available skills".to_owned(),
+            source_tag: "[cmd]",
+        },
+        TriggerCandidate {
+            label: "/diff".to_owned(),
+            insert_text: "/diff".to_owned(),
+            description: "Inspect uncommitted workspace changes".to_owned(),
+            source_tag: "[cmd]",
+        },
+    ]
 }

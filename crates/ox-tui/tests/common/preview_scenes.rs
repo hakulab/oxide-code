@@ -51,90 +51,38 @@ impl StaticPreviews {
     }
 }
 
-fn canvas_for_theme(name: &str) -> CanvasPalette {
-    match name {
-        "catppuccin-mocha" => CanvasPalette {
-            bg: "#1e1e2e",
-            fg: "#cdd6f4",
-            chrome_bg: "#181825",
-            border: "#45475a",
-            title_fg: "#a6adc8",
-        },
-        "catppuccin-latte" => CanvasPalette {
-            bg: "#eff1f5",
-            fg: "#4c4f69",
-            chrome_bg: "#e6e9ef",
-            border: "#bcc0cc",
-            title_fg: "#6c6f85",
-        },
-        "material-dark" => CanvasPalette {
-            bg: "#141218",
-            fg: "#e6e0e9",
-            chrome_bg: "#1d1b20",
-            border: "#49454f",
-            title_fg: "#cac4d0",
-        },
-        "ansi" => CanvasPalette {
-            bg: "#1c1c1c",
-            fg: "#e5e5e5",
-            chrome_bg: "#161616",
-            border: "#383838",
-            title_fg: "#a0a0a0",
-        },
-        other => panic!("missing canvas palette for built-in theme `{other}`"),
+/// Renders all deterministic static theme and feature preview SVGs in memory.
+#[must_use]
+pub fn render_static_previews() -> StaticPreviews {
+    let mut previews = Vec::new();
+
+    for &name in Theme::builtin_names() {
+        let theme = Theme::by_name(name).expect("built-in theme name must resolve");
+        let app = build_theme_preview_app(theme);
+        let svg = render_app_svg(
+            &app,
+            THEME_ROWS,
+            &format!("ox - {name}"),
+            canvas_for_theme(name),
+        );
+        previews.push((format!("themes/{name}.svg"), svg));
     }
-}
 
-fn base_app(theme: Theme, hints_enabled: bool) -> App {
-    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
-    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-    tui_config.hints.enabled = hints_enabled;
-    App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_context_window(200_000)
-        .with_cwd("oxide-code")
-}
+    let feature_scenes = [
+        ("tui/command-palette.svg", build_command_palette_svg()),
+        ("tui/composer-chrome.svg", build_composer_chrome_svg()),
+        ("tui/permission-confirm.svg", build_permission_confirm_svg()),
+        ("tui/resume-picker.svg", build_resume_picker_svg()),
+        ("tui/rewind-picker.svg", build_rewind_picker_svg()),
+        ("tui/statusline-styles.svg", build_statusline_styles_svg()),
+        ("tui/trigger-completion.svg", build_trigger_completion_svg()),
+    ];
+    for (rel_path, svg) in feature_scenes {
+        previews.push((rel_path.to_owned(), svg));
+    }
 
-fn mocha_theme() -> Theme {
-    Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve")
-}
-
-fn mocha_canvas() -> CanvasPalette {
-    canvas_for_theme("catppuccin-mocha")
-}
-
-fn apply_completed_turn(app: &mut App, user_text: &str, assistant_text: &str, input_tokens: u64) {
-    _ = app.submit_user_message(user_text.to_owned(), Vec::new());
-    app.apply_agent_event(AgentEvent::TextDelta(assistant_text.to_owned()));
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens,
-        output_tokens: 180,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-    }));
-    let messages = app.messages().to_vec();
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages,
-    });
-}
-
-fn render_app_svg(app: &App, rows: u16, title: &str, canvas: CanvasPalette) -> String {
-    let backend = TestBackend::new(PREVIEW_COLS, rows);
-    let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
-    _ = terminal
-        .draw(|frame| render(app, frame))
-        .expect("TUI preview frame must render");
-
-    let options = SvgOptions {
-        title: title.to_owned(),
-        canvas,
-    };
-    render_buffer_to_svg(terminal.backend().buffer(), &options)
+    previews.sort_by(|a, b| a.0.cmp(&b.0));
+    StaticPreviews { previews }
 }
 
 fn build_theme_preview_app(theme: Theme) -> App {
@@ -199,6 +147,54 @@ fn build_theme_preview_app(theme: Theme) -> App {
     app
 }
 
+fn render_app_svg(app: &App, rows: u16, title: &str, canvas: CanvasPalette) -> String {
+    let backend = TestBackend::new(PREVIEW_COLS, rows);
+    let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
+    _ = terminal
+        .draw(|frame| render(app, frame))
+        .expect("TUI preview frame must render");
+
+    let options = SvgOptions {
+        title: title.to_owned(),
+        canvas,
+    };
+    render_buffer_to_svg(terminal.backend().buffer(), &options)
+}
+
+fn canvas_for_theme(name: &str) -> CanvasPalette {
+    match name {
+        "catppuccin-mocha" => CanvasPalette {
+            bg: "#1e1e2e",
+            fg: "#cdd6f4",
+            chrome_bg: "#181825",
+            border: "#45475a",
+            title_fg: "#a6adc8",
+        },
+        "catppuccin-latte" => CanvasPalette {
+            bg: "#eff1f5",
+            fg: "#4c4f69",
+            chrome_bg: "#e6e9ef",
+            border: "#bcc0cc",
+            title_fg: "#6c6f85",
+        },
+        "material-dark" => CanvasPalette {
+            bg: "#141218",
+            fg: "#e6e0e9",
+            chrome_bg: "#1d1b20",
+            border: "#49454f",
+            title_fg: "#cac4d0",
+        },
+        "ansi" => CanvasPalette {
+            bg: "#1c1c1c",
+            fg: "#e5e5e5",
+            chrome_bg: "#161616",
+            border: "#383838",
+            title_fg: "#a0a0a0",
+        },
+        other => panic!("missing canvas palette for built-in theme `{other}`"),
+    }
+}
+
 fn build_command_palette_svg() -> String {
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
@@ -216,56 +212,70 @@ fn build_command_palette_svg() -> String {
     render_app_svg(&app, 22, "ox - command palette", mocha_canvas())
 }
 
-fn build_trigger_completion_svg() -> String {
-    let mut app = base_app(mocha_theme(), false);
+fn build_composer_chrome_svg() -> String {
+    let mut app = base_app(mocha_theme(), true);
     apply_completed_turn(
         &mut app,
-        "Where is the TUI statusline rendered?",
-        "The built-in statusline lives in `crates/ox-tui/src/render/statusline.rs`.",
+        "Review the updated architecture diagram and test output.",
+        "Ready to inspect the attached diagram and pasted log snippet.",
         CONTEXT_TOKENS_26_PCT,
     );
-    app.set_input("Compare @crates/ox-tui/src/render/".to_owned());
-    app.set_active_trigger(Some(ActiveTrigger {
-        prefix: '@',
-        start_byte: 8,
-        end_byte: 34,
-        query: "crates/ox-tui/src/render/".to_owned(),
-        candidates: vec![
-            TriggerCandidate {
-                label: "crates/ox-tui/src/render/ui.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/ui.rs".to_owned(),
-                description: "Root layout and overlays".to_owned(),
-                source_tag: "[file]",
-            },
-            TriggerCandidate {
-                label: "crates/ox-tui/src/render/statusline.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/statusline.rs".to_owned(),
-                description: "Built-in and external statusline".to_owned(),
-                source_tag: "[file]",
-            },
-            TriggerCandidate {
-                label: "crates/ox-tui/src/render/markdown.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/markdown.rs".to_owned(),
-                description: "Streaming Markdown renderer".to_owned(),
-                source_tag: "[file]",
-            },
-            TriggerCandidate {
-                label: "crates/ox-tui/src/render/composer.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/composer.rs".to_owned(),
-                description: "Input box, chips, and hints".to_owned(),
-                source_tag: "[file]",
-            },
-            TriggerCandidate {
-                label: "crates/ox-tui/src/render/overlay.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/overlay.rs".to_owned(),
-                description: "Palette and picker overlays".to_owned(),
-                source_tag: "[file]",
-            },
-        ],
-        selected: 1,
-    }));
 
-    render_app_svg(&app, 20, "ox - trigger completion", mocha_canvas())
+    app.push_pending_attachment(PendingAttachment {
+        label: "architecture.png".to_owned(),
+        block: ContentBlock::Text {
+            text: String::new(),
+        },
+    });
+
+    let pasted = (1..=14)
+        .map(|idx| format!("line {idx:02}: ok"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.handle_paste(pasted);
+    for ch in " Explain the failure in the second stage.".chars() {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+
+    _ = app.hint_engine_mut().evaluate(
+        &HintContext {
+            turn_count: 1,
+            has_tool_error: false,
+            has_collapsed_tools: true,
+            has_long_input: false,
+            now_ms: 1_000,
+        },
+        None,
+    );
+
+    render_app_svg(&app, 18, "ox - composer chrome", mocha_canvas())
+}
+
+fn build_permission_confirm_svg() -> String {
+    let mut app = base_app(mocha_theme(), false);
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: CONTEXT_TOKENS_26_PCT,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+    _ = app.submit_user_message(
+        "Run the ox-tui snapshot suite to verify the alignment fix.".to_owned(),
+        Vec::new(),
+    );
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_bash_1".to_owned(),
+        name: "bash".to_owned(),
+        arguments: json!({ "command": "cargo test -p ox-tui --test tui_previews" }),
+    });
+    app.set_elapsed_turn_secs_override(Some(2));
+    app.open_overlay(Overlay::confirm(
+        "Approve tool execution",
+        "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",
+    ));
+
+    render_app_svg(&app, 20, "ox - permission confirm", mocha_canvas())
 }
 
 fn build_resume_picker_svg() -> String {
@@ -403,72 +413,6 @@ fn build_rewind_picker_svg() -> String {
     render_app_svg(&app, 22, "ox - rewind picker", mocha_canvas())
 }
 
-fn build_permission_confirm_svg() -> String {
-    let mut app = base_app(mocha_theme(), false);
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: CONTEXT_TOKENS_26_PCT,
-        output_tokens: 0,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-    }));
-    _ = app.submit_user_message(
-        "Run the ox-tui snapshot suite to verify the alignment fix.".to_owned(),
-        Vec::new(),
-    );
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_bash_1".to_owned(),
-        name: "bash".to_owned(),
-        arguments: json!({ "command": "cargo test -p ox-tui --test tui_previews" }),
-    });
-    app.set_elapsed_turn_secs_override(Some(2));
-    app.open_overlay(Overlay::confirm(
-        "Approve tool execution",
-        "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",
-    ));
-
-    render_app_svg(&app, 20, "ox - permission confirm", mocha_canvas())
-}
-
-fn build_composer_chrome_svg() -> String {
-    let mut app = base_app(mocha_theme(), true);
-    apply_completed_turn(
-        &mut app,
-        "Review the updated architecture diagram and test output.",
-        "Ready to inspect the attached diagram and pasted log snippet.",
-        CONTEXT_TOKENS_26_PCT,
-    );
-
-    app.push_pending_attachment(PendingAttachment {
-        label: "architecture.png".to_owned(),
-        block: ContentBlock::Text {
-            text: String::new(),
-        },
-    });
-
-    let pasted = (1..=14)
-        .map(|idx| format!("line {idx:02}: ok"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    app.handle_paste(pasted);
-    for ch in " Explain the failure in the second stage.".chars() {
-        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-
-    _ = app.hint_engine_mut().evaluate(
-        &HintContext {
-            turn_count: 1,
-            has_tool_error: false,
-            has_collapsed_tools: true,
-            has_long_input: false,
-            now_ms: 1_000,
-        },
-        None,
-    );
-
-    render_app_svg(&app, 18, "ox - composer chrome", mocha_canvas())
-}
-
 fn build_statusline_styles_svg() -> String {
     let theme = mocha_theme();
     let rows = [
@@ -521,36 +465,92 @@ fn build_statusline_styles_svg() -> String {
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }
 
-/// Renders all deterministic static theme and feature preview SVGs in memory.
-#[must_use]
-pub fn render_static_previews() -> StaticPreviews {
-    let mut previews = Vec::new();
+fn build_trigger_completion_svg() -> String {
+    let mut app = base_app(mocha_theme(), false);
+    apply_completed_turn(
+        &mut app,
+        "Where is the TUI statusline rendered?",
+        "The built-in statusline lives in `crates/ox-tui/src/render/statusline.rs`.",
+        CONTEXT_TOKENS_26_PCT,
+    );
+    app.set_input("Compare @crates/ox-tui/src/render/".to_owned());
+    app.set_active_trigger(Some(ActiveTrigger {
+        prefix: '@',
+        start_byte: 8,
+        end_byte: 34,
+        query: "crates/ox-tui/src/render/".to_owned(),
+        candidates: vec![
+            TriggerCandidate {
+                label: "crates/ox-tui/src/render/ui.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/ui.rs".to_owned(),
+                description: "Root layout and overlays".to_owned(),
+                source_tag: "[file]",
+            },
+            TriggerCandidate {
+                label: "crates/ox-tui/src/render/statusline.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/statusline.rs".to_owned(),
+                description: "Built-in and external statusline".to_owned(),
+                source_tag: "[file]",
+            },
+            TriggerCandidate {
+                label: "crates/ox-tui/src/render/markdown.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/markdown.rs".to_owned(),
+                description: "Streaming Markdown renderer".to_owned(),
+                source_tag: "[file]",
+            },
+            TriggerCandidate {
+                label: "crates/ox-tui/src/render/composer.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/composer.rs".to_owned(),
+                description: "Input box, chips, and hints".to_owned(),
+                source_tag: "[file]",
+            },
+            TriggerCandidate {
+                label: "crates/ox-tui/src/render/overlay.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/overlay.rs".to_owned(),
+                description: "Palette and picker overlays".to_owned(),
+                source_tag: "[file]",
+            },
+        ],
+        selected: 1,
+    }));
 
-    for &name in Theme::builtin_names() {
-        let theme = Theme::by_name(name).expect("built-in theme name must resolve");
-        let app = build_theme_preview_app(theme);
-        let svg = render_app_svg(
-            &app,
-            THEME_ROWS,
-            &format!("ox - {name}"),
-            canvas_for_theme(name),
-        );
-        previews.push((format!("themes/{name}.svg"), svg));
-    }
+    render_app_svg(&app, 20, "ox - trigger completion", mocha_canvas())
+}
 
-    let feature_scenes = [
-        ("tui/command-palette.svg", build_command_palette_svg()),
-        ("tui/composer-chrome.svg", build_composer_chrome_svg()),
-        ("tui/permission-confirm.svg", build_permission_confirm_svg()),
-        ("tui/resume-picker.svg", build_resume_picker_svg()),
-        ("tui/rewind-picker.svg", build_rewind_picker_svg()),
-        ("tui/statusline-styles.svg", build_statusline_styles_svg()),
-        ("tui/trigger-completion.svg", build_trigger_completion_svg()),
-    ];
-    for (rel_path, svg) in feature_scenes {
-        previews.push((rel_path.to_owned(), svg));
-    }
+fn base_app(theme: Theme, hints_enabled: bool) -> App {
+    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
+    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
+    tui_config.hints.enabled = hints_enabled;
+    App::new("claude-opus-5-5")
+        .with_model_display_name("Claude Opus 5.5")
+        .with_theme(theme)
+        .with_tui_config(tui_config)
+        .with_context_window(200_000)
+        .with_cwd("oxide-code")
+}
 
-    previews.sort_by(|a, b| a.0.cmp(&b.0));
-    StaticPreviews { previews }
+fn mocha_theme() -> Theme {
+    Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve")
+}
+
+fn mocha_canvas() -> CanvasPalette {
+    canvas_for_theme("catppuccin-mocha")
+}
+
+fn apply_completed_turn(app: &mut App, user_text: &str, assistant_text: &str, input_tokens: u64) {
+    _ = app.submit_user_message(user_text.to_owned(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(assistant_text.to_owned()));
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens,
+        output_tokens: 180,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+    let messages = app.messages().to_vec();
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages,
+    });
 }

@@ -5,22 +5,22 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
-static_svg_dir="/tmp/ox/previews/svg"
-static_png_dir="/tmp/ox/previews/png"
-demo_svg_dir="/tmp/ox/demo/frames"
-demo_png_dir="/tmp/ox/demo/png"
+tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/ox-previews.XXXXXX")"
+static_svg_dir="${tmp_root}/previews/svg"
+static_png_dir="${tmp_root}/previews/png"
+demo_svg_dir="${tmp_root}/demo/frames"
+demo_png_dir="${tmp_root}/demo/png"
 
 cleanup() {
-  rm -rf /tmp/ox/previews /tmp/ox/demo
+  rm -rf "$tmp_root"
 }
 trap cleanup EXIT
 
-cargo run -p ox-tui --example render_previews
+OX_PREVIEW_TMP_DIR="$tmp_root" cargo run -p ox-tui --example render_previews
 
 maple_out="$(nix build --no-link --print-out-paths nixpkgs#maple-mono.NF)"
 font_dir="${maple_out}/share/fonts/truetype"
 
-rm -rf "$static_png_dir" "$demo_png_dir"
 mkdir -p \
   "${static_png_dir}/themes" \
   "${static_png_dir}/tui" \
