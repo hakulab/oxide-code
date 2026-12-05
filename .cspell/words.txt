@@ -28,6 +28,7 @@ noindex
 oxalica
 pkgs
 pname
+rposition
 RRGGBB
 rusqlite
 rustc

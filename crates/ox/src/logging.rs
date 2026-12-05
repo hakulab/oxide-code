@@ -4,6 +4,8 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,18 +15,20 @@ use tracing_subscriber::fmt::MakeWriter;
 use ox_core::xdg;
 
 /// Environment variable that overrides the log filter (takes precedence over `RUST_LOG`).
-pub(crate) const OX_LOG_ENV: &str = "OX_LOG";
+const OX_LOG_ENV: &str = "OX_LOG";
+/// Fallback environment variable for the log filter when `OX_LOG` is unset.
+const RUST_LOG_ENV: &str = "RUST_LOG";
 /// Environment variable that mirrors scrubbed logs to stderr in non-TUI modes.
-pub(crate) const OX_LOG_STDERR_ENV: &str = "OX_LOG_STDERR";
+const OX_LOG_STDERR_ENV: &str = "OX_LOG_STDERR";
 
 /// Default `EnvFilter` directive: `info` for workspace crates, `warn` for dependencies.
-pub(crate) const DEFAULT_LOG_FILTER: &str =
+const DEFAULT_LOG_FILTER: &str =
     "warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info";
 
 /// Maximum size in bytes of `ox.log` before rotating (5 MiB).
-pub(crate) const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Number of rotated log backups retained (`ox.log.1`..`ox.log.3`).
-pub(crate) const MAX_ROTATED_FILES: usize = 3;
+const MAX_ROTATED_FILES: usize = 3;
 
 const REDACTED: &str = "[REDACTED]";
 const MIN_PREFIXED_KEY_SUFFIX_LEN: usize = 8;
@@ -73,11 +77,9 @@ pub(crate) fn init(mode: LogMode) {
         .try_init();
 }
 
-const RUST_LOG_ENV: &str = "RUST_LOG";
-
 /// Returns the default log file path (`$XDG_STATE_HOME/ox/logs/ox.log`, falling back to
 /// `~/.local/state/ox/logs/ox.log`).
-pub(crate) fn default_log_path() -> Option<PathBuf> {
+fn default_log_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("logs").join("ox.log"))
 }
 
@@ -125,12 +127,12 @@ struct ScrubbingLineWriter {
 }
 
 impl ScrubbingLineWriter {
-    fn flush_buffer(&mut self) -> io::Result<()> {
-        if self.buf.is_empty() {
+    fn flush_prefix(&mut self, len: usize) -> io::Result<()> {
+        if len == 0 {
             return Ok(());
         }
 
-        let raw = String::from_utf8_lossy(&self.buf);
+        let raw = String::from_utf8_lossy(&self.buf[..len]);
         let scrubbed = scrub_secrets(&raw);
         let bytes = scrubbed.as_bytes();
 
@@ -153,16 +155,20 @@ impl ScrubbingLineWriter {
             }
         }
 
-        self.buf.clear();
+        self.buf.drain(..len);
         first_err.map_or(Ok(()), Err)
+    }
+
+    fn flush_buffer(&mut self) -> io::Result<()> {
+        self.flush_prefix(self.buf.len())
     }
 }
 
 impl io::Write for ScrubbingLineWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.buf.extend_from_slice(data);
-        if data.contains(&b'\n') {
-            self.flush_buffer()?;
+        if let Some(last_nl) = self.buf.iter().rposition(|&b| b == b'\n') {
+            self.flush_prefix(last_nl + 1)?;
         }
         Ok(data.len())
     }
@@ -179,7 +185,7 @@ impl Drop for ScrubbingLineWriter {
 }
 
 /// Size-based rotating file writer keeping up to `max_backups` numbered backups (`<name>.1`..).
-pub(crate) struct RotatingFileWriter {
+struct RotatingFileWriter {
     path: PathBuf,
     max_bytes: u64,
     max_backups: usize,
@@ -189,12 +195,14 @@ pub(crate) struct RotatingFileWriter {
 
 impl RotatingFileWriter {
     /// Opens or creates `path` for appending, creating parent directories as needed.
-    pub(crate) fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
+    fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
 
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = open_log_file(&path)?;
         let current_size = file.metadata().map_or(0, |meta| meta.len());
 
         Ok(Self {
@@ -223,25 +231,18 @@ impl RotatingFileWriter {
             for index in (1..self.max_backups).rev() {
                 let src = rotated_path(&self.path, index);
                 let dst = rotated_path(&self.path, index + 1);
-                if src.exists() {
-                    fs::rename(src, dst)?;
-                }
+                rename_if_exists(&src, &dst)?;
             }
 
-            if self.path.exists() {
-                fs::rename(&self.path, rotated_path(&self.path, 1))?;
-            }
+            rename_if_exists(&self.path, &rotated_path(&self.path, 1))?;
         } else {
             remove_if_exists(&self.path)?;
         }
 
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&self.path)?;
-        self.file = Some(file);
         self.current_size = 0;
+        let file = open_log_file(&self.path)?;
+        self.current_size = file.metadata().map_or(0, |meta| meta.len());
+        self.file = Some(file);
         Ok(())
     }
 }
@@ -251,10 +252,8 @@ impl io::Write for RotatingFileWriter {
         self.rotate_if_needed(buf.len())?;
 
         if self.file.is_none() {
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
+            let file = open_log_file(&self.path)?;
+            self.current_size = file.metadata().map_or(0, |meta| meta.len());
             self.file = Some(file);
         }
 
@@ -277,6 +276,14 @@ impl io::Write for RotatingFileWriter {
     }
 }
 
+fn open_log_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)
+}
+
 fn rotated_path(base: &Path, index: usize) -> PathBuf {
     let mut name = OsString::from(base.as_os_str());
     name.push(format!(".{index}"));
@@ -291,16 +298,28 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Redacts common secret patterns (`x-api-key`, `Authorization`, `Bearer ...`, `sk-...`,
-/// `AIza...`) from a log line.
-pub(crate) fn scrub_secrets(input: &str) -> String {
+fn rename_if_exists(src: &Path, dst: &Path) -> io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Redacts common secret patterns (`x-api-key`, `x-goog-api-key`, `Authorization`, `Bearer ...`,
+/// `sk-...`, `AIza...`) from a log line.
+fn scrub_secrets(input: &str) -> String {
     let pass1 = scrub_named_headers(input);
     let pass2 = scrub_bearer_tokens(&pass1);
     scrub_prefixed_keys(&pass2)
 }
 
 fn scrub_named_headers(input: &str) -> String {
-    const HEADERS: &[(&str, bool)] = &[("authorization", true), ("x-api-key", false)];
+    const HEADERS: &[(&str, bool)] = &[
+        ("authorization", true),
+        ("x-api-key", false),
+        ("x-goog-api-key", false),
+    ];
 
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -310,8 +329,7 @@ fn scrub_named_headers(input: &str) -> String {
     while i < bytes.len() {
         let mut matched = None;
         for &(header, allow_scheme) in HEADERS {
-            if matches_ascii_ignore_case_at(bytes, i, header) && is_header_boundary_before(bytes, i)
-            {
+            if matches_ascii_ignore_case_at(bytes, i, header) && is_boundary_before(bytes, i) {
                 matched = Some((header.len(), allow_scheme));
                 break;
             }
@@ -393,7 +411,7 @@ fn scrub_bearer_tokens(input: &str) -> String {
     let mut i = 0;
 
     while i < bytes.len() {
-        if matches_ascii_ignore_case_at(bytes, i, BEARER) && is_token_boundary_before(bytes, i) {
+        if matches_ascii_ignore_case_at(bytes, i, BEARER) && is_boundary_before(bytes, i) {
             let after_word = i + BEARER.len();
             let val_start = skip_horizontal_ws(bytes, after_word);
             if val_start > after_word {
@@ -425,7 +443,7 @@ fn scrub_prefixed_keys(input: &str) -> String {
     while i < bytes.len() {
         let mut matched_prefix = None;
         for &prefix in PREFIXES {
-            if bytes[i..].starts_with(prefix.as_bytes()) && is_token_boundary_before(bytes, i) {
+            if bytes[i..].starts_with(prefix.as_bytes()) && is_boundary_before(bytes, i) {
                 matched_prefix = Some(prefix.len());
                 break;
             }
@@ -463,17 +481,10 @@ fn matches_ascii_ignore_case_at(haystack: &[u8], pos: usize, needle: &str) -> bo
         .is_some_and(|slice| slice.eq_ignore_ascii_case(needle_bytes))
 }
 
-fn is_header_boundary_before(bytes: &[u8], pos: usize) -> bool {
+fn is_boundary_before(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || {
         let prev = bytes[pos - 1];
         !prev.is_ascii_alphanumeric() && prev != b'_' && prev != b'-'
-    }
-}
-
-fn is_token_boundary_before(bytes: &[u8], pos: usize) -> bool {
-    pos == 0 || {
-        let prev = bytes[pos - 1];
-        !prev.is_ascii_alphanumeric() && prev != b'_'
     }
 }
 
@@ -596,9 +607,14 @@ mod tests {
                 "{\"x-api-key\": \"[REDACTED]\"}",
             ),
             (
+                "x-goog-api-key header",
+                "x-goog-api-key: google-secret-key-999",
+                "x-goog-api-key: [REDACTED]",
+            ),
+            (
                 "normal words containing sk- are untouched",
-                "disk-space task-runner-12345678 sk-short",
-                "disk-space task-runner-12345678 sk-short",
+                "disk-space task-runner-12345678 foo-sk-1234567890 sk-short",
+                "disk-space task-runner-12345678 foo-sk-1234567890 sk-short",
             ),
             (
                 "utf-8 surrounding secret stays intact",
@@ -626,16 +642,16 @@ mod tests {
 
         let mut writer = sink.make_writer();
         writer
-            .write_all(b"Authorization: Bea")
-            .expect("write first chunk");
+            .write_all(b"prefix\nAuthorization: Bea")
+            .expect("write first chunk with embedded newline");
         writer
-            .write_all(b"rer secret-token-9999\n")
+            .write_all(b"rer secret-1234\n")
             .expect("write second chunk");
         drop(writer);
 
         assert_eq!(
             fs::read_to_string(&log_path).expect("read log file"),
-            "Authorization: [REDACTED]\n"
+            "prefix\nAuthorization: [REDACTED]\n"
         );
     }
 

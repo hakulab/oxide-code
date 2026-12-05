@@ -189,14 +189,23 @@ async fn forward_stderr_lines<R>(stderr: R, name: String)
 where
     R: AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(stderr).lines();
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
     loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) => break,
+
+            Ok(_) => {
+                if buf.ends_with(b"\n") {
+                    buf.pop();
+                    if buf.ends_with(b"\r") {
+                        buf.pop();
+                    }
+                }
+                let line = String::from_utf8_lossy(&buf);
                 tracing::warn!(plugin = %name, stderr = %line, "plugin stderr");
             }
-
-            Ok(None) => break,
 
             Err(err) => {
                 tracing::debug!(plugin = %name, error = %err, "failed reading plugin stderr");
@@ -318,6 +327,44 @@ mod tests {
                     message: Some("plugin stderr".to_owned()),
                     plugin: Some("demo-plugin".to_owned()),
                     stderr: Some("second warning".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn forward_stderr_lines_survives_invalid_utf8() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = CaptureSubscriber {
+            events: Arc::clone(&events),
+        };
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (mut writer, reader) = tokio::io::duplex(256);
+        writer
+            .write_all(b"bad \xff\xfe bytes\r\nvalid after bad\n")
+            .await
+            .expect("write mock stderr");
+        drop(writer);
+
+        forward_stderr_lines(reader, "binary-plugin".to_owned()).await;
+
+        let replacement = char::REPLACEMENT_CHARACTER;
+        let captured = events.lock().expect("lock events").clone();
+        assert_eq!(
+            captured,
+            vec![
+                RecordedEvent {
+                    level: Some(Level::WARN),
+                    message: Some("plugin stderr".to_owned()),
+                    plugin: Some("binary-plugin".to_owned()),
+                    stderr: Some(format!("bad {replacement}{replacement} bytes")),
+                },
+                RecordedEvent {
+                    level: Some(Level::WARN),
+                    message: Some("plugin stderr".to_owned()),
+                    plugin: Some("binary-plugin".to_owned()),
+                    stderr: Some("valid after bad".to_owned()),
                 },
             ]
         );
