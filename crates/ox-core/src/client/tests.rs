@@ -11,14 +11,13 @@ use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
-use crate::config::ProviderWire;
-use crate::test_support::test_provider_config;
-
 use super::{
     ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent, SseParser,
     StopReason, build_http_client, collect_sse_chunks, normalize_media_type, parse_retry_after,
     resolve_credential, retry_delay, send_with_retry, sse_event_stream_from_bytes,
 };
+use crate::config::ProviderWire;
+use crate::test_support::test_provider_config;
 
 const TEST_CA_PEM: &str = indoc! {"
     -----BEGIN CERTIFICATE-----

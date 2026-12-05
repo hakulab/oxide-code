@@ -2,13 +2,12 @@ use indoc::indoc;
 use ratatui::style::Modifier;
 use ratatui::text::Line;
 
-use crate::style::theme::Theme;
-
 use super::cache::complete_blocks_len;
 use super::{
     CodeBlockSnippet, MarkdownCache, THEMATIC_BREAK_RULE, extract_code_blocks, render_markdown,
     render_markdown_incremental,
 };
+use crate::style::theme::Theme;
 
 fn rendered_lines(lines: &[Line<'_>]) -> Vec<String> {
     lines

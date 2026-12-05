@@ -6,15 +6,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hooks::HookConfig;
-use crate::memory::MemoryMode;
-use crate::plugin::PluginConfig;
-
 use super::compaction::RawCompactionConfig;
 use super::{
     AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, KeybindingsConfig,
     ModelConfig, ProviderConfig, StatusLineConfig, TuiConfigPatch,
 };
+use crate::hooks::HookConfig;
+use crate::memory::MemoryMode;
+use crate::plugin::PluginConfig;
 
 /// Optional `package.toml` manifest inside a package root directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,13 +9,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
+use super::{ASCII_BORDER_SET, inset_horizontal};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_lines};
 use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
 use crate::style::theme::RenderCtx;
-
-use super::{ASCII_BORDER_SET, inset_horizontal};
 
 #[derive(Clone, Copy)]
 struct TranscriptCtx<'a> {

@@ -474,10 +474,9 @@ mod tests {
 
     use serde_json::{Value, json};
 
+    use super::*;
     use crate::hooks::{HookErrorPolicy, HookEvent};
     use crate::plugin::RPC_INVALID_PARAMS;
-
-    use super::*;
 
     #[test]
     fn plugin_config_timeout_uses_default_and_override() {

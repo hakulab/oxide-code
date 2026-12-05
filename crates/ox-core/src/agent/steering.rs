@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::message::Message;
-
 use super::{AgentEvent, RunContext};
+use crate::message::Message;
 
 /// Delivery mode for a mid-stream steering message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

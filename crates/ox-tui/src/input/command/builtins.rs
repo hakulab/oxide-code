@@ -4,14 +4,13 @@ use std::path::PathBuf;
 
 use ox_core::state::UsageSummary;
 
+use super::{
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, StatsRange,
+};
 use crate::app::TranscriptEntry;
 use crate::transcript::{
     ExportMetadata, default_export_filename, format_transcript_markdown, last_assistant_message,
     latest_assistant_code_blocks,
-};
-
-use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, StatsRange,
 };
 
 /// Registers all built-in slash commands and default aliases on `registry`.

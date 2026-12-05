@@ -370,10 +370,9 @@ mod tests {
 
     use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 
+    use super::{TriggerContext, TriggerRouter, expand_inline_skills};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
-
-    use super::{TriggerContext, TriggerRouter, expand_inline_skills};
 
     fn write_skill(root: &std::path::Path, dir: &str, content: &str) {
         let skill_dir = root.join(dir);

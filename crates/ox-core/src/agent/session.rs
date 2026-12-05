@@ -2,10 +2,9 @@
 
 use std::sync::Arc;
 
+use super::Agent;
 use crate::message::Message;
 use crate::session::{SessionError, is_user_turn};
-
-use super::Agent;
 
 impl Agent {
     /// Appends `message` to the attached [`SessionStore`](crate::session::SessionStore), or

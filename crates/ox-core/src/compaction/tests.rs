@@ -5,12 +5,6 @@ use indoc::{formatdoc, indoc};
 use serde_json::json;
 use tempfile::tempdir;
 
-use crate::client::{ResponseEvent, StopReason};
-use crate::config::CompactionConfig;
-use crate::message::{AttachmentSource, ContentBlock, Message, Role};
-use crate::skills::SkillRegistry;
-use crate::test_support::ScriptedWire;
-
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionTrigger,
     MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
@@ -18,6 +12,11 @@ use super::{
     find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
     format_transcript, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
+use crate::client::{ResponseEvent, StopReason};
+use crate::config::CompactionConfig;
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::skills::SkillRegistry;
+use crate::test_support::ScriptedWire;
 
 fn write_skill(
     skills_root: &Path,

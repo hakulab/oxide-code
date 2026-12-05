@@ -11,6 +11,10 @@ use ox_core::attachments::load_attachment_from_path;
 use ox_core::message::ContentBlock;
 use ox_core::session::is_user_turn;
 
+use super::{
+    App, AppAction, FullscreenMode, OverlayKind, PendingAttachment, PendingChord, RewindState,
+    format_attachment_label, message_text,
+};
 use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
@@ -20,11 +24,6 @@ use crate::input::trigger::{
     expand_inline_skills,
 };
 use crate::render::markdown::CodeBlockSnippet;
-
-use super::{
-    App, AppAction, FullscreenMode, OverlayKind, PendingAttachment, PendingChord, RewindState,
-    format_attachment_label, message_text,
-};
 
 /// Maximum character length of a code preview line in the `/copy code` picker.
 const CODE_PREVIEW_MAX_CHARS: usize = 50;

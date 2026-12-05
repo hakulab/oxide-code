@@ -5,14 +5,13 @@ use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
 
-use crate::app::App;
-use crate::style::theme::{RenderCtx, Theme};
-
 use super::{
     ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,
     StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line,
     run_statusline_command,
 };
+use crate::app::App;
+use crate::style::theme::{RenderCtx, Theme};
 
 fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
     RenderCtx {

@@ -6,13 +6,12 @@ use ratatui::layout::Position;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
+use super::render;
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
 };
-
-use super::render;
 
 fn render_to_string(app: &App, width: u16, height: u16) -> String {
     let (screen, _) = render_with_cursor(app, width, height);

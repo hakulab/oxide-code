@@ -18,6 +18,13 @@ use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 
+pub(crate) use self::events::format_attachment_label;
+use self::events::message_text;
+use self::types::{ActiveOverlay, OverlayKind, PendingChord};
+pub use self::types::{
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, RewindState,
+    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+};
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
@@ -29,14 +36,6 @@ use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme};
-
-pub(crate) use self::events::format_attachment_label;
-use self::events::message_text;
-use self::types::{ActiveOverlay, OverlayKind, PendingChord};
-pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, RewindState,
-    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
-};
 
 /// Session identity, persistence, and extension handles.
 #[derive(Debug)]

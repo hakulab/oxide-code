@@ -12,10 +12,9 @@ use indoc::indoc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
+use self::schema::{migrate, store_message_blobs};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
-
-use self::schema::{migrate, store_message_blobs};
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 

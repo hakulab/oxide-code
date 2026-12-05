@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::plugin::PluginClient;
-
 use self::exec::{ExecutedHook, execute_hook, executed_hook_from_plugin};
+use crate::plugin::PluginClient;
 
 /// Default execution timeout for a command hook (30 seconds).
 pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;

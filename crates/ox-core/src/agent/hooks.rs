@@ -1,9 +1,8 @@
 //! Session and turn lifecycle hook helpers for [`Agent`](super::Agent).
 
+use super::{AgentConfig, AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome};
 use crate::message::{ContentBlock, Message, Role};
-
-use super::{AgentConfig, AgentEvent, RunContext, append_system_context};
 
 pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,

@@ -20,11 +20,6 @@ pub use ox_jsonrpc::{
     INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
 };
 
-use crate::hooks::HookInput;
-use crate::message::{ContentBlock, ToolSpec};
-use crate::prompt::PromptSection;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
-
 pub use self::protocol::{
     AttachmentConvertParams, CompactionRpcParams, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
@@ -36,6 +31,10 @@ pub use self::protocol::{
     PluginManifest, PromptSectionsParams, ToolDefinition,
 };
 use self::transport::{PluginTransport, RpcCall};
+use crate::hooks::HookInput;
+use crate::message::{ContentBlock, ToolSpec};
+use crate::prompt::PromptSection;
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]

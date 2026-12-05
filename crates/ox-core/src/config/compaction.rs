@@ -133,9 +133,8 @@ impl CompactionConfig {
 mod tests {
     use indoc::indoc;
 
-    use crate::config::Config;
-
     use super::*;
+    use crate::config::Config;
 
     #[test]
     fn defaults_and_effective_threshold() {

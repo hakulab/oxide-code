@@ -8,9 +8,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::client::ReasoningEffort;
-
 use super::ConfigError;
+use crate::client::ReasoningEffort;
 
 const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
 

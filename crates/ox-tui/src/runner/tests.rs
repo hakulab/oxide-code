@@ -25,13 +25,12 @@ use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError}
 use ox_core::state::StateStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 
-use crate::app::{App, AppStatus, TranscriptEntry};
-use crate::input::command::StatsRange;
-
 use super::{
     ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, format_shell_output,
     handle_show_stats, record_turn_usage, run_local_shell_command, run_loop,
 };
+use crate::app::{App, AppStatus, TranscriptEntry};
+use crate::input::command::StatsRange;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 

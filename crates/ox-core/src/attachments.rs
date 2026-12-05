@@ -532,13 +532,12 @@ mod tests {
 
     use serde_json::json;
 
+    use super::*;
     use crate::catalog::InputModality;
     use crate::config::ProviderWire;
     use crate::message::Role;
     use crate::plugin::{PluginManifest, RpcError};
     use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
-    use super::*;
 
     fn test_model(
         modalities: Vec<InputModality>,

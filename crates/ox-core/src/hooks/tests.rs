@@ -4,13 +4,12 @@ use indoc::indoc;
 use serde_json::json;
 use tempfile::tempdir;
 
-use crate::plugin::{PluginHookSubscription, PluginManifest, RpcError};
-use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
 use super::{
     DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
     HookRunner, PermissionDecision, PermissionHookOutcome,
 };
+use crate::plugin::{PluginHookSubscription, PluginManifest, RpcError};
+use crate::test_support::{ScriptedPlugin, ScriptedReply};
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
     HookConfig {

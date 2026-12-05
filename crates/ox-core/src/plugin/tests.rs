@@ -3,11 +3,10 @@ use std::sync::Mutex as StdMutex;
 
 use tempfile::tempdir;
 
+use super::*;
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
 use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
-use super::*;
 
 fn test_manifest(name: &str) -> PluginManifest {
     PluginManifest {
