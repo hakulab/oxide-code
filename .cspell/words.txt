@@ -1,3 +1,4 @@
+astrojs
 cachix
 Catppuccin
 clippy
@@ -8,6 +9,7 @@ devkit
 direnv
 envrc
 esac
+esbuild
 flac
 ftyp
 Ghostty
@@ -22,6 +24,7 @@ nixfmt
 nixos
 nixpkgs
 nocapture
+noindex
 oxalica
 pkgs
 pname
@@ -41,4 +44,5 @@ tspan
 unpoisoned
 usize
 WakaTime
+workerd
 xhigh

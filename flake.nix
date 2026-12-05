@@ -185,20 +185,38 @@
         # ------------------------------------------------------------------------------------------
         # Dev Shells
         # ------------------------------------------------------------------------------------------
-        devShells.default = pkgs.mkShell {
-          name = "oxide-code-dev";
+        devShells = {
+          default = pkgs.mkShell {
+            name = "oxide-code-dev";
 
-          packages = [
-            rustToolchain
-          ]
-          ++ (with pkgs; [
-            cargo-deny
-            cargo-llvm-cov
-          ]);
+            packages = [
+              rustToolchain
+            ]
+            ++ builtins.attrValues dk.nodeToolchain
+            ++ (with pkgs; [
+              cargo-deny
+              cargo-llvm-cov
+            ]);
 
-          inputsFrom = [ preCommit ];
+            inputsFrom = [ preCommit ];
 
-          env.RUST_BACKTRACE = "1";
+            env.RUST_BACKTRACE = "1";
+          };
+
+          website = pkgs.mkShell {
+            name = "oxide-code-website";
+
+            packages =
+              builtins.attrValues dk.nodeToolchain
+              ++ (with pkgs; [
+                lychee
+                playwright-driver.browsers
+              ]);
+
+            inputsFrom = [ preCommit ];
+
+            env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+          };
         };
 
         # ------------------------------------------------------------------------------------------

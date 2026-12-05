@@ -1,0 +1,85 @@
+---
+interface Feature {
+  title: string;
+  description: string;
+  href: string;
+}
+
+const features: Feature[] = [
+  {
+    title: 'Minimal Rust Core',
+    description:
+      'Fast single-binary harness owning the session loop, SQLite persistence, wire adapters, and built-in filesystem and shell tools.',
+    href: '/architecture/overview/',
+  },
+  {
+    title: 'Out-of-Process Extensions',
+    description:
+      'Isolate MCP bridges, hooks, compaction, and custom tools over stdio NDJSON-RPC 2.0 in any language with zero core coupling.',
+    href: '/reference/extensions/plugin-protocol/',
+  },
+  {
+    title: 'Declarative TUI & Themes',
+    description:
+      'Customize layout, chrome, glyphs, statusline segments, and true-color TOML palettes including Catppuccin Mocha and Latte.',
+    href: '/reference/tui/tui/',
+  },
+  {
+    title: 'ACP & Reproducible Nix',
+    description:
+      'Expose sessions over Agent Client Protocol for editor integrations and deploy reproducibly with the flake overlay and Home Manager.',
+    href: '/guides/nix/',
+  },
+];
+---
+
+<section class="ox-features" aria-label="Key features">
+  {
+    features.map((feature) => (
+      <a class="ox-feature-card" href={feature.href}>
+        <h3>{feature.title}</h3>
+        <p>{feature.description}</p>
+      </a>
+    ))
+  }
+</section>
+
+<style>
+  .ox-features {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 1.25rem;
+    margin: 2rem 0 3rem;
+  }
+
+  .ox-feature-card {
+    display: block;
+    padding: 1.25rem 1.4rem;
+    border: 1px solid var(--catppuccin-border);
+    border-radius: 0.75rem;
+    background: var(--catppuccin-surface);
+    text-decoration: none;
+    color: inherit;
+    transition:
+      border-color 150ms ease,
+      transform 150ms ease;
+  }
+
+  .ox-feature-card:hover {
+    border-color: var(--catppuccin-border-focused);
+    transform: translateY(-2px);
+  }
+
+  .ox-feature-card h3 {
+    margin: 0 0 0.5rem;
+    font-size: 1.05rem;
+    color: var(--sl-color-accent);
+  }
+
+  .ox-feature-card p {
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.55;
+    color: var(--sl-color-gray-2);
+  }
+</style>
