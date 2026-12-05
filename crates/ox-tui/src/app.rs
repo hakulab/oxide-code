@@ -34,8 +34,8 @@ pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 use self::types::{ActiveOverlay, OverlayKind, PendingChord};
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, SubagentState,
-    SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, RewindState,
+    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 
 /// Session identity, persistence, and extension handles.
@@ -113,6 +113,7 @@ pub struct App {
     pending_chord: Option<PendingChord>,
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
+    fullscreen: Option<FullscreenMode>,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
@@ -167,6 +168,7 @@ impl App {
             pending_chord: None,
             commands: CommandRegistry::with_builtins(),
             overlay: None,
+            fullscreen: None,
             last_overlay_outcome: None,
             subagents: Vec::new(),
             hint_engine,
@@ -560,6 +562,11 @@ impl App {
     /// Returns `true` while an agent turn is in progress.
     pub const fn is_busy(&self) -> bool {
         !matches!(self.status, AppStatus::Idle)
+    }
+
+    /// Returns the currently active fullscreen mode, if any.
+    pub const fn fullscreen(&self) -> Option<&FullscreenMode> {
+        self.fullscreen.as_ref()
     }
 
     /// Returns the active semantic [`Theme`].

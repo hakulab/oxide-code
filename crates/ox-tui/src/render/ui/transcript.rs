@@ -1,5 +1,7 @@
 //! Transcript rendering and entry formatting.
 
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -7,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, ToolCallStatus, TranscriptEntry};
+use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_lines};
 use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
@@ -74,8 +76,13 @@ pub(super) fn render_transcript(
         ascii,
     };
     let mut caches = app.markdown_caches().borrow_mut();
-    let raw_lines =
-        build_transcript_lines(app.visible_entries(), app.hidden_turns(), ctx, &mut caches);
+    let (raw_lines, _) = build_transcript_lines(
+        app.visible_entries(),
+        app.hidden_turns(),
+        None,
+        ctx,
+        &mut caches,
+    );
     let lines = wrap_lines(&raw_lines, usize::from(inner_width));
 
     let total_lines = lines.len();
@@ -91,23 +98,110 @@ pub(super) fn render_transcript(
     frame.render_widget(widget, render_area);
 }
 
+pub(super) fn render_rewind_transcript(
+    app: &App,
+    state: &RewindState,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let ascii = config.glyphs.is_ascii();
+    let (render_area, block) = if config.chrome.transcript_border {
+        let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
+        if ascii {
+            block = block.border_set(ASCII_BORDER_SET);
+        }
+        (area, Some(block))
+    } else {
+        (inset_horizontal(area, config.layout.padding_x), None)
+    };
+
+    let (inner_width, viewport_height) = if config.chrome.transcript_border {
+        (
+            render_area.width.saturating_sub(2),
+            render_area.height.saturating_sub(2),
+        )
+    } else {
+        (render_area.width, render_area.height)
+    };
+    app.set_viewport_height(viewport_height);
+    let inner_height = usize::from(viewport_height);
+
+    let ctx = TranscriptCtx {
+        render: ctx,
+        config,
+        inner_width,
+        ascii,
+    };
+    let mut caches = app.markdown_caches().borrow_mut();
+    let (raw_lines, selected_raw_range) = build_transcript_lines(
+        app.entries(),
+        0,
+        Some(state.selected_turn),
+        ctx,
+        &mut caches,
+    );
+    let width = usize::from(inner_width);
+    let (lines, selected_wrapped_start) = if let Some(range) = selected_raw_range {
+        let mut before = wrap_lines(&raw_lines[..range.start], width);
+        let start = before.len();
+        before.extend(wrap_lines(&raw_lines[range.start..], width));
+        (before, Some(start))
+    } else {
+        (wrap_lines(&raw_lines, width), None)
+    };
+
+    let total_lines = lines.len();
+    let max_scroll = total_lines.saturating_sub(inner_height);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+
+    if state.needs_scroll_to_selected.get() {
+        if let Some(target_y) = selected_wrapped_start {
+            let desired_start = target_y.saturating_sub(2).min(max_scroll);
+            let desired_scroll = max_scroll.saturating_sub(desired_start);
+            state
+                .scroll
+                .set(u16::try_from(desired_scroll).unwrap_or(u16::MAX));
+        }
+        state.needs_scroll_to_selected.set(false);
+    }
+
+    let clamped_scroll = state.scroll.get().min(max_scroll_u16);
+    state.scroll.set(clamped_scroll);
+    let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
+    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
+
+    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
+    if let Some(block) = block {
+        widget = widget.block(block);
+    }
+    frame.render_widget(widget, render_area);
+}
+
 fn build_transcript_lines(
     entries: &[TranscriptEntry],
     hidden_turns: usize,
+    highlight_user_turn: Option<usize>,
     ctx: TranscriptCtx<'_>,
     markdown_caches: &mut Vec<MarkdownCache>,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Option<Range<usize>>) {
     if entries.is_empty() && hidden_turns == 0 {
         markdown_caches.clear();
-        return vec![Line::from(Span::styled(
-            "Type a prompt below and press Enter to begin (/help for commands).",
-            ctx.render.theme.chrome.muted,
-        ))];
+        return (
+            vec![Line::from(Span::styled(
+                "Type a prompt below and press Enter to begin (/help for commands).",
+                ctx.render.theme.chrome.muted,
+            ))],
+            None,
+        );
     }
 
     markdown_caches.resize_with(entries.len(), MarkdownCache::new);
 
     let mut lines = Vec::new();
+    let mut selected_range = None;
+    let mut user_turn_idx = 0usize;
     push_hidden_turns_banner(&mut lines, hidden_turns, !entries.is_empty(), ctx);
 
     for (idx, entry) in entries.iter().enumerate() {
@@ -116,7 +210,15 @@ fn build_transcript_lines(
         }
 
         match entry {
-            TranscriptEntry::User(text) => render_user_entry(&mut lines, text, ctx),
+            TranscriptEntry::User(text) => {
+                let is_selected = highlight_user_turn == Some(user_turn_idx);
+                let start = lines.len();
+                render_user_entry(&mut lines, text, is_selected, ctx);
+                if is_selected {
+                    selected_range = Some(start..lines.len());
+                }
+                user_turn_idx += 1;
+            }
             TranscriptEntry::Thinking(text) => render_thinking_entry(&mut lines, text, ctx),
             TranscriptEntry::Assistant(text) => {
                 render_assistant_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
@@ -139,7 +241,7 @@ fn build_transcript_lines(
             } => render_shell_entry(&mut lines, command, output, *exit_code, *injected, ctx),
         }
     }
-    lines
+    (lines, selected_range)
 }
 
 fn render_assistant_entry(
@@ -221,11 +323,21 @@ fn push_hidden_turns_banner(
     }
 }
 
-fn render_user_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
+fn render_user_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    selected: bool,
+    ctx: TranscriptCtx<'_>,
+) {
     let theme = ctx.render.theme;
+    let (prefix_style, body_style) = if selected {
+        (theme.overlay.selected, theme.overlay.selected)
+    } else {
+        (theme.message.user_prefix, theme.message.user_body)
+    };
     let wrap_style = LineWrapStyle {
-        prefix: theme.message.user_prefix,
-        body: theme.message.user_body,
+        prefix: prefix_style,
+        body: body_style,
         width: ctx.inner_width,
     };
     match ctx.config.chrome.message_style {
@@ -249,9 +361,9 @@ fn render_user_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCt
             } else {
                 ("╭───", "│ ", "╰───")
             };
-            out.push(Line::from(Span::styled(top, theme.message.user_prefix)));
+            out.push(Line::from(Span::styled(top, prefix_style)));
             push_gutter_lines(out, side, text, wrap_style);
-            out.push(Line::from(Span::styled(bottom, theme.message.user_prefix)));
+            out.push(Line::from(Span::styled(bottom, prefix_style)));
         }
     }
 }

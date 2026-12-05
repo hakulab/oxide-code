@@ -1,5 +1,6 @@
 //! Value types, enums, and internal state wrappers for [`super::App`].
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -174,12 +175,35 @@ pub(super) struct PendingChord {
     pub(super) started_at: Instant,
 }
 
+/// State for the fullscreen transcript rewind mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindState {
+    /// Zero-based user turn index currently highlighted.
+    pub selected_turn: usize,
+    /// Total number of user turns in the transcript.
+    pub turn_count: usize,
+    /// Whether confirming a rewind or fork prefills the input composer with the turn's prompt.
+    pub prefill: bool,
+    /// Saved `transcript.expanded` state restored if the user cancels with `Esc`.
+    pub saved_expanded: bool,
+    /// Lines scrolled upward from the bottom of the fullscreen transcript (`0` = bottom).
+    pub scroll: Cell<u16>,
+    /// Whether the next render should auto-scroll the selected turn into view.
+    pub needs_scroll_to_selected: Cell<bool>,
+}
+
+/// Active fullscreen mode replacing the normal layout slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FullscreenMode {
+    /// Fullscreen transcript navigator for `/rewind` and `Esc Esc`.
+    Rewind(RewindState),
+}
+
 /// Purpose-specific metadata attached to an active [`Overlay`].
 #[derive(Debug, Clone)]
 pub(super) enum OverlayKind {
     Generic,
     ReverseSearch,
-    RewindPicker { prefill: bool },
     CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
 }
 
