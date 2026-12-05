@@ -15,7 +15,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Esc Esc`                     | `open-rewind`     | Open fullscreen transcript rewind mode (same as `/rewind`)                                                  |
 | `Ctrl+L`                      | `clear-screen`    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
 | `Ctrl+O`                      | `toggle-expand`   | Toggle expanded tool call details                                                                           |
-| `Esc`                         | `dismiss-overlay` | Dismiss active overlay or completion popup                                                                  |
+| `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                |
 | `Ctrl+C`                      | `quit`            | Quit                                                                                                        |
 | `Ctrl+D`                      | `quit-if-empty`   | Delete character at cursor, or quit when the input buffer is empty                                          |
 
