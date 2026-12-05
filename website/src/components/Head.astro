@@ -38,7 +38,9 @@ import Default from '@astrojs/starlight/components/Head.astro';
 
   async function runMermaidRender() {
     const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
-    if (blocks.length === 0) return;
+    if (blocks.length === 0) {
+      return;
+    }
 
     const { default: mermaid } = await import('mermaid');
     const isLight = document.documentElement.dataset.theme === 'light';
