@@ -15,10 +15,12 @@ import { SITE_CONFIG } from './src/site.config';
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
   output: 'static',
+
   integrations: [
     starlight({
       title: 'oxide-code',
       description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+
       social: [
         {
           icon: 'github',
@@ -26,11 +28,14 @@ export default defineConfig({
           href: SITE_CONFIG.repoUrl,
         },
       ],
+
       customCss: ['./src/styles/global.css'],
+
       components: {
         Head: './src/components/Head.astro',
         ThemeSelect: './src/components/ThemeToggle.astro',
       },
+
       expressiveCode: {
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
         styleOverrides: {
@@ -39,6 +44,7 @@ export default defineConfig({
           borderRadius: '0.5rem',
         },
       },
+
       plugins: [
         catppuccin({
           dark: { flavor: 'mocha', accent: 'blue' },
@@ -48,6 +54,7 @@ export default defineConfig({
           exclude: ['/assets/**'],
         }),
       ],
+
       sidebar: [
         {
           label: 'Guides',
@@ -57,6 +64,7 @@ export default defineConfig({
             { slug: 'guides/nix' },
           ],
         },
+
         {
           label: 'Core Reference',
           items: [
@@ -70,6 +78,7 @@ export default defineConfig({
             { slug: 'reference/core/trust' },
           ],
         },
+
         {
           label: 'TUI Reference',
           items: [
@@ -80,6 +89,7 @@ export default defineConfig({
             { slug: 'reference/tui/statusline' },
           ],
         },
+
         {
           label: 'Extensions',
           items: [
@@ -92,20 +102,24 @@ export default defineConfig({
             { slug: 'reference/extensions/acp' },
           ],
         },
+
         {
           label: 'Architecture',
           items: [{ slug: 'architecture/overview' }],
         },
+
         {
           label: 'Contributing',
           items: [{ slug: 'conventions' }, { slug: 'testing' }],
         },
       ],
     }),
+
     docsAssetsIntegration({
       assetsDir: SITE_CONFIG.assetsDir,
     }),
   ],
+
   markdown: {
     processor: unified({
       remarkPlugins: [
@@ -122,6 +136,7 @@ export default defineConfig({
       ],
     }),
   },
+
   vite: {
     plugins: [tailwindcss()],
     server: {

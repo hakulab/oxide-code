@@ -16,6 +16,7 @@ export function remarkMermaid() {
         },
         children: [{ type: 'text', value: node.value }],
       };
+
       parent.children.splice(index, 1, mermaidNode);
     });
   };
