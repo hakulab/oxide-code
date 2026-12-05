@@ -7,3 +7,5 @@ routes = [{ pattern = "ox.hakula.xyz", custom_domain = true }]
 [assets]
 directory = "./dist"
 not_found_handling = "404-page"
+
+[previews]
