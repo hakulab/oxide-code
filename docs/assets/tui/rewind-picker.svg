@@ -15,7 +15,7 @@
       <rect x="86.2" y="154" width="140.4" height="18" fill="#313244"/>
       <rect x="257.8" y="154" width="54.6" height="18" fill="#313244"/>
       <rect x="164.2" y="226" width="187.2" height="18" fill="#313244"/>
-      <rect x="23.8" y="316" width="499.2" height="18" fill="#b4befe"/>
+      <rect x="31.6" y="316" width="499.2" height="18" fill="#b4befe"/>
       <rect x="16.0" y="424" width="7.8" height="18" fill="#313244"/>
       <rect x="23.8" y="424" width="132.6" height="18" fill="#b4befe"/>
       <rect x="156.4" y="424" width="23.4" height="18" fill="#313244"/>
@@ -46,10 +46,10 @@
       <text y="203" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Add unit tests for Esc Esc rewind selection.                                         </tspan></text>
       <text y="239" xml:space="preserve"><tspan x="16.0" textLength="148.2" lengthAdjust="spacing" fill="#cdd6f4"> Added coverage in </tspan><tspan x="164.2" textLength="187.2" lengthAdjust="spacing" fill="#f9e2af">crates/ox-tui/src/app.rs</tspan><tspan x="351.4" textLength="351.0" lengthAdjust="spacing" fill="#cdd6f4"> for double-Esc rewind and prefill.          </tspan></text>
       <text y="275" xml:space="preserve"><tspan x="23.8" textLength="335.4" lengthAdjust="spacing" fill="#b4befe"> Rewind to turn (Enter select, Esc cancel) </tspan></text>
-      <text y="293" xml:space="preserve"><tspan x="23.8" textLength="62.4" lengthAdjust="spacing" fill="#6c7086">filter: </tspan></text>
-      <text y="311" xml:space="preserve"><tspan x="23.8" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">  #1: Inspect the overlay layout in crates/ox-tui/src/render/ui.rs…                   </tspan></text>
-      <text y="329" xml:space="preserve"><tspan x="23.8" textLength="499.2" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">&gt; #2: Refactor the rewind picker to prefill the selected prompt.</tspan></text>
-      <text y="347" xml:space="preserve"><tspan x="23.8" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">  #3: Add unit tests for Esc Esc rewind selection.                                    </tspan></text>
+      <text y="293" xml:space="preserve"><tspan x="31.6" textLength="62.4" lengthAdjust="spacing" fill="#6c7086">filter: </tspan></text>
+      <text y="311" xml:space="preserve"><tspan x="23.8" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">   #1: Inspect the overlay layout in crates/ox-tui/src/render/ui.rs…                  </tspan></text>
+      <text y="329" xml:space="preserve"><tspan x="31.6" textLength="499.2" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">&gt; #2: Refactor the rewind picker to prefill the selected prompt.</tspan></text>
+      <text y="347" xml:space="preserve"><tspan x="23.8" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">   #3: Add unit tests for Esc Esc rewind selection.                                   </tspan></text>
       <text y="401" xml:space="preserve"><tspan x="16.0" textLength="195.0" lengthAdjust="spacing" fill="#6c7086">❯ Ask anything... (/help)</tspan></text>
       <text y="437" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="179.8" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">◐ 9%</tspan></text>
     </g>

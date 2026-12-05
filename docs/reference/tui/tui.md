@@ -107,6 +107,7 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
 | `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
 | `attachment`       | `string` | `"◫"`   | Icon prefix rendered before pending attachment chips    |
+| `search`           | `string` | `"⌕"`   | Search input icon shown in the command palette          |
 
 ### `[tui.hints]`
 

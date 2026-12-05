@@ -214,6 +214,9 @@ pub struct TuiGlyphsPatch {
     /// Override for pending attachment chip icon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment: Option<String>,
+    /// Override for search input icon in the command palette.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
 }
 
 /// Partial override for TUI contextual hint settings (`[tui.hints]`).
@@ -313,6 +316,7 @@ impl TuiConfigPatch {
                 overlay_glyphs.status_separator,
             );
             merge_opt(&mut target.attachment, overlay_glyphs.attachment);
+            merge_opt(&mut target.search, overlay_glyphs.search);
         }
 
         if let Some(overlay_hints) = overlay.hints {
