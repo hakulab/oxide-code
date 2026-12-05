@@ -1,0 +1,115 @@
+import path from 'node:path';
+
+import starlight from '@astrojs/starlight';
+import { defineConfig } from 'astro/config';
+import starlightLinksValidator from 'starlight-links-validator';
+
+import { docsAssetsIntegration } from './src/lib/docs-assets-integration';
+import { remarkMermaid } from './src/lib/remark-mermaid';
+import { remarkRepoLinks } from './src/lib/remark-repo-links';
+
+export default defineConfig({
+  site: 'https://ox.hakula.xyz',
+  output: 'static',
+  integrations: [
+    starlight({
+      title: 'oxide-code',
+      description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+      social: [
+        {
+          icon: 'github',
+          label: 'GitHub',
+          href: 'https://github.com/hakulab/oxide-code',
+        },
+      ],
+      customCss: ['./src/styles/catppuccin.css'],
+      components: {
+        Head: './src/components/Head.astro',
+      },
+      expressiveCode: {
+        themes: ['catppuccin-mocha', 'catppuccin-latte'],
+      },
+      plugins: [
+        starlightLinksValidator({
+          exclude: ['/assets/**'],
+        }),
+      ],
+      sidebar: [
+        {
+          label: 'Guides',
+          items: [
+            { slug: 'guides/getting-started' },
+            { slug: 'guides/building-plugins' },
+            { slug: 'guides/nix' },
+          ],
+        },
+        {
+          label: 'Core Reference',
+          items: [
+            { slug: 'reference/core/cli' },
+            { slug: 'reference/core/configuration' },
+            { slug: 'reference/core/models' },
+            { slug: 'reference/core/sessions' },
+            { slug: 'reference/core/compaction' },
+            { slug: 'reference/core/steering' },
+            { slug: 'reference/core/system-prompt' },
+            { slug: 'reference/core/trust' },
+          ],
+        },
+        {
+          label: 'TUI Reference',
+          items: [
+            { slug: 'reference/tui/tui' },
+            { slug: 'reference/tui/commands' },
+            { slug: 'reference/tui/themes' },
+            { slug: 'reference/tui/statusline' },
+          ],
+        },
+        {
+          label: 'Extensions',
+          items: [
+            { slug: 'reference/extensions/plugin-protocol' },
+            { slug: 'reference/extensions/mcp-plugin' },
+            { slug: 'reference/extensions/hooks' },
+            { slug: 'reference/extensions/skills' },
+            { slug: 'reference/extensions/subagents' },
+            { slug: 'reference/extensions/memory' },
+            { slug: 'reference/extensions/acp' },
+          ],
+        },
+        {
+          label: 'Architecture',
+          items: [{ slug: 'architecture/overview' }],
+        },
+        {
+          label: 'Contributing',
+          items: [{ slug: 'conventions' }, { slug: 'testing' }],
+        },
+      ],
+    }),
+    docsAssetsIntegration({
+      assetsDir: '../docs/assets',
+    }),
+  ],
+  markdown: {
+    remarkPlugins: [
+      [
+        remarkRepoLinks,
+        {
+          docsDir: '../docs',
+          repoRoot: '..',
+          repoUrl: 'https://github.com/hakulab/oxide-code',
+          branch: 'main',
+        },
+      ],
+      remarkMermaid,
+    ],
+  },
+  vite: {
+    server: {
+      fs: {
+        allow: [path.resolve('..')],
+      },
+    },
+  },
+});

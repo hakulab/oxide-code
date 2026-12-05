@@ -1,0 +1,72 @@
+/* Catppuccin Mocha (dark default) & Latte (light) theme for Starlight. */
+
+:root {
+  --sl-color-accent-low: #272940;
+  --sl-color-accent: #89b4fa;
+  --sl-color-accent-high: #b4befe;
+
+  --sl-color-white: #cdd6f4;
+  --sl-color-gray-1: #bac2de;
+  --sl-color-gray-2: #a6adc8;
+  --sl-color-gray-3: #6c7086;
+  --sl-color-gray-4: #45475a;
+  --sl-color-gray-5: #313244;
+  --sl-color-gray-6: #181825;
+  --sl-color-black: #1e1e2e;
+
+  --sl-color-bg-nav: #181825;
+  --sl-color-bg-sidebar: #181825;
+  --sl-color-bg-inline-code: #313244;
+  --sl-color-hairline-light: #313244;
+  --sl-color-hairline: #45475a;
+
+  --catppuccin-surface: #181825;
+  --catppuccin-surface-alt: #313244;
+  --catppuccin-border: #45475a;
+  --catppuccin-border-focused: #b4befe;
+  --catppuccin-green: #a6e3a1;
+  --catppuccin-yellow: #f9e2af;
+  --catppuccin-mauve: #cba6f7;
+  --catppuccin-sapphire: #74c7ec;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dce4ff;
+  --sl-color-accent: #1e66f5;
+  --sl-color-accent-high: #7287fd;
+
+  --sl-color-white: #4c4f69;
+  --sl-color-gray-1: #5c5f77;
+  --sl-color-gray-2: #6c6f85;
+  --sl-color-gray-3: #8c8fa1;
+  --sl-color-gray-4: #9ca0b0;
+  --sl-color-gray-5: #ccd0da;
+  --sl-color-gray-6: #e6e9ef;
+  --sl-color-gray-7: #eff1f5;
+  --sl-color-black: #eff1f5;
+
+  --sl-color-bg-nav: #e6e9ef;
+  --sl-color-bg-sidebar: #e6e9ef;
+  --sl-color-bg-inline-code: #ccd0da;
+  --sl-color-hairline-light: #ccd0da;
+  --sl-color-hairline: #bcc0cc;
+
+  --catppuccin-surface: #e6e9ef;
+  --catppuccin-surface-alt: #ccd0da;
+  --catppuccin-border: #bcc0cc;
+  --catppuccin-border-focused: #7287fd;
+  --catppuccin-green: #40a02b;
+  --catppuccin-yellow: #df8e1d;
+  --catppuccin-mauve: #8839ef;
+  --catppuccin-sapphire: #209fb5;
+}
+
+pre.mermaid {
+  background: transparent;
+  border: 1px solid var(--catppuccin-border);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}

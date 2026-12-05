@@ -1,0 +1,42 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+  import mermaid from 'mermaid';
+
+  async function renderMermaidDiagrams() {
+    const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
+    if (blocks.length === 0) return;
+
+    const isLight = document.documentElement.dataset.theme === 'light';
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: isLight ? 'default' : 'dark',
+    });
+
+    for (const block of blocks) {
+      if (!block.dataset.mermaidSource) {
+        block.dataset.mermaidSource = block.textContent ?? '';
+      }
+      block.removeAttribute('data-processed');
+      block.textContent = block.dataset.mermaidSource;
+    }
+
+    await mermaid.run({ nodes: blocks });
+  }
+
+  void renderMermaidDiagrams();
+
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.attributeName === 'data-theme') {
+        void renderMermaidDiagrams();
+        break;
+      }
+    }
+  });
+  observer.observe(document.documentElement, { attributes: true });
+</script>

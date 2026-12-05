@@ -1,5 +1,10 @@
 # Build output
 /target/
+/website/.astro/
+/website/dist/
+/website/node_modules/
+/website/playwright-report/
+/website/test-results/
 
 # Local environment
 .env.local
