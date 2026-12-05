@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
+use futures_util::Stream;
 use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +11,7 @@ use serde_json::Value;
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
-    send_with_retry, sse_event_stream,
+    send_with_retry, sse_event_stream, sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
@@ -73,6 +74,16 @@ impl Wire for OpenAiWire {
 
         Ok(sse_event_stream(response, OpenAiSseParser::default()))
     }
+}
+
+/// Parses a byte chunk stream of `OpenAI` Responses SSE frames into [`ResponseEvent`] items.
+pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
+where
+    S: Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: Into<ClientError> + Send + 'static,
+{
+    sse_event_stream_from_bytes(byte_stream, OpenAiSseParser::default())
 }
 
 #[derive(Default)]
@@ -807,10 +818,11 @@ mod tests {
         // Split right in the middle of the multi-byte UTF-8 character '你'.
         let split_at = line.find('你').unwrap() + 1;
 
-        let events = crate::client::collect_sse_chunks(
-            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
-            OpenAiSseParser::default(),
-        )
+        let events: Vec<_> = parse_sse_stream(futures_util::stream::iter([
+            Ok::<_, ClientError>(bytes[..split_at].to_vec()),
+            Ok(bytes[split_at..].to_vec()),
+        ]))
+        .collect()
         .await;
 
         assert_eq!(

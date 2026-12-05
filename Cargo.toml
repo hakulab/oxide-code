@@ -46,6 +46,7 @@ anyhow = "1"
 async-trait = "0.1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 eventsource-stream = "0.2"
 futures-util = "0.3"
