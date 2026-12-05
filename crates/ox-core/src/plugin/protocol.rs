@@ -246,14 +246,6 @@ pub struct CompactionRpcResult {
     pub summary: String,
 }
 
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires a predicate taking &T"
-)]
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -281,7 +273,7 @@ pub struct PluginManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<PluginHint>,
     /// Whether this plugin handles custom conversation compaction via `compaction/compact`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction: bool,
 }
 
