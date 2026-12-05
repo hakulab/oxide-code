@@ -9,23 +9,43 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
-use crate::render::wrapping::truncate_to_width;
+use crate::render::markdown::render_markdown_with_base_style;
+use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
 
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
 
-pub(super) fn overlay_height(overlay: &Overlay) -> u16 {
+/// Maximum visible wrapped message rows inside a confirm overlay.
+const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
+
+/// Horizontal padding inside overlay borders (2 cells balances ~2:1 monospace cell aspect ratio).
+const OVERLAY_HORIZONTAL_PADDING: u16 = 2;
+
+/// Total horizontal columns occupied by overlay borders (2) plus left/right padding.
+const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
+
+/// Placeholder displayed inside empty overlay search bars.
+const SEARCH_PLACEHOLDER: &str = "Type to filter...";
+
+pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool) -> u16 {
     match overlay {
         Overlay::Select { .. } => {
             let count = u16::try_from(overlay.filtered_items().len())
                 .unwrap_or(MAX_OVERLAY_ITEMS)
                 .clamp(1, MAX_OVERLAY_ITEMS);
-            // Borders (2) + filter line (1) + items
-            count.saturating_add(3)
+            // Borders (2) + search line (1) + divider (1) + items
+            count.saturating_add(4)
         }
 
-        Overlay::Confirm { .. } => 5,
+        Overlay::Confirm { message, .. } => {
+            let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+            let message_rows =
+                u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
+                    .unwrap_or(u16::MAX);
+            // Borders (2) + message lines + blank separator (1) + buttons (1)
+            message_rows.saturating_add(4)
+        }
 
         Overlay::Input { .. } => 3,
 
@@ -61,7 +81,7 @@ pub(super) fn render_overlay(
                 filter,
                 items: &items,
             };
-            render_select_overlay(view, ctx, ascii, frame, area);
+            render_select_overlay(view, ctx, search_icon, ascii, frame, area);
         }
 
         Overlay::Confirm {
@@ -89,6 +109,76 @@ pub(super) fn render_overlay(
     }
 }
 
+fn search_bar_lines(
+    query: &str,
+    placeholder: &str,
+    inner_width: usize,
+    ctx: RenderCtx<'_>,
+    search_icon: &str,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let query_budget = inner_width.saturating_sub(search_icon.width() + 1);
+    let query_span = if query.is_empty() {
+        Span::styled(
+            truncate_to_width(placeholder, query_budget, ascii),
+            ctx.theme.chrome.muted,
+        )
+    } else {
+        Span::styled(
+            truncate_to_width(query, query_budget, ascii),
+            ctx.theme.overlay.item,
+        )
+    };
+    let divider_ch = if ascii { "-" } else { "─" };
+    let divider = divider_ch.repeat(inner_width);
+
+    vec![
+        Line::from(vec![
+            Span::styled(format!("{search_icon} "), ctx.theme.chrome.border_focused),
+            query_span,
+        ]),
+        Line::from(Span::styled(divider, ctx.theme.chrome.border)),
+    ]
+}
+
+fn confirm_message_lines(
+    message: &str,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let width_opt = (content_width > 0).then_some(content_width);
+    let rendered = render_markdown_with_base_style(
+        message,
+        ctx.theme.overlay.title,
+        ctx.theme,
+        width_opt,
+        ascii,
+    );
+    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
+    if wrapped.is_empty() {
+        return vec![Line::default()];
+    }
+    if wrapped.len() > MAX_CONFIRM_MESSAGE_LINES {
+        let overflow_text = wrapped[MAX_CONFIRM_MESSAGE_LINES - 1..]
+            .iter()
+            .map(|row| {
+                row.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        wrapped.truncate(MAX_CONFIRM_MESSAGE_LINES - 1);
+        wrapped.push(Line::from(Span::styled(
+            truncate_to_width(&overflow_text, usize::from(content_width), ascii),
+            ctx.theme.overlay.title,
+        )));
+    }
+    wrapped
+}
+
 #[derive(Clone, Copy)]
 struct SelectView<'a> {
     title: &'a str,
@@ -100,15 +190,20 @@ struct SelectView<'a> {
 fn render_select_overlay(
     view: SelectView<'_>,
     ctx: RenderCtx<'_>,
+    search_icon: &str,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
-    let mut lines = vec![Line::from(Span::styled(
-        truncate_to_width(&format!("filter: {}", view.filter), inner_width, ascii),
-        ctx.theme.chrome.muted,
-    ))];
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
+    let mut lines = search_bar_lines(
+        view.filter,
+        SEARCH_PLACEHOLDER,
+        inner_width,
+        ctx,
+        search_icon,
+        ascii,
+    );
     if view.items.is_empty() {
         lines.push(Line::from(Span::styled(
             truncate_to_width("(no matches)", inner_width, ascii),
@@ -158,7 +253,6 @@ fn render_confirm_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
     let yes_style = if selected {
         ctx.theme.overlay.selected
     } else {
@@ -169,18 +263,14 @@ fn render_confirm_overlay(
     } else {
         ctx.theme.overlay.selected
     };
-    let lines = vec![
-        Line::from(Span::styled(
-            truncate_to_width(message, inner_width, ascii),
-            ctx.theme.overlay.title,
-        )),
-        Line::default(),
-        Line::from(vec![
-            Span::styled(" [Yes] ", yes_style),
-            Span::raw("  "),
-            Span::styled(" [No] ", no_style),
-        ]),
-    ];
+    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+    let mut lines = confirm_message_lines(message, content_width, ctx, ascii);
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled(" [Yes] ", yes_style),
+        Span::raw("  "),
+        Span::styled(" [No] ", no_style),
+    ]));
     let block_title = format_overlay_title(
         title,
         "y/n, Esc cancel",
@@ -203,7 +293,7 @@ fn render_input_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let block_title = format_overlay_title(
         title,
         "Enter confirm, Esc cancel",
@@ -250,29 +340,15 @@ fn render_palette_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
-    let query_budget = inner_width.saturating_sub(search_icon.width() + 1);
-    let query_span = if palette.query.is_empty() {
-        Span::styled(
-            truncate_to_width("Type to filter...", query_budget, ascii),
-            ctx.theme.chrome.muted,
-        )
-    } else {
-        Span::styled(
-            truncate_to_width(palette.query, query_budget, ascii),
-            ctx.theme.overlay.item,
-        )
-    };
-    let divider_ch = if ascii { "-" } else { "─" };
-    let divider = divider_ch.repeat(inner_width);
-
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(format!("{search_icon} "), ctx.theme.chrome.border_focused),
-            query_span,
-        ]),
-        Line::from(Span::styled(divider, ctx.theme.chrome.border)),
-    ];
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
+    let mut lines = search_bar_lines(
+        palette.query,
+        SEARCH_PLACEHOLDER,
+        inner_width,
+        ctx,
+        search_icon,
+        ascii,
+    );
     if palette.entries.is_empty() {
         lines.push(Line::from(Span::styled(
             truncate_to_width("(no matching commands)", inner_width, ascii),
@@ -433,7 +509,7 @@ fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'
     let block = Block::bordered()
         .title(title)
         .border_style(border_style)
-        .padding(Padding::horizontal(1));
+        .padding(Padding::horizontal(OVERLAY_HORIZONTAL_PADDING));
     if ascii {
         block.border_set(ASCII_BORDER_SET)
     } else {

@@ -17,8 +17,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState, SubagentStatus};
-use crate::input::overlay::Overlay;
-use crate::input::trigger::ActiveTrigger;
+use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::statusline::render_statusline;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
 use crate::style::config::{LayoutSlot, TuiConfig};
@@ -70,7 +69,7 @@ enum ResolvedSlot {
 
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
-    overlay: Option<&'a Overlay>,
+    overlay_height: Option<u16>,
     completion: Option<&'a ActiveTrigger>,
     has_subagents: bool,
     has_active_hint: bool,
@@ -106,9 +105,13 @@ pub fn render(app: &App, frame: &mut Frame) {
         None
     };
 
+    let overlay_height = app
+        .overlay()
+        .map(|overlay| overlay::overlay_height(overlay, ctx, ascii));
+
     let (slots, constraints) = build_layout_plan(&LayoutPlanInputs {
         config,
-        overlay: app.overlay(),
+        overlay_height,
         completion,
         has_subagents: !app.subagents().is_empty(),
         has_active_hint: app.active_hint().is_some(),
@@ -233,13 +236,13 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let config = inputs.config;
     let needs_transient_hint =
         inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
-    let extra = usize::from(inputs.overlay.is_some())
+    let extra = usize::from(inputs.overlay_height.is_some())
         + usize::from(inputs.completion.is_some())
         + usize::from(inputs.has_subagents)
         + usize::from(needs_transient_hint)
         + usize::from(inputs.has_activity);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
-    let mut overlay_inserted = inputs.overlay.is_none();
+    let mut overlay_inserted = inputs.overlay_height.is_none();
     let mut completion_inserted = inputs.completion.is_none();
     let mut subagent_inserted = !inputs.has_subagents;
     let mut hint_inserted = !needs_transient_hint;
@@ -287,7 +290,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         slots.push(ResolvedSlot::ActivityIndicator);
     }
 
-    let overlay_h = inputs.overlay.map_or(0, overlay::overlay_height);
+    let overlay_h = inputs.overlay_height.unwrap_or(0);
     let completion_h = inputs.completion.map_or(0, |t| {
         u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS)).unwrap_or(u16::MAX)
     });
@@ -324,6 +327,109 @@ pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) ->
     start..(start + window).min(len)
 }
 
+fn format_source_tag(tag: &'static str, nerd: bool) -> &'static str {
+    if !nerd {
+        return tag;
+    }
+    match tag {
+        "[cmd]" => "\u{f120}",
+        "[skill]" => "\u{f0e7}",
+        "[file]" => "\u{f15b}",
+        other => other,
+    }
+}
+
+struct CompletionRowLayout {
+    tag_col_width: usize,
+    text_col_width: usize,
+    inner_width: usize,
+    show_source_tag: bool,
+    nerd: bool,
+    ascii: bool,
+}
+
+fn fit_completion_row(
+    candidate: &TriggerCandidate,
+    is_selected: bool,
+    row_style: Style,
+    layout: &CompletionRowLayout,
+) -> Line<'static> {
+    let marker = if is_selected { "> " } else { "  " };
+    let display_tag = layout
+        .show_source_tag
+        .then(|| format_source_tag(candidate.source_tag, layout.nerd));
+    let prefix_width = if layout.show_source_tag {
+        2 + layout.tag_col_width + 1
+    } else {
+        2
+    };
+    let full_desc_width = if candidate.description.is_empty() {
+        0
+    } else {
+        layout
+            .text_col_width
+            .saturating_sub(candidate.insert_text.width())
+            + 2
+            + candidate.description.width()
+    };
+    let full_width = prefix_width + candidate.insert_text.width() + full_desc_width;
+
+    if full_width <= layout.inner_width {
+        let mut spans = vec![Span::styled(marker.to_owned(), row_style)];
+        if let Some(tag) = display_tag {
+            let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
+            spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
+        }
+        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
+        if !candidate.description.is_empty() {
+            let text_pad = " ".repeat(
+                layout
+                    .text_col_width
+                    .saturating_sub(candidate.insert_text.width()),
+            );
+            spans.push(Span::styled(
+                format!("{text_pad}  {}", candidate.description),
+                row_style,
+            ));
+        }
+        return Line::from(spans);
+    }
+
+    if layout.inner_width == 0 {
+        return Line::default();
+    }
+    if prefix_width >= layout.inner_width {
+        let raw = display_tag.map_or_else(|| marker.to_owned(), |tag| format!("{marker}{tag}"));
+        let compact = truncate_to_width(&raw, layout.inner_width, layout.ascii);
+        return Line::from(Span::styled(compact, row_style));
+    }
+
+    let remaining = layout.inner_width - prefix_width;
+    let mut spans = vec![Span::styled(marker.to_owned(), row_style)];
+    if let Some(tag) = display_tag {
+        let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
+        spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
+    }
+    if candidate.description.is_empty() || layout.text_col_width + 2 >= remaining {
+        let fitted_text = truncate_to_width(&candidate.insert_text, remaining, layout.ascii);
+        spans.push(Span::styled(fitted_text, row_style));
+    } else {
+        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
+        let text_pad = " ".repeat(
+            layout
+                .text_col_width
+                .saturating_sub(candidate.insert_text.width()),
+        );
+        let desc_budget = remaining - layout.text_col_width - 2;
+        let fitted_desc = truncate_to_width(&candidate.description, desc_budget, layout.ascii);
+        spans.push(Span::styled(
+            format!("{text_pad}  {fitted_desc}"),
+            row_style,
+        ));
+    }
+    Line::from(spans)
+}
+
 fn render_completion_popup(
     trigger: &ActiveTrigger,
     ctx: RenderCtx<'_>,
@@ -332,8 +438,6 @@ fn render_completion_popup(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
-    let ascii = config.glyphs.is_ascii();
     let range = visible_window(
         trigger.candidates.len(),
         trigger.selected,
@@ -341,16 +445,33 @@ fn render_completion_popup(
     );
     let start = range.start;
     let visible = &trigger.candidates[range];
-    let tag_col_width = visible
-        .iter()
-        .map(|candidate| candidate.source_tag.width())
-        .max()
-        .unwrap_or(0);
-    let text_col_width = visible
-        .iter()
-        .map(|candidate| candidate.insert_text.width())
-        .max()
-        .unwrap_or(0);
+    let show_source_tag = trigger.candidates.first().is_some_and(|first| {
+        trigger
+            .candidates
+            .iter()
+            .any(|candidate| candidate.source_tag != first.source_tag)
+    });
+    let nerd = config.glyphs.is_nerd();
+    let layout = CompletionRowLayout {
+        tag_col_width: if show_source_tag {
+            visible
+                .iter()
+                .map(|candidate| format_source_tag(candidate.source_tag, nerd).width())
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        },
+        text_col_width: visible
+            .iter()
+            .map(|candidate| candidate.insert_text.width())
+            .max()
+            .unwrap_or(0),
+        inner_width: usize::from(inner.width),
+        show_source_tag,
+        nerd,
+        ascii: config.glyphs.is_ascii(),
+    };
 
     let lines: Vec<Line<'static>> = visible
         .iter()
@@ -362,67 +483,7 @@ fn render_completion_popup(
             } else {
                 ctx.theme.chrome.muted
             };
-            let marker = if is_selected { "> " } else { "  " };
-            let tag_pad = " ".repeat(tag_col_width.saturating_sub(candidate.source_tag.width()));
-            let prefix_width = 2 + tag_col_width + 1;
-            let full_desc_width = if candidate.description.is_empty() {
-                0
-            } else {
-                text_col_width.saturating_sub(candidate.insert_text.width())
-                    + 2
-                    + candidate.description.width()
-            };
-            let full_width = prefix_width + candidate.insert_text.width() + full_desc_width;
-
-            if full_width <= inner_width {
-                let mut spans = vec![
-                    Span::styled(marker.to_owned(), row_style),
-                    Span::styled(format!("{}{tag_pad} ", candidate.source_tag), row_style),
-                    Span::styled(candidate.insert_text.clone(), row_style),
-                ];
-                if !candidate.description.is_empty() {
-                    let text_pad =
-                        " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
-                    spans.push(Span::styled(
-                        format!("{text_pad}  {}", candidate.description),
-                        row_style,
-                    ));
-                }
-                return Line::from(spans);
-            }
-
-            if inner_width == 0 {
-                return Line::default();
-            }
-            if prefix_width >= inner_width {
-                let compact = truncate_to_width(
-                    &format!("{marker}{}", candidate.source_tag),
-                    inner_width,
-                    ascii,
-                );
-                return Line::from(Span::styled(compact, row_style));
-            }
-
-            let remaining = inner_width - prefix_width;
-            let mut spans = vec![
-                Span::styled(marker.to_owned(), row_style),
-                Span::styled(format!("{}{tag_pad} ", candidate.source_tag), row_style),
-            ];
-            if candidate.description.is_empty() || text_col_width + 2 >= remaining {
-                let fitted_text = truncate_to_width(&candidate.insert_text, remaining, ascii);
-                spans.push(Span::styled(fitted_text, row_style));
-            } else {
-                spans.push(Span::styled(candidate.insert_text.clone(), row_style));
-                let text_pad =
-                    " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
-                let desc_budget = remaining - text_col_width - 2;
-                let fitted_desc = truncate_to_width(&candidate.description, desc_budget, ascii);
-                spans.push(Span::styled(
-                    format!("{text_pad}  {fitted_desc}"),
-                    row_style,
-                ));
-            }
-            Line::from(spans)
+            fit_completion_row(candidate, is_selected, row_style, &layout)
         })
         .collect();
 

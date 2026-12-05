@@ -13,13 +13,13 @@
     <g>
       <rect x="257.8" y="82" width="93.6" height="18" fill="#313244"/>
       <rect x="382.6" y="82" width="62.4" height="18" fill="#313244"/>
-      <rect x="31.6" y="262" width="390.0" height="18" fill="#b4befe"/>
+      <rect x="39.4" y="262" width="390.0" height="18" fill="#b4befe"/>
       <rect x="31.6" y="424" width="117.0" height="18" fill="#b4befe"/>
       <rect x="172.0" y="424" width="31.2" height="18" fill="#89b4fa"/>
     </g>
     <g>
       <rect x="343.60" y="198.40" width="351.00" height="1.20" fill="#b4befe"/>
-      <rect x="31.60" y="234.40" width="655.20" height="1.20" fill="#45475a"/>
+      <rect x="39.40" y="234.40" width="639.60" height="1.20" fill="#45475a"/>
       <rect x="23.80" y="360.40" width="670.80" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="378.40" width="686.40" height="1.20" fill="#45475a"/>
       <rect x="16.00" y="414.40" width="686.40" height="1.20" fill="#45475a"/>
@@ -38,13 +38,13 @@
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Check which commands can compact or copy the transcript.                             </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="16.0" textLength="241.8" lengthAdjust="spacing" fill="#cdd6f4"> Open the command palette with </tspan><tspan x="257.8" textLength="93.6" lengthAdjust="spacing" fill="#f9e2af">Ctrl+Shift+P</tspan><tspan x="351.4" textLength="31.2" lengthAdjust="spacing" fill="#cdd6f4"> or </tspan><tspan x="382.6" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">/palette</tspan><tspan x="445.0" textLength="257.4" lengthAdjust="spacing" fill="#cdd6f4"> to search commands.             </tspan></text>
       <text y="203" xml:space="preserve"><tspan x="23.8" textLength="319.8" lengthAdjust="spacing" fill="#b4befe"> Command Palette (Enter run, Esc cancel) </tspan></text>
-      <text y="221" xml:space="preserve"><tspan x="31.6" textLength="15.6" lengthAdjust="spacing" fill="#b4befe">⌕ </tspan><tspan x="47.2" textLength="647.4" lengthAdjust="spacing" fill="#cdd6f4">co                                                                                 </tspan></text>
-      <text y="257" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /clear  </tspan><tspan x="109.6" textLength="335.4" lengthAdjust="spacing" fill="#6c7086">  Clear transcript and conversation history</tspan></text>
-      <text y="275" xml:space="preserve"><tspan x="31.6" textLength="390.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">&gt; /compact  Compact conversation history ([focus])</tspan></text>
-      <text y="293" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /copy   </tspan><tspan x="109.6" textLength="452.4" lengthAdjust="spacing" fill="#6c7086">  Copy last assistant message or a code block to clipboard</tspan></text>
-      <text y="311" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /export </tspan><tspan x="109.6" textLength="397.8" lengthAdjust="spacing" fill="#6c7086">  Export conversation transcript to a Markdown file</tspan></text>
-      <text y="329" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /help   </tspan><tspan x="109.6" textLength="366.6" lengthAdjust="spacing" fill="#6c7086">  Show available slash commands and keybindings</tspan></text>
-      <text y="347" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /palette</tspan><tspan x="109.6" textLength="257.4" lengthAdjust="spacing" fill="#6c7086">  Open searchable command palette</tspan></text>
+      <text y="221" xml:space="preserve"><tspan x="39.4" textLength="15.6" lengthAdjust="spacing" fill="#b4befe">⌕ </tspan><tspan x="55.0" textLength="639.6" lengthAdjust="spacing" fill="#cdd6f4">co                                                                                </tspan></text>
+      <text y="257" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#cdd6f4">    /clear  </tspan><tspan x="117.4" textLength="335.4" lengthAdjust="spacing" fill="#6c7086">  Clear transcript and conversation history</tspan></text>
+      <text y="275" xml:space="preserve"><tspan x="39.4" textLength="390.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">&gt; /compact  Compact conversation history ([focus])</tspan></text>
+      <text y="293" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#cdd6f4">    /copy   </tspan><tspan x="117.4" textLength="452.4" lengthAdjust="spacing" fill="#6c7086">  Copy last assistant message or a code block to clipboard</tspan></text>
+      <text y="311" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#cdd6f4">    /export </tspan><tspan x="117.4" textLength="397.8" lengthAdjust="spacing" fill="#6c7086">  Export conversation transcript to a Markdown file</tspan></text>
+      <text y="329" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#cdd6f4">    /help   </tspan><tspan x="117.4" textLength="366.6" lengthAdjust="spacing" fill="#6c7086">  Show available slash commands and keybindings</tspan></text>
+      <text y="347" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#cdd6f4">    /palette</tspan><tspan x="117.4" textLength="257.4" lengthAdjust="spacing" fill="#6c7086">  Open searchable command palette</tspan></text>
       <text y="401" xml:space="preserve"><tspan x="23.8" textLength="195.0" lengthAdjust="spacing" fill="#6c7086">❯ Ask anything... (/help)</tspan></text>
       <text y="437" xml:space="preserve"><tspan x="31.6" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="172.0" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 6%</tspan></text>
     </g>
