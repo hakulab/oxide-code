@@ -19,6 +19,11 @@
 ## Dependency Boundaries
 
 ```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 360
+---
 flowchart LR
   ox["crates/ox"] --> ox_tui["crates/ox-tui"] --> ox_core["crates/ox-core"]
   ox --> ox_acp["crates/ox-acp"] --> ox_core

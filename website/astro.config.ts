@@ -1,12 +1,16 @@
 import path from 'node:path';
 
+import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
+import catppuccin from '@catppuccin/starlight';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
 import { docsAssetsIntegration } from './src/lib/docs-assets-integration';
 import { remarkMermaid } from './src/lib/remark-mermaid';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
+import { SITE_CONFIG } from './src/site.config';
 
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
@@ -19,17 +23,27 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/hakulab/oxide-code',
+          href: SITE_CONFIG.repoUrl,
         },
       ],
-      customCss: ['./src/styles/catppuccin.css'],
+      customCss: ['./src/styles/global.css'],
       components: {
         Head: './src/components/Head.astro',
+        ThemeSelect: './src/components/ThemeToggle.astro',
       },
       expressiveCode: {
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
+        styleOverrides: {
+          codeBackground: 'var(--sl-color-bg-nav)',
+          borderColor: 'var(--sl-color-hairline)',
+          borderRadius: '0.5rem',
+        },
       },
       plugins: [
+        catppuccin({
+          dark: { flavor: 'mocha', accent: 'blue' },
+          light: { flavor: 'latte', accent: 'blue' },
+        }),
         starlightLinksValidator({
           exclude: ['/assets/**'],
         }),
@@ -88,27 +102,30 @@ export default defineConfig({
       ],
     }),
     docsAssetsIntegration({
-      assetsDir: '../docs/assets',
+      assetsDir: SITE_CONFIG.assetsDir,
     }),
   ],
   markdown: {
-    remarkPlugins: [
-      [
-        remarkRepoLinks,
-        {
-          docsDir: '../docs',
-          repoRoot: '..',
-          repoUrl: 'https://github.com/hakulab/oxide-code',
-          branch: 'main',
-        },
+    processor: unified({
+      remarkPlugins: [
+        [
+          remarkRepoLinks,
+          {
+            docsDir: SITE_CONFIG.docsDir,
+            repoRoot: SITE_CONFIG.repoRoot,
+            repoUrl: SITE_CONFIG.repoUrl,
+            branch: SITE_CONFIG.branch,
+          },
+        ],
+        remarkMermaid,
       ],
-      remarkMermaid,
-    ],
+    }),
   },
   vite: {
+    plugins: [tailwindcss()],
     server: {
       fs: {
-        allow: [path.resolve('..')],
+        allow: [path.resolve(SITE_CONFIG.repoRoot)],
       },
     },
   },

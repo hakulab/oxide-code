@@ -2,74 +2,27 @@
 export interface Props {
   src?: string;
   alt?: string;
+  width?: number;
+  height?: number;
 }
 
 const {
   src = '/assets/demo/ox-demo.webp',
   alt = 'oxide-code terminal UI demo running an agent session',
+  width = 3839,
+  height = 2940,
 } = Astro.props;
 ---
 
-<div class="ox-hero-demo">
-  <div class="ox-hero-chrome" aria-hidden="true">
-    <span class="ox-dot ox-dot-red"></span>
-    <span class="ox-dot ox-dot-yellow"></span>
-    <span class="ox-dot ox-dot-green"></span>
-    <span class="ox-hero-title">ox</span>
-  </div>
-  <div class="ox-hero-body">
-    <img src={src} alt={alt} loading="eager" decoding="async" />
-  </div>
+<div class="mx-auto mt-8 mb-12 max-w-5xl overflow-hidden rounded-xl shadow-[0_12px_32px_rgba(76,79,105,0.14)] dark:shadow-[0_20px_48px_rgba(0,0,0,0.35)]">
+  <img
+    class="block h-auto w-full"
+    src={src}
+    alt={alt}
+    width={width}
+    height={height}
+    loading="eager"
+    decoding="async"
+    fetchpriority="high"
+  />
 </div>
-
-<style>
-  .ox-hero-demo {
-    border: 1px solid var(--catppuccin-border);
-    border-radius: 0.75rem;
-    overflow: hidden;
-    background: var(--catppuccin-surface);
-    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.28);
-    margin: 2rem auto 3rem;
-    max-width: 64rem;
-  }
-
-  .ox-hero-chrome {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.65rem 1rem;
-    background: var(--catppuccin-surface-alt);
-    border-bottom: 1px solid var(--catppuccin-border);
-  }
-
-  .ox-dot {
-    width: 0.7rem;
-    height: 0.7rem;
-    border-radius: 999px;
-  }
-
-  .ox-dot-red {
-    background: #f38ba8;
-  }
-
-  .ox-dot-yellow {
-    background: #f9e2af;
-  }
-
-  .ox-dot-green {
-    background: #a6e3a1;
-  }
-
-  .ox-hero-title {
-    margin-left: 0.5rem;
-    font-family: var(--sl-font-mono);
-    font-size: 0.8rem;
-    color: var(--sl-color-gray-2);
-  }
-
-  .ox-hero-body img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-</style>

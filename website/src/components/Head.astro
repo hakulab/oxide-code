@@ -2,42 +2,116 @@
 import Default from '@astrojs/starlight/components/Head.astro';
 ---
 
-<Default><slot /></Default>
+<Default>
+  <slot />
+</Default>
 
 <script>
-  async function renderMermaidDiagrams() {
+  const CATPPUCCIN_MOCHA_THEME = {
+    darkMode: true,
+    fontFamily: 'var(--sl-font)',
+    textColor: '#cdd6f4',
+    primaryColor: '#313244',
+    primaryTextColor: '#cdd6f4',
+    primaryBorderColor: '#89b4fa',
+    lineColor: '#a6adc8',
+    secondaryColor: '#181825',
+    secondaryTextColor: '#bac2de',
+    tertiaryColor: '#1e1e2e',
+    tertiaryTextColor: '#a6adc8',
+    background: '#1e1e2e',
+    mainBkg: '#313244',
+    clusterBkg: '#181825',
+    clusterBorder: '#45475a',
+    edgeLabelBackground: '#1e1e2e',
+  };
+
+  const CATPPUCCIN_LATTE_THEME = {
+    darkMode: false,
+    fontFamily: 'var(--sl-font)',
+    textColor: '#4c4f69',
+    primaryColor: '#e6e9ef',
+    primaryTextColor: '#4c4f69',
+    primaryBorderColor: '#1e66f5',
+    lineColor: '#5c5f77',
+    secondaryColor: '#dce0e8',
+    secondaryTextColor: '#5c5f77',
+    tertiaryColor: '#eff1f5',
+    tertiaryTextColor: '#6c6f85',
+    background: '#eff1f5',
+    mainBkg: '#e6e9ef',
+    clusterBkg: '#dce0e8',
+    clusterBorder: '#bcc0cc',
+    edgeLabelBackground: '#eff1f5',
+  };
+
+  const mermaidSources = new WeakMap<HTMLElement, string>();
+  let renderInFlight = false;
+  let renderPending = false;
+
+  async function runMermaidRender() {
     const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
-    if (blocks.length === 0) return;
+    if (blocks.length === 0) {
+      return;
+    }
 
     const { default: mermaid } = await import('mermaid');
-    const isLight = document.documentElement.dataset.theme === 'light';
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
     mermaid.initialize({
       startOnLoad: false,
-      theme: isLight ? 'default' : 'dark',
+      securityLevel: 'strict',
+      theme: 'base',
+      themeVariables: theme === 'light' ? CATPPUCCIN_LATTE_THEME : CATPPUCCIN_MOCHA_THEME,
+      flowchart: {
+        wrappingWidth: 360,
+      },
     });
 
     for (const block of blocks) {
-      if (!block.dataset.mermaidSource) {
-        block.dataset.mermaidSource = block.textContent ?? '';
+      let source = mermaidSources.get(block);
+      if (source === undefined) {
+        source = block.textContent ?? '';
+        mermaidSources.set(block, source);
       }
       block.removeAttribute('data-processed');
-      block.textContent = block.dataset.mermaidSource;
+      block.removeAttribute('data-mermaid-theme');
+      block.textContent = source;
     }
 
     await mermaid.run({ nodes: blocks });
+
+    for (const block of blocks) {
+      block.dataset.mermaidTheme = theme;
+    }
+  }
+
+  async function renderMermaidDiagrams() {
+    if (renderInFlight) {
+      renderPending = true;
+      return;
+    }
+    renderInFlight = true;
+    try {
+      do {
+        renderPending = false;
+        await runMermaidRender();
+      } while (renderPending);
+    } catch (error) {
+      console.error('Failed to render Mermaid diagrams:', error);
+    } finally {
+      renderInFlight = false;
+    }
   }
 
   void renderMermaidDiagrams();
 
   if (document.querySelector('pre.mermaid')) {
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.attributeName === 'data-theme') {
-          void renderMermaidDiagrams();
-          break;
-        }
-      }
+    const observer = new MutationObserver(() => {
+      void renderMermaidDiagrams();
     });
-    observer.observe(document.documentElement, { attributes: true });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
   }
 </script>

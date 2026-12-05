@@ -4,7 +4,7 @@ description: Minimal Rust core AI coding agent harness with external extension p
 template: splash
 hero:
   title: oxide-code
-  tagline: Minimal Rust core AI coding agent harness with process-isolated external extensions, declarative TUI, and ACP support.
+  tagline: Minimal Rust AI coding agent harness with out-of-process extensions, declarative TUI, and ACP.
   actions:
     - text: Get Started
       link: /guides/getting-started/
@@ -16,9 +16,27 @@ hero:
       variant: minimal
 ---
 
-import FeatureGrid from '../../components/FeatureGrid.astro';
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
 import HeroDemo from '../../components/HeroDemo.astro';
 
 <HeroDemo />
 
-<FeatureGrid />
+<CardGrid>
+  <Card title="Minimal Rust Core" icon="rocket">
+    Single-binary session loop with SQLite persistence and built-in tools. [Architecture
+    →](/architecture/overview/)
+  </Card>
+  <Card title="Out-of-Process Plugins" icon="puzzle">
+    Extend tools, MCP, hooks, and compaction over stdio JSON-RPC. [Plugin protocol
+    →](/reference/extensions/plugin-protocol/)
+  </Card>
+  <Card title="Declarative TUI" icon="setting">
+    Customize layout, themes, glyphs, and statusline presets in TOML. [TUI reference
+    →](/reference/tui/tui/)
+  </Card>
+  <Card title="ACP & Nix" icon="laptop">
+    Native Agent Client Protocol server with flake overlay and Home Manager. [Nix guide
+    →](/guides/nix/)
+  </Card>
+</CardGrid>

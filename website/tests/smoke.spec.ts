@@ -19,11 +19,19 @@ test.describe('oxide-code docs smoke tests', () => {
       .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
       .toBe(true);
 
-    const themeSelect = page.locator('starlight-theme-select select').first();
-    await themeSelect.selectOption('light');
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await themeSelect.selectOption('dark');
+    const themeToggle = page.locator('starlight-theme-toggle button').first();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
 
     expect(errors).toEqual([]);
   });
@@ -44,7 +52,9 @@ test.describe('oxide-code docs smoke tests', () => {
     });
   });
 
-  test('getting-started and themes pages load with SVGs and zero errors', async ({ page }) => {
+  test('getting-started and themes pages load with SVGs, source links, and editUrl', async ({
+    page,
+  }) => {
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -67,6 +77,70 @@ test.describe('oxide-code docs smoke tests', () => {
         .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
         .toBe(true);
     }
+
+    await expect(
+      page
+        .locator(
+          'a[href="https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml"]',
+        )
+        .first(),
+    ).toBeVisible();
+
+    await expect(
+      page.locator(
+        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/reference/tui/themes.md"]',
+      ),
+    ).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('architecture overview renders Mermaid SVG across dark and light theme toggles', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        errors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/architecture/overview/');
+    await expect(page.locator('h1')).toContainText('Architecture Overview');
+
+    const expectRenderedMermaid = async (theme: 'dark' | 'light') => {
+      const svg = page.locator(`pre.mermaid[data-mermaid-theme="${theme}"] svg`).first();
+      await expect(svg).toBeVisible({ timeout: 15_000 });
+      await expect
+        .poll(async () => {
+          const box = await svg.boundingBox();
+          return box ? Math.min(box.width, box.height) : 0;
+        })
+        .toBeGreaterThan(0);
+    };
+
+    const initialTheme =
+      (await page.locator('html').getAttribute('data-theme')) === 'light' ? 'light' : 'dark';
+    await expectRenderedMermaid(initialTheme);
+
+    const themeToggle = page.locator('starlight-theme-toggle button').first();
+    for (const nextTheme of ['dark', 'light'] as const) {
+      await themeToggle.click();
+      await expect(themeToggle).toHaveAttribute('data-theme-preference', nextTheme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
+      await expectRenderedMermaid(nextTheme);
+    }
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+    await expectRenderedMermaid(initialTheme);
+
+    await expect(
+      page.locator(
+        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/architecture/overview.md"]',
+      ),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });

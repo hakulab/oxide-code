@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import type { AstroIntegration } from 'astro';
 
+import { isSubPath } from './paths';
+
 export interface DocsAssetsOptions {
   /** Directory containing static docs assets (relative to websiteDir or absolute). */
   assetsDir: string;
@@ -53,10 +55,7 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
                       return;
                     }
                     const filePath = path.resolve(absAssetsDir, rel);
-                    if (
-                      filePath === absAssetsDir ||
-                      !filePath.startsWith(absAssetsDir + path.sep)
-                    ) {
+                    if (!isSubPath(absAssetsDir, filePath)) {
                       next();
                       return;
                     }
@@ -81,6 +80,11 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
         });
       },
       'astro:build:done': async ({ dir }) => {
+        try {
+          await fs.access(absAssetsDir);
+        } catch {
+          return;
+        }
         const outDir = fileURLToPath(dir);
         const dest = path.join(outDir, outSubdir);
         await fs.cp(absAssetsDir, dest, { recursive: true });

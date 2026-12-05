@@ -21,7 +21,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Documentation
 
-Start with the [Getting Started guide](docs/guides/getting-started.md), read [Building Plugins](docs/guides/building-plugins.md) to extend `ox`, or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
+Browse the online documentation at [ox.hakula.xyz](https://ox.hakula.xyz), or read locally in the repository: start with the [Getting Started guide](docs/guides/getting-started.md), read [Building Plugins](docs/guides/building-plugins.md) to extend `ox`, or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
 
 ## Development
 

@@ -1,0 +1,45 @@
+/* Place catppuccin after utilities so @catppuccin/starlight tokens override @astrojs/starlight-tailwind defaults. */
+@layer base, starlight, theme, components, utilities, catppuccin;
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+@layer components {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .sl-markdown-content td code {
+    white-space: nowrap;
+  }
+
+  .sl-markdown-content th {
+    white-space: nowrap;
+  }
+
+  .sl-markdown-content td:last-child {
+    min-width: 12rem;
+  }
+
+  pre.mermaid {
+    display: flex;
+    justify-content: center;
+    overflow-x: auto;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 0.5rem;
+    background: transparent;
+    padding: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
