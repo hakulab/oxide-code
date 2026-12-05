@@ -107,7 +107,7 @@
               "ox-plugin-mcp"
             ];
             meta = {
-              description = "MCP client plugin for oxide-code";
+              description = "MCP bridge plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
               license = pkgs.lib.licenses.mit;
               mainProgram = "ox-plugin-mcp";
