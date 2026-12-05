@@ -505,6 +505,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
 #[test]
 fn render_statusline_uses_transparent_track_only_for_pill_style() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+    let expected_fg = theme.chrome.status_bar.fg.expect("mocha status_bar fg");
     let expected_bar_bg = theme.chrome.status_bar.bg.expect("mocha status_bar bg");
 
     let pill_app = App::new("m")
@@ -525,6 +526,7 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
     assert_eq!(pill_buf[(0, 0)].symbol(), "\u{e0b6}");
     assert_eq!(pill_buf[(0, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].bg, Color::Reset);
+    assert_eq!(pill_buf[(39, 0)].fg, expected_fg);
 
     for style in [StatusLineStyle::Plain, StatusLineStyle::Powerline] {
         let app = App::new("m")
@@ -547,6 +549,23 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
             "trailing track cell for {style:?}"
         );
     }
+
+    let mut ext_app = App::new("m").with_statusline(
+        StatusLineConfig::with_command(vec!["statusline".into()]).with_style(StatusLineStyle::Pill),
+    );
+    ext_app.set_external_statusline(Some("ext".into()));
+    let mut ext_term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
+    _ = ext_term
+        .draw(|frame| {
+            render_statusline(
+                &ext_app,
+                render_ctx(&theme, false),
+                frame,
+                Rect::new(0, 0, 40, 1),
+            );
+        })
+        .expect("draw external statusline");
+    assert_eq!(ext_term.backend().buffer()[(39, 0)].bg, expected_bar_bg);
 }
 
 #[test]
