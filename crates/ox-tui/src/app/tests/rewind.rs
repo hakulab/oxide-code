@@ -1,11 +1,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-
 use super::{key, type_text};
 
 #[test]

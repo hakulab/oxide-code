@@ -5,14 +5,13 @@ use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
+pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
-
-pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
 
 use crate::app::{App, AppStatus};
 use crate::style::theme::{RenderCtx, Theme};

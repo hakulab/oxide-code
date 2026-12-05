@@ -2,19 +2,17 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
-use tempfile::TempDir;
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use tempfile::TempDir;
 
 use super::super::{App, AppAction, TranscriptEntry};
+use super::{key, type_text};
 use crate::input::command::CommandEffect;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
-
-use super::{key, type_text};
 
 #[test]
 fn handle_key_routes_slash_commands_and_overlays() {

@@ -7,9 +7,8 @@ use std::path::Path;
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
-
 use ox_core::attachments::infer_media_type;
+use serde::{Deserialize, Serialize};
 
 /// Environment variable pointing to a forwarded Unix domain socket serving `ox clip-serve`.
 pub const CLIPBOARD_SOCK_ENV: &str = "OX_CLIPBOARD_SOCK";

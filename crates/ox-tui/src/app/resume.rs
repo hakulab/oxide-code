@@ -1,7 +1,6 @@
 //! Fullscreen searchable `/resume` session picker state and key handling.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::message::{Message, Role};
 use ox_core::session::SessionSummary;
 

@@ -5,7 +5,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::config::KeybindingsConfig;
 
 /// Errors produced while parsing or applying keybinding configuration.

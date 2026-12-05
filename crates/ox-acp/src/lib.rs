@@ -9,9 +9,8 @@ mod server;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use tokio::io::{AsyncRead, AsyncWrite};
-
 use ox_core::agent::Agent;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
@@ -45,11 +44,6 @@ mod tests {
     use anyhow::{Result, anyhow};
     use async_trait::async_trait;
     use futures_util::stream;
-    use serde_json::{Value, json};
-    use tempfile::TempDir;
-    use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, duplex};
-    use tokio::task::JoinHandle;
-
     use ox_core::agent::{Agent, AgentConfig};
     use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
     use ox_core::test_support::ScriptedWire;
@@ -57,6 +51,10 @@ mod tests {
     use ox_jsonrpc::{
         INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
     };
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, duplex};
+    use tokio::task::JoinHandle;
 
     use super::*;
 

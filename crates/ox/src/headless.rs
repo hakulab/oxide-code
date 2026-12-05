@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-
 use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
@@ -304,8 +303,6 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::{formatdoc, indoc};
-    use tempfile::TempDir;
-
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
     use ox_core::client::{
         ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
@@ -318,6 +315,7 @@ mod tests {
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
     use ox_core::trust::TrustDecision;
+    use tempfile::TempDir;
 
     use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
     use crate::sessions::SessionMode;

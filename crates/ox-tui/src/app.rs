@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tokio::sync::mpsc;
-
 use ox_core::client::Usage;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::Message;
@@ -20,6 +18,7 @@ use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
+use tokio::sync::mpsc;
 
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;

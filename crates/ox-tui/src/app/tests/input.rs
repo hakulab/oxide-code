@@ -1,17 +1,15 @@
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent, MouseEventKind,
 };
-
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
+use super::{key, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
-
-use super::{key, type_text};
 
 #[test]
 fn handle_key_edits_input_and_submits() {

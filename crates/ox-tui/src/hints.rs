@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 use ox_core::plugin::PluginHint;
 use ox_core::state::StateStore;
+use serde::{Deserialize, Serialize};
 
 use crate::style::config::TuiHintsConfig;
 

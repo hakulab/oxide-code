@@ -3,11 +3,6 @@
 use std::fmt::Write as _;
 
 use indoc::indoc;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use serde_json::json;
-use sha2::{Digest as _, Sha256};
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_tui::{
@@ -15,6 +10,10 @@ use ox_tui::{
     resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
 
 const COLS: u16 = 96;
 const ROWS: u16 = 30;

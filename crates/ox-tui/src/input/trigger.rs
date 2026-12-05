@@ -366,9 +366,8 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use tempfile::TempDir;
-
     use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+    use tempfile::TempDir;
 
     use super::{TriggerContext, TriggerRouter, expand_inline_skills};
     use crate::input::command::CommandRegistry;

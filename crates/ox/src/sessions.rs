@@ -5,7 +5,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-
 use ox_core::message::Message;
 use ox_core::session::{SessionStore, generate_session_id};
 
@@ -275,7 +274,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use indoc::indoc;
-
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
 

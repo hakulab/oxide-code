@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
-use serde::Deserialize;
-
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{AttachmentSource, ContentBlock};
+use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]

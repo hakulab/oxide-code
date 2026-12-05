@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-
 use ox_core::attachments::infer_media_type;
 
 /// Outcome of inserting pasted text into [`PasteStore`].

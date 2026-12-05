@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ox_jsonrpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-
-use ox_jsonrpc::RpcError;
 
 use crate::catalog::InputModality;
 use crate::hooks::{

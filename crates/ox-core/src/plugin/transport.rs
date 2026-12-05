@@ -5,11 +5,10 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
 use tokio::process::{Child, Command};
-
-use ox_jsonrpc::RpcError;
 
 use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
 

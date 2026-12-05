@@ -9,10 +9,9 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use ox_core::xdg;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
-
-use ox_core::xdg;
 
 /// Environment variable that overrides the log filter (takes precedence over `RUST_LOG`).
 const OX_LOG_ENV: &str = "OX_LOG";

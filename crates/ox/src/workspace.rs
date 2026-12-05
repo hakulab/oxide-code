@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use tokio::sync::mpsc;
-
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
@@ -23,6 +21,7 @@ use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
+use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::attach_optional_plugins;
@@ -278,9 +277,8 @@ fn resolve_workspace_trust_in_store(
 
 #[cfg(test)]
 mod tests {
-    use tempfile::TempDir;
-
     use ox_core::trust::{TrustDecision, TrustStore};
+    use tempfile::TempDir;
 
     use super::resolve_workspace_trust_in_store;
 

@@ -3,10 +3,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::render;
+use super::render_to_string;
 use crate::app::App;
 use crate::input::overlay::Overlay;
-
-use super::render_to_string;
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {

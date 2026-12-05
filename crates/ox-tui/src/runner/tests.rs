@@ -4,14 +4,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream;
+use ox_core::client::{
+    ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage, Wire,
+};
 use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
 use tokio::sync::mpsc;
-
-use ox_core::client::{
-    ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage, Wire,
-};
 
 mod commands;
 mod loop_events;

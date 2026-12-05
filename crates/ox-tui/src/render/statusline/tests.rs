@@ -1,12 +1,11 @@
+use ox_core::agent::AgentEvent;
+use ox_core::client::Usage;
+use ox_core::compaction::CompactionTrigger;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-
-use ox_core::agent::AgentEvent;
-use ox_core::client::Usage;
-use ox_core::compaction::CompactionTrigger;
 
 use super::{
     ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,

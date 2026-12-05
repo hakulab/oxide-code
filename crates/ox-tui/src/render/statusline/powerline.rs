@@ -1,14 +1,12 @@
 //! Powerline-style statusline renderer.
 
+use ox_core::config::StatusLineConfig;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use ox_core::config::StatusLineConfig;
-
-use crate::style::theme::Theme;
-
 use super::plain::{SegmentRenderCtx, render_segment};
 use super::{RightAlignOpts, StatusContext, append_right_aligned, contrast_fg_for};
+use crate::style::theme::Theme;
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,

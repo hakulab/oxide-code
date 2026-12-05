@@ -9,12 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use indoc::indoc;
+use ox_jsonrpc::{Response, RpcError, parse_request, read_line, write_message};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-
-use ox_jsonrpc::{Response, RpcError, parse_request, read_line, write_message};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
@@ -417,13 +416,12 @@ where
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-    use tempfile::TempDir;
-    use tokio::io::{BufReader, duplex};
-
     use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginManifest};
     use ox_core::state::{StateStore, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::io::{BufReader, duplex};
 
     use super::{MS_PER_DAY, StatsRange, UsageSummary, format_usage_markdown, serve};
 

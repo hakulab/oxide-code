@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
@@ -402,11 +401,10 @@ mod tests {
     use std::path::PathBuf;
 
     use indoc::indoc;
-    use tempfile::{NamedTempFile, TempDir};
-
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_tui::Theme;
+    use tempfile::{NamedTempFile, TempDir};
 
     use super::{
         ProviderLookup, build_wire, resolve_default_config_path_from, resolve_provider,

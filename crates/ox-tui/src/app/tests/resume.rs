@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-
 use super::{key, type_text};
 
 #[test]

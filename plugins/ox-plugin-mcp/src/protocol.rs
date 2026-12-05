@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
+pub use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-pub use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
 
 /// Separator placed between the MCP server name and the MCP tool name.
 pub const TOOL_NAME_SEPARATOR: &str = "__";

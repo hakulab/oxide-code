@@ -4,12 +4,11 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 
 use indoc::indoc;
+use ox_core::session::SessionStore;
 use serde_json::Value;
 use tempfile::{NamedTempFile, TempDir};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-use ox_core::session::SessionStore;
 
 fn ox_bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ox"))
