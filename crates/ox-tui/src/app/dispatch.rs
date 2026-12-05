@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 
 use ox_core::agent::SteeringMode;
-use ox_core::attachments::load_attachment_from_path;
+use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
 use ox_core::session::is_user_turn;
 
@@ -15,10 +15,13 @@ use super::{
     App, AppAction, FullscreenMode, OverlayKind, PendingAttachment, PendingChord, RewindState,
     format_attachment_label, message_text,
 };
+use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
-use crate::input::paste::{PasteResult, parse_pasted_file_paths};
+use crate::input::paste::{
+    PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
+};
 use crate::input::trigger::{
     TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
     expand_inline_skills,
@@ -39,14 +42,35 @@ impl App {
     ///
     /// Paste events are ignored while a fullscreen mode or inline overlay is open.
     pub fn handle_paste(&mut self, text: String) {
+        self.handle_paste_with_remote(text, is_remote_session());
+    }
+
+    pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
         if self.fullscreen.is_some() || self.overlay.is_some() {
+            return;
+        }
+        if let Some(img) = parse_pasted_data_uri(&text) {
+            self.attach_bytes(&img.bytes, img.media_type, Some(img.filename.to_owned()));
             return;
         }
         let media_paths = parse_pasted_file_paths(&text);
         if !media_paths.is_empty() {
             self.attach_pasted_paths(media_paths);
             return;
+        }
+        if is_remote {
+            let missing_local = parse_missing_local_media_paths(&text);
+            if let Some(first) = missing_local.first() {
+                self.push_system_message(format!(
+                    "Cannot attach `{}`: file does not exist on this remote host (it looks like a \
+                     local workstation path). Forward your clipboard with `ox clip-serve` and \
+                     `OX_CLIPBOARD_SOCK`, paste a `data:image/...;base64,...` URI, or copy the \
+                     file with `scp`.",
+                    first.display()
+                ));
+                return;
+            }
         }
         let max_lines = self.tui_config.input.paste.fold_lines;
         let max_chars = self.tui_config.input.paste.fold_chars;
@@ -57,6 +81,41 @@ impl App {
         self.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
+    }
+
+    /// Stages raw bytes as a pending attachment (for example from a pasted data URI or clipboard).
+    pub fn attach_bytes(
+        &mut self,
+        bytes: &[u8],
+        media_type: impl Into<String>,
+        filename: Option<String>,
+    ) {
+        let media_type = media_type.into();
+        let filename = filename.or_else(|| Some(default_pasted_filename(&media_type).to_owned()));
+        match attachment_from_bytes(
+            bytes,
+            media_type,
+            filename,
+            self.composer.attachment_max_bytes,
+        ) {
+            Ok(block) => {
+                let label = match &block {
+                    ContentBlock::Attachment {
+                        media_type,
+                        filename,
+                        ..
+                    } => format_attachment_label(media_type, filename.as_deref()),
+                    _ => "[attachment]".to_owned(),
+                };
+                self.composer
+                    .pending_attachments
+                    .push(PendingAttachment { label, block });
+            }
+
+            Err(err) => {
+                self.push_system_message(format!("failed to attach image: {err}"));
+            }
+        }
     }
 
     fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
@@ -497,6 +556,7 @@ impl App {
                 None
             }
             CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
+            CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
             CommandId::OpenRewind => {
                 self.open_rewind_picker(true);
                 None
@@ -1023,5 +1083,15 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
         format!("{prefix}…")
     } else {
         prefix
+    }
+}
+
+fn default_pasted_filename(media_type: &str) -> &'static str {
+    match media_type {
+        "image/png" => "clipboard.png",
+        "image/jpeg" => "clipboard.jpg",
+        "image/webp" => "clipboard.webp",
+        "image/gif" => "clipboard.gif",
+        _ => "clipboard.bin",
     }
 }

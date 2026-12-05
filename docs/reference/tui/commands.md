@@ -72,6 +72,7 @@ While the non-blocking completion popup is open, `Up` and `Down` navigate candid
 | `Ctrl+Y`                                    | `yank`               | Yank the most recently killed text at the cursor                                                            |
 | `Ctrl+_`, `Cmd+Z`                           | `undo`               | Undo last input edit                                                                                        |
 | `Cmd+Shift+Z`, `Alt+Shift+_`                | `redo`               | Redo last undone input edit                                                                                 |
+| `Ctrl+V`, `Alt+V`                           | `paste-clipboard`    | Paste an image or text from `OX_CLIPBOARD_SOCK` (`ox clip-serve`) or the local OS clipboard                 |
 | `Up`, `Ctrl+P`                              | `history-prev`       | Move up a line in multi-line input or navigate to the previous prompt in session history                    |
 | `Down`, `Ctrl+N`                            | `history-next`       | Move down a line in multi-line input or navigate to the next prompt in session history                      |
 | `Ctrl+R`                                    | `reverse-search`     | Open interactive reverse search over session prompt history                                                 |

@@ -868,3 +868,57 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
     app.handle_paste("pasted text".into());
     assert!(app.active_hint().is_none());
 }
+
+#[test]
+fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use ox_core::message::{AttachmentSource, ContentBlock};
+
+    let mut app = App::new("test-model");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+    let b64 = STANDARD.encode(png_bytes);
+    let uri = format!("data:image/png;base64,{b64}");
+
+    app.handle_paste_with_remote(uri, false);
+
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(
+        app.pending_attachments()[0].block,
+        ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("pasted-image.png".into()),
+            source: AttachmentSource::Base64 { data: b64 },
+        }
+    );
+}
+
+#[test]
+fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
+    let mut app = App::new("test-model");
+    app.handle_paste_with_remote("/Users/alice/Desktop/screenshot.png".into(), true);
+
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments(), []);
+    let Some(TranscriptEntry::System(msg)) = app.entries().last() else {
+        panic!("expected system notice for missing remote media path");
+    };
+    assert!(msg.contains("OX_CLIPBOARD_SOCK"));
+    assert!(msg.contains("ox clip-serve"));
+    assert!(msg.contains("data:image/...;base64,..."));
+    assert!(msg.contains("scp"));
+}
+
+#[test]
+fn paste_clipboard_keybindings_return_paste_clipboard_action() {
+    let mut app = App::new("test-model");
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+        Some(AppAction::PasteClipboard)
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT)),
+        Some(AppAction::PasteClipboard)
+    );
+}

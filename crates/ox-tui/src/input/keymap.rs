@@ -352,6 +352,8 @@ pub enum CommandId {
     Undo,
     /// Redo the last undone edit to the input buffer.
     Redo,
+    /// Paste an image or text from the clipboard (or `OX_CLIPBOARD_SOCK`).
+    PasteClipboard,
     /// Move up a line in multi-line input or recall the previous prompt from history.
     HistoryPrev,
     /// Move down a line in multi-line input or recall the next prompt from history.
@@ -407,6 +409,7 @@ impl CommandId {
         Self::Yank,
         Self::Undo,
         Self::Redo,
+        Self::PasteClipboard,
         Self::HistoryPrev,
         Self::HistoryNext,
         Self::ReverseSearch,
@@ -448,6 +451,7 @@ impl CommandId {
             Self::Yank => "yank",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::PasteClipboard => "paste-clipboard",
             Self::HistoryPrev => "history-prev",
             Self::HistoryNext => "history-next",
             Self::ReverseSearch => "reverse-search",
@@ -496,6 +500,7 @@ impl CommandId {
             Self::Yank => "Yank killed text",
             Self::Undo => "Undo last input edit",
             Self::Redo => "Redo last undone input edit",
+            Self::PasteClipboard => "Paste image or text from clipboard",
             Self::HistoryPrev => "Move up or previous prompt in history",
             Self::HistoryNext => "Move down or next prompt in history",
             Self::ReverseSearch => "Reverse search prompt history",
@@ -661,6 +666,8 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
     insert_chord(bindings, KeyChord::ctrl('y'), CommandId::Yank);
     bind_default_undo_redo(bindings);
+    insert_chord(bindings, KeyChord::ctrl('v'), CommandId::PasteClipboard);
+    insert_chord(bindings, KeyChord::alt('v'), CommandId::PasteClipboard);
 
     // History and search
     insert_chord(

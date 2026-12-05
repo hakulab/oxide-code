@@ -544,6 +544,12 @@ impl App {
         &self.composer.pending_attachments
     }
 
+    /// Returns the maximum allowed attachment payload size in bytes.
+    #[must_use]
+    pub const fn attachment_max_bytes(&self) -> usize {
+        self.composer.attachment_max_bytes
+    }
+
     /// Stages a file attachment chip above the input composer.
     pub fn push_pending_attachment(&mut self, attachment: PendingAttachment) {
         self.composer.pending_attachments.push(attachment);

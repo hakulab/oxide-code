@@ -153,6 +153,8 @@ pub enum AppAction {
     ShowStats(StatsRange),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
+    /// Read an image or text from `OX_CLIPBOARD_SOCK` or the local OS clipboard.
+    PasteClipboard,
     /// Write UTF-8 text content to a file on disk.
     WriteFile {
         /// Destination file path.

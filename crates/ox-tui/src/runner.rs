@@ -490,6 +490,8 @@ where
 
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
 
+        AppAction::PasteClipboard => paste_from_clipboard(ctx.app).await,
+
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
 
         AppAction::InvokePluginCommand {
@@ -694,6 +696,29 @@ fn handle_show_stats(app: &mut App, range: StatsRange) {
 
 fn copy_and_report(app: &mut App, text: &str) {
     copy_and_report_to(app, &mut io::stdout(), text);
+}
+
+async fn paste_from_clipboard(app: &mut App) {
+    let max_bytes = app.attachment_max_bytes();
+    let result =
+        tokio::task::spawn_blocking(move || crate::clipboard::read_clipboard(max_bytes)).await;
+    match result {
+        Ok(Ok(crate::clipboard::ClipboardContent::Image { media_type, bytes })) => {
+            app.attach_bytes(&bytes, media_type, None);
+        }
+
+        Ok(Ok(crate::clipboard::ClipboardContent::Text(text))) => {
+            app.handle_paste(text);
+        }
+
+        Ok(Err(err)) => {
+            app.push_system_message(format!("clipboard paste failed: {err}"));
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("clipboard paste failed: {err}"));
+        }
+    }
 }
 
 fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
