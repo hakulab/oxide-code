@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import catppuccin from '@catppuccin/starlight';
 import tailwindcss from '@tailwindcss/vite';
@@ -98,18 +99,20 @@ export default defineConfig({
     }),
   ],
   markdown: {
-    remarkPlugins: [
-      [
-        remarkRepoLinks,
-        {
-          docsDir: '../docs',
-          repoRoot: '..',
-          repoUrl: 'https://github.com/hakulab/oxide-code',
-          branch: 'main',
-        },
+    processor: unified({
+      remarkPlugins: [
+        [
+          remarkRepoLinks,
+          {
+            docsDir: '../docs',
+            repoRoot: '..',
+            repoUrl: 'https://github.com/hakulab/oxide-code',
+            branch: 'main',
+          },
+        ],
+        remarkMermaid,
       ],
-      remarkMermaid,
-    ],
+    }),
   },
   vite: {
     plugins: [tailwindcss()],

@@ -10,8 +10,6 @@ const {
 } = Astro.props;
 ---
 
-<div
-  class="mx-auto mt-8 mb-12 max-w-5xl overflow-hidden rounded-xl border border-[var(--sl-color-hairline)] shadow-[0_20px_48px_rgba(0,0,0,0.28)]"
->
+<div class="mx-auto mt-8 mb-12 max-w-5xl overflow-hidden rounded-xl border border-(--sl-color-hairline) shadow-[0_20px_48px_rgba(0,0,0,0.28)]">
   <img class="block h-auto w-full" src={src} alt={alt} loading="eager" decoding="async" />
 </div>
