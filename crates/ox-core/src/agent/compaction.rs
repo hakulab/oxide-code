@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use super::tools::inject_always_active_skills;
+use super::{Agent, AgentConfig, AgentEvent, RunContext, SystemPromptRefresher};
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, prune_deferred_tools,
@@ -11,9 +13,6 @@ use crate::compaction::{
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::session::{SessionError, SessionStore};
-
-use super::tools::inject_always_active_skills;
-use super::{Agent, AgentConfig, AgentEvent, RunContext, SystemPromptRefresher};
 
 impl Agent {
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any

@@ -193,9 +193,8 @@ fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
 
 #[cfg(test)]
 mod tests {
-    use crate::style::theme::Theme;
-
     use super::{HighlightState, MAX_HIGHLIGHT_LINE_BYTES, highlight_code_line};
+    use crate::style::theme::Theme;
 
     #[test]
     fn highlights_rust_keywords_types_strings_numbers_comments_and_lifetimes() {

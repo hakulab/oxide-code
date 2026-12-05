@@ -10,15 +10,14 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::render::highlight::{HighlightState, highlight_code_line};
-use crate::style::theme::Theme;
-
 pub use self::cache::{
     MarkdownCache, render_markdown_incremental, render_markdown_incremental_with_options,
 };
 use self::links::push_autolinked_spans;
 pub use self::links::{Hyperlink, extract_links, format_osc8};
 use self::table::{ParsedTable, render_table};
+use crate::render::highlight::{HighlightState, highlight_code_line};
+use crate::style::theme::Theme;
 
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";

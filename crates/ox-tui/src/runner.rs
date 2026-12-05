@@ -25,14 +25,13 @@ use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError, PluginHint};
 use ox_core::state::{UsageEvent, now_millis};
 
+use self::statusline::StatuslineRefresher;
+use self::terminal::{TerminalGuard, suspend_and_edit};
 use crate::app::{App, AppAction};
 use crate::input::command::{StatsRange, format_usage_summary_markdown};
 use crate::render::ui::render;
 use crate::style::theme::Theme;
 use crate::transcript::text_line_and_byte_counts;
-
-use self::statusline::StatuslineRefresher;
-use self::terminal::{TerminalGuard, suspend_and_edit};
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;

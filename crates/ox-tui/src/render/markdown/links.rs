@@ -4,9 +4,8 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use crate::style::theme::Theme;
-
 use super::parser_options;
+use crate::style::theme::Theme;
 
 /// A parsed hyperlink extracted from Markdown text.
 #[derive(Debug, Clone, PartialEq, Eq)]

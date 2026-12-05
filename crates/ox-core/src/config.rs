@@ -311,10 +311,9 @@ impl Config {
 mod tests {
     use indoc::indoc;
 
+    use super::*;
     use crate::client::ReasoningEffort;
     use crate::memory::MemoryMode;
-
-    use super::*;
 
     #[test]
     fn config_parses_from_toml() {

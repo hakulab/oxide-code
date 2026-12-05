@@ -3,9 +3,8 @@
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use crate::style::theme::Theme;
-
 use super::render_markdown_with_options;
+use crate::style::theme::Theme;
 
 /// Incremental Markdown block cache for streaming assistant responses.
 ///

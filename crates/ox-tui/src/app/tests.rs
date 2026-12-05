@@ -12,6 +12,10 @@ use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 
+use super::{
+    App, AppAction, AppStatus, FullscreenMode, SubagentState, SubagentStatus, ToolCallStatus,
+    TranscriptEntry,
+};
 use crate::input::command::CommandEffect;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -19,11 +23,6 @@ use crate::style::config::{
     TuiConfigPatch, TuiInputPatch, TuiMousePatch, TuiTriggerPatch, resolve_tui_config,
 };
 use crate::style::theme::Theme;
-
-use super::{
-    App, AppAction, AppStatus, FullscreenMode, SubagentState, SubagentStatus, ToolCallStatus,
-    TranscriptEntry,
-};
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)

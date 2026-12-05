@@ -7,9 +7,8 @@ use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_core::state::now_millis;
 
-use crate::hints::HintContext;
-
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
+use crate::hints::HintContext;
 
 impl App {
     /// Records a submitted user prompt and attachments, transitions to thinking, and returns the

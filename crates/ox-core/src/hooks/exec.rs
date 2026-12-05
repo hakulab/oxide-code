@@ -7,12 +7,11 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use crate::plugin::PluginHookResult;
-
 use super::{
     DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookError, HookInput, HookOutcome, HookSpecificOutput,
     PermissionHookOutcome,
 };
+use crate::plugin::PluginHookResult;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]

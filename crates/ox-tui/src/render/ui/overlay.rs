@@ -7,10 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
+use super::{ASCII_BORDER_SET, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::style::theme::RenderCtx;
-
-use super::{ASCII_BORDER_SET, visible_window};
 
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;

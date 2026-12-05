@@ -5,13 +5,12 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::steering::cancelled_or_pending;
+use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{SkillRegistry, format_skill_block};
 use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas};
-
-use super::steering::cancelled_or_pending;
-use super::{AgentEvent, RunContext, append_system_context};
 
 pub(super) async fn execute_tools(
     ctx: &RunContext,

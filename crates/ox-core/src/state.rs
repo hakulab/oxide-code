@@ -9,9 +9,8 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::sqlite;
-use crate::xdg;
-
 pub use crate::sqlite::now_millis;
+use crate::xdg;
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 

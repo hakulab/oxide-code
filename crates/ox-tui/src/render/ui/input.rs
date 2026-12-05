@@ -7,12 +7,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
+use super::{ASCII_BORDER_SET, inset_horizontal};
 use crate::app::{App, PendingAttachment};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiInputConfig};
 use crate::style::theme::RenderCtx;
-
-use super::{ASCII_BORDER_SET, inset_horizontal};
 
 fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     let inner_width = match cfg.border {

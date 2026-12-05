@@ -10,13 +10,12 @@ use std::sync::Arc;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
+pub(crate) use self::builtins::format_skill_block;
+pub use self::builtins::format_usage_summary_markdown;
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
-
-pub(crate) use self::builtins::format_skill_block;
-pub use self::builtins::format_usage_summary_markdown;
 
 /// Core built-in commands that plugins and skills cannot shadow.
 const PROTECTED_BUILTINS: &[&str] = &[

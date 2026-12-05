@@ -8,10 +8,9 @@ use indoc::indoc;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 
+use super::SessionError;
 use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite;
-
-use super::SessionError;
 
 pub(super) const CURRENT_SCHEMA_VERSION: u32 = 1;
 

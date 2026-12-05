@@ -18,6 +18,15 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 pub use tokio_util::sync::CancellationToken;
 
+use self::compaction::maybe_auto_compact;
+use self::hooks::{
+    finish_run_hooks, run_session_end_hook, run_session_start_hooks, run_turn_end_hook,
+};
+use self::steering::inject_steering;
+pub use self::steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
+pub(crate) use self::tools::extract_file_path;
+use self::tools::{execute_tools, inject_always_active_skills};
+use self::turn::run_turn;
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
@@ -28,16 +37,6 @@ use crate::plugin::PluginManager;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
-
-use self::compaction::maybe_auto_compact;
-use self::hooks::{
-    finish_run_hooks, run_session_end_hook, run_session_start_hooks, run_turn_end_hook,
-};
-use self::steering::inject_steering;
-pub use self::steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
-pub(crate) use self::tools::extract_file_path;
-use self::tools::{execute_tools, inject_always_active_skills};
-use self::turn::run_turn;
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;

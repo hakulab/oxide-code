@@ -442,9 +442,8 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use crate::input::keymap::CommandId;
-
     use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+    use crate::input::keymap::CommandId;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
