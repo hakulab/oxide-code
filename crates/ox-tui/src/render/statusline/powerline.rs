@@ -19,7 +19,6 @@ pub(super) fn render_powerline_bar(
         thresholds: config.context_thresholds,
         ctx,
         theme,
-        separator: "",
     };
     let left_items: Vec<Span<'static>> = config
         .left

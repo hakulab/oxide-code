@@ -16,7 +16,6 @@ pub(super) struct SegmentRenderCtx<'a> {
     pub(super) thresholds: ContextThresholds,
     pub(super) ctx: &'a StatusContext<'a>,
     pub(super) theme: &'a Theme,
-    pub(super) separator: &'a str,
 }
 
 pub(super) fn render_plain_bar(
@@ -28,7 +27,6 @@ pub(super) fn render_plain_bar(
         thresholds: config.context_thresholds,
         ctx,
         theme,
-        separator: ctx.separator,
     };
     let left_spans = render_segments(&config.left, &seg_ctx);
     let right_spans = render_segments(&config.right, &seg_ctx);
@@ -67,7 +65,7 @@ fn render_segments(
         };
         if !first {
             out.push(Span::styled(
-                seg_ctx.separator.to_owned(),
+                seg_ctx.ctx.separator.to_owned(),
                 seg_ctx.theme.chrome.muted,
             ));
         }
