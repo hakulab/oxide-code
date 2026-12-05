@@ -9,7 +9,7 @@ ox acp --model gemini-4-neon
 ox acp --config ~/.config/ox/config.toml -C /path/to/repo
 ```
 
-`ox acp` accepts the same provider, model, `--profile`, system prompt, working directory (`-C` / `--cwd`), `--max-turns`, and `--trust` flags as `ox chat`.
+`ox acp` accepts the [Provider](../core/cli.md#provider-flags) and [Workspace](../core/cli.md#workspace-flags) flags.
 
 ## Supported Methods
 

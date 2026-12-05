@@ -29,9 +29,9 @@ command = [
 | Flag             | Value          | Description                                                                                               |
 | ---------------- | -------------- | --------------------------------------------------------------------------------------------------------- |
 | `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                              |
-| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                                       |
 | `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                             |
 | `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`](../core/cli.md#ox-mcp) |
+| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                                       |
 
 ## Configuration File
 

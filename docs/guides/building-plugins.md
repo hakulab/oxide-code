@@ -45,7 +45,7 @@ Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/c
 
 ### Lifecycle Hooks
 
-Subscribe to lifecycle events such as `PreToolUse`, `PostToolUse`, `PreCompact`, and `PermissionRequest` in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`](../reference/extensions/plugin-protocol.md#hookinvoke) with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs. See [Hooks](../reference/extensions/hooks.md) for the complete list of events and error policies.
+Subscribe to [lifecycle events](../reference/extensions/hooks.md#lifecycle-events) in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`](../reference/extensions/plugin-protocol.md#hookinvoke) with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
 
 ### System Prompt Sections
 

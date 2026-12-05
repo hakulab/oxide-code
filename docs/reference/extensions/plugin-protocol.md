@@ -270,7 +270,7 @@ Response:
 
 ## Plugin-to-Host Callbacks
 
-While handling an in-flight host request (such as `tool/call`, `command/invoke`, or `hook/invoke`), a plugin may send JSON-RPC requests or notifications back to the host on stdout.
+While handling an in-flight host request, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
 The host dispatches each incoming request to `HostCallback::handle_request`, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) are dispatched to `HostCallback::handle_notification` without a reply.
 

@@ -47,7 +47,7 @@ Start from an optional `inherits` parent theme, which defaults to `catppuccin-mo
 
 `inherits` accepts a built-in theme name or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
-See [TUI](tui.md#precedence) for the full 4-layer precedence order across `tui/default.toml`, theme `[tui]` defaults, `[tui] preset`, and user `[tui]` overrides.
+See [TUI](tui.md#precedence) for how theme `[tui]` defaults interact with presets and user overrides.
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -79,7 +79,7 @@ Each slot table accepts any subset of these fields:
 
 ### Color Values
 
-- **True-color hex**: 6-digit `#RRGGBB` (for example `#b4befe`).
+- **True-color hex**: 6-digit `#RRGGBB`.
 - **Named ANSI**: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `gray` / `grey`, `dark-gray` (`dark_gray`, `darkgray`), `light-red` (`light_red`), `light-green` (`light_green`), `light-yellow` (`light_yellow`), `light-blue` (`light_blue`), `light-magenta` (`light_magenta`), `light-cyan` (`light_cyan`), `white`, `reset`.
 
 ## Semantic Slots
@@ -126,4 +126,4 @@ See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes
 
 ## Bundled `[tui]` Defaults
 
-Themes can optionally bundle default overrides under `[tui.layout]`, `[tui.input]`, `[tui.chrome]`, `[tui.glyphs]`, and `[tui.hints]`. See [TUI](tui.md) for the complete field reference and for selecting orthogonal icon and layout sets via `[tui] preset`.
+Themes can optionally bundle default `[tui]` overrides. See [TUI](tui.md) for the supported subsections, fields, and `[tui] preset` options.

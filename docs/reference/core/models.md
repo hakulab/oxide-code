@@ -52,7 +52,7 @@ Before sending a request, `ox` clamps the effective `reasoning_effort` against t
 
 ## User-Defined Profiles
 
-The built-in catalog does not assign tier preferences. Define named profiles such as `flagship`, `standard`, `mini`, or any custom name in `config.toml` under `[profiles]`:
+The built-in catalog does not assign tier preferences. Define named profiles in `config.toml` under `[profiles]`:
 
 ```toml
 default_model = "gemini-4-neon"

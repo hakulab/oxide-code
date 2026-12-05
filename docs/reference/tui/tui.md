@@ -120,7 +120,7 @@ Controls contextual, rate-limited tips shown in the `hints` slot (or a transient
 
 ## Mouse Interaction
 
-`ox-tui` enables terminal mouse capture by default (`tui.input.mouse.capture = true`) so the scroll wheel scrolls the transcript (`tui.input.mouse.scroll_lines`, default `3` lines per tick). Set `tui.input.mouse.capture = false` to disable mouse capture completely. Mouse wheel events are ignored while an inline overlay is open.
+While mouse capture is enabled (see [`[tui.input.mouse]`](#tuiinputmouse)), the scroll wheel scrolls the transcript and mouse wheel events are ignored while an inline overlay is open.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 
