@@ -24,6 +24,7 @@
   "dependencies": {
     "@astrojs/starlight": "^0.34.3",
     "@astrojs/starlight-tailwind": "^4.0.1",
+    "@catppuccin/starlight": "^1.1.1",
     "@tailwindcss/vite": "^4.1.0",
     "astro": "^5.7.13",
     "mermaid": "^11.6.0",

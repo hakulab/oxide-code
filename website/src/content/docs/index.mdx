@@ -16,9 +16,28 @@ hero:
       variant: minimal
 ---
 
-import FeatureGrid from '../../components/FeatureGrid.astro';
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
 import HeroDemo from '../../components/HeroDemo.astro';
 
 <HeroDemo />
 
-<FeatureGrid />
+<CardGrid>
+  <Card title="Minimal Rust Core" icon="rocket">
+    Fast single-binary harness owning the session loop, SQLite persistence, wire adapters, and
+    built-in filesystem and shell tools. [Read the architecture overview](/architecture/overview/).
+  </Card>
+  <Card title="Out-of-Process Extensions" icon="puzzle">
+    Isolate MCP bridges, hooks, compaction, and custom tools over stdio NDJSON-RPC 2.0 in any
+    language with zero core coupling. [Read the plugin
+    protocol](/reference/extensions/plugin-protocol/).
+  </Card>
+  <Card title="Declarative TUI & Themes" icon="setting">
+    Customize layout, chrome, glyphs, statusline segments, and true-color TOML palettes including
+    Catppuccin Mocha and Latte. [Read the TUI reference](/reference/tui/tui/).
+  </Card>
+  <Card title="ACP & Reproducible Nix" icon="laptop">
+    Expose sessions over Agent Client Protocol for editor integrations and deploy reproducibly with
+    the flake overlay and Home Manager. [Read the Nix guide](/guides/nix/).
+  </Card>
+</CardGrid>

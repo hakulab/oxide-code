@@ -1,71 +1,10 @@
-@layer base, starlight, theme, components, utilities;
+@layer base, starlight, catppuccin, theme, components, utilities;
 @import '@astrojs/starlight-tailwind';
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
 
-/* Catppuccin Mocha (dark default) & Latte (light) theme for Starlight. */
-
-:root {
-  --sl-color-accent-low: #272940;
-  --sl-color-accent: #89b4fa;
-  --sl-color-accent-high: #b4befe;
-
-  --sl-color-white: #cdd6f4;
-  --sl-color-gray-1: #bac2de;
-  --sl-color-gray-2: #a6adc8;
-  --sl-color-gray-3: #6c7086;
-  --sl-color-gray-4: #45475a;
-  --sl-color-gray-5: #313244;
-  --sl-color-gray-6: #181825;
-  --sl-color-black: #1e1e2e;
-
-  --sl-color-bg-nav: #181825;
-  --sl-color-bg-sidebar: #181825;
-  --sl-color-bg-inline-code: #313244;
-  --sl-color-hairline-light: #313244;
-  --sl-color-hairline: #45475a;
-
-  --catppuccin-surface: #181825;
-  --catppuccin-surface-alt: #313244;
-  --catppuccin-border: #45475a;
-  --catppuccin-border-focused: #b4befe;
-  --catppuccin-red: #f38ba8;
-  --catppuccin-yellow: #f9e2af;
-  --catppuccin-green: #a6e3a1;
-}
-
-:root[data-theme='light'] {
-  --sl-color-accent-low: #dce4ff;
-  --sl-color-accent: #1e66f5;
-  --sl-color-accent-high: #1a4fd6;
-
-  --sl-color-white: #4c4f69;
-  --sl-color-gray-1: #5c5f77;
-  --sl-color-gray-2: #6c6f85;
-  --sl-color-gray-3: #8c8fa1;
-  --sl-color-gray-4: #9ca0b0;
-  --sl-color-gray-5: #ccd0da;
-  --sl-color-gray-6: #e6e9ef;
-  --sl-color-gray-7: #eff1f5;
-  --sl-color-black: #eff1f5;
-
-  --sl-color-bg-nav: #e6e9ef;
-  --sl-color-bg-sidebar: #e6e9ef;
-  --sl-color-bg-inline-code: #ccd0da;
-  --sl-color-hairline-light: #ccd0da;
-  --sl-color-hairline: #bcc0cc;
-
-  --catppuccin-surface: #e6e9ef;
-  --catppuccin-surface-alt: #ccd0da;
-  --catppuccin-border: #bcc0cc;
-  --catppuccin-border-focused: #1e66f5;
-  --catppuccin-red: #d20f39;
-  --catppuccin-yellow: #df8e1d;
-  --catppuccin-green: #40a02b;
-}
-
 @layer components {
-  .sl-markdown-content td:first-child code {
+  .sl-markdown-content td:not(:last-child) code {
     white-space: nowrap;
   }
 
@@ -73,7 +12,7 @@
     display: flex;
     justify-content: center;
     overflow-x: auto;
-    border: 1px solid var(--catppuccin-border);
+    border: 1px solid var(--sl-color-hairline);
     border-radius: 0.5rem;
     background: transparent;
     padding: 1rem;

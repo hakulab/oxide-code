@@ -172,6 +172,9 @@ importers:
       '@astrojs/starlight-tailwind':
         specifier: ^4.0.1
         version: 4.0.2(@astrojs/starlight@0.34.8(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))(supports-color@10.2.2))(tailwindcss@4.3.5)
+      '@catppuccin/starlight':
+        specifier: ^1.1.1
+        version: 1.1.1(@astrojs/starlight@0.34.8(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))(supports-color@10.2.2))(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))
       '@tailwindcss/vite':
         specifier: ^4.1.0
         version: 4.3.5(vite@6.4.6(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(yaml@2.9.1))
@@ -328,6 +331,12 @@ packages:
   '@capsizecss/unpack@4.0.1':
     resolution: {integrity: sha512-CuNiSqg7+e1cO/GjffyMOm5Tt2jUF9CWHHnvQ/UkqvtkGfHdgwEC0wpmq7fkN3gxwpRnrAN0WzO3vREKmNolMQ==}
     engines: {node: '>=18'}
+
+  '@catppuccin/starlight@1.1.1':
+    resolution: {integrity: sha512-iyI/gdGfqREetGti3O11l7iMLCmt0LRSbIis8ySlZo8hqb749KyMmisO/9kqBvk2oFKw9hGNDbutcNxKSI2spg==}
+    peerDependencies:
+      '@astrojs/starlight': '>=0.34'
+      astro: ^5.0.0
 
   '@chevrotain/types@11.1.2':
     resolution: {integrity: sha512-U+HFai5+zmJCkK86QsaJtoITlboZHBqrVketcO2ROv865xfCMSFpELQoz1GkX5GzME8pTa+3kbKrZHQtI0gdbw==}
@@ -4434,6 +4443,11 @@ snapshots:
   '@capsizecss/unpack@4.0.1':
     dependencies:
       fontkitten: 1.0.3
+
+  '@catppuccin/starlight@1.1.1(@astrojs/starlight@0.34.8(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))(supports-color@10.2.2))(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))':
+    dependencies:
+      '@astrojs/starlight': 0.34.8(astro@5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1))(supports-color@10.2.2)
+      astro: 5.18.2(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(rollup@4.70.0)(supports-color@10.2.2)(typescript@5.9.3)(yaml@2.9.1)
 
   '@chevrotain/types@11.1.2': {}
 

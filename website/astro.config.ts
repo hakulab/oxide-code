@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import starlight from '@astrojs/starlight';
+import catppuccin from '@catppuccin/starlight';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
@@ -31,6 +32,10 @@ export default defineConfig({
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
       },
       plugins: [
+        catppuccin({
+          dark: { flavor: 'mocha', accent: 'blue' },
+          light: { flavor: 'latte', accent: 'blue' },
+        }),
         starlightLinksValidator({
           exclude: ['/assets/**'],
         }),
