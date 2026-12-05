@@ -3,13 +3,14 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
+use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
     Usage, Wire, build_http_client, has_extra_header, normalize_media_type, resolve_credential,
-    send_with_retry, sse_event_stream,
+    send_with_retry, sse_event_stream, sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
@@ -84,6 +85,16 @@ impl Wire for AnthropicWire {
 
         Ok(sse_event_stream(response, AnthropicSseParser::default()))
     }
+}
+
+/// Parses a byte chunk stream of Anthropic Messages SSE frames into [`ResponseEvent`] items.
+pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
+where
+    S: Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: Into<ClientError> + Send + 'static,
+{
+    sse_event_stream_from_bytes(byte_stream, AnthropicSseParser::default())
 }
 
 enum ActiveBlock {
@@ -950,14 +961,15 @@ mod tests {
 
         "#};
 
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            AnthropicSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
+        let events: Vec<ResponseEvent> =
+            parse_sse_stream(futures_util::stream::iter([Ok::<_, ClientError>(
+                chunk.as_bytes().to_vec(),
+            )]))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(
             events,
             vec![ResponseEvent::ToolCall {
