@@ -163,6 +163,8 @@ pub struct TuiGlyphsConfig {
     pub status_separator: String,
     /// Icon prefix rendered before pending attachment chips.
     pub attachment: String,
+    /// Search input icon shown in the command palette.
+    pub search: String,
 }
 
 impl Default for TuiGlyphsConfig {
@@ -183,6 +185,7 @@ impl TuiGlyphsConfig {
             && self.tool_running.is_ascii()
             && self.status_separator.is_ascii()
             && self.attachment.is_ascii()
+            && self.search.is_ascii()
     }
 }
 
@@ -287,6 +290,9 @@ impl TuiConfig {
             }
             if let Some(attachment) = &glyphs.attachment {
                 self.glyphs.attachment.clone_from(attachment);
+            }
+            if let Some(search) = &glyphs.search {
+                self.glyphs.search.clone_from(search);
             }
         }
 

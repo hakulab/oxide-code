@@ -44,6 +44,7 @@ tool_error = "✗"
 tool_running = "⋯"
 status_separator = " · "
 attachment = "◫"
+search = "⌕"
 
 [hints]
 enabled = true

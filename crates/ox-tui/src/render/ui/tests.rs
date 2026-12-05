@@ -850,13 +850,84 @@ fn render_palette_overlay_and_markdown_help_entry() {
     app.open_palette();
     let palette_rendered = render_to_string(&app, 90, 24);
     assert!(palette_rendered.contains("Command Palette"));
-    assert!(palette_rendered.contains("search:"));
+    assert!(palette_rendered.contains("⌕ Type to filter..."));
+    assert!(palette_rendered.contains("────"));
 
     for ch in "zzzz-no-match".chars() {
         app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
     let empty_rendered = render_to_string(&app, 90, 24);
+    assert!(empty_rendered.contains("⌕ zzzz-no-match"));
     assert!(empty_rendered.contains("(no matching commands)"));
+}
+
+#[test]
+fn render_palette_overlay_aligns_description_column() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.open_palette();
+    let rendered = render_to_string(&app, 100, 24);
+    let entry_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.contains("│  ") || line.contains("│ > "))
+        .collect();
+    assert!(
+        entry_lines.len() >= 2,
+        "expected multiple palette rows, got:\n{rendered}"
+    );
+
+    let desc_cols: Vec<usize> = entry_lines
+        .iter()
+        .map(|line| {
+            // Skip border ("│ "), selection prefix ("> " or "  "), then find the "  " before description.
+            let after_prefix = line
+                .split_once("│ > ")
+                .or_else(|| line.split_once("│   "))
+                .expect("palette row prefix")
+                .1;
+            let trimmed_start = after_prefix.find("  ").expect("gap before description");
+            let rest = &after_prefix[trimmed_start..];
+            let desc_offset = rest
+                .find(|ch: char| ch != ' ')
+                .expect("non-space description start");
+            trimmed_start + desc_offset
+        })
+        .collect();
+    assert!(
+        desc_cols.windows(2).all(|pair| pair[0] == pair[1]),
+        "palette descriptions should start at the same column, got {desc_cols:?} in:\n{rendered}"
+    );
+}
+
+#[test]
+fn render_completion_popup_aligns_description_column() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    let rendered = render_to_string(&app, 100, 24);
+    let popup_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|line| line.contains("[cmd]"))
+        .collect();
+    assert!(
+        popup_lines.len() >= 2,
+        "expected multiple completion rows, got:\n{rendered}"
+    );
+
+    let desc_cols: Vec<usize> = popup_lines
+        .iter()
+        .map(|line| {
+            let after_tag = line.split_once("[cmd] ").expect("cmd tag").1;
+            let gap = after_tag.find("  ").expect("gap before description");
+            let rest = &after_tag[gap..];
+            let desc_offset = rest
+                .find(|ch: char| ch != ' ')
+                .expect("non-space description start");
+            gap + desc_offset
+        })
+        .collect();
+    assert!(
+        desc_cols.windows(2).all(|pair| pair[0] == pair[1]),
+        "completion descriptions should start at the same column, got {desc_cols:?} in:\n{rendered}"
+    );
 }
 
 #[test]

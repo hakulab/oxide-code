@@ -11,6 +11,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
@@ -118,7 +119,14 @@ pub fn render(app: &App, frame: &mut Frame) {
 
             ResolvedSlot::Overlay => {
                 if let Some(overlay) = app.overlay() {
-                    overlay::render_overlay(overlay, ctx, ascii, frame, area);
+                    overlay::render_overlay(
+                        overlay,
+                        ctx,
+                        &config.glyphs.search,
+                        ascii,
+                        frame,
+                        area,
+                    );
                 }
             }
 
@@ -239,8 +247,19 @@ fn render_completion_popup(
         MAX_COMPLETION_ROWS,
     );
     let start = range.start;
+    let visible = &trigger.candidates[range];
+    let tag_col_width = visible
+        .iter()
+        .map(|candidate| candidate.source_tag.width())
+        .max()
+        .unwrap_or(0);
+    let text_col_width = visible
+        .iter()
+        .map(|candidate| candidate.insert_text.width())
+        .max()
+        .unwrap_or(0);
 
-    let lines: Vec<Line<'static>> = trigger.candidates[range]
+    let lines: Vec<Line<'static>> = visible
         .iter()
         .enumerate()
         .map(|(offset, candidate)| {
@@ -251,14 +270,20 @@ fn render_completion_popup(
                 ctx.theme.chrome.muted
             };
             let marker = if is_selected { "> " } else { "  " };
+            let tag_pad = " ".repeat(tag_col_width.saturating_sub(candidate.source_tag.width()));
             let mut spans = vec![
                 Span::styled(marker.to_owned(), row_style),
-                Span::styled(format!("{} ", candidate.source_tag), ctx.theme.chrome.muted),
+                Span::styled(
+                    format!("{}{tag_pad} ", candidate.source_tag),
+                    ctx.theme.chrome.muted,
+                ),
                 Span::styled(candidate.insert_text.clone(), row_style),
             ];
             if !candidate.description.is_empty() {
+                let text_pad =
+                    " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
                 spans.push(Span::styled(
-                    format!("  {}", candidate.description),
+                    format!("{text_pad}  {}", candidate.description),
                     ctx.theme.chrome.muted,
                 ));
             }
