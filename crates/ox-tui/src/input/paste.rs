@@ -695,6 +695,23 @@ mod tests {
             None
         );
         assert_eq!(
+            parse_pasted_data_uri("data:image/png;base64,   ", LIMIT),
+            None
+        );
+        assert_eq!(
+            parse_pasted_data_uri("data:image/png;utf8,abc", LIMIT),
+            None
+        );
+        assert_eq!(parse_pasted_data_uri("data:image/png", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("data:image/png,abc", LIMIT), None);
+        let decoded_over = parse_pasted_data_uri(
+            &format!("data:image/png;base64,{}", BASE64_STANDARD.encode(b"123")),
+            2,
+        )
+        .expect("decoded size error")
+        .expect_err("expected size error");
+        assert!(decoded_over.contains("exceeds max attachment size"));
+        assert_eq!(
             parse_pasted_data_uri(
                 &format!("data:text/plain;base64,{}", BASE64_STANDARD.encode(b"hi")),
                 LIMIT,
@@ -705,9 +722,20 @@ mod tests {
 
     #[test]
     fn parse_missing_local_media_paths_detects_nonexistent_media_paths() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let existing_png = dir.path().join("exists.png");
+        std::fs::write(&existing_png, b"\x89PNG\r\n\x1a\n").expect("write png");
+
         assert_eq!(
             parse_missing_local_media_paths("/Users/alice/Desktop/screenshot.png"),
             vec![PathBuf::from("/Users/alice/Desktop/screenshot.png")]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("./local-shot.webp ~/other.gif"),
+            vec![
+                PathBuf::from("./local-shot.webp"),
+                PathBuf::from("~/other.gif"),
+            ]
         );
         assert_eq!(
             parse_missing_local_media_paths("file:///Users/alice/my%20doc.pdf"),
@@ -716,6 +744,22 @@ mod tests {
         assert_eq!(
             parse_missing_local_media_paths("C:\\Users\\alice\\photo.jpg"),
             vec![PathBuf::from("C:\\Users\\alice\\photo.jpg")]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("C:\\Users\\alice\\notes.txt"),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths(&existing_png.display().to_string()),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("   "),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("'/unclosed.png"),
+            Vec::<PathBuf>::new()
         );
         assert_eq!(
             parse_missing_local_media_paths("just some normal text"),

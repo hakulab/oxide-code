@@ -906,6 +906,33 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
     let mut utf8_app = App::new("test-model");
     utf8_app.handle_paste_with_remote("你好 🎉".into(), false);
     assert_eq!(utf8_app.input(), "你好 🎉");
+
+    let mut default_names = App::new("test-model");
+    for (mime, expected_name) in [
+        ("image/png", "clipboard.png"),
+        ("image/jpeg", "clipboard.jpg"),
+        ("image/webp", "clipboard.webp"),
+        ("image/gif", "clipboard.gif"),
+        ("application/pdf", "clipboard.bin"),
+    ] {
+        default_names.attach_bytes(b"1234", mime, None);
+        assert!(
+            default_names
+                .pending_attachments()
+                .last()
+                .expect("staged")
+                .label
+                .contains(expected_name)
+        );
+    }
+
+    let mut tiny = App::new("test-model").with_attachment_max_bytes(2);
+    tiny.attach_bytes(b"1234", "image/png", None);
+    assert_eq!(tiny.pending_attachments(), []);
+    assert!(matches!(
+        tiny.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("failed to attach image")
+    ));
 }
 
 #[test]

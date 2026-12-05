@@ -221,13 +221,26 @@ pub fn write_clipboard_socket_response<W: Write>(
 /// Reads clipboard content from `OX_CLIPBOARD_SOCK` (when set) or local OS clipboard tools (when
 /// not in an SSH session).
 pub fn read_clipboard(max_bytes: usize) -> Result<ClipboardContent> {
-    if let Ok(sock) = env::var(CLIPBOARD_SOCK_ENV)
-        && !sock.trim().is_empty()
-    {
-        return read_clipboard_from_socket(Path::new(sock.trim()), max_bytes);
+    let sock_env = env::var(CLIPBOARD_SOCK_ENV).ok();
+    read_clipboard_with(
+        sock_env.as_deref(),
+        is_ssh_session(),
+        max_bytes,
+        read_local_clipboard,
+    )
+}
+
+fn read_clipboard_with(
+    sock_env: Option<&str>,
+    is_ssh: bool,
+    max_bytes: usize,
+    local_reader: impl FnOnce() -> Result<ClipboardContent>,
+) -> Result<ClipboardContent> {
+    if let Some(sock) = sock_env.map(str::trim).filter(|sock| !sock.is_empty()) {
+        return read_clipboard_from_socket(Path::new(sock), max_bytes);
     }
 
-    if is_ssh_session() {
+    if is_ssh {
         bail!(
             "local clipboard read is disabled in SSH sessions. Forward your workstation \
              clipboard with `ox clip-serve` and `OX_CLIPBOARD_SOCK`, or paste a \
@@ -235,7 +248,7 @@ pub fn read_clipboard(max_bytes: usize) -> Result<ClipboardContent> {
         );
     }
 
-    read_local_clipboard()
+    local_reader()
 }
 
 /// Reads clipboard content from an `ox clip-serve` Unix domain socket.
@@ -448,23 +461,50 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
     Ok(Some(decode_clipboard_payload(&declared, bytes)?))
 }
 
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
+    let output = std::process::Command::new(program).args(args).output()?;
+    Ok((output.status.success(), output.stdout))
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn read_unix_clipboard() -> Result<ClipboardContent> {
-    if env::var("WAYLAND_DISPLAY").is_ok_and(|val| !val.trim().is_empty())
-        && let Some(content) = read_wayland_clipboard()?
+    let wayland = env::var("WAYLAND_DISPLAY").ok();
+    let display = env::var("DISPLAY").ok();
+    let wsl_distro = env::var("WSL_DISTRO_NAME").ok();
+    let wsl_interop = env::var("WSL_INTEROP").ok();
+    read_unix_clipboard_with(
+        wayland.as_deref(),
+        display.as_deref(),
+        wsl_distro.as_deref(),
+        wsl_interop.as_deref(),
+        &mut run_cli_capture,
+    )
+}
+
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn read_unix_clipboard_with(
+    wayland: Option<&str>,
+    display: Option<&str>,
+    wsl_distro: Option<&str>,
+    wsl_interop: Option<&str>,
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<ClipboardContent> {
+    if wayland.is_some_and(|val| !val.trim().is_empty())
+        && let Some(content) = read_wayland_clipboard_with(run)?
     {
         return Ok(content);
     }
 
-    if env::var("DISPLAY").is_ok_and(|val| !val.trim().is_empty())
-        && let Some(content) = read_x11_clipboard()?
+    if display.is_some_and(|val| !val.trim().is_empty())
+        && let Some(content) = read_x11_clipboard_with(run)?
     {
         return Ok(content);
     }
 
-    if (env::var("WSL_DISTRO_NAME").is_ok_and(|val| !val.trim().is_empty())
-        || env::var("WSL_INTEROP").is_ok_and(|val| !val.trim().is_empty()))
-        && let Ok(content) = read_powershell_clipboard()
+    if (wsl_distro.is_some_and(|val| !val.trim().is_empty())
+        || wsl_interop.is_some_and(|val| !val.trim().is_empty()))
+        && let Ok(content) = read_powershell_clipboard_with(run)
     {
         return Ok(content);
     }
@@ -472,94 +512,74 @@ fn read_unix_clipboard() -> Result<ClipboardContent> {
     bail!("no supported clipboard tool available (install `wl-paste` on Wayland or `xclip` on X11)")
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
 fn pick_preferred_image_mime(targets_output: &str) -> Option<&'static str> {
     const PREFERRED: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
-    for &candidate in PREFERRED {
-        if targets_output.lines().any(|line| line.trim() == candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    PREFERRED
+        .iter()
+        .copied()
+        .find(|&candidate| targets_output.lines().any(|line| line.trim() == candidate))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn read_wayland_clipboard() -> Result<Option<ClipboardContent>> {
-    use std::process::Command;
-
-    let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output() else {
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn read_wayland_clipboard_with(
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<Option<ClipboardContent>> {
+    let Ok((true, types_bytes)) = run("wl-paste", &["--list-types"]) else {
         return Ok(None);
     };
-    if !types_out.status.success() {
-        return Ok(None);
-    }
 
-    let types = String::from_utf8_lossy(&types_out.stdout);
+    let types = String::from_utf8_lossy(&types_bytes);
     if let Some(mime) = pick_preferred_image_mime(&types) {
-        let img_out = Command::new("wl-paste")
-            .args(["--no-newline", "--type", mime])
-            .output()
+        let (ok, stdout) = run("wl-paste", &["--no-newline", "--type", mime])
             .context("failed to invoke `wl-paste` for image")?;
-        if img_out.status.success() && !img_out.stdout.is_empty() {
-            return Ok(Some(decode_clipboard_payload(mime, img_out.stdout)?));
+        if ok && !stdout.is_empty() {
+            return Ok(Some(decode_clipboard_payload(mime, stdout)?));
         }
     }
 
-    let text_out = Command::new("wl-paste")
-        .arg("--no-newline")
-        .output()
-        .context("failed to invoke `wl-paste`")?;
-    if text_out.status.success() && !text_out.stdout.is_empty() {
-        let text =
-            String::from_utf8(text_out.stdout).context("`wl-paste` output is not valid UTF-8")?;
+    let (ok, stdout) = run("wl-paste", &["--no-newline"]).context("failed to invoke `wl-paste`")?;
+    if ok && !stdout.is_empty() {
+        let text = String::from_utf8(stdout).context("`wl-paste` output is not valid UTF-8")?;
         return Ok(Some(ClipboardContent::Text(text)));
     }
 
     bail!("Wayland clipboard is empty")
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn read_x11_clipboard() -> Result<Option<ClipboardContent>> {
-    use std::process::Command;
-
-    let Ok(targets_out) = Command::new("xclip")
-        .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
-        .output()
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn read_x11_clipboard_with(
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<Option<ClipboardContent>> {
+    let Ok((true, targets_bytes)) =
+        run("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])
     else {
         return Ok(None);
     };
-    if !targets_out.status.success() {
-        return Ok(None);
-    }
 
-    let targets = String::from_utf8_lossy(&targets_out.stdout);
+    let targets = String::from_utf8_lossy(&targets_bytes);
     if let Some(mime) = pick_preferred_image_mime(&targets) {
-        let img_out = Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", mime, "-o"])
-            .output()
+        let (ok, stdout) = run("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
             .context("failed to invoke `xclip` for image")?;
-        if img_out.status.success() && !img_out.stdout.is_empty() {
-            return Ok(Some(decode_clipboard_payload(mime, img_out.stdout)?));
+        if ok && !stdout.is_empty() {
+            return Ok(Some(decode_clipboard_payload(mime, stdout)?));
         }
     }
 
-    let text_out = Command::new("xclip")
-        .args(["-selection", "clipboard", "-o"])
-        .output()
-        .context("failed to invoke `xclip`")?;
-    if text_out.status.success() && !text_out.stdout.is_empty() {
-        let text =
-            String::from_utf8(text_out.stdout).context("`xclip` output is not valid UTF-8")?;
+    let (ok, stdout) =
+        run("xclip", &["-selection", "clipboard", "-o"]).context("failed to invoke `xclip`")?;
+    if ok && !stdout.is_empty() {
+        let text = String::from_utf8(stdout).context("`xclip` output is not valid UTF-8")?;
         return Ok(Some(ClipboardContent::Text(text)));
     }
 
     bail!("X11 clipboard is empty")
 }
 
-#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn read_powershell_clipboard() -> Result<ClipboardContent> {
-    use std::process::Command;
-
+#[cfg(any(test, windows, all(unix, not(target_os = "macos"))))]
+fn read_powershell_clipboard_with(
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<ClipboardContent> {
     let img_script = "Add-Type -AssemblyName System.Windows.Forms; \
         $img = [System.Windows.Forms.Clipboard]::GetImage(); \
         if ($img -ne $null) { \
@@ -567,12 +587,11 @@ fn read_powershell_clipboard() -> Result<ClipboardContent> {
             $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); \
             [Convert]::ToBase64String($ms.ToArray()) \
         }";
-    if let Ok(img_out) = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", img_script])
-        .output()
-        && img_out.status.success()
-    {
-        let b64: String = String::from_utf8_lossy(&img_out.stdout)
+    if let Ok((true, stdout)) = run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", img_script],
+    ) {
+        let b64: String = String::from_utf8_lossy(&stdout)
             .chars()
             .filter(|c| !c.is_ascii_whitespace())
             .collect();
@@ -584,19 +603,20 @@ fn read_powershell_clipboard() -> Result<ClipboardContent> {
         }
     }
 
-    let text_out = Command::new("powershell.exe")
-        .args([
+    let (ok, stdout) = run(
+        "powershell.exe",
+        &[
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             "Get-Clipboard -Raw",
-        ])
-        .output()
-        .context("failed to invoke `powershell.exe`")?;
-    if !text_out.status.success() {
-        bail!("`powershell.exe` exited with status {}", text_out.status);
+        ],
+    )
+    .context("failed to invoke `powershell.exe`")?;
+    if !ok {
+        bail!("`powershell.exe` exited with non-zero status");
     }
-    let text = String::from_utf8(text_out.stdout)
+    let text = String::from_utf8(stdout)
         .context("`powershell.exe` clipboard output is not valid UTF-8")?;
     let trimmed = text.trim_end_matches(['\r', '\n']).to_owned();
     if trimmed.is_empty() {
@@ -607,7 +627,7 @@ fn read_powershell_clipboard() -> Result<ClipboardContent> {
 
 #[cfg(windows)]
 fn read_windows_clipboard() -> Result<ClipboardContent> {
-    read_powershell_clipboard()
+    read_powershell_clipboard_with(&mut run_cli_capture)
 }
 
 #[cfg(test)]
@@ -826,5 +846,265 @@ mod tests {
         assert!(err.to_string().contains("unsupported clipboard MIME type"));
 
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn read_clipboard_with_dispatches_socket_ssh_and_local() {
+        let local = read_clipboard_with(None, false, 1024, || {
+            Ok(ClipboardContent::Text("local".into()))
+        })
+        .expect("local read");
+        assert_eq!(local, ClipboardContent::Text("local".into()));
+
+        let ssh_err = read_clipboard_with(Some("  "), true, 1024, || {
+            Ok(ClipboardContent::Text("unreachable".into()))
+        })
+        .expect_err("ssh without socket should fail");
+        assert!(ssh_err.to_string().contains("OX_CLIPBOARD_SOCK"));
+
+        let missing_sock = read_clipboard_with(
+            Some("/nonexistent/ox-clip-does-not-exist.sock"),
+            true,
+            1024,
+            || Ok(ClipboardContent::Text("unreachable".into())),
+        )
+        .expect_err("missing socket should fail");
+        assert!(
+            missing_sock
+                .to_string()
+                .contains("failed to connect to clipboard socket")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_socket_rejects_eof_truncated_invalid_json_and_missing_fields() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("ox-clip-malformed.sock");
+        let listener = UnixListener::bind(&sock).expect("bind unix socket");
+
+        let server = std::thread::spawn(move || {
+            let responses: [&[u8]; 5] = [
+                b"",
+                b"{\"mime\":\"text/plain\",\"len\":1}",
+                b"not-json\n",
+                b"{\"len\":3}\n",
+                b"{\"mime\":\"text/plain\"}\n",
+            ];
+            for raw in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read GET");
+                if !raw.is_empty() {
+                    stream.write_all(raw).expect("write");
+                    stream.flush().expect("flush");
+                }
+            }
+        });
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("eof");
+        assert!(err.to_string().contains("closed before sending"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("truncated");
+        assert!(err.to_string().contains("truncated"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("invalid json");
+        assert!(err.to_string().contains("invalid JSON header"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("missing mime");
+        assert!(err.to_string().contains("missing `mime`"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("missing len");
+        assert!(err.to_string().contains("missing `len`"));
+
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn pick_preferred_image_mime_orders_formats_and_ignores_non_images() {
+        assert_eq!(
+            pick_preferred_image_mime("text/plain\nimage/jpeg\nimage/png\n"),
+            Some("image/png")
+        );
+        assert_eq!(
+            pick_preferred_image_mime("text/plain\nimage/gif\nimage/webp\n"),
+            Some("image/webp")
+        );
+        assert_eq!(pick_preferred_image_mime("text/plain\nUTF8_STRING\n"), None);
+    }
+
+    #[test]
+    fn read_unix_clipboard_with_covers_wayland_and_x11() {
+        let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+
+        let mut wayland_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "wl-paste");
+            match args {
+                ["--list-types"] => Ok((true, b"text/plain\nimage/png\n".to_vec())),
+                ["--no-newline", "--type", "image/png"] => Ok((true, png.clone())),
+                _ => Ok((false, Vec::new())),
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_img)
+                .expect("wayland image"),
+            ClipboardContent::Image {
+                media_type: "image/png".into(),
+                bytes: png.clone(),
+            }
+        );
+
+        let mut wayland_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "wl-paste");
+            match args {
+                ["--list-types"] => Ok((true, b"text/plain\n".to_vec())),
+                ["--no-newline"] => Ok((true, b"hello wayland".to_vec())),
+                _ => Ok((false, Vec::new())),
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_txt)
+                .expect("wayland text"),
+            ClipboardContent::Text("hello wayland".into())
+        );
+
+        let mut wayland_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            match args {
+                ["--list-types"] => Ok((true, b"text/plain\n".to_vec())),
+                _ => Ok((true, Vec::new())),
+            }
+        };
+        assert!(
+            read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_empty)
+                .expect_err("empty wayland")
+                .to_string()
+                .contains("Wayland clipboard is empty")
+        );
+
+        let mut x11_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "xclip");
+            match args {
+                ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                    Ok((true, b"UTF8_STRING\nimage/png\n".to_vec()))
+                }
+                ["-selection", "clipboard", "-t", "image/png", "-o"] => Ok((true, png.clone())),
+                _ => Ok((false, Vec::new())),
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_img)
+                .expect("x11 image"),
+            ClipboardContent::Image {
+                media_type: "image/png".into(),
+                bytes: png,
+            }
+        );
+
+        let mut x11_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "xclip");
+            match args {
+                ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                    Ok((true, b"UTF8_STRING\n".to_vec()))
+                }
+                ["-selection", "clipboard", "-o"] => Ok((true, b"hello x11".to_vec())),
+                _ => Ok((false, Vec::new())),
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_txt).expect("x11 text"),
+            ClipboardContent::Text("hello x11".into())
+        );
+
+        let mut x11_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            match args {
+                ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                    Ok((true, b"UTF8_STRING\n".to_vec()))
+                }
+                _ => Ok((true, Vec::new())),
+            }
+        };
+        assert!(
+            read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_empty)
+                .expect_err("empty x11")
+                .to_string()
+                .contains("X11 clipboard is empty")
+        );
+    }
+
+    #[test]
+    fn read_unix_clipboard_with_covers_wsl_and_fallbacks() {
+        let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+        let png_b64 = STANDARD.encode(&png);
+
+        let mut wsl_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "powershell.exe");
+            if args.last().is_some_and(|cmd| cmd.contains("GetImage")) {
+                Ok((true, png_b64.as_bytes().to_vec()))
+            } else {
+                Ok((false, Vec::new()))
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(None, None, Some("Ubuntu"), None, &mut wsl_img)
+                .expect("wsl image"),
+            ClipboardContent::Image {
+                media_type: "image/png".into(),
+                bytes: png,
+            }
+        );
+
+        let mut wsl_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            assert_eq!(prog, "powershell.exe");
+            if args.last() == Some(&"Get-Clipboard -Raw") {
+                Ok((true, b"hello wsl\r\n".to_vec()))
+            } else {
+                Ok((true, Vec::new()))
+            }
+        };
+        assert_eq!(
+            read_unix_clipboard_with(None, None, None, Some("/run/WSL/1"), &mut wsl_txt)
+                .expect("wsl text"),
+            ClipboardContent::Text("hello wsl".into())
+        );
+
+        let mut wsl_fail = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            Ok((false, Vec::new()))
+        };
+        assert!(
+            read_powershell_clipboard_with(&mut wsl_fail)
+                .expect_err("powershell non-zero")
+                .to_string()
+                .contains("non-zero")
+        );
+
+        let mut wsl_empty = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            Ok((true, b"\r\n".to_vec()))
+        };
+        assert!(
+            read_powershell_clipboard_with(&mut wsl_empty)
+                .expect_err("powershell empty")
+                .to_string()
+                .contains("empty")
+        );
+
+        let mut missing_tool = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+            Err(io::Error::new(io::ErrorKind::NotFound, "not found"))
+        };
+        assert!(
+            read_unix_clipboard_with(
+                Some("wayland-0"),
+                Some(":0"),
+                Some("Ubuntu"),
+                None,
+                &mut missing_tool,
+            )
+            .expect_err("no tools")
+            .to_string()
+            .contains("no supported clipboard tool")
+        );
     }
 }

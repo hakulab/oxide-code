@@ -377,4 +377,99 @@ mod tests {
 
         server.await.expect("server");
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bind_clipboard_listener_replaces_stale_socket_and_handles_edge_connections() {
+        use std::os::unix::net::UnixListener as StdUnixListener;
+
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        assert!(!default_socket_path().as_os_str().is_empty());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("stale.sock");
+        {
+            let _stale = StdUnixListener::bind(&sock).expect("bind stale");
+        }
+        let listener = bind_clipboard_listener(&sock).expect("replace stale socket");
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept eof");
+            handle_connection(stream, || async {
+                Ok(Ok(ClipboardContent::Text("unused".into())))
+            })
+            .await
+            .expect("handle eof");
+
+            let (stream, _) = listener.accept().await.expect("accept err");
+            handle_connection(stream, || async {
+                Ok(Err(anyhow::anyhow!("clipboard read failed")))
+            })
+            .await
+            .expect("handle err");
+
+            let (stream, _) = listener.accept().await.expect("accept join err");
+            handle_connection(stream, || {
+                tokio::spawn(async {
+                    panic!("simulated panic");
+                })
+            })
+            .await
+            .expect("handle join err");
+
+            let (stream, _) = listener.accept().await.expect("accept oversized");
+            handle_connection(stream, || async {
+                Ok(Ok(ClipboardContent::Text("unused".into())))
+            })
+            .await
+            .expect("handle oversized");
+        });
+
+        let eof_client = tokio::net::UnixStream::connect(&sock)
+            .await
+            .expect("connect eof");
+        drop(eof_client);
+
+        let mut err_client = tokio::net::UnixStream::connect(&sock)
+            .await
+            .expect("connect err");
+        err_client.write_all(b"GET\n").await.expect("write GET");
+        err_client.flush().await.expect("flush GET");
+        let mut resp = String::new();
+        BufReader::new(&mut err_client)
+            .read_line(&mut resp)
+            .await
+            .expect("read err resp");
+        assert!(resp.contains("clipboard read failed"));
+
+        let mut panic_client = tokio::net::UnixStream::connect(&sock)
+            .await
+            .expect("connect panic");
+        panic_client.write_all(b"GET\n").await.expect("write GET");
+        panic_client.flush().await.expect("flush GET");
+        let mut panic_resp = String::new();
+        BufReader::new(&mut panic_client)
+            .read_line(&mut panic_resp)
+            .await
+            .expect("read panic resp");
+        assert!(panic_resp.contains("clipboard task failed"));
+
+        let mut long_client = tokio::net::UnixStream::connect(&sock)
+            .await
+            .expect("connect long");
+        long_client
+            .write_all(&[b'A'; 128])
+            .await
+            .expect("write long");
+        long_client.flush().await.expect("flush long");
+        let mut long_resp = String::new();
+        BufReader::new(&mut long_client)
+            .read_line(&mut long_resp)
+            .await
+            .expect("read long resp");
+        assert!(long_resp.contains("unsupported command"));
+
+        server.await.expect("server");
+    }
 }
