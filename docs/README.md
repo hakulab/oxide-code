@@ -31,12 +31,13 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ### TUI
 
-| Document                                  | Topic                                                               |
-| ----------------------------------------- | ------------------------------------------------------------------- |
-| [Commands](reference/tui/commands.md)     | Built-in TUI slash commands and default keybindings                 |
-| [Statusline](reference/tui/statusline.md) | Built-in statusline segments and external ANSI command protocol     |
-| [Themes](reference/tui/themes.md)         | Built-in palettes and custom TOML theme file schema                 |
-| [TUI](reference/tui/tui.md)               | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
+| Document                                    | Topic                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| [Commands](reference/tui/commands.md)       | Built-in TUI slash commands and input triggers                      |
+| [Keybindings](reference/tui/keybindings.md) | Default shortcuts, overlays, fullscreen modes, and `[keybindings]`  |
+| [Statusline](reference/tui/statusline.md)   | Built-in statusline segments and external ANSI command protocol     |
+| [Themes](reference/tui/themes.md)           | Built-in palettes and custom TOML theme file schema                 |
+| [TUI](reference/tui/tui.md)                 | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
 
 ### Extensions and Protocols
 
