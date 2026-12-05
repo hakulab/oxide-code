@@ -382,7 +382,7 @@ fn compacted_session_fixture() -> (TempDir, Arc<Mutex<SessionStore>>, Agent) {
         )),
     );
 
-    let wire = Arc::new(ScriptedWire::new(Vec::new()));
+    let wire = scripted_wire(Vec::new());
     let initial_active = store
         .lock()
         .unwrap()

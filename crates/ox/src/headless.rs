@@ -322,119 +322,6 @@ mod tests {
     use crate::sessions::SessionMode;
     use crate::workspace::AssembleAgentParams;
 
-    struct ScriptedWire {
-        requests: Mutex<Vec<Request>>,
-        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
-    }
-
-    impl ScriptedWire {
-        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
-            Self {
-                requests: Mutex::new(Vec::new()),
-                responses: Mutex::new(responses.into()),
-            }
-        }
-
-        fn recorded_requests(&self) -> Vec<Request> {
-            self.requests.lock().expect("lock requests").clone()
-        }
-    }
-
-    #[async_trait]
-    impl Wire for ScriptedWire {
-        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-            self.requests.lock().expect("lock requests").push(req);
-            let events = self
-                .responses
-                .lock()
-                .expect("lock responses")
-                .pop_front()
-                .expect("scripted response available");
-            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
-        }
-    }
-
-    fn test_run_params<'a>(
-        wire: &Arc<ScriptedWire>,
-        workdir: &std::path::Path,
-        agent_cfg: AgentConfig,
-        prompt: &str,
-        store: Option<Arc<Mutex<SessionStore>>>,
-        session_mode: Option<&'a SessionMode>,
-    ) -> AgentRunParams<'a> {
-        AgentRunParams {
-            agent: AssembleAgentParams {
-                wire: Arc::clone(wire) as Arc<dyn Wire>,
-                workdir: workdir.to_path_buf(),
-                agent_cfg,
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-                memory_cfg: MemoryConfig::default(),
-                trust: TrustDecision::Untrusted,
-                attachments_cfg: AttachmentsConfig::default(),
-                catalog_model: None,
-                state_db_path: None,
-                hint_tx: None,
-            },
-            prompt: prompt.into(),
-            attachments: Vec::new(),
-            store,
-            session_mode,
-        }
-    }
-
-    fn text_turn_response(text: &str) -> Vec<ResponseEvent> {
-        vec![
-            ResponseEvent::TextDelta(text.into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]
-    }
-
-    async fn run_with_captured_io(params: AgentRunParams<'_>) -> (String, String) {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        run_agent_with_io(params, &mut stdout, &mut stderr)
-            .await
-            .expect("agent run should succeed");
-        (
-            String::from_utf8(stdout).expect("utf8 stdout"),
-            String::from_utf8(stderr).expect("utf8 stderr"),
-        )
-    }
-
-    async fn run_text_turn(
-        wire: &Arc<ScriptedWire>,
-        workdir: &std::path::Path,
-        prompt: &str,
-        store: Option<Arc<Mutex<SessionStore>>>,
-        session_mode: Option<&SessionMode>,
-    ) -> (String, String) {
-        run_with_captured_io(test_run_params(
-            wire,
-            workdir,
-            AgentConfig::new("gemini-4-hydrogen"),
-            prompt,
-            store,
-            session_mode,
-        ))
-        .await
-    }
-
-    async fn render_events(
-        events: Vec<AgentEvent>,
-    ) -> (anyhow::Result<(Vec<Message>, bool)>, String, String) {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let result =
-            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr).await;
-        (
-            result,
-            String::from_utf8(stdout).expect("utf8 stdout"),
-            String::from_utf8(stderr).expect("utf8 stderr"),
-        )
-    }
-
     #[tokio::test]
     async fn run_agent_with_io_persists_and_resumes_session() {
         let dir = TempDir::new().expect("create temp dir");
@@ -843,5 +730,118 @@ mod tests {
             stderr,
             "[compacted] (auto) 8 -> 3 messages (180 chars summary)\n"
         );
+    }
+
+    async fn run_text_turn(
+        wire: &Arc<ScriptedWire>,
+        workdir: &std::path::Path,
+        prompt: &str,
+        store: Option<Arc<Mutex<SessionStore>>>,
+        session_mode: Option<&SessionMode>,
+    ) -> (String, String) {
+        run_with_captured_io(test_run_params(
+            wire,
+            workdir,
+            AgentConfig::new("gemini-4-hydrogen"),
+            prompt,
+            store,
+            session_mode,
+        ))
+        .await
+    }
+
+    async fn run_with_captured_io(params: AgentRunParams<'_>) -> (String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(params, &mut stdout, &mut stderr)
+            .await
+            .expect("agent run should succeed");
+        (
+            String::from_utf8(stdout).expect("utf8 stdout"),
+            String::from_utf8(stderr).expect("utf8 stderr"),
+        )
+    }
+
+    fn test_run_params<'a>(
+        wire: &Arc<ScriptedWire>,
+        workdir: &std::path::Path,
+        agent_cfg: AgentConfig,
+        prompt: &str,
+        store: Option<Arc<Mutex<SessionStore>>>,
+        session_mode: Option<&'a SessionMode>,
+    ) -> AgentRunParams<'a> {
+        AgentRunParams {
+            agent: AssembleAgentParams {
+                wire: Arc::clone(wire) as Arc<dyn Wire>,
+                workdir: workdir.to_path_buf(),
+                agent_cfg,
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
+                attachments_cfg: AttachmentsConfig::default(),
+                catalog_model: None,
+                state_db_path: None,
+                hint_tx: None,
+            },
+            prompt: prompt.into(),
+            attachments: Vec::new(),
+            store,
+            session_mode,
+        }
+    }
+
+    fn text_turn_response(text: &str) -> Vec<ResponseEvent> {
+        vec![
+            ResponseEvent::TextDelta(text.into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    }
+
+    async fn render_events(
+        events: Vec<AgentEvent>,
+    ) -> (anyhow::Result<(Vec<Message>, bool)>, String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let result =
+            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr).await;
+        (
+            result,
+            String::from_utf8(stdout).expect("utf8 stdout"),
+            String::from_utf8(stderr).expect("utf8 stderr"),
+        )
+    }
+
+    struct ScriptedWire {
+        requests: Mutex<Vec<Request>>,
+        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
+    }
+
+    impl ScriptedWire {
+        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<Request> {
+            self.requests.lock().expect("lock requests").clone()
+        }
+    }
+
+    #[async_trait]
+    impl Wire for ScriptedWire {
+        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+            self.requests.lock().expect("lock requests").push(req);
+            let events = self
+                .responses
+                .lock()
+                .expect("lock responses")
+                .pop_front()
+                .expect("scripted response available");
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
     }
 }
