@@ -3,12 +3,13 @@
   "extends": ["github>hakulab/devkit#v3"],
   "packageRules": [
     {
-      "description": "Group Astro and Starlight ecosystem updates together and require manual review because 0.x Starlight minors can require a new Astro major.",
+      "description": "Group Astro and Starlight ecosystem major and minor updates together with manual review because 0.x Starlight minors can require a new Astro major; patch releases inherit devkit automerge.",
       "matchManagers": ["npm"],
+      "matchUpdateTypes": ["major", "minor"],
       "matchPackageNames": [
         "astro",
-        "@astrojs/starlight",
-        "@astrojs/starlight-tailwind",
+        "astro-mermaid",
+        "@astrojs/*",
         "@catppuccin/starlight",
         "starlight-links-validator"
       ],
