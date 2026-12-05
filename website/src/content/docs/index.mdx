@@ -24,19 +24,27 @@ import HeroDemo from '../../components/HeroDemo.astro';
 
 <CardGrid>
   <Card title="Minimal Rust Core" icon="rocket">
-    Single-binary session loop with SQLite persistence and built-in tools. [Architecture
-    →](/architecture/overview/)
+    Small, TUI-free Rust core (`ox-core`) with SQLite persistence, zero telemetry, and a workspace
+    trust gate. [Architecture →](/architecture/overview/)
   </Card>
-  <Card title="Out-of-Process Plugins" icon="puzzle">
-    Extend tools, MCP, hooks, and compaction over stdio JSON-RPC. [Plugin protocol
-    →](/reference/extensions/plugin-protocol/)
+  <Card title="Out-of-Process Extensions" icon="puzzle">
+    Language-agnostic stdio JSON-RPC 2.0 plugins and out-of-process MCP (`ox-plugin-mcp`). [Building
+    plugins →](/guides/building-plugins/)
+  </Card>
+  <Card title="Customizable Control" icon="padlock">
+    Hook-routed `PermissionRequest` gate, unified subagents, and deterministic matcher-triggered
+    skills. [Hooks reference →](/reference/extensions/hooks/)
   </Card>
   <Card title="Declarative TUI" icon="setting">
-    Customize layout, themes, glyphs, and statusline presets in TOML. [TUI reference
-    →](/reference/tui/tui/)
+    Composable TOML color palettes, glyph and layout presets, and `pill`, `plain`, or `powerline`
+    statuslines. [TUI reference →](/reference/tui/tui/)
   </Card>
-  <Card title="ACP & Nix" icon="laptop">
-    Native Agent Client Protocol server with flake overlay and Home Manager. [Nix guide
+  <Card title="Reproducible Packaging" icon="nix">
+    Layered TOML configuration and shareable `package_roots` for Nix and Home Manager. [Nix guide
     →](/guides/nix/)
+  </Card>
+  <Card title="Native ACP & Headless" icon="laptop">
+    Native `ox acp` stdio server (`ox-acp`, zero TUI dependency) for editors alongside headless `ox
+    run`. [ACP reference →](/reference/extensions/acp/)
   </Card>
 </CardGrid>
