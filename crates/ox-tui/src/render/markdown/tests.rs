@@ -28,7 +28,7 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
     };
 
     let lines = render_markdown(md, Some(("ox> ", theme.message.assistant_prefix)), &theme);
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines.len(), 5);
 
     assert_eq!(lines[0].spans[0].content, "ox> ");
     assert_eq!(lines[0].spans[1].content, "Summary");
@@ -45,7 +45,7 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
     );
 
     let gutter_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
-    assert_eq!(lines[2].spans[0].content, "│ ");
+    assert_eq!(lines[2].spans[0].content, "╭─ ");
     assert_eq!(lines[2].spans[0].style, gutter_style);
     assert_eq!(lines[2].spans[1].content, "rust");
     assert_eq!(lines[2].spans[1].style, theme.markdown.code_fence);
@@ -54,6 +54,8 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
     assert_eq!(lines[3].spans[1].content, "fn");
     assert_eq!(lines[3].spans[1].style, theme.code.keyword);
     assert_eq!(lines[3].spans[2].content, " main() {}");
+    assert_eq!(lines[4].spans[0].content, "╰─");
+    assert_eq!(lines[4].spans[0].style, gutter_style);
 }
 
 #[test]
@@ -315,7 +317,7 @@ fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
 }
 
 #[test]
-fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
+fn render_markdown_with_options_formats_code_blocks_with_fence_chrome() {
     let theme = Theme::default();
     let cases = [
         (
@@ -326,17 +328,17 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
                 ```"
             },
             false,
-            vec!["│ rust", "│ fn main() {}"],
+            vec!["╭─ rust", "│ fn main() {}", "╰─"],
         ),
         (
-            "unlabeled unicode code block omits header",
+            "unlabeled unicode code block",
             indoc! {"
                 ```
                 plain
                 ```"
             },
             false,
-            vec!["│ plain"],
+            vec!["╭─", "│ plain", "╰─"],
         ),
         (
             "labeled ascii code block",
@@ -346,7 +348,17 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
                 ```"
             },
             true,
-            vec!["| rust", "| fn main() {}"],
+            vec!["+- rust", "| fn main() {}", "+-"],
+        ),
+        (
+            "unlabeled ascii code block",
+            indoc! {"
+                ```
+                plain
+                ```"
+            },
+            true,
+            vec!["+-", "| plain", "+-"],
         ),
     ];
 
@@ -591,7 +603,10 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
     let lines = render_markdown(md, None, &theme);
     let rendered = rendered_lines(&lines);
 
-    assert_eq!(rendered, vec!["│ outer", "│ │ inner", "", "│ let x = 1;"]);
+    assert_eq!(
+        rendered,
+        vec!["│ outer", "│ │ inner", "", "╭─", "│ let x = 1;", "╰─"]
+    );
 }
 
 #[test]
@@ -618,12 +633,13 @@ fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
     assert_eq!(rendered[1], "");
     assert_eq!(rendered[2], "• 项目一");
     assert_eq!(rendered[3], "");
-    assert_eq!(rendered[4], "│ rust");
+    assert_eq!(rendered[4], "╭─ rust");
     assert_eq!(rendered[5], "│ let x = 1;");
-    assert_eq!(rendered[6], "");
-    assert_eq!(rendered[7], THEMATIC_BREAK_RULE);
-    assert_eq!(rendered[8], "");
-    assert_eq!(rendered[9], "Done…");
+    assert_eq!(rendered[6], "╰─");
+    assert_eq!(rendered[7], "");
+    assert_eq!(rendered[8], THEMATIC_BREAK_RULE);
+    assert_eq!(rendered[9], "");
+    assert_eq!(rendered[10], "Done…");
 }
 
 #[test]

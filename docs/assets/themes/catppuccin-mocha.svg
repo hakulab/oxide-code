@@ -16,16 +16,20 @@
       <rect x="164.2" y="532" width="31.2" height="18" fill="#89b4fa"/>
     </g>
     <g>
-      <rect x="27.10" y="342.40" width="211.80" height="1.20" fill="#6c7086"/>
-      <rect x="27.10" y="378.40" width="211.80" height="1.20" fill="#6c7086"/>
-      <rect x="27.10" y="432.40" width="211.80" height="1.20" fill="#6c7086"/>
+      <rect x="31.60" y="234.40" width="7.80" height="1.20" fill="#6c7086"/>
+      <rect x="31.60" y="324.40" width="7.80" height="1.20" fill="#6c7086"/>
+      <rect x="27.10" y="360.40" width="211.80" height="1.20" fill="#6c7086"/>
+      <rect x="27.10" y="396.40" width="211.80" height="1.20" fill="#6c7086"/>
+      <rect x="27.10" y="450.40" width="211.80" height="1.20" fill="#6c7086"/>
       <rect x="16.00" y="486.40" width="686.40" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="522.40" width="686.40" height="1.20" fill="#b4befe"/>
-      <rect x="27.10" y="226.00" width="1.20" height="90.00" fill="#6c7086"/>
-      <rect x="27.10" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
-      <rect x="175.30" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
-      <rect x="237.70" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
+      <rect x="27.10" y="244.00" width="1.20" height="72.00" fill="#6c7086"/>
+      <rect x="27.10" y="360.40" width="1.20" height="91.20" fill="#6c7086"/>
+      <rect x="175.30" y="360.40" width="1.20" height="91.20" fill="#6c7086"/>
+      <rect x="237.70" y="360.40" width="1.20" height="91.20" fill="#6c7086"/>
       <rect x="23.80" y="82.00" width="1.95" height="18" fill="#6c7086"/>
+      <path d="M 27.70 244.00 L 27.70 238.90 Q 27.70 235.00 31.60 235.00" fill="none" stroke="#6c7086" stroke-width="1.20"/>
+      <path d="M 27.70 316.00 L 27.70 321.10 Q 27.70 325.00 31.60 325.00" fill="none" stroke="#6c7086" stroke-width="1.20"/>
       <path d="M 24.30 532.00 L 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 L 24.30 550.00 Z" fill="#b4befe"/>
       <path d="M 140.30 532.00 L 140.80 532.00 A 7.80 9.00 0 0 1 140.80 550.00 L 140.30 550.00 Z" fill="#b4befe"/>
       <path d="M 164.70 532.00 L 164.20 532.00 A 7.80 9.00 0 0 0 164.20 550.00 L 164.70 550.00 Z" fill="#89b4fa"/>
@@ -37,14 +41,14 @@
       <text y="131" xml:space="preserve"><tspan x="23.8" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa">▸ ✓ read</tspan><tspan x="86.2" textLength="444.6" lengthAdjust="spacing" fill="#6c7086">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
       <text y="167" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Built-in Palettes</tspan></text>
       <text y="203" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#89b4fa">• </tspan><tspan x="39.4" textLength="109.2" lengthAdjust="spacing" fill="#cdd6f4">Embedded from </tspan><tspan x="148.6" textLength="163.8" lengthAdjust="spacing" fill="#f9e2af">crates/ox-tui/themes/</tspan><tspan x="312.4" textLength="148.2" lengthAdjust="spacing" fill="#cdd6f4"> and documented in </tspan><tspan x="460.6" textLength="46.8" lengthAdjust="spacing" fill="#89b4fa" text-decoration="underline">Themes</tspan><tspan x="507.4" textLength="195.0" lengthAdjust="spacing" fill="#cdd6f4">.                        </tspan></text>
-      <text y="239" xml:space="preserve"><tspan x="31.6" textLength="39.0" lengthAdjust="spacing" fill="#6c7086"> rust</tspan></text>
+      <text y="239" xml:space="preserve"><tspan x="39.4" textLength="39.0" lengthAdjust="spacing" fill="#6c7086"> rust</tspan></text>
       <text y="257" xml:space="preserve"><tspan x="39.4" textLength="288.6" lengthAdjust="spacing" fill="#6c7086" font-style="italic">// Resolve a built-in palette by name</tspan></text>
       <text y="275" xml:space="preserve"><tspan x="39.4" textLength="23.4" lengthAdjust="spacing" fill="#cba6f7">pub</tspan><tspan x="70.6" textLength="15.6" lengthAdjust="spacing" fill="#cba6f7">fn</tspan><tspan x="86.2" textLength="156.0" lengthAdjust="spacing" fill="#a6adc8"> load_palette(name: </tspan><tspan x="242.2" fill="#cba6f7">&amp;</tspan><tspan x="250.0" textLength="23.4" lengthAdjust="spacing" fill="#f9e2af">str</tspan><tspan x="273.4" textLength="93.6" lengthAdjust="spacing" fill="#a6adc8">) -&gt; Theme {</tspan></text>
       <text y="293" xml:space="preserve"><tspan x="39.4" textLength="343.2" lengthAdjust="spacing" fill="#a6adc8">    Theme::by_name(name).unwrap_or_default()</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="39.4" fill="#a6adc8">}</tspan></text>
-      <text y="365" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Theme            </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Mode  </tspan></text>
-      <text y="401" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Dark  </tspan></text>
-      <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Light </tspan></text>
+      <text y="383" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Theme            </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> Mode  </tspan></text>
+      <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Dark  </tspan></text>
+      <text y="437" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#cdd6f4"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#cdd6f4"> Light </tspan></text>
       <text y="509" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">Show the semantic slots table                                                         </tspan></text>
       <text y="545" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 9%</tspan></text>
     </g>
