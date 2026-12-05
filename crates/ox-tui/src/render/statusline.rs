@@ -317,31 +317,19 @@ fn fit_status_segments<T>(
 
     let primary = if left.is_empty() { right } else { left };
 
-    let min_keep = if primary.len() == 1 {
-        1
-    } else {
-        MIN_TRUNCATED_LABEL_WIDTH
-    };
-    for idx in 0..primary.len() {
+    while primary.len() > 1 {
         let current = group_width(primary, budget.sep_width);
         if current <= budget.available {
             return;
         }
-        let slot = &mut primary[idx];
-        if !slot.can_truncate {
-            continue;
+        let total_reducible: usize = primary
+            .iter()
+            .filter(|slot| slot.can_truncate)
+            .map(|slot| slot.label.width().saturating_sub(MIN_TRUNCATED_LABEL_WIDTH))
+            .sum();
+        if current.saturating_sub(total_reducible) <= budget.available {
+            break;
         }
-        let label_w = slot.label.width();
-        if label_w <= min_keep {
-            continue;
-        }
-        let overflow = current - budget.available;
-        let reducible = label_w - min_keep;
-        let target = label_w - overflow.min(reducible);
-        slot.label = truncate_to_width(&slot.label, target, budget.ascii);
-    }
-
-    while group_width(primary, budget.sep_width) > budget.available && primary.len() > 1 {
         if let Some((drop_idx, _)) = primary
             .iter()
             .enumerate()
@@ -351,7 +339,26 @@ fn fit_status_segments<T>(
         }
     }
 
-    if primary.len() == 1 && group_width(primary, budget.sep_width) > budget.available {
+    if primary.len() > 1 {
+        for idx in 0..primary.len() {
+            let current = group_width(primary, budget.sep_width);
+            if current <= budget.available {
+                return;
+            }
+            let slot = &mut primary[idx];
+            if !slot.can_truncate {
+                continue;
+            }
+            let label_w = slot.label.width();
+            if label_w <= MIN_TRUNCATED_LABEL_WIDTH {
+                continue;
+            }
+            let overflow = current - budget.available;
+            let reducible = label_w - MIN_TRUNCATED_LABEL_WIDTH;
+            let target = label_w - overflow.min(reducible);
+            slot.label = truncate_to_width(&slot.label, target, budget.ascii);
+        }
+    } else if primary.len() == 1 && group_width(primary, budget.sep_width) > budget.available {
         if primary[0].overhead >= budget.available {
             primary.clear();
         } else {
@@ -412,11 +419,14 @@ fn append_right_aligned(
         .saturating_sub(left_width)
         .saturating_sub(right_width)
         .saturating_sub(opts.trailing_pad);
-    let gap = " ".repeat(pad.max(opts.min_gap));
-    spans.push(match opts.gap_style {
-        Some(style) => Span::styled(gap, style),
-        None => Span::raw(gap),
-    });
+    let gap_len = pad.max(opts.min_gap);
+    if gap_len > 0 {
+        let gap = " ".repeat(gap_len);
+        spans.push(match opts.gap_style {
+            Some(style) => Span::styled(gap, style),
+            None => Span::raw(gap),
+        });
+    }
     spans.extend(right_spans);
 }
 

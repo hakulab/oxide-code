@@ -48,6 +48,7 @@ pub(super) fn render_plain_bar(
         return Line::default();
     }
 
+    let min_gap = if left_spans.is_empty() { 0 } else { 2 };
     let mut spans = Vec::with_capacity(left_spans.len() + 1);
     spans.push(Span::raw(" "));
     spans.extend(left_spans);
@@ -58,7 +59,7 @@ pub(super) fn render_plain_bar(
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: 1,
-            min_gap: 2,
+            min_gap,
             gap_style: None,
         },
     );

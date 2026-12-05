@@ -43,6 +43,7 @@ pub(super) fn render_pill_bar(
         return Line::default();
     }
 
+    let min_gap = usize::from(!left_spans.is_empty());
     let mut spans = Vec::with_capacity(left_spans.len() + 1);
     spans.push(Span::styled(" ", bar_style));
     spans.extend(left_spans);
@@ -53,7 +54,7 @@ pub(super) fn render_pill_bar(
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: 1,
-            min_gap: 1,
+            min_gap,
             gap_style: Some(bar_style),
         },
     );

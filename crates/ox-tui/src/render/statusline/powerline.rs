@@ -46,6 +46,7 @@ pub(super) fn render_powerline_bar(
     let left_chevron = if ctx.ascii { ">" } else { "\u{e0b0}" };
     let right_chevron = if ctx.ascii { "<" } else { "\u{e0b2}" };
 
+    let min_gap = usize::from(!left_items.is_empty());
     let mut spans = build_powerline_left(&left_items, left_chevron, theme);
     let right_spans = build_powerline_right(&right_items, right_chevron, theme);
     append_right_aligned(
@@ -54,7 +55,7 @@ pub(super) fn render_powerline_bar(
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: 0,
-            min_gap: 1,
+            min_gap,
             gap_style: Some(theme.chrome.status_bar),
         },
     );

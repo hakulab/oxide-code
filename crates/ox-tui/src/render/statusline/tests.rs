@@ -784,3 +784,56 @@ fn build_statusline_fits_narrow_widths_across_all_styles() {
         }
     }
 }
+
+#[test]
+fn build_statusline_right_only_and_reclaimed_width_fit_narrow_bounds() {
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(style);
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(cfg);
+        app.submit_user_message("hi".into(), Vec::new());
+
+        for width in [0_u16, 1, 5, 10, 14, 20, 40] {
+            let line = build_statusline(&app, render_ctx(&theme, true), width);
+            assert!(
+                line.width() <= usize::from(width),
+                "right-only style={style:?}, width={width}, actual_width={}, text={:?}",
+                line.width(),
+                line_text(&line)
+            );
+        }
+    }
+
+    let mut reclaimed_app = App::new("claude-sonnet-4-5-20250929")
+        .with_context_window(100_000)
+        .with_statusline(StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![],
+        ));
+    reclaimed_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 62_000,
+        output_tokens: 0,
+        ..Usage::default()
+    }));
+
+    let line = build_statusline(&reclaimed_app, render_ctx(&theme, false), 14);
+    let text = line_text(&line);
+    assert!(line.width() <= 14, "width=14, text={text:?}");
+    assert!(
+        text.contains("claude-so…"),
+        "expected dropped Context width to be reclaimed by Model, got {text:?}"
+    );
+    assert!(
+        !text.contains("62%"),
+        "Context should be dropped at width=14"
+    );
+}

@@ -1,7 +1,10 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::agent::AgentEvent;
 
 use super::render_to_string;
-use crate::app::App;
+use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
@@ -447,6 +450,60 @@ fn narrow_overlays_and_completion_popup_truncate_gracefully() {
     for tiny in [0_u16, 1, 2, 5] {
         let mut app = App::new("gemini-4-hydrogen");
         app.open_palette();
+        _ = render_to_string(&app, tiny, 12);
+    }
+}
+
+#[test]
+fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = App::new("claude-sonnet-4-5-20250929")
+        .with_cwd("/home/u/projects/oxide-code-workspace")
+        .with_tui_config(cfg);
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("auditing narrow width rendering".into()),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-2".into(),
+        role: "tester".into(),
+        state: SubagentState::Waiting,
+    });
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "very_long_diagnostic_tool_name".into(),
+        arguments: serde_json::json!({}),
+    });
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(12)));
+
+    let narrow = render_to_string(&app, 30, 16);
+    let rows: Vec<&str> = narrow.lines().collect();
+    let header_row = rows[0];
+    assert!(header_row.contains("ox"), "header={header_row:?}");
+    assert!(header_row.contains('…'), "header={header_row:?}");
+
+    let subagent_row = rows
+        .iter()
+        .find(|row| row.contains("reviewer"))
+        .expect("subagent strip row");
+    assert!(subagent_row.contains('…'), "subagent={subagent_row:?}");
+
+    let activity_row = rows
+        .iter()
+        .find(|row| row.contains("Running"))
+        .expect("activity row");
+    assert!(activity_row.contains("(12s)"), "activity={activity_row:?}");
+    assert!(activity_row.contains('…'), "activity={activity_row:?}");
+
+    for tiny in [0_u16, 1, 2, 5, 10] {
         _ = render_to_string(&app, tiny, 12);
     }
 }

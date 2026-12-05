@@ -127,8 +127,15 @@ fn render_select_overlay(
             } else {
                 ctx.theme.overlay.item
             };
-            let fitted = truncate_to_width(item, inner_width.saturating_sub(2), ascii);
-            lines.push(Line::from(Span::styled(format!("{prefix}{fitted}"), style)));
+            let row_text = if inner_width > 2 {
+                format!(
+                    "{prefix}{}",
+                    truncate_to_width(item, inner_width - 2, ascii)
+                )
+            } else {
+                truncate_to_width(prefix, inner_width, ascii)
+            };
+            lines.push(Line::from(Span::styled(row_text, style)));
         }
     }
     let title = format_overlay_title(
@@ -349,7 +356,13 @@ fn fit_palette_row(
     if inner_width == 0 {
         return Line::default();
     }
-    let name_budget = inner_width.saturating_sub(2);
+    if inner_width <= 2 {
+        return Line::from(Span::styled(
+            truncate_to_width(prefix, inner_width, ascii),
+            name_style,
+        ));
+    }
+    let name_budget = inner_width - 2;
     if entry.name.width() >= name_budget {
         return Line::from(Span::styled(
             format!(
