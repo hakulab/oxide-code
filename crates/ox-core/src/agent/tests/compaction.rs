@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
+use indoc::indoc;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -288,7 +289,12 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
             .record_compaction(
                 "session-inc",
                 1,
-                "<compaction-summary>\nFirst summary\n</compaction-summary>",
+                indoc! {"
+                    <compaction-summary>
+                    First summary
+                    </compaction-summary>
+                "}
+                .trim_end(),
                 "manual",
             )
             .unwrap();
@@ -335,6 +341,10 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test covering compaction, rewind, and fork"
+)]
 fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
     let dir = tempdir().expect("create tempdir");
     let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
@@ -360,7 +370,12 @@ fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
             .record_compaction(
                 "session-post-compact",
                 3,
-                "<compaction-summary>\nCompacted u0..a1\n</compaction-summary>",
+                indoc! {"
+                    <compaction-summary>
+                    Compacted u0..a1
+                    </compaction-summary>
+                "}
+                .trim_end(),
                 "manual",
             )
             .unwrap();
