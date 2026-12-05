@@ -232,9 +232,8 @@ async fn runner_parses_hook_specific_output_and_chains_updated_input() {
                 indoc! {"
                     note 1
                     context 1
-                    note 2
-                "}
-                .trim_end()
+                    note 2"
+                }
                 .into(),
             ),
             updated_input: Some(json!({ "command": "echo safe" })),

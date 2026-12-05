@@ -292,9 +292,8 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
                 indoc! {"
                     <compaction-summary>
                     First summary
-                    </compaction-summary>
-                "}
-                .trim_end(),
+                    </compaction-summary>"
+                },
                 "manual",
             )
             .unwrap();
@@ -373,9 +372,8 @@ fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
                 indoc! {"
                     <compaction-summary>
                     Compacted u0..a1
-                    </compaction-summary>
-                "}
-                .trim_end(),
+                    </compaction-summary>"
+                },
                 "manual",
             )
             .unwrap();

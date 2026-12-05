@@ -357,9 +357,8 @@ mod tests {
 
             Priority rule.
 
-            Follow conventions.
-        "}
-        .trim_end();
+            Follow conventions."
+        };
 
         assert_eq!(builder.render(), expected);
     }
@@ -398,9 +397,8 @@ mod tests {
         let expected = indoc! {"
             Project identity.
 
-            Default instructions.
-        "}
-        .trim_end();
+            Default instructions."
+        };
 
         assert_eq!(builder.render(), expected);
     }
@@ -438,9 +436,8 @@ mod tests {
         let expected = indoc! {"
             You are ox.
 
-            Be concise.
-        "}
-        .trim_end();
+            Be concise."
+        };
 
         assert_eq!(builder.render(), expected);
     }
@@ -478,9 +475,8 @@ mod tests {
 
             Overridden plugin context.
 
-            Extra section.
-        "}
-        .trim_end();
+            Extra section."
+        };
 
         assert_eq!(builder.render(), expected);
     }
@@ -520,9 +516,8 @@ mod tests {
                 {{default}}
 
                 Workspace: {{cwd}}
-                Model: {{model}}
-            "}
-            .trim_end(),
+                Model: {{model}}"
+            },
         )
         .unwrap();
 
@@ -541,9 +536,8 @@ mod tests {
                 Base rules.
 
                 Workspace: /work/app
-                Model: ox-model
-            "}
-            .trim_end()
+                Model: ox-model"
+            }
         );
     }
 }

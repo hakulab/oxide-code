@@ -10,7 +10,6 @@ use std::sync::Arc;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
-pub(crate) use self::builtins::format_skill_block;
 pub use self::builtins::format_usage_summary_markdown;
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, Keymap};

@@ -533,10 +533,8 @@ mod tests {
                         exit 0
                         ;;
                 esac
-            done
-        "#}
-        .trim_end()
-        .to_owned();
+            done"#
+        };
 
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
@@ -650,10 +648,8 @@ mod tests {
                         exit 0
                         ;;
                 esac
-            done
-        "#}
-        .trim_end()
-        .to_owned();
+            done"#
+        };
 
         let plugins = vec![PluginConfig {
             name: "ext".into(),

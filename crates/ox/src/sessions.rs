@@ -648,9 +648,8 @@ mod tests {
         let summary = indoc! {"
             <compaction-summary>
             Compacted turn 1
-            </compaction-summary>
-        "}
-        .trim_end();
+            </compaction-summary>"
+        };
         let stored = store.load_messages(&created.id).expect("load messages");
         store
             .record_compaction(&created.id, stored[1].seq, summary, "manual")
@@ -704,9 +703,8 @@ mod tests {
         let summary = indoc! {"
             <compaction-summary>
             Compacted turn 1
-            </compaction-summary>
-        "}
-        .trim_end();
+            </compaction-summary>"
+        };
         let stored = store.load_messages(&created.id).expect("load messages");
         store
             .record_compaction(&created.id, stored[1].seq, summary, "manual")

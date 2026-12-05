@@ -463,10 +463,8 @@ mod tests {
                         exit 0
                         ;;
                 esac
-            done
-        "#}
-        .trim_end()
-        .to_owned();
+            done"#
+        };
         std::fs::write(&script_path, plugin_script).expect("write mock plugin script");
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
@@ -485,10 +483,8 @@ mod tests {
             [[plugins]]
             name = "chat-plugin"
             command = ["sh", "{script_path_display}"]
-            timeout_ms = 5000
-        "#}
-        .trim_end()
-        .to_owned();
+            timeout_ms = 5000"#
+        };
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");

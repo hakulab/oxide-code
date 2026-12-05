@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ox_core::skills::SkillRegistry;
 
-use crate::input::command::{CommandRegistry, format_skill_block};
+use crate::input::command::CommandRegistry;
 use crate::style::config::TuiTriggerConfig;
 
 /// Maximum number of relative file paths collected during bounded workspace discovery.
@@ -353,7 +353,7 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
         let Ok(body) = skills.load_body(name) else {
             continue;
         };
-        blocks.push(format_skill_block(name, &body));
+        blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
     }
 
     if blocks.is_empty() {

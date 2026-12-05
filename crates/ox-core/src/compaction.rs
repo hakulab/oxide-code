@@ -34,6 +34,10 @@ pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 /// Maximum total characters of tool output bodies included in a compaction transcript.
 pub const MAX_COMPACTION_TOOL_OUTPUTS_CHARS: usize = 64_000;
 
+const MODIFIED_FILES_TAG: &str = "modified-files";
+const READ_FILES_TAG: &str = "read-files";
+const ACTIVE_SKILLS_TAG: &str = "active-skills";
+
 const MIN_PRESERVED_SKILL_CHARS: usize = 64;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
 
@@ -54,16 +58,15 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 
     ## Constraints
 
-    Explicit user requirements, conventions, or pitfalls to preserve.
-"};
+    Explicit user requirements, conventions, or pitfalls to preserve."
+};
 
 fn default_compaction_prompt(is_incremental: bool) -> String {
-    let sections = COMPACTION_SECTIONS.trim_end();
     if is_incremental {
         formatdoc! {"
             You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
 
-            {sections}
+            {COMPACTION_SECTIONS}
 
             Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
         "}
@@ -71,7 +74,7 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
         formatdoc! {"
             You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
 
-            {sections}
+            {COMPACTION_SECTIONS}
 
             Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
         "}
@@ -290,12 +293,12 @@ pub fn extract_files(prefix: &[Message], prior_summary: Option<&str>) -> Extract
     let mut files = ExtractedFiles::default();
 
     if let Some(prior) = prior_summary {
-        if let Some(section) = extract_tag_inner(prior, "<modified-files>", "</modified-files>") {
+        if let Some(section) = extract_xml_block(prior, MODIFIED_FILES_TAG) {
             for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 files.modified.insert(line.to_owned());
             }
         }
-        if let Some(section) = extract_tag_inner(prior, "<read-files>", "</read-files>") {
+        if let Some(section) = extract_xml_block(prior, READ_FILES_TAG) {
             for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
                 files.read.insert(line.to_owned());
             }
@@ -350,7 +353,7 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
     let mut names = BTreeSet::new();
 
     if let Some(prior) = prior_summary
-        && let Some(section) = extract_tag_inner(prior, "<active-skills>", "</active-skills>")
+        && let Some(section) = extract_xml_block(prior, ACTIVE_SKILLS_TAG)
     {
         collect_skill_tag_names(section, &mut names);
     }
@@ -407,9 +410,7 @@ fn format_active_skills_block_with_budget(
 
     let wrapper_overhead: usize = loaded
         .iter()
-        .map(|(name, _)| {
-            concat!(r#"<skill name="">"#, "\n\n</skill>\n").len() + name.chars().count()
-        })
+        .map(|(name, _)| format_skill_block(name, "").chars().count() + 1)
         .sum();
     let body_budget = max_chars.saturating_sub(wrapper_overhead);
     let body_lengths: Vec<usize> = loaded
@@ -437,15 +438,7 @@ fn format_active_skills_block_with_budget(
         }
     }
 
-    Some(
-        formatdoc! {"
-            <active-skills>
-            {entries}
-            </active-skills>
-        "}
-        .trim_end()
-        .to_owned(),
-    )
+    Some(format_xml_block(ACTIVE_SKILLS_TAG, &entries))
 }
 
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
@@ -681,28 +674,12 @@ fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) 
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(
-            formatdoc! {"
-                <modified-files>
-                {list}
-                </modified-files>
-            "}
-            .trim_end()
-            .to_owned(),
-        );
+        sections.push(format_xml_block(MODIFIED_FILES_TAG, &list));
     }
 
     if !files.read.is_empty() {
         let list = files.read.iter().cloned().collect::<Vec<_>>().join("\n");
-        sections.push(
-            formatdoc! {"
-                <read-files>
-                {list}
-                </read-files>
-            "}
-            .trim_end()
-            .to_owned(),
-        );
+        sections.push(format_xml_block(READ_FILES_TAG, &list));
     }
 
     if let Some(skills) = skills_block {
@@ -713,10 +690,22 @@ fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) 
     formatdoc! {"
         {SUMMARY_OPEN_TAG}
         {joined}
-        {SUMMARY_CLOSE_TAG}
-    "}
-    .trim_end()
-    .to_owned()
+        {SUMMARY_CLOSE_TAG}"
+    }
+}
+
+fn format_xml_block(tag: &str, body: &str) -> String {
+    formatdoc! {"
+        <{tag}>
+        {body}
+        </{tag}>"
+    }
+}
+
+fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    extract_tag_inner(text, &open, &close)
 }
 
 fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
