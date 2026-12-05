@@ -124,3 +124,26 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     }
     hex
 }
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
+
+    #[test]
+    fn rejects_newer_schema_version() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .expect("bump user_version");
+
+        let err = migrate(&mut conn).expect_err("reject future schema version");
+        assert!(matches!(
+            err,
+            SessionError::UnsupportedSchemaVersion {
+                version,
+                max_supported,
+            } if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
+        ));
+    }
+}

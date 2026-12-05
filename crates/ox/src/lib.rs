@@ -531,6 +531,52 @@ mod tests {
     }
 
     #[test]
+    fn resolve_session_mode_selects_expected_variant() {
+        assert_eq!(
+            SessionArgs {
+                no_session: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            None
+        );
+        assert_eq!(
+            SessionArgs {
+                continue_session: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            Some(SessionMode::Continue)
+        );
+        assert_eq!(
+            SessionArgs {
+                session: Some("s1".into()),
+                ..Default::default()
+            }
+            .to_mode(),
+            Some(SessionMode::Resume("s1".into()))
+        );
+        assert_eq!(
+            SessionArgs {
+                fork: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            Some(SessionMode::ForkLatest)
+        );
+        assert_eq!(
+            SessionArgs {
+                session: Some("s1".into()),
+                fork: true,
+                ..Default::default()
+            }
+            .to_mode(),
+            Some(SessionMode::Fork("s1".into()))
+        );
+        assert_eq!(SessionArgs::default().to_mode(), Some(SessionMode::New));
+    }
+
+    #[test]
     fn cli_parses_sessions_subcommands() {
         let cli = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
             .expect("parse ox sessions list");

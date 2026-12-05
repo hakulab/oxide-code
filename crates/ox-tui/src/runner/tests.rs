@@ -29,9 +29,8 @@ use crate::app::{App, AppStatus, TranscriptEntry};
 use crate::input::command::StatsRange;
 
 use super::{
-    ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, enter_screen,
-    format_shell_output, handle_show_stats, leave_screen, open_in_external_editor_with,
-    record_turn_usage, run_local_shell_command, run_loop,
+    ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, format_shell_output,
+    handle_show_stats, record_turn_usage, run_local_shell_command, run_loop,
 };
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -399,41 +398,6 @@ async fn run_loop_updates_command_status_segments_asynchronously() {
     );
 }
 
-#[test]
-fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
-    let temp = tempfile::TempDir::new().expect("create tempdir");
-
-    // Script appends " updated\n" to the file passed as $1.
-    let lf_script = temp.path().join("edit_lf.sh");
-    std::fs::write(
-        &lf_script,
-        "content=$(cat \"$1\")\nprintf '%s updated\\n' \"$content\" > \"$1\"\n",
-    )
-    .expect("write lf script");
-    let edited = open_in_external_editor_with(&format!("sh {}", lf_script.display()), "draft")
-        .expect("LF editor round-trip should succeed");
-    assert_eq!(edited, "draft updated");
-
-    // Script writes CRLF trailing newline.
-    let crlf_script = temp.path().join("edit_crlf.sh");
-    std::fs::write(&crlf_script, "printf 'hello\\r\\n' > \"$1\"\n").expect("write crlf script");
-    let edited_crlf = open_in_external_editor_with(&format!("sh {}", crlf_script.display()), "")
-        .expect("CRLF editor round-trip should succeed");
-    assert_eq!(edited_crlf, "hello");
-
-    // Non-zero exit status returns an error.
-    let fail_script = temp.path().join("edit_fail.sh");
-    std::fs::write(&fail_script, "exit 1\n").expect("write fail script");
-    let err = open_in_external_editor_with(&format!("sh {}", fail_script.display()), "draft")
-        .expect_err("non-zero editor exit should error");
-    assert!(err.to_string().contains("exited with status"));
-
-    // Empty editor command returns an error.
-    let empty_err =
-        open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
-    assert!(empty_err.to_string().contains("empty"));
-}
-
 #[tokio::test]
 async fn run_loop_handles_open_editor_ok_and_err() {
     let backend = TestBackend::new(80, 12);
@@ -564,32 +528,6 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
     assert_eq!(app.input(), "hi");
     assert_eq!(app.scroll(), 3);
     assert!(app.should_quit());
-}
-
-#[test]
-fn enter_and_leave_screen_toggle_keyboard_enhancement() {
-    let mut enabled = Vec::new();
-    enter_screen(&mut enabled, false, true).expect("enter_screen should succeed");
-    let enter_seq = String::from_utf8(enabled).expect("valid utf-8");
-    assert!(
-        enter_seq.contains("\x1b[>1u"),
-        "expected Kitty keyboard enhancement push sequence, got: {enter_seq:?}"
-    );
-
-    let mut leave_enabled = Vec::new();
-    leave_screen(&mut leave_enabled, false, true).expect("leave_screen should succeed");
-    let leave_seq = String::from_utf8(leave_enabled).expect("valid utf-8");
-    assert!(
-        leave_seq.contains("\x1b[<1u"),
-        "expected Kitty keyboard enhancement pop sequence, got: {leave_seq:?}"
-    );
-
-    let mut disabled = Vec::new();
-    enter_screen(&mut disabled, false, false).expect("enter_screen should succeed");
-    leave_screen(&mut disabled, false, false).expect("leave_screen should succeed");
-    let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
-    assert!(!disabled_seq.contains("\x1b[>1u"));
-    assert!(!disabled_seq.contains("\x1b[<1u"));
 }
 
 #[tokio::test]
@@ -1156,56 +1094,6 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
     ));
-}
-
-#[test]
-fn enter_and_leave_screen_omit_mouse_capture_when_disabled() {
-    let mut enable_mouse_seq = Vec::new();
-    crossterm::execute!(&mut enable_mouse_seq, crossterm::event::EnableMouseCapture)
-        .expect("encode EnableMouseCapture");
-    let mut disable_mouse_seq = Vec::new();
-    crossterm::execute!(
-        &mut disable_mouse_seq,
-        crossterm::event::DisableMouseCapture
-    )
-    .expect("encode DisableMouseCapture");
-
-    let mut entered_without_mouse = Vec::new();
-    super::enter_screen(&mut entered_without_mouse, false, false)
-        .expect("enter_screen without mouse");
-    assert!(
-        !entered_without_mouse
-            .windows(enable_mouse_seq.len())
-            .any(|w| w == enable_mouse_seq.as_slice()),
-        "enter_screen with mouse_capture=false must omit EnableMouseCapture"
-    );
-
-    let mut entered_with_mouse = Vec::new();
-    super::enter_screen(&mut entered_with_mouse, true, false).expect("enter_screen with mouse");
-    assert!(
-        entered_with_mouse
-            .windows(enable_mouse_seq.len())
-            .any(|w| w == enable_mouse_seq.as_slice()),
-        "enter_screen with mouse_capture=true must emit EnableMouseCapture"
-    );
-
-    let mut left_without_mouse = Vec::new();
-    super::leave_screen(&mut left_without_mouse, false, false).expect("leave_screen without mouse");
-    assert!(
-        !left_without_mouse
-            .windows(disable_mouse_seq.len())
-            .any(|w| w == disable_mouse_seq.as_slice()),
-        "leave_screen with mouse_capture=false must omit DisableMouseCapture"
-    );
-
-    let mut left_with_mouse = Vec::new();
-    super::leave_screen(&mut left_with_mouse, true, false).expect("leave_screen with mouse");
-    assert!(
-        left_with_mouse
-            .windows(disable_mouse_seq.len())
-            .any(|w| w == disable_mouse_seq.as_slice()),
-        "leave_screen with mouse_capture=true must emit DisableMouseCapture"
-    );
 }
 
 #[tokio::test]

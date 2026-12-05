@@ -72,7 +72,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub(super) fn enter_screen(
+fn enter_screen(
     writer: &mut impl io::Write,
     mouse_capture: bool,
     keyboard_enhancement: bool,
@@ -90,7 +90,7 @@ pub(super) fn enter_screen(
     Ok(())
 }
 
-pub(super) fn leave_screen(
+fn leave_screen(
     writer: &mut impl io::Write,
     mouse_capture: bool,
     keyboard_enhancement: bool,
@@ -145,7 +145,7 @@ fn resolve_editor_command() -> String {
     "vi".to_owned()
 }
 
-pub(super) fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<String> {
+fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<String> {
     let mut parts = editor_cmd.split_whitespace();
     let Some(program) = parts.next() else {
         bail!("editor command is empty");
@@ -173,4 +173,120 @@ pub(super) fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> R
         .or_else(|| content.strip_suffix('\n'))
         .unwrap_or(&content);
     Ok(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    use crossterm::execute;
+
+    use super::{enter_screen, leave_screen, open_in_external_editor_with};
+
+    #[test]
+    fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
+        let temp = tempfile::TempDir::new().expect("create tempdir");
+
+        // Script appends " updated\n" to the file passed as $1.
+        let lf_script = temp.path().join("edit_lf.sh");
+        fs::write(
+            &lf_script,
+            "content=$(cat \"$1\")\nprintf '%s updated\\n' \"$content\" > \"$1\"\n",
+        )
+        .expect("write lf script");
+        let edited = open_in_external_editor_with(&format!("sh {}", lf_script.display()), "draft")
+            .expect("LF editor round-trip should succeed");
+        assert_eq!(edited, "draft updated");
+
+        // Script writes CRLF trailing newline.
+        let crlf_script = temp.path().join("edit_crlf.sh");
+        fs::write(&crlf_script, "printf 'hello\\r\\n' > \"$1\"\n").expect("write crlf script");
+        let edited_crlf =
+            open_in_external_editor_with(&format!("sh {}", crlf_script.display()), "")
+                .expect("CRLF editor round-trip should succeed");
+        assert_eq!(edited_crlf, "hello");
+
+        // Non-zero exit status returns an error.
+        let fail_script = temp.path().join("edit_fail.sh");
+        fs::write(&fail_script, "exit 1\n").expect("write fail script");
+        let err = open_in_external_editor_with(&format!("sh {}", fail_script.display()), "draft")
+            .expect_err("non-zero editor exit should error");
+        assert!(err.to_string().contains("exited with status"));
+
+        // Empty editor command returns an error.
+        let empty_err =
+            open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
+        assert!(empty_err.to_string().contains("empty"));
+    }
+
+    #[test]
+    fn enter_and_leave_screen_toggle_keyboard_enhancement() {
+        let mut enabled = Vec::new();
+        enter_screen(&mut enabled, false, true).expect("enter_screen should succeed");
+        let enter_seq = String::from_utf8(enabled).expect("valid utf-8");
+        assert!(
+            enter_seq.contains("\x1b[>1u"),
+            "expected Kitty keyboard enhancement push sequence, got: {enter_seq:?}"
+        );
+
+        let mut leave_enabled = Vec::new();
+        leave_screen(&mut leave_enabled, false, true).expect("leave_screen should succeed");
+        let leave_seq = String::from_utf8(leave_enabled).expect("valid utf-8");
+        assert!(
+            leave_seq.contains("\x1b[<1u"),
+            "expected Kitty keyboard enhancement pop sequence, got: {leave_seq:?}"
+        );
+
+        let mut disabled = Vec::new();
+        enter_screen(&mut disabled, false, false).expect("enter_screen should succeed");
+        leave_screen(&mut disabled, false, false).expect("leave_screen should succeed");
+        let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
+        assert!(!disabled_seq.contains("\x1b[>1u"));
+        assert!(!disabled_seq.contains("\x1b[<1u"));
+    }
+
+    #[test]
+    fn enter_and_leave_screen_omit_mouse_capture_when_disabled() {
+        let mut enable_mouse_seq = Vec::new();
+        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
+        let mut disable_mouse_seq = Vec::new();
+        execute!(&mut disable_mouse_seq, DisableMouseCapture).expect("encode DisableMouseCapture");
+
+        let mut entered_without_mouse = Vec::new();
+        enter_screen(&mut entered_without_mouse, false, false).expect("enter_screen without mouse");
+        assert!(
+            !entered_without_mouse
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice()),
+            "enter_screen with mouse_capture=false must omit EnableMouseCapture"
+        );
+
+        let mut entered_with_mouse = Vec::new();
+        enter_screen(&mut entered_with_mouse, true, false).expect("enter_screen with mouse");
+        assert!(
+            entered_with_mouse
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice()),
+            "enter_screen with mouse_capture=true must emit EnableMouseCapture"
+        );
+
+        let mut left_without_mouse = Vec::new();
+        leave_screen(&mut left_without_mouse, false, false).expect("leave_screen without mouse");
+        assert!(
+            !left_without_mouse
+                .windows(disable_mouse_seq.len())
+                .any(|w| w == disable_mouse_seq.as_slice()),
+            "leave_screen with mouse_capture=false must omit DisableMouseCapture"
+        );
+
+        let mut left_with_mouse = Vec::new();
+        leave_screen(&mut left_with_mouse, true, false).expect("leave_screen with mouse");
+        assert!(
+            left_with_mouse
+                .windows(disable_mouse_seq.len())
+                .any(|w| w == disable_mouse_seq.as_slice()),
+            "leave_screen with mouse_capture=true must emit DisableMouseCapture"
+        );
+    }
 }

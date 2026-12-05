@@ -8,16 +8,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginCommand, PluginManifest};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::state::{ModelUsageSummary, UsageSummary};
 
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
 
-use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, StatsRange,
-    format_usage_summary_markdown,
-};
+use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, StatsRange};
 
 #[test]
 fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
@@ -305,38 +301,6 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
         panic!("expected error system message");
     };
     assert!(err.contains("failed to load skill `review`"));
-}
-
-#[test]
-fn format_usage_summary_markdown_renders_empty_and_populated_tables() {
-    let empty = format_usage_summary_markdown(StatsRange::Day, &UsageSummary::default());
-    assert!(empty.contains("## Usage Statistics (Last 24 hours)"));
-    assert!(empty.contains("No usage recorded for this period."));
-
-    let summary = UsageSummary {
-        turns: 3,
-        input_tokens: 1_250,
-        output_tokens: 450,
-        cache_read_tokens: 100,
-        cache_write_tokens: 50,
-        cost_micros: 0,
-        by_model: vec![ModelUsageSummary {
-            model: "gemini-4-hydrogen".into(),
-            turns: 3,
-            input_tokens: 1_250,
-            output_tokens: 450,
-            cache_read_tokens: 100,
-            cache_write_tokens: 50,
-            cost_micros: 0,
-        }],
-    };
-
-    let rendered = format_usage_summary_markdown(StatsRange::All, &summary);
-    assert!(rendered.contains("## Usage Statistics (All time)"));
-    assert!(rendered.contains("| Turns | 3 |"));
-    assert!(rendered.contains("| Input tokens | 1,250 |"));
-    assert!(rendered.contains("| Output tokens | 450 |"));
-    assert!(rendered.contains("| `gemini-4-hydrogen` | 3 | 1,250 | 450 | 100 | 50 |"));
 }
 
 #[test]

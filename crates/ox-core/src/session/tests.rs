@@ -196,24 +196,6 @@ fn file_store_persists_across_reopen_and_migrations_are_idempotent() {
 }
 
 #[test]
-fn rejects_newer_schema_version() {
-    let mut store = SessionStore::open_in_memory().expect("open in-memory store");
-    store
-        .conn
-        .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
-        .expect("bump user_version");
-
-    let err = migrate(&mut store.conn).expect_err("reject future schema version");
-    assert!(matches!(
-        err,
-        SessionError::UnsupportedSchemaVersion {
-            version,
-            max_supported,
-        } if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
-    ));
-}
-
-#[test]
 fn load_messages_rejects_corrupt_role_and_json() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
