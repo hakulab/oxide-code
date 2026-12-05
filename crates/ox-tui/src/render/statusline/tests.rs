@@ -368,7 +368,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     assert!(pl_text.contains("gemini-4"));
     assert!(pl_text.contains("thinking"));
 
-    // Powerline contrast: bright/pastel accent backgrounds get dark fg on both Mocha and Latte.
+    // Powerline contrast: bright / pastel accent backgrounds get dark fg on both Mocha and Latte.
     let mocha_model = pl_line
         .spans
         .iter()
@@ -398,7 +398,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     assert!(!ascii_text.contains('\u{e0b0}'));
     assert!(!ascii_text.contains('\u{e0b2}'));
 
-    // Serde deserialization for all three styles and default.
+    // Serde deserialization for statusline styles and default.
     for (raw, expected) in [
         (r#"style = "pill""#, StatusLineStyle::Pill),
         (r#"style = "plain""#, StatusLineStyle::Plain),
