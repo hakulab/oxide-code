@@ -482,7 +482,7 @@ pub struct RenderCtx<'a> {
     pub width: u16,
     /// Active semantic theme.
     pub theme: &'a Theme,
-    /// Whether collapsible tool outputs are expanded.
+    /// Whether collapsible thinking blocks and tool outputs are expanded.
     pub expanded: bool,
 }
 

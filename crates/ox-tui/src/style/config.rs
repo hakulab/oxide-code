@@ -148,7 +148,7 @@ impl Default for TuiChromeConfig {
 pub struct TuiGlyphsConfig {
     /// Left accent bar prefix for user and thinking messages.
     pub accent_bar: String,
-    /// Fold marker for collapsed tool calls.
+    /// Fold marker for collapsed thinking blocks and tool calls.
     pub tool_collapsed: String,
     /// Fold marker for expanded tool calls.
     pub tool_expanded: String,

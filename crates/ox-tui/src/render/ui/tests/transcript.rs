@@ -481,3 +481,49 @@ fn render_collapsed_thinking_handles_singular_line_and_prefix_style() {
     assert!(expanded.contains("thinking> first line"), "{expanded}");
     assert!(expanded.contains("second line"), "{expanded}");
 }
+
+#[test]
+fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
+    let exact_60 = "é".repeat(60);
+    let over_60 = "é".repeat(61);
+    let cases = [
+        (
+            "exact 60 multi-byte chars",
+            format!("{exact_60}\nsecond"),
+            format!("▎ ▸ {exact_60} (+1 line)"),
+            false,
+        ),
+        (
+            "61 multi-byte chars truncated",
+            format!("{over_60}\nsecond"),
+            format!("▎ ▸ {exact_60}... (+1 line)"),
+            true,
+        ),
+        (
+            "leading blank line falls back to first non-empty line",
+            "\nfirst real line\nsecond".to_owned(),
+            "▎ ▸ first real line (+2 lines)".to_owned(),
+            false,
+        ),
+    ];
+
+    for (name, thinking, expected, expect_ellipsis) in cases {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("hi".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+
+        let screen = render_to_string(&app, 100, 12);
+        let thinking_row = screen
+            .lines()
+            .find(|row| row.contains("▎ ▸"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+
+        assert!(thinking_row.contains(&expected), "{name}:\n{screen}");
+        assert_eq!(
+            thinking_row.contains("..."),
+            expect_ellipsis,
+            "{name}:\n{screen}"
+        );
+        assert!(!screen.contains("second"), "{name}:\n{screen}");
+    }
+}
