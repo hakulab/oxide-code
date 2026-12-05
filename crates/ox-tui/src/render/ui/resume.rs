@@ -6,12 +6,14 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr as _;
 
+use super::hint_bar::{HintItem, fit_hint_bar};
 use super::{ASCII_BORDER_SET, inset_horizontal, visible_window};
 use crate::app::{App, ResumeState};
+use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
-
 /// Minimum terminal width for the 2-column list + preview split layout.
 const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
@@ -69,37 +71,92 @@ pub(super) fn render_resume(
 
 fn render_search_bar(view: ResumeRenderCtx<'_>, shown: usize, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, view.config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    if inner_width == 0 {
+        return;
+    }
+
+    let ascii = view.config.glyphs.is_ascii();
     let total = view.state.sessions.len();
     let scope_badge = if view.state.all_projects {
         "[All Projects]"
     } else {
         "[Current Folder]"
     };
+    let count_text = format!(" ({shown}/{total})");
+    let icon_prefix = format!("{} ", view.config.glyphs.search);
+    let is_empty = view.state.query.is_empty();
+    let full_query = if is_empty {
+        "Search sessions by title, id, model, or path..."
+    } else {
+        view.state.query.as_str()
+    };
+    let query_style = if is_empty {
+        view.render.theme.chrome.muted
+    } else {
+        view.render.theme.overlay.title
+    };
 
-    let mut spans = vec![Span::styled(
-        format!("{} ", view.config.glyphs.search),
-        view.render.theme.overlay.title,
-    )];
-    if view.state.query.is_empty() {
+    let full_width =
+        icon_prefix.width() + full_query.width() + 2 + scope_badge.width() + count_text.width();
+    if full_width <= inner_width {
+        let spans = vec![
+            Span::styled(icon_prefix, view.render.theme.overlay.title),
+            Span::styled(full_query.to_owned(), query_style),
+            Span::styled("  ", view.render.theme.chrome.muted),
+            Span::styled(scope_badge, view.render.theme.overlay.selected),
+            Span::styled(count_text, view.render.theme.chrome.muted),
+        ];
+        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        return;
+    }
+
+    let icon_w = icon_prefix.width();
+    if icon_w >= inner_width {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&view.config.glyphs.search, inner_width, ascii),
+                view.render.theme.overlay.title,
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let after_icon = inner_width - icon_w;
+    let short_query = if is_empty {
+        "Search..."
+    } else {
+        view.state.query.as_str()
+    };
+    let badge_and_count_w = 2 + scope_badge.width() + count_text.width();
+    let mut spans = vec![Span::styled(icon_prefix, view.render.theme.overlay.title)];
+
+    if badge_and_count_w + 4 <= after_icon {
+        let query_budget = after_icon - badge_and_count_w;
         spans.push(Span::styled(
-            "Search sessions by title, id, model, or path...",
-            view.render.theme.chrome.muted,
+            truncate_to_width(short_query, query_budget, ascii),
+            query_style,
         ));
+        spans.push(Span::styled("  ", view.render.theme.chrome.muted));
+        spans.push(Span::styled(
+            scope_badge,
+            view.render.theme.overlay.selected,
+        ));
+        spans.push(Span::styled(count_text, view.render.theme.chrome.muted));
+    } else if count_text.width() + 4 <= after_icon {
+        let query_budget = after_icon - count_text.width();
+        spans.push(Span::styled(
+            truncate_to_width(short_query, query_budget, ascii),
+            query_style,
+        ));
+        spans.push(Span::styled(count_text, view.render.theme.chrome.muted));
     } else {
         spans.push(Span::styled(
-            view.state.query.clone(),
-            view.render.theme.overlay.title,
+            truncate_to_width(short_query, after_icon, ascii),
+            query_style,
         ));
     }
-    spans.push(Span::styled("  ", view.render.theme.chrome.muted));
-    spans.push(Span::styled(
-        scope_badge,
-        view.render.theme.overlay.selected,
-    ));
-    spans.push(Span::styled(
-        format!(" ({shown}/{total})"),
-        view.render.theme.chrome.muted,
-    ));
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
@@ -112,14 +169,16 @@ fn render_session_list(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, view.config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    let ascii = view.config.glyphs.is_ascii();
     if filtered.is_empty() {
         let mut lines = vec![Line::from(Span::styled(
-            "No matching sessions.",
+            truncate_to_width("No matching sessions.", inner_width, ascii),
             view.render.theme.chrome.muted,
         ))];
         if !view.state.all_projects {
             lines.push(Line::from(Span::styled(
-                "Press Tab to search all projects.",
+                truncate_to_width("Press Tab to search all projects.", inner_width, ascii),
                 view.render.theme.chrome.muted,
             )));
         }
@@ -152,15 +211,42 @@ fn render_session_list(
             view.render.theme.overlay.title
         };
 
-        let mut row1 = vec![
-            Span::styled(marker, title_style),
-            Span::styled(title.to_owned(), title_style),
-        ];
-        if is_current {
-            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
-        }
-        if is_fork {
-            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+        let badges_width = usize::from(is_current) * " [current]".width()
+            + usize::from(is_fork) * " [fork]".width();
+        let mut row1 = Vec::new();
+        if 2 + title.width() + badges_width <= inner_width {
+            row1.push(Span::styled(marker, title_style));
+            row1.push(Span::styled(title.to_owned(), title_style));
+            if is_current {
+                row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
+            }
+            if is_fork {
+                row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+            }
+        } else if 2 + badges_width + 4 <= inner_width {
+            let title_budget = inner_width - 2 - badges_width;
+            row1.push(Span::styled(marker, title_style));
+            row1.push(Span::styled(
+                truncate_to_width(title, title_budget, ascii),
+                title_style,
+            ));
+            if is_current {
+                row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
+            }
+            if is_fork {
+                row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+            }
+        } else if inner_width > 2 {
+            row1.push(Span::styled(marker, title_style));
+            row1.push(Span::styled(
+                truncate_to_width(title, inner_width - 2, ascii),
+                title_style,
+            ));
+        } else {
+            row1.push(Span::styled(
+                truncate_to_width(marker, inner_width, ascii),
+                title_style,
+            ));
         }
         lines.push(Line::from(row1));
 
@@ -176,7 +262,7 @@ fn render_session_list(
             session.model, session.message_count
         );
         lines.push(Line::from(Span::styled(
-            meta,
+            truncate_to_width(&meta, inner_width, ascii),
             view.render.theme.chrome.muted,
         )));
     }
@@ -253,10 +339,13 @@ fn render_preview_pane(
 
 fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, view.config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    let ascii = view.config.glyphs.is_ascii();
 
     if let Some(id) = &view.state.confirm_delete {
+        let prompt = format!("Delete session {id}? [y/N]");
         let line = Line::from(Span::styled(
-            format!("Delete session {id}? [y/N]"),
+            truncate_to_width(&prompt, inner_width, ascii),
             view.render.theme.overlay.selected,
         ));
         frame.render_widget(Paragraph::new(line), inner);
@@ -264,38 +353,67 @@ fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut 
     }
 
     if let Some((_, draft)) = &view.state.renaming {
-        let line = Line::from(vec![
-            Span::styled("Rename: ", view.render.theme.overlay.title),
-            Span::styled(format!("{draft}_"), view.render.theme.overlay.selected),
-            Span::styled(
-                "  (Enter save · Esc cancel)",
-                view.render.theme.chrome.muted,
-            ),
-        ]);
+        let prefix = "Rename: ";
+        let draft_text = format!("{draft}_");
+        let suffix = "  (Enter save · Esc cancel)";
+        let full_w = prefix.width() + draft_text.width() + suffix.width();
+        let line = if full_w <= inner_width {
+            Line::from(vec![
+                Span::styled(prefix, view.render.theme.overlay.title),
+                Span::styled(draft_text, view.render.theme.overlay.selected),
+                Span::styled(suffix, view.render.theme.chrome.muted),
+            ])
+        } else if prefix.width() < inner_width {
+            let rem = inner_width - prefix.width();
+            Line::from(vec![
+                Span::styled(prefix, view.render.theme.overlay.title),
+                Span::styled(
+                    truncate_to_width(&draft_text, rem, ascii),
+                    view.render.theme.overlay.selected,
+                ),
+            ])
+        } else {
+            Line::from(Span::styled(
+                truncate_to_width(prefix, inner_width, ascii),
+                view.render.theme.overlay.title,
+            ))
+        };
         frame.render_widget(Paragraph::new(line), inner);
         return;
     }
 
     if let Some(notice) = &view.state.notice {
         let line = Line::from(Span::styled(
-            notice.clone(),
+            truncate_to_width(notice, inner_width, ascii),
             view.render.theme.overlay.selected,
         ));
         frame.render_widget(Paragraph::new(line), inner);
         return;
     }
 
-    let sep = &view.config.glyphs.status_separator;
-    let mut items = vec!["↑/↓ select", "Tab scope", "Enter resume"];
+    let mut items = vec![
+        HintItem::new("↑/↓ select", 2),
+        HintItem::new("Tab scope", 3),
+        HintItem::new("Enter resume", 0),
+    ];
     if body_width < WIDE_SPLIT_MIN_WIDTH {
-        items.push("Ctrl+E preview");
+        items.push(HintItem::new("Ctrl+E preview", 4));
     }
-    items.extend(["Ctrl+F fork", "Ctrl+R rename", "Ctrl+D delete", "Esc close"]);
+    items.extend([
+        HintItem::new("Ctrl+F fork", 5),
+        HintItem::new("Ctrl+R rename", 6),
+        HintItem::new("Ctrl+D delete", 7),
+        HintItem::new("Esc close", 1),
+    ]);
 
-    let line = Line::from(Span::styled(
-        items.join(sep),
+    let line = fit_hint_bar(
+        None,
+        &items,
+        &view.config.glyphs.status_separator,
         view.render.theme.chrome.muted,
-    ));
+        inner_width,
+        ascii,
+    );
     frame.render_widget(Paragraph::new(line), inner);
 }
 

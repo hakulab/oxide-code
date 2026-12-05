@@ -444,12 +444,14 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         assert_eq!(parsed.style, expected, "input: {raw:?}");
     }
 
-    // Narrow widths (5, 1, and 0) never panic and keep at least 1-space gap.
     for width in [5_u16, 1_u16, 0_u16] {
         for app in [&plain_app, &pl_app] {
-            let narrow_text = line_text(&build_statusline(app, render_ctx(&theme, false), width));
-            assert!(narrow_text.contains("gemini-4"));
-            assert!(narrow_text.contains("thinking"));
+            let narrow = build_statusline(app, render_ctx(&theme, false), width);
+            assert!(
+                narrow.width() <= usize::from(width),
+                "width={width}, line={:?}",
+                line_text(&narrow)
+            );
         }
     }
 }
@@ -526,11 +528,13 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     assert!(!ascii_text.contains('\u{e0b6}'));
     assert!(!ascii_text.contains('\u{e0b4}'));
 
-    // Narrow widths never panic and preserve segments.
     for width in [5_u16, 1_u16, 0_u16] {
-        let narrow_text = line_text(&build_statusline(&app, render_ctx(&theme, true), width));
-        assert!(narrow_text.contains("gemini-4"));
-        assert!(narrow_text.contains("◌ thinking"));
+        let narrow = build_statusline(&app, render_ctx(&theme, true), width);
+        assert!(
+            narrow.width() <= usize::from(width),
+            "width={width}, line={:?}",
+            line_text(&narrow)
+        );
     }
 
     for span in &line.spans {
@@ -720,4 +724,116 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
     let fallback_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(fallback_text.contains("gemini-4-hydrogen"));
     assert!(fallback_text.contains("◐ 0k"));
+}
+
+#[test]
+fn build_statusline_fits_narrow_widths_across_all_styles() {
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+    let widths = [20_u16, 40, 50, 60, 80, 100];
+
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(style);
+        let mut app = App::new("claude-sonnet-4-5-20250929")
+            .with_context_window(100_000)
+            .with_statusline(cfg);
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: 62_000,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+        app.submit_user_message("hi".into(), Vec::new());
+
+        for width in widths {
+            let line = build_statusline(&app, render_ctx(&theme, true), width);
+            let text = line_text(&line);
+
+            assert!(
+                line.width() <= usize::from(width),
+                "style={style:?}, width={width}, actual_width={}, text={text:?}",
+                line.width()
+            );
+
+            if style == StatusLineStyle::Pill {
+                let open_caps = text.matches('\u{e0b6}').count();
+                let close_caps = text.matches('\u{e0b4}').count();
+                assert_eq!(
+                    open_caps, close_caps,
+                    "balanced pill caps at width={width}: {text:?}"
+                );
+            }
+
+            if width >= 80 {
+                assert!(text.contains("claude-sonnet-4-5-20250929"), "width={width}");
+                assert!(text.contains("62%"), "width={width}");
+                assert!(text.contains("expanded"), "width={width}");
+                assert!(text.contains("thinking"), "width={width}");
+            } else if width == 20 {
+                assert!(
+                    text.contains('…'),
+                    "expected truncated model at width=20 for {style:?}, got {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn build_statusline_right_only_and_reclaimed_width_fit_narrow_bounds() {
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(style);
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(cfg);
+        app.submit_user_message("hi".into(), Vec::new());
+
+        for width in [0_u16, 1, 5, 10, 14, 20, 40] {
+            let line = build_statusline(&app, render_ctx(&theme, true), width);
+            assert!(
+                line.width() <= usize::from(width),
+                "right-only style={style:?}, width={width}, actual_width={}, text={:?}",
+                line.width(),
+                line_text(&line)
+            );
+        }
+    }
+
+    let mut reclaimed_app = App::new("claude-sonnet-4-5-20250929")
+        .with_context_window(100_000)
+        .with_statusline(StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![],
+        ));
+    reclaimed_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 62_000,
+        output_tokens: 0,
+        ..Usage::default()
+    }));
+
+    let line = build_statusline(&reclaimed_app, render_ctx(&theme, false), 14);
+    let text = line_text(&line);
+    assert!(line.width() <= 14, "width=14, text={text:?}");
+    assert!(
+        text.contains("claude-so…"),
+        "expected dropped Context width to be reclaimed by Model, got {text:?}"
+    );
+    assert!(
+        !text.contains("62%"),
+        "Context should be dropped at width=14"
+    );
 }

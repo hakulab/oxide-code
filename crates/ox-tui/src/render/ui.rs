@@ -1,5 +1,6 @@
 //! Pure Ratatui rendering for [`App`].
 
+mod hint_bar;
 mod input;
 mod overlay;
 mod resume;
@@ -9,6 +10,7 @@ use std::ops::Range;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -18,8 +20,11 @@ use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState, Sub
 use crate::input::overlay::Overlay;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::statusline::render_statusline;
+use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
+
+use self::hint_bar::{HintItem, fit_hint_bar};
 
 /// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
@@ -34,13 +39,16 @@ const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
 };
 
 /// Default keybinding hint items when the `hints` layout slot is enabled.
-const HINT_ITEMS: &[&str] = &[
-    "Enter send",
-    "Shift+Enter newline",
-    "Ctrl+O expand",
-    "/help",
-    "Ctrl+C quit",
+const HINT_ITEMS: &[HintItem<'static>] = &[
+    HintItem::new("Enter send", 0),
+    HintItem::new("Shift+Enter newline", 3),
+    HintItem::new("Ctrl+O expand", 4),
+    HintItem::new("/help", 2),
+    HintItem::new("Ctrl+C quit", 1),
 ];
+
+/// Maximum visual rows allocated to a wrapped contextual `Tip:` hint.
+const MAX_HINT_ROWS: u16 = 2;
 
 /// Maximum visible candidate rows in the non-blocking completion popup.
 const MAX_COMPLETION_ROWS: usize = 8;
@@ -66,6 +74,7 @@ struct LayoutPlanInputs<'a> {
     completion: Option<&'a ActiveTrigger>,
     has_subagents: bool,
     has_active_hint: bool,
+    hint_height: u16,
     has_activity: bool,
     input_height: u16,
 }
@@ -90,6 +99,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         &config.glyphs.attachment,
         frame.area().width,
     );
+    let hint_height = compute_hint_height(app, config, frame.area().width);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
     } else {
@@ -102,6 +112,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         completion,
         has_subagents: !app.subagents().is_empty(),
         has_active_hint: app.active_hint().is_some(),
+        hint_height,
         has_activity: app.is_busy(),
         input_height,
     });
@@ -196,27 +207,26 @@ fn render_rewind_footer(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let sep = &config.glyphs.status_separator;
     let selected = state.selected_turn + 1;
     let total = state.turn_count;
-    let hints = [
-        "↑/↓ turn",
-        "Shift+↑/↓ scroll",
-        "Ctrl+O expand",
-        "Enter rewind",
-        "f fork",
-        "Esc cancel",
-    ]
-    .join(sep);
-    let spans = vec![
-        Span::styled(
-            format!("Rewind [turn {selected}/{total}]"),
-            ctx.theme.overlay.title,
-        ),
-        Span::styled(sep.clone(), ctx.theme.chrome.muted),
-        Span::styled(hints, ctx.theme.chrome.muted),
+    let prefix = format!("Rewind [turn {selected}/{total}]");
+    let items = [
+        HintItem::new("↑/↓ turn", 2),
+        HintItem::new("Shift+↑/↓ scroll", 4),
+        HintItem::new("Ctrl+O expand", 5),
+        HintItem::new("Enter rewind", 0),
+        HintItem::new("f fork", 3),
+        HintItem::new("Esc cancel", 1),
     ];
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    let line = fit_hint_bar(
+        Some((&prefix, ctx.theme.overlay.title)),
+        &items,
+        &config.glyphs.status_separator,
+        ctx.theme.chrome.muted,
+        usize::from(inner.width),
+        config.glyphs.is_ascii(),
+    );
+    frame.render_widget(Paragraph::new(line), inner);
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
@@ -286,12 +296,12 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         .map(|slot| match slot {
             ResolvedSlot::Configured(LayoutSlot::Transcript) => Constraint::Min(3),
             ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
-            ResolvedSlot::Configured(
-                LayoutSlot::Header | LayoutSlot::Statusline | LayoutSlot::Hints,
-            )
+            ResolvedSlot::Configured(LayoutSlot::Header | LayoutSlot::Statusline)
             | ResolvedSlot::SubagentStrip
-            | ResolvedSlot::ContextualHint
             | ResolvedSlot::ActivityIndicator => Constraint::Length(1),
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
+                Constraint::Length(inputs.hint_height)
+            }
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
             ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
         })
@@ -322,6 +332,8 @@ fn render_completion_popup(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    let ascii = config.glyphs.is_ascii();
     let range = visible_window(
         trigger.candidates.len(),
         trigger.selected,
@@ -352,16 +364,61 @@ fn render_completion_popup(
             };
             let marker = if is_selected { "> " } else { "  " };
             let tag_pad = " ".repeat(tag_col_width.saturating_sub(candidate.source_tag.width()));
+            let prefix_width = 2 + tag_col_width + 1;
+            let full_desc_width = if candidate.description.is_empty() {
+                0
+            } else {
+                text_col_width.saturating_sub(candidate.insert_text.width())
+                    + 2
+                    + candidate.description.width()
+            };
+            let full_width = prefix_width + candidate.insert_text.width() + full_desc_width;
+
+            if full_width <= inner_width {
+                let mut spans = vec![
+                    Span::styled(marker.to_owned(), row_style),
+                    Span::styled(format!("{}{tag_pad} ", candidate.source_tag), row_style),
+                    Span::styled(candidate.insert_text.clone(), row_style),
+                ];
+                if !candidate.description.is_empty() {
+                    let text_pad =
+                        " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
+                    spans.push(Span::styled(
+                        format!("{text_pad}  {}", candidate.description),
+                        row_style,
+                    ));
+                }
+                return Line::from(spans);
+            }
+
+            if inner_width == 0 {
+                return Line::default();
+            }
+            if prefix_width >= inner_width {
+                let compact = truncate_to_width(
+                    &format!("{marker}{}", candidate.source_tag),
+                    inner_width,
+                    ascii,
+                );
+                return Line::from(Span::styled(compact, row_style));
+            }
+
+            let remaining = inner_width - prefix_width;
             let mut spans = vec![
                 Span::styled(marker.to_owned(), row_style),
                 Span::styled(format!("{}{tag_pad} ", candidate.source_tag), row_style),
-                Span::styled(candidate.insert_text.clone(), row_style),
             ];
-            if !candidate.description.is_empty() {
+            if candidate.description.is_empty() || text_col_width + 2 >= remaining {
+                let fitted_text = truncate_to_width(&candidate.insert_text, remaining, ascii);
+                spans.push(Span::styled(fitted_text, row_style));
+            } else {
+                spans.push(Span::styled(candidate.insert_text.clone(), row_style));
                 let text_pad =
                     " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
+                let desc_budget = remaining - text_col_width - 2;
+                let fitted_desc = truncate_to_width(&candidate.description, desc_budget, ascii);
                 spans.push(Span::styled(
-                    format!("{text_pad}  {}", candidate.description),
+                    format!("{text_pad}  {fitted_desc}"),
                     row_style,
                 ));
             }
@@ -384,27 +441,135 @@ fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {
 
 fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
+    let model = app.model_display_name();
+
+    let full_width = "ox".width()
+        + sep.width()
+        + model.width()
+        + app.cwd().map_or(0, |cwd| sep.width() + cwd.width());
+    if full_width <= inner_width {
+        let mut spans = vec![
+            Span::styled("ox", ctx.theme.overlay.title),
+            Span::styled(sep.clone(), ctx.theme.chrome.muted),
+            Span::styled(model.to_owned(), ctx.theme.chrome.muted),
+        ];
+        if let Some(cwd) = app.cwd() {
+            spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
+            spans.push(Span::styled(cwd.to_owned(), ctx.theme.chrome.muted));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        return;
+    }
+
+    if inner_width == 0 {
+        return;
+    }
+    let ox_w = "ox".width();
+    if ox_w + sep.width() >= inner_width {
+        let fitted = truncate_to_width("ox", inner_width, ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.overlay.title))),
+            inner,
+        );
+        return;
+    }
+
     let mut spans = vec![
         Span::styled("ox", ctx.theme.overlay.title),
         Span::styled(sep.clone(), ctx.theme.chrome.muted),
-        Span::styled(app.model_display_name().to_owned(), ctx.theme.chrome.muted),
     ];
-    if let Some(cwd) = app.cwd() {
+    let after_ox = inner_width - ox_w - sep.width();
+    if let Some(cwd) = app.cwd()
+        && model.width() + sep.width() + 4 <= after_ox
+    {
+        let cwd_budget = after_ox - model.width() - sep.width();
+        spans.push(Span::styled(model.to_owned(), ctx.theme.chrome.muted));
         spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
-        spans.push(Span::styled(cwd.to_owned(), ctx.theme.chrome.muted));
+        spans.push(Span::styled(
+            truncate_to_width(cwd, cwd_budget, ascii),
+            ctx.theme.chrome.muted,
+        ));
+    } else {
+        spans.push(Span::styled(
+            truncate_to_width(model, after_ox, ascii),
+            ctx.theme.chrome.muted,
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
+fn contextual_hint_text(hint_text: &str) -> String {
+    format!("Tip: {hint_text}  (Esc to dismiss)")
+}
+
+fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
+    let Some(hint) = app.active_hint() else {
+        return 1;
+    };
+    let inner_width = usize::from(
+        inset_horizontal(Rect::new(0, 0, area_width, 1), config.layout.padding_x).width,
+    );
+    let rows = wrap_raw_line_ranges(&contextual_hint_text(&hint.text), inner_width).len();
+    u16::try_from(rows)
+        .unwrap_or(MAX_HINT_ROWS)
+        .clamp(1, MAX_HINT_ROWS)
+}
+
+fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let line = Line::from(Span::styled(text.to_owned(), style));
+    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
+    let max_rows = usize::from(MAX_HINT_ROWS);
+    if wrapped.len() <= max_rows {
+        return wrapped;
+    }
+
+    let overflow_text = wrapped[max_rows - 1..]
+        .iter()
+        .map(|row| {
+            row.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    wrapped.truncate(max_rows - 1);
+    wrapped.push(Line::from(Span::styled(
+        truncate_to_width(&overflow_text, width, ascii),
+        style,
+    )));
+    wrapped
+}
+
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let text = app.active_hint().map_or_else(
-        || HINT_ITEMS.join(&config.glyphs.status_separator),
-        |hint| format!("Tip: {}  (Esc to dismiss)", hint.text),
-    );
-    let widget = Paragraph::new(Line::from(Span::styled(text, ctx.theme.chrome.muted)));
-    frame.render_widget(widget, inner);
+    let inner_width = usize::from(inner.width);
+    let ascii = config.glyphs.is_ascii();
+    if let Some(hint) = app.active_hint() {
+        let lines = wrap_contextual_hint(
+            &contextual_hint_text(&hint.text),
+            inner_width,
+            ctx.theme.chrome.muted,
+            ascii,
+        );
+        frame.render_widget(Paragraph::new(lines), inner);
+    } else {
+        let line = fit_hint_bar(
+            None,
+            HINT_ITEMS,
+            &config.glyphs.status_separator,
+            ctx.theme.chrome.muted,
+            inner_width,
+            ascii,
+        );
+        frame.render_widget(Paragraph::new(line), inner);
+    }
 }
 
 fn render_subagent_strip(
@@ -415,6 +580,8 @@ fn render_subagent_strip(
     area: Rect,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
     let running_glyph = &config.glyphs.tool_running;
     let mut spans = Vec::new();
@@ -445,7 +612,17 @@ fn render_subagent_strip(
         }
     }
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    let total_width: usize = spans.iter().map(Span::width).sum();
+    if total_width > inner_width {
+        let flat: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        let fitted = truncate_to_width(&flat, inner_width, ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
+            inner,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    }
 }
 
 fn render_activity_indicator(
@@ -468,12 +645,58 @@ fn render_activity_indicator(
     };
     let spinner = frames[app.spinner_tick() % frames.len()];
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let mut spans = vec![
-        Span::styled(format!("{spinner} "), ctx.theme.tool.running),
-        Span::styled(label, ctx.theme.overlay.title),
-    ];
-    if let Some(secs) = app.elapsed_turn_secs() {
-        spans.push(Span::styled(format!(" ({secs}s)"), ctx.theme.chrome.muted));
+    let inner_width = usize::from(inner.width);
+    let spinner_prefix = format!("{spinner} ");
+    let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
+    let total_width = spinner_prefix.width()
+        + label.width()
+        + elapsed
+            .as_deref()
+            .map_or(0, unicode_width::UnicodeWidthStr::width);
+
+    if total_width <= inner_width {
+        let mut spans = vec![
+            Span::styled(spinner_prefix, ctx.theme.tool.running),
+            Span::styled(label, ctx.theme.overlay.title),
+        ];
+        if let Some(secs_text) = elapsed {
+            spans.push(Span::styled(secs_text, ctx.theme.chrome.muted));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        return;
+    }
+
+    if inner_width == 0 {
+        return;
+    }
+    let prefix_w = spinner_prefix.width();
+    if prefix_w >= inner_width {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(spinner, inner_width, ascii),
+                ctx.theme.tool.running,
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let remaining = inner_width - prefix_w;
+    let mut spans = vec![Span::styled(spinner_prefix, ctx.theme.tool.running)];
+    if let Some(secs_text) = elapsed
+        && secs_text.width() + 4 <= remaining
+    {
+        let label_budget = remaining - secs_text.width();
+        spans.push(Span::styled(
+            truncate_to_width(&label, label_budget, ascii),
+            ctx.theme.overlay.title,
+        ));
+        spans.push(Span::styled(secs_text, ctx.theme.chrome.muted));
+    } else {
+        spans.push(Span::styled(
+            truncate_to_width(&label, remaining, ascii),
+            ctx.theme.overlay.title,
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
