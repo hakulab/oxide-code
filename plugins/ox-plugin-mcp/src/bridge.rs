@@ -548,9 +548,12 @@ mod tests {
     use indoc::indoc;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixStream;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::config::{CommandSpec, McpServerConfig, StdioServerConfig};
+    use crate::config::{CommandSpec, HttpServerConfig, McpServerConfig, StdioServerConfig};
+    use crate::mcp::MCP_PROTOCOL_VERSION;
 
     #[tokio::test]
     async fn serve_handles_initialize_unknown_method_and_shutdown() {
@@ -1004,41 +1007,63 @@ mod tests {
         assert!(!section.content.contains("### eager"));
     }
 
+    async fn mount_mock_mcp_tool(server: &MockServer, endpoint: &str, tool: &'static str) {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(move |req: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&req.body).expect("json body");
+                let rpc_method = body["method"].as_str().unwrap_or("");
+                let id = body.get("id").cloned().unwrap_or(Value::Null);
+                match rpc_method {
+                    "initialize" => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "mock", "version": "1.0.0" }
+                        }
+                    })),
+
+                    "notifications/initialized" => ResponseTemplate::new(202),
+
+                    "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": tool,
+                                "description": format!("Tool {tool}"),
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }
+                    })),
+
+                    _ => ResponseTemplate::new(400),
+                }
+            })
+            .mount(server)
+            .await;
+    }
+
     #[tokio::test]
     async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager() {
-        let mock_tool_script = |tool: &str| {
-            indoc::formatdoc! {r#"
-                while IFS= read -r line; do
-                  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                  case "$line" in
-                    *'"method":"initialize"'*)
-                      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}}}}}}}}\n' "$id"
-                      ;;
-                    *'"method":"tools/list"'*)
-                      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"{tool}","description":"Tool {tool}","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id"
-                      ;;
-                  esac
-                done
-            "#}
-        };
+        let server = MockServer::start().await;
+        mount_mock_mcp_tool(&server, "/ping", "ping").await;
+        mount_mock_mcp_tool(&server, "/search", "search").await;
 
-        let make_server = |tool_name: &str, defer_tools: Option<bool>| {
-            McpServerConfig::Stdio(StdioServerConfig {
-                command: CommandSpec::List(vec![
-                    "sh".into(),
-                    "-c".into(),
-                    mock_tool_script(tool_name),
-                ]),
-                args: Vec::new(),
-                env: BTreeMap::new(),
+        let make_server = |endpoint: &str, defer_tools: Option<bool>| {
+            McpServerConfig::Http(HttpServerConfig {
+                url: format!("{}{endpoint}", server.uri()),
+                headers: BTreeMap::new(),
                 timeout_ms: Some(5_000),
                 defer_tools,
             })
         };
 
         let mut mixed_servers = BTreeMap::new();
-        mixed_servers.insert("eager_srv".to_owned(), make_server("ping", Some(false)));
-        mixed_servers.insert("lazy_srv".to_owned(), make_server("search", None));
+        mixed_servers.insert("eager_srv".to_owned(), make_server("/ping", Some(false)));
+        mixed_servers.insert("lazy_srv".to_owned(), make_server("/search", None));
 
         let mut bridge = McpBridge::new(McpConfig {
             defer_tools: true,
@@ -1077,7 +1102,7 @@ mod tests {
         bridge.shutdown().await;
 
         let mut eager_servers = BTreeMap::new();
-        eager_servers.insert("alpha".to_owned(), make_server("ping", None));
+        eager_servers.insert("alpha".to_owned(), make_server("/ping", None));
         let mut eager_bridge = McpBridge::new(McpConfig {
             defer_tools: false,
             servers: eager_servers,
