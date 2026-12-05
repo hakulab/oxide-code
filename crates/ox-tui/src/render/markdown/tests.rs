@@ -44,18 +44,18 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
             .contains(Modifier::BOLD)
     );
 
-    let gutter_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
+    let chrome_style = theme.markdown.code_fence.remove_modifier(Modifier::ITALIC);
     assert_eq!(lines[2].spans[0].content, "╭─ ");
-    assert_eq!(lines[2].spans[0].style, gutter_style);
+    assert_eq!(lines[2].spans[0].style, chrome_style);
     assert_eq!(lines[2].spans[1].content, "rust");
     assert_eq!(lines[2].spans[1].style, theme.markdown.code_fence);
     assert_eq!(lines[3].spans[0].content, "│ ");
-    assert_eq!(lines[3].spans[0].style, gutter_style);
+    assert_eq!(lines[3].spans[0].style, chrome_style);
     assert_eq!(lines[3].spans[1].content, "fn");
     assert_eq!(lines[3].spans[1].style, theme.code.keyword);
     assert_eq!(lines[3].spans[2].content, " main() {}");
     assert_eq!(lines[4].spans[0].content, "╰─");
-    assert_eq!(lines[4].spans[0].style, gutter_style);
+    assert_eq!(lines[4].spans[0].style, chrome_style);
 }
 
 #[test]
@@ -359,6 +359,24 @@ fn render_markdown_with_options_formats_code_blocks_with_fence_chrome() {
             },
             true,
             vec!["+-", "| plain", "+-"],
+        ),
+        (
+            "empty labeled unicode code block",
+            indoc! {"
+                ```rust
+                ```"
+            },
+            false,
+            vec!["╭─ rust", "╰─"],
+        ),
+        (
+            "empty unlabeled ascii code block",
+            indoc! {"
+                ```
+                ```"
+            },
+            true,
+            vec!["+-", "+-"],
         ),
     ];
 
