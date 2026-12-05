@@ -12,13 +12,9 @@
     <text x="359.2" y="21" fill="#a6adc8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - permission confirm</text>
     <g>
       <rect x="31.6" y="298" width="54.6" height="18" fill="#b4befe"/>
-      <rect x="16.0" y="388" width="7.8" height="18" fill="#313244"/>
       <rect x="23.8" y="388" width="117.0" height="18" fill="#b4befe"/>
-      <rect x="140.8" y="388" width="23.4" height="18" fill="#313244"/>
       <rect x="164.2" y="388" width="31.2" height="18" fill="#89b4fa"/>
-      <rect x="195.4" y="388" width="452.4" height="18" fill="#313244"/>
       <rect x="647.8" y="388" width="46.8" height="18" fill="#f9e2af"/>
-      <rect x="694.6" y="388" width="7.8" height="18" fill="#313244"/>
     </g>
     <g>
       <rect x="351.40" y="252.40" width="343.20" height="1.20" fill="#b4befe"/>
@@ -31,12 +27,12 @@
       <path d="M 698.50 262.00 L 698.50 256.90 Q 698.50 253.00 694.60 253.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 19.90 316.00 L 19.90 321.10 Q 19.90 325.00 23.80 325.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 698.50 316.00 L 698.50 321.10 Q 698.50 325.00 694.60 325.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
-      <path d="M 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 Z" fill="#b4befe"/>
-      <path d="M 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 Z" fill="#b4befe"/>
-      <path d="M 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 Z" fill="#89b4fa"/>
-      <path d="M 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 Z" fill="#89b4fa"/>
-      <path d="M 647.80 388.00 A 7.80 9.00 0 0 0 647.80 406.00 Z" fill="#f9e2af"/>
-      <path d="M 694.60 388.00 A 7.80 9.00 0 0 1 694.60 406.00 Z" fill="#f9e2af"/>
+      <path d="M 24.30 388.00 L 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 L 24.30 406.00 Z" fill="#b4befe"/>
+      <path d="M 140.30 388.00 L 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 L 140.30 406.00 Z" fill="#b4befe"/>
+      <path d="M 164.70 388.00 L 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 L 164.70 406.00 Z" fill="#89b4fa"/>
+      <path d="M 194.90 388.00 L 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 L 194.90 406.00 Z" fill="#89b4fa"/>
+      <path d="M 648.30 388.00 L 647.80 388.00 A 7.80 9.00 0 0 0 647.80 406.00 L 648.30 406.00 Z" fill="#f9e2af"/>
+      <path d="M 694.10 388.00 L 694.60 388.00 A 7.80 9.00 0 0 1 694.60 406.00 L 694.10 406.00 Z" fill="#f9e2af"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Run the ox-tui snapshot suite to verify the alignment fix.                           </tspan></text>

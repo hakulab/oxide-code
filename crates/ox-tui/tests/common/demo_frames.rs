@@ -10,7 +10,10 @@ use sha2::{Digest as _, Sha256};
 
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
-use ox_tui::{ActiveTrigger, App, Theme, TriggerCandidate, TuiConfig, render};
+use ox_tui::{
+    ActiveTrigger, App, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
+    resolve_tui_config,
+};
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 
 const COLS: u16 = 96;
@@ -59,7 +62,8 @@ fn mocha_canvas() -> CanvasPalette {
 }
 
 fn base_app() -> App {
-    let mut tui_config = TuiConfig::default();
+    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
+    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = false;
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
     App::new("claude-opus-5-5")

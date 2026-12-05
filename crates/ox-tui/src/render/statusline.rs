@@ -188,7 +188,13 @@ impl<'a> StatusContext<'a> {
 /// Renders the statusline for `app` into `area`.
 pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let line = build_statusline(app, ctx, area.width);
-    let widget = Paragraph::new(line).style(ctx.theme.chrome.status_bar);
+    let uses_external = app.statusline().command.is_some() && app.external_statusline().is_some();
+    let bar_style = if !uses_external && app.statusline().style == StatusLineStyle::Pill {
+        pill::track_style(ctx.theme)
+    } else {
+        ctx.theme.chrome.status_bar
+    };
+    let widget = Paragraph::new(line).style(bar_style);
     frame.render_widget(widget, area);
 }
 
@@ -249,7 +255,7 @@ fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
 fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
     match bg {
         Color::Rgb(r, g, b) => {
-            let needs_dark = relative_luminance(r, g, b) > 0.179;
+            let needs_dark = relative_luminance(r, g, b) > 0.35;
             if let Some(pref @ Color::Rgb(pr, pg, pb)) = preferred {
                 let pref_is_dark = relative_luminance(pr, pg, pb) <= 0.179;
                 if pref_is_dark == needs_dark {
