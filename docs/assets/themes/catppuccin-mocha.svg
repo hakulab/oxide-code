@@ -28,7 +28,6 @@
       <rect x="27.10" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
       <rect x="175.30" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
       <rect x="237.70" y="342.40" width="1.20" height="91.20" fill="#6c7086"/>
-      <rect x="23.80" y="46.00" width="1.95" height="18" fill="#74c7ec"/>
       <rect x="23.80" y="82.00" width="1.95" height="18" fill="#6c7086"/>
       <path d="M 31.60 532.00 A 7.80 9.00 0 0 0 31.60 550.00 Z" fill="#b4befe"/>
       <path d="M 164.20 532.00 A 7.80 9.00 0 0 1 164.20 550.00 Z" fill="#b4befe"/>
@@ -36,7 +35,7 @@
       <path d="M 218.80 532.00 A 7.80 9.00 0 0 1 218.80 550.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
-      <text y="59" xml:space="preserve"><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
+      <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="39.4" textLength="616.2" lengthAdjust="spacing" fill="#6c7086" font-style="italic">Inspecting crates/ox-tui/src/style/theme.rs to verify built-in palette loading.</tspan></text>
       <text y="131" xml:space="preserve"><tspan x="23.8" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa">▸ ✓ read</tspan><tspan x="86.2" textLength="444.6" lengthAdjust="spacing" fill="#6c7086">  245: pub fn by_name(name: &amp;str) -&gt; Option&lt;Self&gt; { ... }</tspan></text>
       <text y="167" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Built-in Palettes</tspan></text>
