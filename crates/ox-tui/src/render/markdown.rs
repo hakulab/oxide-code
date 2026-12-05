@@ -449,14 +449,16 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn code_block_gutter_span(&self) -> Span<'static> {
-        let gutter = if self.ascii { "| " } else { "│ " };
-        let style = self
-            .theme
+    fn code_block_chrome_style(&self) -> Style {
+        self.theme
             .markdown
             .code_fence
-            .remove_modifier(Modifier::ITALIC);
-        Span::styled(gutter, style)
+            .remove_modifier(Modifier::ITALIC)
+    }
+
+    fn code_block_gutter_span(&self) -> Span<'static> {
+        let gutter = if self.ascii { "| " } else { "│ " };
+        Span::styled(gutter, self.code_block_chrome_style())
     }
 
     fn start_code_block(&mut self, kind: CodeBlockKind<'_>, start: usize) {
@@ -467,12 +469,17 @@ impl<'a> MarkdownRenderer<'a> {
             CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_owned(),
             CodeBlockKind::Indented => String::new(),
         };
-        if !lang.is_empty() {
-            let mut spans = self.blockquote_prefix_spans();
-            spans.push(self.code_block_gutter_span());
+        let mut spans = self.blockquote_prefix_spans();
+        let chrome_style = self.code_block_chrome_style();
+        if lang.is_empty() {
+            let fence = if self.ascii { "+-" } else { "╭─" };
+            spans.push(Span::styled(fence, chrome_style));
+        } else {
+            let fence = if self.ascii { "+- " } else { "╭─ " };
+            spans.push(Span::styled(fence, chrome_style));
             spans.push(Span::styled(lang.clone(), self.theme.markdown.code_fence));
-            self.push_line(spans);
         }
+        self.push_line(spans);
         self.code_block = Some(CodeBlockState {
             lang,
             highlight_state: HighlightState::default(),
@@ -488,22 +495,25 @@ impl<'a> MarkdownRenderer<'a> {
             .buffer
             .strip_suffix('\n')
             .unwrap_or(&code_block.buffer);
-        if body.is_empty() {
-            return;
+        if !body.is_empty() {
+            let gutter = self.code_block_gutter_span();
+            for raw_line in body.split('\n') {
+                let mut spans = self.blockquote_prefix_spans();
+                spans.push(gutter.clone());
+                spans.extend(highlight_code_line(
+                    raw_line,
+                    &code_block.lang,
+                    &mut code_block.highlight_state,
+                    self.theme,
+                ));
+                self.push_line(spans);
+            }
         }
 
-        let gutter = self.code_block_gutter_span();
-        for raw_line in body.split('\n') {
-            let mut spans = self.blockquote_prefix_spans();
-            spans.push(gutter.clone());
-            spans.extend(highlight_code_line(
-                raw_line,
-                &code_block.lang,
-                &mut code_block.highlight_state,
-                self.theme,
-            ));
-            self.push_line(spans);
-        }
+        let mut spans = self.blockquote_prefix_spans();
+        let footer = if self.ascii { "+-" } else { "╰─" };
+        spans.push(Span::styled(footer, self.code_block_chrome_style()));
+        self.push_line(spans);
     }
 
     fn finish_table(&mut self) {
