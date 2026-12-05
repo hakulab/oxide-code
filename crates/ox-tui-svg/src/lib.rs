@@ -721,7 +721,7 @@ mod tests {
             },
         );
 
-        // Every run anchors to its cell column; multi-column runs set textLength.
+        // Every run anchors to its cell column, and multi-column runs set textLength.
         assert!(svg.contains(
             r##"<tspan x="16.0" textLength="31.2" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="47.2" textLength="31.2" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="78.4" fill="#e6e0e9" font-weight="bold">.</tspan>"##
         ));

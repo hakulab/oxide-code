@@ -820,7 +820,7 @@ mod tests {
             .expect("builtin collapsed_tools should beat clamped plugin hint");
         assert_eq!(builtin.id, "builtin.collapsed_tools");
 
-        // Dismiss builtin and wait for min_interval; namespaced, sanitized plugin hint activates.
+        // Dismiss builtin and wait for min_interval so the namespaced, sanitized plugin hint activates.
         assert!(engine.dismiss_active(None));
         let plugin = engine
             .evaluate(
@@ -891,7 +891,7 @@ mod tests {
             .expect("active hint stays in single slot");
         assert_eq!(still_first.id, "git:first");
 
-        // Dismiss first; within min_interval (10s), second cannot activate yet.
+        // Dismiss first. Within min_interval (10s), second cannot activate yet.
         assert!(engine.dismiss_active(None));
         assert!(
             engine
