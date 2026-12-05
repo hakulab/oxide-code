@@ -577,6 +577,9 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
             },
+            switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
+                anyhow::bail!("no session store configured")
+            },
             on_compact: |_, _| -> super::CompactFuture<'_> {
                 Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
             },
@@ -970,6 +973,9 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         },
         fork_session: |_: Option<usize>| {
             Ok::<Option<(String, Option<Vec<Message>>)>, anyhow::Error>(None)
+        },
+        switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
+            anyhow::bail!("no session store configured")
         },
         on_compact: |_: Option<String>, _: Vec<Message>| {
             Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })

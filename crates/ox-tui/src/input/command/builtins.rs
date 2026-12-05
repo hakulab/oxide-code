@@ -81,17 +81,7 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
     });
-    registry.register(
-        "rewind",
-        "Rewind conversation to an earlier user turn",
-        |args| match args {
-            "" => CommandEffect::OpenRewind { prefill: true },
-            "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
-            other => CommandEffect::SystemMessage(format!(
-                "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
-            )),
-        },
-    );
+    register_session_builtins(registry);
     registry.register_with_context(
         CommandSpec {
             name: "stats".into(),
@@ -112,6 +102,32 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
     registry.register_alias("exit", "quit");
     registry.register_alias("q", "quit");
+}
+
+fn register_session_builtins(registry: &mut CommandRegistry) {
+    registry.register_with_context(
+        CommandSpec {
+            name: "resume".into(),
+            description: "Resume another session (or open searchable session picker)".into(),
+            usage: Some("[id]".into()),
+            source: CommandSource::BuiltIn,
+        },
+        |args, _| {
+            let id = (!args.is_empty()).then(|| args.to_owned());
+            CommandEffect::OpenResume(id)
+        },
+    );
+    registry.register(
+        "rewind",
+        "Rewind conversation to an earlier user turn",
+        |args| match args {
+            "" => CommandEffect::OpenRewind { prefill: true },
+            "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
+            other => CommandEffect::SystemMessage(format!(
+                "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
+            )),
+        },
+    );
 }
 
 /// Formats a [`UsageSummary`] for `range` as a Markdown report with totals and per-model breakdown.

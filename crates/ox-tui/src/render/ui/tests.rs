@@ -1240,3 +1240,56 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
     let rendered_prev = render_to_string(&app, 100, 16);
     assert!(rendered_prev.contains("Rewind [turn 1/2]"));
 }
+
+#[test]
+fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("session-1", "Refactor TUI", "claude-sonnet", "/work/ox")
+            .unwrap();
+        guard
+            .append_message(
+                "session-1",
+                &ox_core::message::Message::user("preview hello"),
+            )
+            .unwrap();
+        guard
+            .append_message(
+                "session-1",
+                &ox_core::message::Message::assistant("preview reply"),
+            )
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/work/ox")
+        .with_session_id("session-1")
+        .with_session_store(store);
+
+    for ch in "/resume".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    // Wide terminal (>= 100 cols): shows both list and preview side by side.
+    let wide = render_to_string(&app, 110, 16);
+    assert!(wide.contains("[Current Folder]"));
+    assert!(wide.contains("Refactor TUI"));
+    assert!(wide.contains("[current]"));
+    assert!(wide.contains("preview hello"));
+    assert!(wide.contains("Enter resume"));
+
+    // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
+    let narrow_list = render_to_string(&app, 80, 16);
+    assert!(narrow_list.contains("Refactor TUI"));
+    assert!(narrow_list.contains("Ctrl+E preview"));
+    assert!(!narrow_list.contains("preview hello"));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let narrow_preview = render_to_string(&app, 80, 16);
+    assert!(narrow_preview.contains("preview hello"));
+}

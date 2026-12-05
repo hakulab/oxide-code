@@ -8,6 +8,7 @@ use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use anyhow::Result;
 use crossterm::event::{Event, EventStream};
@@ -56,6 +57,11 @@ pub async fn run_tui_with_theme(
 
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
 pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
+    if app.session_store().is_none()
+        && let Some(store) = agent.session_store()
+    {
+        app.set_session_store(Arc::clone(store));
+    }
     let mouse_capture = app.mouse_capture();
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
@@ -95,6 +101,12 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
                 let synced_messages = turn.map(|_| agent.history().to_vec());
                 Ok(new_id.map(|id| (id, synced_messages)))
             },
+            switch_session: |session_id: &str| {
+                let mut agent = agent_ref
+                    .try_lock()
+                    .expect("agent is not concurrently locked");
+                agent.switch_session(session_id).map_err(Into::into)
+            },
             on_compact: |focus: Option<String>, messages: Vec<Message>| -> CompactFuture<'_> {
                 Box::pin(async move {
                     let mut agent = agent_ref.lock().await;
@@ -131,11 +143,12 @@ struct ActiveTurn {
     steering: Option<SteeringSender>,
 }
 
-struct LoopHandlers<F, R, E, K, C> {
+struct LoopHandlers<F, R, E, K, W, C> {
     start_turn: F,
     on_rewind: R,
     open_editor: E,
     fork_session: K,
+    switch_session: W,
     on_compact: C,
 }
 
@@ -151,11 +164,11 @@ struct BackgroundSenders {
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
 }
 
-struct LoopContext<'ctx, B: Backend, F, R, E, K, C> {
+struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C> {
     terminal: &'ctx mut Terminal<B>,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
-    handlers: &'ctx mut LoopHandlers<F, R, E, K, C>,
+    handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C>,
     background_tx: &'ctx BackgroundSenders,
 }
 
@@ -185,6 +198,7 @@ where
             on_rewind,
             open_editor,
             fork_session: |_| Ok(None),
+            switch_session: |_: &str| anyhow::bail!("no session store configured"),
             on_compact: |_, _| -> CompactFuture<'_> {
                 Box::pin(async { Err(CompactionError::NothingToCompact) })
             },
@@ -193,11 +207,11 @@ where
     .await
 }
 
-async fn run_loop_with_fork<'a, B, S, F, R, E, K, C>(
+async fn run_loop_with_fork<'a, B, S, F, R, E, K, W, C>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    mut handlers: LoopHandlers<F, R, E, K, C>,
+    mut handlers: LoopHandlers<F, R, E, K, W, C>,
 ) -> Result<()>
 where
     B: Backend,
@@ -207,6 +221,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     let mut active_turn = ActiveTurn {
@@ -315,9 +330,9 @@ fn handle_plugin_hint_event(
     }
 }
 
-async fn handle_terminal_event<'a, B, F, R, E, K, C>(
+async fn handle_terminal_event<'a, B, F, R, E, K, W, C>(
     maybe_event: Option<io::Result<Event>>,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, C>,
+    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -326,6 +341,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     let Some(event_result) = maybe_event else {
@@ -353,9 +369,9 @@ where
     }
 }
 
-async fn handle_app_action<'a, B, F, R, E, K, C>(
+async fn handle_app_action<'a, B, F, R, E, K, W, C>(
     action: AppAction,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, C>,
+    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -364,6 +380,7 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     match action {
@@ -405,6 +422,22 @@ where
             apply_fork_result(ctx.app, (ctx.handlers.fork_session)(turn));
         }
 
+        AppAction::SwitchSession(id) => match (ctx.handlers.switch_session)(&id) {
+            Ok(messages) => {
+                ctx.app.set_session_id(id.clone());
+                ctx.app.replace_messages(messages);
+                ctx.app.push_system_message(format!("Resumed session {id}"));
+            }
+            Err(err) => {
+                ctx.app
+                    .push_system_message(format!("failed to resume session {id}: {err}"));
+            }
+        },
+
+        AppAction::ForkSession(source_id) => {
+            handle_fork_session(ctx.app, &source_id, &mut ctx.handlers.switch_session);
+        }
+
         AppAction::Compact(focus) => {
             let result = (ctx.handlers.on_compact)(focus, ctx.app.messages().to_vec()).await;
             apply_compact_result(ctx.app, result);
@@ -436,6 +469,41 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    let forked = app
+        .session_store()
+        .cloned()
+        .ok_or_else(|| "no session store configured".to_owned())
+        .and_then(|store| {
+            let guard = store
+                .lock()
+                .map_err(|_| "session store lock poisoned".to_owned())?;
+            guard
+                .fork_session(source_id, None)
+                .map_err(|err| err.to_string())
+        });
+    match forked {
+        Ok(new_id) => match switch_session(&new_id) {
+            Ok(messages) => {
+                app.set_session_id(new_id.clone());
+                app.replace_messages(messages);
+                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
+            }
+            Err(err) => {
+                app.push_system_message(format!(
+                    "forked session {new_id}, but failed to switch: {err}"
+                ));
+            }
+        },
+        Err(err) => {
+            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
+        }
+    }
 }
 
 fn spawn_shell_command(
@@ -545,11 +613,11 @@ fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
     }
 }
 
-fn apply_plugin_command_outcome<F, R, E, K, C>(
+fn apply_plugin_command_outcome<F, R, E, K, W, C>(
     outcome: PluginCommandOutcome,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K, C>,
+    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
 ) where
     F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
 {

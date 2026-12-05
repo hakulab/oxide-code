@@ -2,6 +2,7 @@
 
 mod input;
 mod overlay;
+mod resume;
 mod transcript;
 
 use std::ops::Range;
@@ -160,6 +161,10 @@ fn render_fullscreen(
         FullscreenMode::Rewind(state) => {
             transcript::render_rewind_transcript(app, state, ctx, config, frame, content_area);
             render_rewind_footer(state, ctx, config, frame, footer_area);
+        }
+
+        FullscreenMode::Resume(state) => {
+            resume::render_resume(app, state, ctx, config, frame, content_area, footer_area);
         }
     }
 }
