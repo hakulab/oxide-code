@@ -7,10 +7,8 @@ use ox_core::config::StatusLineConfig;
 
 use crate::style::theme::Theme;
 
-use super::{
-    RightAlignOpts, SegmentRenderCtx, StatusContext, append_right_aligned, contrast_fg_for,
-    render_segment,
-};
+use super::plain::{SegmentRenderCtx, render_segment};
+use super::{RightAlignOpts, StatusContext, append_right_aligned, contrast_fg_for};
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,
@@ -21,7 +19,6 @@ pub(super) fn render_powerline_bar(
         thresholds: config.context_thresholds,
         ctx,
         theme,
-        separator: "",
     };
     let left_items: Vec<Span<'static>> = config
         .left
