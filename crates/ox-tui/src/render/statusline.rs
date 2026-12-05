@@ -123,6 +123,8 @@ pub struct StatusContext<'a> {
     pub separator: &'a str,
     /// Whether ASCII-only fallback glyphs should be used instead of Unicode/Powerline symbols.
     pub ascii: bool,
+    /// Whether Nerd Font glyphs are active in the current glyph preset.
+    pub nerd: bool,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
     /// Cached stdout values for configured [`StatusSegment::Command`] entries.
@@ -144,6 +146,7 @@ impl<'a> StatusContext<'a> {
             width,
             separator: app.tui_config().glyphs.status_separator.as_str(),
             ascii: app.tui_config().glyphs.is_ascii(),
+            nerd: app.tui_config().glyphs.is_nerd(),
             external_output: app.external_statusline(),
             command_outputs: app.command_segment_outputs(),
         }

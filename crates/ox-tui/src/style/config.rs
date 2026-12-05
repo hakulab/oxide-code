@@ -187,6 +187,26 @@ impl TuiGlyphsConfig {
             && self.attachment.is_ascii()
             && self.search.is_ascii()
     }
+
+    /// Returns `true` when any configured glyph uses a Private Use Area (Nerd Font) codepoint.
+    #[must_use]
+    pub fn is_nerd(&self) -> bool {
+        fn has_pua(s: &str) -> bool {
+            s.chars()
+                .map(u32::from)
+                .any(|cp| matches!(cp, 0xE000..=0xF8FF | 0x000F_0000..=0x000F_FFFD))
+        }
+
+        has_pua(&self.accent_bar)
+            || has_pua(&self.tool_collapsed)
+            || has_pua(&self.tool_expanded)
+            || has_pua(&self.tool_ok)
+            || has_pua(&self.tool_error)
+            || has_pua(&self.tool_running)
+            || has_pua(&self.status_separator)
+            || has_pua(&self.attachment)
+            || has_pua(&self.search)
+    }
 }
 
 /// Resolved contextual hint settings for the TUI (`[hints]`).

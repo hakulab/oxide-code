@@ -523,6 +523,47 @@ fn pill_context_usage_icon_progresses_across_five_thresholds() {
 }
 
 #[test]
+fn pill_context_usage_icon_uses_nerd_font_circle_slices_when_nerd_preset_active() {
+    let theme = Theme::default();
+    let nerd_patch = crate::style::config::load_builtin_tui_preset("nerd").expect("nerd");
+    let nerd_tui = crate::style::config::resolve_tui_config(None, None, &nerd_patch);
+    assert!(nerd_tui.glyphs.is_nerd());
+    assert!(!crate::style::config::TuiGlyphsConfig::default().is_nerd());
+
+    let cases = [
+        (0_u64, "\u{f0130} 0%"),
+        (5_000, "\u{f0130} 5%"),
+        (6_000, "\u{f0a9e} 6%"),
+        (19_000, "\u{f0a9f} 19%"),
+        (31_000, "\u{f0aa0} 31%"),
+        (44_000, "\u{f0aa1} 44%"),
+        (56_000, "\u{f0aa2} 56%"),
+        (69_000, "\u{f0aa3} 69%"),
+        (81_000, "\u{f0aa4} 81%"),
+        (94_000, "\u{f0aa5} 94%"),
+        (100_000, "\u{f0aa5} 100%"),
+    ];
+
+    for (used, expected) in cases {
+        let mut app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_tui_config(nerd_tui.clone())
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: used,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+
+        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
+        assert!(
+            text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
+            "expected `{expected}` for {used} tokens, got `{text}`"
+        );
+    }
+}
+
+#[test]
 fn parse_ansi_line_handles_empty_and_multiline_inputs() {
     assert_eq!(line_text(&parse_ansi_line("")), "");
 

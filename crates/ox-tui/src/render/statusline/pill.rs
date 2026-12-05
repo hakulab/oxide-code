@@ -153,13 +153,27 @@ fn render_pill_command(
     }
 }
 
-fn context_usage_icon(pct: u64) -> &'static str {
-    match pct {
-        0..12 => "○",
-        12..37 => "◔",
-        37..62 => "◑",
-        62..87 => "◕",
-        87.. => "●",
+fn context_usage_icon(pct: u64, nerd: bool) -> &'static str {
+    if nerd {
+        match pct {
+            0..6 => "\u{f0130}",
+            6..19 => "\u{f0a9e}",
+            19..31 => "\u{f0a9f}",
+            31..44 => "\u{f0aa0}",
+            44..56 => "\u{f0aa1}",
+            56..69 => "\u{f0aa2}",
+            69..81 => "\u{f0aa3}",
+            81..94 => "\u{f0aa4}",
+            94.. => "\u{f0aa5}",
+        }
+    } else {
+        match pct {
+            0..12 => "○",
+            12..37 => "◔",
+            37..62 => "◑",
+            62..87 => "◕",
+            87.. => "●",
+        }
     }
 }
 
@@ -175,7 +189,7 @@ fn render_pill_context(
         let label = if ctx.ascii {
             format!("{pct}%")
         } else {
-            let icon = context_usage_icon(pct);
+            let icon = context_usage_icon(pct, ctx.nerd);
             format!("{icon} {pct}%")
         };
         let (bg, style) =
