@@ -75,6 +75,8 @@ enum VectorGlyph {
         left: bool,
         right: bool,
     },
+    /// Rounded box-drawing corner (`╭`, `╮`, `╰`, `╯`).
+    RoundedCorner { up: bool, left: bool },
     /// Left one-quarter vertical bar (`▎`, U+258E).
     LeftQuarterBlock,
     /// Powerline right-pointing triangle (``, U+E0B0).
@@ -175,20 +177,18 @@ fn write_background_row(svg: &mut String, buffer: &Buffer, row: u16, canvas: Can
     }
 }
 
+struct AxisRun {
+    start: f64,
+    end: f64,
+    fg: String,
+    dim: bool,
+}
+
 fn write_box_drawing(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
-    let area = buffer.area;
     let mut layer = String::new();
-    for row in 0..area.height {
-        for col in 0..area.width {
-            let cell = &buffer[(area.x + col, area.y + row)];
-            let Some(glyph) = classify_vector_glyph(cell.symbol()) else {
-                continue;
-            };
-            let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
-            let dim = cell.modifier.contains(Modifier::DIM);
-            write_vector_glyph(&mut layer, col, row, glyph, &fg, dim);
-        }
-    }
+    write_horizontal_box_runs(&mut layer, buffer, canvas);
+    write_vertical_box_runs(&mut layer, buffer, canvas);
+    write_point_vector_glyphs(&mut layer, buffer, canvas);
     if layer.is_empty() {
         return;
     }
@@ -197,7 +197,161 @@ fn write_box_drawing(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
     _ = writeln!(svg, "    </g>");
 }
 
-fn write_vector_glyph(
+fn write_horizontal_box_runs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
+    let area = buffer.area;
+    let half = BOX_STROKE / 2.0;
+
+    for row in 0..area.height {
+        let y0 = f64::from(TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H);
+        let y = y0 + f64::from(CELL_H) / 2.0 - half;
+        let mut active: Option<AxisRun> = None;
+
+        for col in 0..area.width {
+            let cell = &buffer[(area.x + col, area.y + row)];
+            let Some(VectorGlyph::Box { left, right, .. }) = classify_vector_glyph(cell.symbol())
+            else {
+                flush_horizontal_run(svg, active.take(), y);
+                continue;
+            };
+            if !left && !right {
+                flush_horizontal_run(svg, active.take(), y);
+                continue;
+            }
+
+            let x0 = f64::from(col).mul_add(CELL_W, f64::from(PAD_X));
+            let cx = x0 + CELL_W / 2.0;
+            let hx0 = if left { x0 } else { cx - half };
+            let hx1 = if right { x0 + CELL_W } else { cx + half };
+            let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
+            let dim = cell.modifier.contains(Modifier::DIM);
+
+            if let Some(run) = active.as_mut()
+                && run.fg == fg
+                && run.dim == dim
+                && (hx0 - run.end).abs() < 0.01
+            {
+                run.end = hx1;
+            } else {
+                flush_horizontal_run(svg, active.take(), y);
+                active = Some(AxisRun {
+                    start: hx0,
+                    end: hx1,
+                    fg,
+                    dim,
+                });
+            }
+        }
+        flush_horizontal_run(svg, active, y);
+    }
+}
+
+fn flush_horizontal_run(svg: &mut String, run: Option<AxisRun>, y: f64) {
+    let Some(run) = run else {
+        return;
+    };
+    let w = run.end - run.start;
+    let x = run.start;
+    let fg = run.fg;
+    let opacity = if run.dim {
+        r#" fill-opacity="0.6""#
+    } else {
+        ""
+    };
+    _ = writeln!(
+        svg,
+        r#"      <rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{BOX_STROKE:.2}" fill="{fg}"{opacity}/>"#
+    );
+}
+
+fn write_vertical_box_runs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
+    let area = buffer.area;
+    let half = BOX_STROKE / 2.0;
+
+    for col in 0..area.width {
+        let x0 = f64::from(col).mul_add(CELL_W, f64::from(PAD_X));
+        let x = x0 + CELL_W / 2.0 - half;
+        let mut active: Option<AxisRun> = None;
+
+        for row in 0..area.height {
+            let cell = &buffer[(area.x + col, area.y + row)];
+            let Some(VectorGlyph::Box { up, down, .. }) = classify_vector_glyph(cell.symbol())
+            else {
+                flush_vertical_run(svg, active.take(), x);
+                continue;
+            };
+            if !up && !down {
+                flush_vertical_run(svg, active.take(), x);
+                continue;
+            }
+
+            let y0 = f64::from(TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H);
+            let cy = y0 + f64::from(CELL_H) / 2.0;
+            let vy0 = if up { y0 } else { cy - half };
+            let vy1 = if down {
+                y0 + f64::from(CELL_H)
+            } else {
+                cy + half
+            };
+            let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
+            let dim = cell.modifier.contains(Modifier::DIM);
+
+            if let Some(run) = active.as_mut()
+                && run.fg == fg
+                && run.dim == dim
+                && (vy0 - run.end).abs() < 0.01
+            {
+                run.end = vy1;
+            } else {
+                flush_vertical_run(svg, active.take(), x);
+                active = Some(AxisRun {
+                    start: vy0,
+                    end: vy1,
+                    fg,
+                    dim,
+                });
+            }
+        }
+        flush_vertical_run(svg, active, x);
+    }
+}
+
+fn flush_vertical_run(svg: &mut String, run: Option<AxisRun>, x: f64) {
+    let Some(run) = run else {
+        return;
+    };
+    let h = run.end - run.start;
+    let y = run.start;
+    let fg = run.fg;
+    let opacity = if run.dim {
+        r#" fill-opacity="0.6""#
+    } else {
+        ""
+    };
+    _ = writeln!(
+        svg,
+        r#"      <rect x="{x:.2}" y="{y:.2}" width="{BOX_STROKE:.2}" height="{h:.2}" fill="{fg}"{opacity}/>"#
+    );
+}
+
+fn write_point_vector_glyphs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
+    let area = buffer.area;
+    for row in 0..area.height {
+        for col in 0..area.width {
+            let cell = &buffer[(area.x + col, area.y + row)];
+            let Some(glyph) = classify_vector_glyph(cell.symbol()) else {
+                continue;
+            };
+            if matches!(glyph, VectorGlyph::Box { .. }) {
+                continue;
+            }
+            let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
+            let dim = cell.modifier.contains(Modifier::DIM);
+            write_point_vector_glyph(svg, col, row, glyph, &fg, dim);
+        }
+    }
+}
+
+fn write_point_vector_glyph(
     svg: &mut String,
     col: u16,
     row: u16,
@@ -211,10 +365,21 @@ fn write_vector_glyph(
     let y1 = y0 + f64::from(CELL_H);
     let cx = x0 + CELL_W / 2.0;
     let cy = y0 + f64::from(CELL_H) / 2.0;
-    let half = BOX_STROKE / 2.0;
     let opacity = if dim { r#" fill-opacity="0.6""# } else { "" };
 
     match glyph {
+        VectorGlyph::Box { .. } => {}
+        VectorGlyph::RoundedCorner { up, left } => {
+            let r = CELL_W / 2.0;
+            let stroke_opacity = if dim { r#" stroke-opacity="0.6""# } else { "" };
+            let hx = if left { x0 } else { x1 };
+            let vy = if up { y0 } else { y1 };
+            let curve_y = if up { cy - r } else { cy + r };
+            _ = writeln!(
+                svg,
+                r#"      <path d="M {cx:.2} {vy:.2} L {cx:.2} {curve_y:.2} Q {cx:.2} {cy:.2} {hx:.2} {cy:.2}" fill="none" stroke="{fg}" stroke-width="{BOX_STROKE:.2}"{stroke_opacity}/>"#
+            );
+        }
         VectorGlyph::LeftQuarterBlock => {
             let w = CELL_W * 0.25;
             _ = writeln!(
@@ -249,33 +414,6 @@ fn write_vector_glyph(
                 svg,
                 r#"      <path d="M {x1:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 0 {x1:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
             );
-        }
-        VectorGlyph::Box {
-            up,
-            down,
-            left,
-            right,
-        } => {
-            if left || right {
-                let hx0 = if left { x0 } else { cx - half };
-                let hx1 = if right { x1 } else { cx + half };
-                let w = hx1 - hx0;
-                let y = cy - half;
-                _ = writeln!(
-                    svg,
-                    r#"      <rect x="{hx0:.2}" y="{y:.2}" width="{w:.2}" height="{BOX_STROKE:.2}" fill="{fg}"{opacity}/>"#
-                );
-            }
-            if up || down {
-                let vy0 = if up { y0 } else { cy - half };
-                let vy1 = if down { y1 } else { cy + half };
-                let h = vy1 - vy0;
-                let x = cx - half;
-                _ = writeln!(
-                    svg,
-                    r#"      <rect x="{x:.2}" y="{vy0:.2}" width="{BOX_STROKE:.2}" height="{h:.2}" fill="{fg}"{opacity}/>"#
-                );
-            }
         }
     }
 }
@@ -347,6 +485,22 @@ fn classify_vector_glyph(symbol: &str) -> Option<VectorGlyph> {
             down: true,
             left: true,
             right: true,
+        }),
+        "╭" => Some(VectorGlyph::RoundedCorner {
+            up: false,
+            left: false,
+        }),
+        "╮" => Some(VectorGlyph::RoundedCorner {
+            up: false,
+            left: true,
+        }),
+        "╰" => Some(VectorGlyph::RoundedCorner {
+            up: true,
+            left: false,
+        }),
+        "╯" => Some(VectorGlyph::RoundedCorner {
+            up: true,
+            left: true,
         }),
         "▎" => Some(VectorGlyph::LeftQuarterBlock),
         "\u{e0b0}" => Some(VectorGlyph::PowerlineRight),
@@ -774,6 +928,60 @@ mod tests {
         assert_eq!(svg.matches("<path ").count(), 2);
         assert!(svg.contains(r##"fill="#b4befe""##));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
+            assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
+        }
+    }
+
+    #[test]
+    fn coalesces_horizontal_and_vertical_box_runs_into_single_segments() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 3));
+        let border = Style::default().fg(Color::Rgb(0x72, 0x87, 0xfd));
+        buf.set_string(0, 0, "┌───┐", border);
+        buf.set_string(0, 1, "│", border);
+        buf.set_string(4, 1, "│", border);
+        buf.set_string(0, 2, "└───┘", border);
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "coalesced-box".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        // Top and bottom borders each coalesce into one horizontal rect (width = 4 * 7.8 + 1.2 = 32.40).
+        assert_eq!(
+            svg.matches(r##"width="32.40" height="1.20" fill="#7287fd"/>"##)
+                .count(),
+            2
+        );
+        // Left and right borders each coalesce into one vertical rect (height = 2 * 18 + 1.2 = 37.20).
+        assert_eq!(
+            svg.matches(r##"width="1.20" height="37.20" fill="#7287fd"/>"##)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn renders_rounded_box_corners_as_vector_paths() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
+        let style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
+        buf.set_string(0, 0, "╭──╮", style);
+        buf.set_string(0, 1, "╰──╯", style.add_modifier(Modifier::DIM));
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "rounded-box".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert_eq!(svg.matches("<path ").count(), 4);
+        assert!(svg.contains(r##"stroke="#b4befe" stroke-width="1.20"/>"##));
+        assert!(svg.contains(r##"stroke="#b4befe" stroke-width="1.20" stroke-opacity="0.6"/>"##));
+        for glyph in ["╭", "╮", "╰", "╯", "─"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
         }
     }
