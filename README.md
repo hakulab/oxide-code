@@ -24,11 +24,11 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
   - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
   - Unified subagent primitives with configurable depth caps and narrowing tool allowlists.
-  - Matcher-triggered and always-active skills that load deterministically on matching tool calls without duplicate injection.
+  - Always-active and matcher-triggered skills that load deterministically at session start or on matching tool calls without duplicate injection.
 
 - **Open, reproducible configuration and package ecosystem**
 
-  - Layered, read-only declarative TOML configuration with user and project overrides.
+  - Layered, read-only declarative TOML configuration across `config.toml`, `config.d/*.toml`, per-kind drop-in directories, and CLI overrides.
   - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix and Home Manager setups.
 
 - **Provider-agnostic multi-wire client and model catalog**
@@ -43,7 +43,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 - **Native ACP and headless modes**
 
-  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for editor and IDE integrations.
+  - Native `ox acp` (Agent Client Protocol) server over stdio (`ox-acp`, with zero TUI dependency) for editor and IDE integrations.
   - Headless `ox run` alongside interactive `ox chat`.
 
 ## Documentation
