@@ -141,10 +141,33 @@ fn parse_sse_json_rpc(body: &str, expected_id: u64) -> Result<Value, McpError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use indoc::indoc;
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn http_client_rejects_invalid_headers() {
+        let cases = [("bad header", "ok"), ("x-valid", "line1\nline2")];
+        for (name, value) in cases {
+            let mut headers = BTreeMap::new();
+            headers.insert(name.to_owned(), value.to_owned());
+            let config = HttpServerConfig {
+                url: "http://127.0.0.1:1/mcp".to_owned(),
+                headers,
+                timeout_ms: Some(1_000),
+            };
+            let err = HttpMcpClient::new(&config)
+                .err()
+                .expect("invalid header should fail");
+            assert!(
+                matches!(err, McpError::InvalidHeader { name: ref n, .. } if n == name),
+                "unexpected error for header `{name}`: {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn parse_sse_json_rpc_extracts_matching_id() {

@@ -466,3 +466,189 @@ pub enum PluginError {
     #[error("plugin process closed connection unexpectedly")]
     Closed,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use crate::hooks::{HookErrorPolicy, HookEvent};
+    use crate::plugin::RPC_INVALID_PARAMS;
+
+    use super::*;
+
+    #[test]
+    fn plugin_config_timeout_uses_default_and_override() {
+        let default_cfg = PluginConfig {
+            name: "default".into(),
+            command: vec!["sh".into()],
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        assert_eq!(
+            default_cfg.timeout(),
+            Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
+        );
+
+        let custom_cfg = PluginConfig {
+            name: "custom".into(),
+            command: vec!["sh".into()],
+            timeout_ms: Some(250),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        assert_eq!(custom_cfg.timeout(), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn manifest_hooks_default_and_subscription_matcher() {
+        let minimal: PluginManifest =
+            serde_json::from_value(json!({ "name": "minimal", "version": "0.1.0" })).unwrap();
+        assert_eq!(minimal.hooks, Vec::new());
+        assert_eq!(minimal.prompt_sections, Vec::new());
+        let minimal_json = serde_json::to_value(&minimal).unwrap();
+        assert!(minimal_json.get("hooks").is_none());
+        assert!(minimal_json.get("prompt_sections").is_none());
+
+        let with_hooks: PluginManifest = serde_json::from_value(json!({
+            "name": "guard",
+            "version": "0.1.0",
+            "hooks": [
+                { "event": "PreToolUse", "matcher": "mcp__*", "on_error": "block" },
+                { "event": "Stop" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(with_hooks.hooks.len(), 2);
+        assert_eq!(with_hooks.hooks[0].on_error, HookErrorPolicy::Block);
+        assert_eq!(with_hooks.hooks[1].on_error, HookErrorPolicy::Allow);
+
+        let sub = &with_hooks.hooks[0];
+        let cases = [
+            (HookEvent::PreToolUse, Some("mcp__github__list"), true),
+            (HookEvent::PreToolUse, Some("bash"), false),
+            (HookEvent::PreToolUse, None, false),
+            (HookEvent::PostToolUse, Some("mcp__github__list"), false),
+        ];
+        for (event, tool_name, expected) in cases {
+            assert_eq!(
+                sub.matches(event, tool_name),
+                expected,
+                "event={event:?} tool_name={tool_name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_request_parse_handles_all_methods_unknown_and_invalid_params() {
+        let valid_cases = [
+            (
+                HOST_METHOD_LOG,
+                json!({ "level": "warn", "message": "disk low", "target": "storage" }),
+                HostRequest::Log(HostLogParams {
+                    level: HostLogLevel::Warn,
+                    message: "disk low".into(),
+                    target: Some("storage".into()),
+                }),
+            ),
+            (
+                HOST_METHOD_ASK_PERMISSION,
+                json!({ "tool_name": "bash", "arguments": { "cmd": "ls" }, "reason": "inspect" }),
+                HostRequest::AskPermission(HostAskPermissionParams {
+                    tool_name: "bash".into(),
+                    arguments: json!({ "cmd": "ls" }),
+                    reason: Some("inspect".into()),
+                }),
+            ),
+            (
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "read", "arguments": { "path": "README.md" } }),
+                HostRequest::InvokeTool(HostInvokeToolParams {
+                    name: "read".into(),
+                    arguments: json!({ "path": "README.md" }),
+                }),
+            ),
+            (
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "summarize", "system": "be brief", "max_tokens": 64 }),
+                HostRequest::Complete(HostCompleteParams {
+                    prompt: "summarize".into(),
+                    system: Some("be brief".into()),
+                    max_tokens: Some(64),
+                }),
+            ),
+        ];
+        for (method, params, expected) in valid_cases {
+            assert_eq!(
+                HostRequest::parse(method, params).unwrap(),
+                Some(expected),
+                "method `{method}`"
+            );
+        }
+
+        assert_eq!(
+            HostRequest::parse("ui/confirm", json!({ "prompt": "ok?" })).unwrap(),
+            None
+        );
+
+        for method in [
+            HOST_METHOD_LOG,
+            HOST_METHOD_ASK_PERMISSION,
+            HOST_METHOD_INVOKE_TOOL,
+            HOST_METHOD_COMPLETE,
+        ] {
+            let err = HostRequest::parse(method, json!({})).unwrap_err();
+            assert_eq!(err.code, RPC_INVALID_PARAMS, "method `{method}`");
+            assert!(err.message.contains(method), "method `{method}`");
+        }
+    }
+
+    #[test]
+    fn plugin_hints_and_emit_hint_params_round_trip() {
+        assert_eq!(HOST_METHOD_EMIT_HINT, "host/emit_hint");
+
+        let mut manifest: PluginManifest =
+            serde_json::from_value(json!({ "name": "hint-plugin", "version": "0.1.0" })).unwrap();
+        let empty_json = serde_json::to_value(&manifest).unwrap();
+        assert!(empty_json.get("hints").is_none());
+
+        manifest.hints.push(PluginHint {
+            id: "hint.demo".into(),
+            text: "Use /demo to run the demo".into(),
+            priority: 15,
+        });
+        let encoded = serde_json::to_string(&manifest).unwrap();
+        let decoded: PluginManifest = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.hints, manifest.hints);
+
+        let params: PluginHint = serde_json::from_value(json!({
+            "id": "hint.dynamic",
+            "text": "Dynamic plugin tip",
+        }))
+        .unwrap();
+        assert_eq!(params.id, "hint.dynamic");
+        assert_eq!(params.text, "Dynamic plugin tip");
+        assert_eq!(params.priority, 0);
+
+        let parsed = HostRequest::parse(
+            HOST_METHOD_EMIT_HINT,
+            json!({
+                "id": "hint.dynamic",
+                "text": "Dynamic plugin tip",
+                "priority": 42,
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Some(HostRequest::EmitHint(PluginHint {
+                id: "hint.dynamic".into(),
+                text: "Dynamic plugin tip".into(),
+                priority: 42,
+            }))
+        );
+    }
+}

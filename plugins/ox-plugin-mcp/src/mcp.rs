@@ -482,26 +482,4 @@ mod tests {
             .expect("stalled server should time out");
         assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
     }
-
-    #[tokio::test]
-    async fn http_client_rejects_invalid_headers() {
-        let cases = [("bad header", "ok"), ("x-valid", "line1\nline2")];
-        for (name, value) in cases {
-            let mut headers = BTreeMap::new();
-            headers.insert(name.to_owned(), value.to_owned());
-            let config = McpServerConfig::Http(HttpServerConfig {
-                url: "http://127.0.0.1:1/mcp".to_owned(),
-                headers,
-                timeout_ms: Some(1_000),
-            });
-            let err = McpClient::connect(&config)
-                .await
-                .err()
-                .expect("invalid header should fail");
-            assert!(
-                matches!(err, McpError::InvalidHeader { name: ref n, .. } if n == name),
-                "unexpected error for header `{name}`: {err:?}"
-            );
-        }
-    }
 }

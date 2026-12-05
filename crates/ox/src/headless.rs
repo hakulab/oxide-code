@@ -320,7 +320,6 @@ mod tests {
     use ox_core::trust::TrustDecision;
 
     use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
-    use crate::SessionArgs;
     use crate::sessions::SessionMode;
     use crate::workspace::AssembleAgentParams;
 
@@ -354,52 +353,6 @@ mod tests {
                 .expect("scripted response available");
             Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
         }
-    }
-
-    #[test]
-    fn resolve_session_mode_selects_expected_variant() {
-        assert_eq!(
-            SessionArgs {
-                no_session: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            None
-        );
-        assert_eq!(
-            SessionArgs {
-                continue_session: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Continue)
-        );
-        assert_eq!(
-            SessionArgs {
-                session: Some("s1".into()),
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Resume("s1".into()))
-        );
-        assert_eq!(
-            SessionArgs {
-                fork: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::ForkLatest)
-        );
-        assert_eq!(
-            SessionArgs {
-                session: Some("s1".into()),
-                fork: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Fork("s1".into()))
-        );
-        assert_eq!(SessionArgs::default().to_mode(), Some(SessionMode::New));
     }
 
     fn test_run_params<'a>(

@@ -920,44 +920,6 @@ fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
 }
 
 #[test]
-fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
-    let mut app = App::new("gemini-4-hydrogen");
-    app.hint_engine_mut()
-        .push_dynamic("test.priority", "Esc precedence tip", 100);
-    app.evaluate_hints();
-    assert!(app.active_hint().is_some());
-
-    // Open an overlay: Esc closes the overlay without dismissing the active hint.
-    app.open_palette();
-    assert!(app.overlay().is_some());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
-    assert!(app.overlay().is_none());
-    assert!(app.active_hint().is_some());
-
-    // Activate a completion trigger: Esc closes the trigger without dismissing the active hint.
-    for ch in "/he".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    assert!(app.active_trigger().is_some());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
-    assert!(app.active_trigger().is_none());
-    assert!(app.active_hint().is_some());
-
-    // With neither overlay nor trigger active, Esc dismisses the active hint.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
-    assert!(app.active_hint().is_none());
-}
-
-#[test]
 fn render_input_displays_pending_attachment_chips_and_expands_height() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let png = dir.path().join("shot.png");

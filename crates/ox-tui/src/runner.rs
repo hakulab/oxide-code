@@ -33,8 +33,6 @@ use crate::transcript::text_line_and_byte_counts;
 
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, suspend_and_edit};
-#[cfg(test)]
-use self::terminal::{enter_screen, leave_screen, open_in_external_editor_with};
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
