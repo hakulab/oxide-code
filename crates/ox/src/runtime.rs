@@ -950,7 +950,7 @@ mod tests {
             .expect("create models");
         tokio::fs::write(
             root.join("config.d/01-main.toml"),
-            "default_model = \"dir\"\n",
+            concat!(r#"default_model = "dir""#, "\n"),
         )
         .await
         .expect("write config.d/01-main.toml");

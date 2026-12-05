@@ -117,7 +117,11 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 1. initialize
     stdin
         .write_all(
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocol_version\":1}}\n",
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}"#,
+                "\n"
+            )
+            .as_bytes(),
         )
         .await
         .expect("write init");
@@ -132,7 +136,11 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 2. tool/call -> stdio server
     stdin
         .write_all(
-            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tool/call\",\"params\":{\"name\":\"local__echo\",\"arguments\":{\"text\":\"hi\"}}}\n",
+            concat!(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"local__echo","arguments":{"text":"hi"}}}"#,
+                "\n"
+            )
+            .as_bytes(),
         )
         .await
         .expect("write stdio call");
@@ -144,7 +152,11 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 3. tool/call -> HTTP SSE server
     stdin
         .write_all(
-            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tool/call\",\"params\":{\"name\":\"remote__fail\",\"arguments\":{}}}\n",
+            concat!(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tool/call","params":{"name":"remote__fail","arguments":{}}}"#,
+                "\n"
+            )
+            .as_bytes(),
         )
         .await
         .expect("write http call");
@@ -155,7 +167,13 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
 
     // 4. shutdown
     stdin
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shutdown\",\"params\":{}}\n")
+        .write_all(
+            concat!(
+                r#"{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
         .await
         .expect("write shutdown");
     let shut_line = stdout

@@ -965,8 +965,8 @@ mod tests {
 
         let cycle_a = dir.path().join("a.toml");
         let cycle_b = dir.path().join("b.toml");
-        std::fs::write(&cycle_a, "inherits = \"b.toml\"\n").expect("write a.toml");
-        std::fs::write(&cycle_b, "inherits = \"a.toml\"\n").expect("write b.toml");
+        std::fs::write(&cycle_a, concat!(r#"inherits = "b.toml""#, "\n")).expect("write a.toml");
+        std::fs::write(&cycle_b, concat!(r#"inherits = "a.toml""#, "\n")).expect("write b.toml");
 
         let err = Theme::load_file(&cycle_a).expect_err("inheritance cycle must fail");
         assert!(err.to_string().contains("cycle"));

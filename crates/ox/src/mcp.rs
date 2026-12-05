@@ -195,7 +195,8 @@ mod tests {
             json!({"a": 1})
         );
         assert_eq!(
-            parse_tool_arguments(Some("-"), &b"{\"b\":2}\n"[..]).expect("dash stdin"),
+            parse_tool_arguments(Some("-"), concat!(r#"{"b":2}"#, "\n").as_bytes())
+                .expect("dash stdin"),
             json!({"b": 2})
         );
         assert_eq!(
@@ -214,7 +215,9 @@ mod tests {
             let mut req = String::new();
             reader.read_line(&mut req).await.expect("read req");
             server
-                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n")
+                .write_all(
+                    concat!(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#, "\n").as_bytes(),
+                )
                 .await
                 .expect("write ok");
         });
@@ -232,7 +235,11 @@ mod tests {
             reader.read_line(&mut req).await.expect("read req");
             server
                 .write_all(
-                    b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad params\"}}\n",
+                    concat!(
+                        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"}}"#,
+                        "\n"
+                    )
+                    .as_bytes(),
                 )
                 .await
                 .expect("write err");
@@ -309,7 +316,7 @@ mod tests {
             &sock,
             "demo__echo",
             None,
-            &b"{\"text\":\"piped\"}"[..],
+            &br#"{"text":"piped"}"#[..],
             &mut call_out,
         )
         .await

@@ -317,8 +317,13 @@ mod tests {
 
     #[tokio::test]
     async fn read_line_skips_blank_lines_and_handles_eof() {
-        let input = b"\n  \r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\n";
-        let mut reader = BufReader::new(&input[..]);
+        let input = concat!(
+            "\n  \r\n",
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            "\n\n"
+        )
+        .as_bytes();
+        let mut reader = BufReader::new(input);
 
         let first = read_line(&mut reader).await.expect("read first line");
         assert_eq!(

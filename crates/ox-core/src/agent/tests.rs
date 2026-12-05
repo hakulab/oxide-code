@@ -869,7 +869,7 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
     assert_eq!(requests.len(), 4);
     let system = requests[0].system.as_deref().expect("system prompt");
     assert!(system.contains("Base system."));
-    assert!(system.contains("<skill name=\"always-policy\">"));
+    assert!(system.contains(r#"<skill name="always-policy">"#));
     assert!(system.contains("Always verify outputs."));
 
     let tool_results: Vec<&str> = events
@@ -883,9 +883,9 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
     assert!(tool_results[0].contains("Manual guidance."));
 
     // First read injects matching skills not already loaded at session start or via load_skill.
-    assert!(tool_results[1].contains("<skill name=\"read-tool\">"));
+    assert!(tool_results[1].contains(r#"<skill name="read-tool">"#));
     assert!(tool_results[1].contains("Inspect context around matches."));
-    assert!(tool_results[1].contains("<skill name=\"rust-files\">"));
+    assert!(tool_results[1].contains(r#"<skill name="rust-files">"#));
     assert!(tool_results[1].contains("Follow clippy lints."));
     assert!(!tool_results[1].contains("always-policy"));
     assert!(!tool_results[1].contains("manual-first"));
