@@ -39,6 +39,7 @@ use crate::transcript::text_line_and_byte_counts;
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Minimum interval between streaming-only redraws (~60 fps).
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -302,6 +303,7 @@ where
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
+    let mut spinner_tick: Option<tokio::time::Interval> = None;
 
     let mut needs_redraw = true;
     let mut last_draw: Option<Instant> = None;
@@ -310,6 +312,8 @@ where
     tokio::pin!(redraw_timer);
 
     loop {
+        sync_spinner_interval(app.is_busy(), &mut spinner_tick);
+
         if needs_redraw {
             refresher.poll_refresh(app);
             draw_synchronized(terminal, app)?;
@@ -342,25 +346,22 @@ where
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
                 let immediate = drain_agent_events(maybe_agent, app, &mut active_turn);
-                if immediate {
-                    needs_redraw = true;
-                } else {
-                    match last_draw {
-                        Some(prev) if prev.elapsed() < FRAME_INTERVAL => {
-                            if !redraw_pending {
-                                redraw_timer.as_mut().reset(prev + FRAME_INTERVAL);
-                                redraw_pending = true;
-                            }
-                        }
-                        _ => {
-                            needs_redraw = true;
-                        }
-                    }
-                }
+                schedule_agent_redraw(
+                    immediate,
+                    last_draw,
+                    &mut needs_redraw,
+                    &mut redraw_pending,
+                    redraw_timer.as_mut(),
+                );
             }
 
             () = &mut redraw_timer, if redraw_pending => {
                 redraw_pending = false;
+                needs_redraw = true;
+            }
+
+            () = next_spinner_tick(&mut spinner_tick), if spinner_tick.is_some() => {
+                app.tick_spinner();
                 needs_redraw = true;
             }
 
@@ -858,6 +859,49 @@ fn drain_agent_events(
         }
     }
     immediate
+}
+
+fn sync_spinner_interval(is_busy: bool, spinner_tick: &mut Option<tokio::time::Interval>) {
+    if is_busy && spinner_tick.is_none() {
+        let mut interval = tokio::time::interval_at(
+            Instant::now() + SPINNER_TICK_INTERVAL,
+            SPINNER_TICK_INTERVAL,
+        );
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        *spinner_tick = Some(interval);
+    } else if !is_busy && spinner_tick.is_some() {
+        *spinner_tick = None;
+    }
+}
+
+fn schedule_agent_redraw(
+    immediate: bool,
+    last_draw: Option<Instant>,
+    needs_redraw: &mut bool,
+    redraw_pending: &mut bool,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) {
+    if immediate {
+        *needs_redraw = true;
+        return;
+    }
+    match last_draw {
+        Some(prev) if prev.elapsed() < FRAME_INTERVAL => {
+            if !*redraw_pending {
+                redraw_timer.reset(prev + FRAME_INTERVAL);
+                *redraw_pending = true;
+            }
+        }
+        _ => {
+            *needs_redraw = true;
+        }
+    }
+}
+
+async fn next_spinner_tick(interval: &mut Option<tokio::time::Interval>) {
+    if let Some(inner) = interval {
+        _ = inner.tick().await;
+    }
 }
 
 fn handle_agent_event(

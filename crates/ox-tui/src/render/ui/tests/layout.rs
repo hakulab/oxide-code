@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
@@ -557,14 +559,21 @@ fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs
 
 #[test]
 fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
-    use crate::render::statusline::{StatusLineConfig, StatusLineStyle};
+    use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
+
+    let with_status = |style| {
+        StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(style)
+    };
 
     for (style, expected_status_first, expected_status_last) in [
         (StatusLineStyle::Pill, '\u{e0b6}', '\u{e0b4}'),
         (StatusLineStyle::Plain, 'g', 'g'),
     ] {
-        let mut app = App::new("gemini-4-hydrogen")
-            .with_statusline(StatusLineConfig::default().with_style(style));
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(with_status(style));
         app.submit_user_message("hello world".into(), Vec::new());
 
         let screen = render_to_string(&app, 80, 12);
@@ -579,6 +588,16 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
             .position(|c| c == '❯')
             .expect("transcript prompt glyph");
         assert_eq!(transcript_prompt_col, 1, "{style:?}: transcript ❯ at col 1");
+
+        let activity_row = rows
+            .iter()
+            .find(|r| r.contains("Thinking..."))
+            .expect("activity indicator row");
+        let activity_col = activity_row
+            .chars()
+            .position(|c| c == '⠋')
+            .expect("activity spinner glyph");
+        assert_eq!(activity_col, 1, "{style:?}: activity spinner at col 1");
 
         // Top and bottom input rules span full width edge-to-edge (col 0 .. 80).
         let rule_rows: Vec<&&str> = rows
@@ -621,8 +640,8 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
     }
 
     // Powerline statusline stays full-bleed edge-to-edge (col 0 .. width).
-    let mut pl_app = App::new("gemini-4-hydrogen")
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
+    let mut pl_app =
+        App::new("gemini-4-hydrogen").with_statusline(with_status(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hello world".into(), Vec::new());
     let pl_screen = render_to_string(&pl_app, 80, 12);
     let pl_status_row = pl_screen.lines().last().expect("powerline statusline row");
@@ -632,4 +651,87 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
         Some('g'),
         "powerline right pill text ends at col 78 with pill background extending to right edge col 79"
     );
+}
+
+#[test]
+fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let idle_screen = render_to_string(&app, 80, 14);
+    assert!(!idle_screen.contains("Thinking..."));
+    assert!(!idle_screen.contains('⠋'));
+
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(4)));
+
+    let thinking_screen = render_to_string(&app, 80, 14);
+    let rows: Vec<&str> = thinking_screen.lines().collect();
+    let activity_y = rows
+        .iter()
+        .position(|r| r.contains("⠋ Thinking... (4s)"))
+        .expect("activity row while thinking");
+    assert!(!thinking_screen.contains("Esc to interrupt"));
+    let input_top_rule_y = rows
+        .iter()
+        .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
+        .expect("input top border row");
+    assert_eq!(activity_y + 1, input_top_rule_y);
+    assert_eq!(rows[activity_y].chars().position(|c| c == '⠋'), Some(1));
+
+    let status_row = rows.last().expect("statusline row");
+    assert!(!status_row.contains("thinking"));
+
+    app.tick_spinner();
+    let ticked_screen = render_to_string(&app, 80, 14);
+    assert!(ticked_screen.contains("⠙ Thinking... (4s)"));
+
+    app.apply_agent_event(AgentEvent::TextDelta("working on it".into()));
+    let streaming_screen = render_to_string(&app, 80, 14);
+    assert!(streaming_screen.contains("⠙ Thinking... (4s)"));
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+    let tool_screen = render_to_string(&app, 80, 14);
+    assert!(tool_screen.contains("⠙ Running bash... (4s)"));
+
+    app.set_turn_started_at(None);
+    let no_elapsed_screen = render_to_string(&app, 80, 14);
+    assert!(no_elapsed_screen.contains("⠙ Running bash..."));
+    assert!(!no_elapsed_screen.contains("Running bash... ("));
+
+    for width in [0_u16, 1, 2, 10] {
+        _ = render_to_string(&app, width, 14);
+    }
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+    assert!(app.turn_started_at().is_none());
+    assert_eq!(app.spinner_tick(), 0);
+    let done_screen = render_to_string(&app, 80, 14);
+    assert!(!done_screen.contains("Thinking..."));
+    assert!(!done_screen.contains("Running bash..."));
+}
+
+#[test]
+fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
+    let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
+    let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(ascii_tui);
+    app.submit_user_message("run ascii".into(), Vec::new());
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(2)));
+
+    for expected_frame in ["|", "/", "-", "\\", "|"] {
+        let screen = render_to_string(&app, 80, 14);
+        let expected = format!("{expected_frame} Thinking... (2s)");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        app.tick_spinner();
+    }
 }

@@ -59,6 +59,9 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
     app.apply_agent_event(AgentEvent::ThinkingDelta("plan ".into()));
     app.apply_agent_event(AgentEvent::ThinkingDelta("steps".into()));
     assert_eq!(app.status(), &AppStatus::Thinking);
+    let started_at = app
+        .turn_started_at()
+        .expect("turn_started_at should be recorded when thinking starts");
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c1".into(),
@@ -66,6 +69,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
         arguments: serde_json::json!({"path": "a.txt"}),
     });
     assert_eq!(app.status(), &AppStatus::RunningTool("read".into()));
+    assert_eq!(app.turn_started_at(), Some(started_at));
 
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
@@ -74,6 +78,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
         is_error: false,
     });
     assert_eq!(app.status(), &AppStatus::Thinking);
+    assert_eq!(app.turn_started_at(), Some(started_at));
 
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "orphan".into(),
@@ -86,6 +91,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
     app.apply_agent_event(AgentEvent::TextDelta("Hello ".into()));
     app.apply_agent_event(AgentEvent::TextDelta("world".into()));
     assert_eq!(app.status(), &AppStatus::Streaming);
+    assert_eq!(app.turn_started_at(), Some(started_at));
 
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 100,
@@ -108,6 +114,8 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
     });
 
     assert_eq!(app.status(), &AppStatus::Idle);
+    assert!(app.turn_started_at().is_none());
+    assert_eq!(app.spinner_tick(), 0);
     assert_eq!(app.messages(), history.as_slice());
     assert_eq!(
         app.usage(),
@@ -149,13 +157,21 @@ fn apply_agent_event_handles_max_turns_and_error() {
         turns: 3,
         messages: Vec::new(),
     });
+    app.apply_agent_event(AgentEvent::ThinkingDelta("trying".into()));
+    app.tick_spinner();
+    assert!(app.turn_started_at().is_some());
+    assert_eq!(app.spinner_tick(), 1);
+
     app.apply_agent_event(AgentEvent::Error("wire timeout".into()));
 
     assert_eq!(app.status(), &AppStatus::Idle);
+    assert!(app.turn_started_at().is_none());
+    assert_eq!(app.spinner_tick(), 0);
     assert_eq!(
         app.entries(),
         &[
             TranscriptEntry::System("max turns (3) reached".into()),
+            TranscriptEntry::Thinking("trying".into()),
             TranscriptEntry::System("error: wire timeout".into()),
         ]
     );

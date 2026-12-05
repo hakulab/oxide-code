@@ -133,5 +133,5 @@ fn default_left_segments() -> Vec<StatusSegment> {
 }
 
 fn default_right_segments() -> Vec<StatusSegment> {
-    vec![StatusSegment::Expanded, StatusSegment::Status]
+    vec![StatusSegment::Expanded]
 }

@@ -330,6 +330,7 @@ fn build_permission_confirm_svg() -> String {
         name: "bash".to_owned(),
         arguments: json!({ "command": "cargo test -p ox-tui --test tui_previews" }),
     });
+    app.set_elapsed_turn_secs_override(Some(2));
     app.open_overlay(Overlay::confirm(
         "Approve tool execution",
         "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",

@@ -1,5 +1,7 @@
 //! Agent event, message, shell, transcript, and hint state transitions for [`App`].
 
+use std::time::Instant;
+
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::Usage;
 use ox_core::message::{ContentBlock, Message, Role};
@@ -31,6 +33,8 @@ impl App {
         self.transcript.entries.push(TranscriptEntry::User(display));
         self.transcript.messages.push(msg);
         self.status = AppStatus::Thinking;
+        self.turn_started_at = Some(Instant::now());
+        self.spinner_tick = 0;
         self.transcript.scroll = 0;
         self.transcript.messages.clone()
     }
@@ -73,11 +77,25 @@ impl App {
         }
     }
 
+    fn set_busy_status(&mut self, status: AppStatus) {
+        if self.turn_started_at.is_none() {
+            self.turn_started_at = Some(Instant::now());
+            self.spinner_tick = 0;
+        }
+        self.status = status;
+    }
+
+    fn clear_busy_status(&mut self) {
+        self.status = AppStatus::Idle;
+        self.turn_started_at = None;
+        self.spinner_tick = 0;
+    }
+
     fn apply_text_delta(&mut self, text: String) {
         if text.is_empty() {
             return;
         }
-        self.status = AppStatus::Streaming;
+        self.set_busy_status(AppStatus::Streaming);
         if let Some(TranscriptEntry::Assistant(existing)) = self.transcript.entries.last_mut() {
             existing.push_str(&text);
         } else {
@@ -91,7 +109,7 @@ impl App {
         if text.is_empty() {
             return;
         }
-        self.status = AppStatus::Thinking;
+        self.set_busy_status(AppStatus::Thinking);
         if let Some(TranscriptEntry::Thinking(existing)) = self.transcript.entries.last_mut() {
             existing.push_str(&text);
         } else {
@@ -102,7 +120,7 @@ impl App {
     }
 
     fn apply_tool_call_start(&mut self, id: String, name: String, arguments: &serde_json::Value) {
-        self.status = AppStatus::RunningTool(name.clone());
+        self.set_busy_status(AppStatus::RunningTool(name.clone()));
         self.transcript.entries.push(TranscriptEntry::ToolCall {
             id,
             name,
@@ -113,7 +131,7 @@ impl App {
 
     fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
         self.transcript.messages = messages;
-        self.status = AppStatus::Idle;
+        self.clear_busy_status();
         if matches!(reason, AgentStopReason::MaxTurnsReached) {
             self.transcript
                 .entries
@@ -144,7 +162,7 @@ impl App {
     }
 
     fn apply_error(&mut self, err: &str) {
-        self.status = AppStatus::Idle;
+        self.clear_busy_status();
         self.transcript
             .entries
             .push(TranscriptEntry::System(format!("error: {err}")));
@@ -177,7 +195,7 @@ impl App {
                 status: next_status,
             });
         }
-        self.status = AppStatus::Thinking;
+        self.set_busy_status(AppStatus::Thinking);
     }
 
     fn apply_turn_usage(&mut self, turn: Usage) {
