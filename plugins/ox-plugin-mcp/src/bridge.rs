@@ -161,7 +161,8 @@ impl McpBridge {
                 let client = McpClient::connect(server_config)
                     .await
                     .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
-                let server_tools = match client.list_tools(name).await {
+                let deferred = self.config.should_defer_tools(server_config);
+                let server_tools = match client.list_tools(name, deferred).await {
                     Ok(server_tools) => server_tools,
 
                     Err(err) => {
@@ -321,14 +322,14 @@ impl McpBridge {
 }
 
 fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {
-    if tools.is_empty() {
-        return None;
-    }
-
     let mut by_server: BTreeMap<&str, Vec<&ToolDefinition>> = BTreeMap::new();
-    for tool in tools {
+    for tool in tools.iter().filter(|tool| tool.deferred) {
         let server = split_tool_name(&tool.name).map_or("mcp", |(s, _)| s);
         by_server.entry(server).or_default().push(tool);
+    }
+
+    if by_server.is_empty() {
+        return None;
     }
 
     let mut content = String::from(indoc! {"
@@ -801,9 +802,13 @@ mod tests {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: Some(5_000),
+                defer_tools: None,
             }),
         );
-        let config = McpConfig { servers };
+        let config = McpConfig {
+            servers,
+            ..McpConfig::default()
+        };
 
         let input = indoc! {r#"
             {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
@@ -922,6 +927,7 @@ mod tests {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: Some(5_000),
+                defer_tools: None,
             }),
         );
         servers.insert(
@@ -931,10 +937,14 @@ mod tests {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: Some(5_000),
+                defer_tools: None,
             }),
         );
 
-        let mut bridge = McpBridge::new(McpConfig { servers });
+        let mut bridge = McpBridge::new(McpConfig {
+            servers,
+            ..McpConfig::default()
+        });
         let (resp, should_exit) = bridge
             .handle_request(RpcRequest::new(1, "initialize", json!({})))
             .await;
@@ -960,5 +970,135 @@ mod tests {
         assert_eq!(resp.id, json!(7));
         let err = resp.error.expect("expected JSON-RPC error");
         assert_eq!(err.code, ox_jsonrpc::INVALID_REQUEST);
+    }
+
+    #[test]
+    fn build_mcp_tools_prompt_section_filters_out_eager_tools() {
+        let eager_only = vec![ToolDefinition {
+            name: "eager__ping".to_owned(),
+            description: "Eager tool".to_owned(),
+            input_schema: json!({"type": "object"}),
+            deferred: false,
+        }];
+        assert!(build_mcp_tools_prompt_section(&eager_only).is_none());
+
+        let mixed = vec![
+            ToolDefinition {
+                name: "eager__ping".to_owned(),
+                description: "Eager tool".to_owned(),
+                input_schema: json!({"type": "object"}),
+                deferred: false,
+            },
+            ToolDefinition {
+                name: "lazy__search".to_owned(),
+                description: "Deferred tool".to_owned(),
+                input_schema: json!({"type": "object"}),
+                deferred: true,
+            },
+        ];
+        let section = build_mcp_tools_prompt_section(&mixed).expect("deferred section");
+        assert_eq!(section.name, "mcp_tools");
+        assert!(section.content.contains("### lazy"));
+        assert!(section.content.contains("lazy__search"));
+        assert!(!section.content.contains("eager__ping"));
+        assert!(!section.content.contains("### eager"));
+    }
+
+    #[tokio::test]
+    async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager() {
+        let mock_tool_script = |tool: &str| {
+            indoc::formatdoc! {r#"
+                while IFS= read -r line; do
+                  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                  case "$line" in
+                    *'"method":"initialize"'*)
+                      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}}}}}}}}\n' "$id"
+                      ;;
+                    *'"method":"tools/list"'*)
+                      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"{tool}","description":"Tool {tool}","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id"
+                      ;;
+                  esac
+                done
+            "#}
+        };
+
+        let make_server = |tool_name: &str, defer_tools: Option<bool>| {
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec![
+                    "sh".into(),
+                    "-c".into(),
+                    mock_tool_script(tool_name),
+                ]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: Some(5_000),
+                defer_tools,
+            })
+        };
+
+        let mut mixed_servers = BTreeMap::new();
+        mixed_servers.insert("eager_srv".to_owned(), make_server("ping", Some(false)));
+        mixed_servers.insert("lazy_srv".to_owned(), make_server("search", None));
+
+        let mut bridge = McpBridge::new(McpConfig {
+            defer_tools: true,
+            servers: mixed_servers,
+        });
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(1, "initialize", json!({})))
+            .await;
+        let manifest: PluginManifest =
+            serde_json::from_value(resp.expect("response").result.expect("manifest"))
+                .expect("deserialize manifest");
+        assert_eq!(manifest.tools.len(), 2);
+        let eager_tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == "eager_srv__ping")
+            .expect("eager tool");
+        let lazy_tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == "lazy_srv__search")
+            .expect("lazy tool");
+        assert!(!eager_tool.deferred);
+        assert!(lazy_tool.deferred);
+        assert_eq!(manifest.prompt_sections.len(), 1);
+        assert!(
+            manifest.prompt_sections[0]
+                .content
+                .contains("lazy_srv__search")
+        );
+        assert!(
+            !manifest.prompt_sections[0]
+                .content
+                .contains("eager_srv__ping")
+        );
+        bridge.shutdown().await;
+
+        let mut eager_servers = BTreeMap::new();
+        eager_servers.insert("alpha".to_owned(), make_server("ping", None));
+        let mut eager_bridge = McpBridge::new(McpConfig {
+            defer_tools: false,
+            servers: eager_servers,
+        });
+        let (resp, _) = eager_bridge
+            .handle_request(RpcRequest::new(1, "initialize", json!({})))
+            .await;
+        let manifest: PluginManifest =
+            serde_json::from_value(resp.expect("response").result.expect("manifest"))
+                .expect("deserialize manifest");
+        assert_eq!(manifest.tools.len(), 1);
+        assert!(!manifest.tools[0].deferred);
+        assert_eq!(manifest.prompt_sections, Vec::new());
+
+        let (sections_resp, _) = eager_bridge
+            .handle_request(RpcRequest::new(2, "prompt/sections", json!({})))
+            .await;
+        assert_eq!(
+            sections_resp.expect("response").result.expect("result")["sections"],
+            json!([])
+        );
+        eager_bridge.shutdown().await;
     }
 }

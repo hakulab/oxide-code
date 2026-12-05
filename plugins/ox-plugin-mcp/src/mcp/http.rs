@@ -158,6 +158,7 @@ mod tests {
                 url: "http://127.0.0.1:1/mcp".to_owned(),
                 headers,
                 timeout_ms: Some(1_000),
+                defer_tools: None,
             };
             let err = HttpMcpClient::new(&config)
                 .err()

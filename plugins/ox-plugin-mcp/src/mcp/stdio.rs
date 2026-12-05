@@ -146,6 +146,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: None,
+            defer_tools: None,
         };
         let err = StdioMcpClient::spawn(&config)
             .err()
