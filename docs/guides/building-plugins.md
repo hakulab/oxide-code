@@ -44,7 +44,7 @@ Declare slash commands in `PluginManifest.commands` (with optional `default_keyb
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) conversation compaction via [`compaction/compact`](../reference/extensions/plugin-protocol.md#compactioncompact). The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. If a plugin declines or returns an error, `ox` falls back automatically to its built-in LLM summarizer.
+Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction](../reference/core/compaction.md) via [`compaction/compact`](../reference/extensions/plugin-protocol.md#compactioncompact). The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. If a plugin declines or returns an error, `ox` falls back automatically to its built-in LLM summarizer.
 
 ### Lifecycle Hooks
 
@@ -81,16 +81,10 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 ## Official Plugins
 
-The workspace ships three official out-of-process plugins under `plugins/`:
-
-- [`ox-plugin-mcp`](../../plugins/ox-plugin-mcp/): Bridges stdio and Streamable HTTP MCP servers as plugin tools.
-- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/): Overrides `/stats` by querying the SQLite state database and advertising a contextual TUI hint.
-- [`ox-plugin-compaction`](../../plugins/ox-plugin-compaction/): Implements `compaction/compact` using the `host/complete` callback.
+The workspace ships three official plugins (`ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-compaction`) under `plugins/`. See [Official Plugins](../reference/extensions/official-plugins.md) for installation, configuration, and usage.
 
 ## Next Steps
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [MCP Plugin](../reference/extensions/mcp-plugin.md): Configuring `ox-plugin-mcp` for stdio and Streamable HTTP MCP servers.
-- [Compaction](../reference/core/compaction.md): Automatic and manual compaction, preservation, and session boundaries.
-- [Hooks](../reference/extensions/hooks.md): Lifecycle hook events, matchers, and error policies.
-- [Configuration](../reference/core/configuration.md): Layering `config.toml` and bundling plugins in `package_roots`.
+- [Official Plugins](../reference/extensions/official-plugins.md): Shipped plugins under `plugins/` as reference implementations.
+- [Configuration](../reference/core/configuration.md): Layering `[[plugins]]` and distributing plugins via `package_roots`.
