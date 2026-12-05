@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tokio::sync::mpsc;
 
@@ -109,6 +110,8 @@ pub struct App {
     statusline: StatuslineState,
     usage: UsageState,
     status: AppStatus,
+    turn_started_at: Option<Instant>,
+    spinner_tick: usize,
     theme: Theme,
     tui_config: TuiConfig,
     keymap: Keymap,
@@ -165,6 +168,8 @@ impl App {
             statusline: StatuslineState::default(),
             usage: UsageState::default(),
             status: AppStatus::Idle,
+            turn_started_at: None,
+            spinner_tick: 0,
             theme: Theme::default(),
             tui_config,
             keymap: Keymap::default(),
@@ -588,6 +593,33 @@ impl App {
     /// Returns `true` while an agent turn is in progress.
     pub const fn is_busy(&self) -> bool {
         !matches!(self.status, AppStatus::Idle)
+    }
+
+    /// Returns the timestamp when the active agent turn started, if any.
+    pub const fn turn_started_at(&self) -> Option<Instant> {
+        self.turn_started_at
+    }
+
+    /// Returns whole seconds elapsed since the active turn started, if a turn is running.
+    #[must_use]
+    pub fn elapsed_turn_secs(&self) -> Option<u64> {
+        self.turn_started_at
+            .map(|started| started.elapsed().as_secs())
+    }
+
+    /// Returns the current activity spinner animation tick.
+    pub const fn spinner_tick(&self) -> usize {
+        self.spinner_tick
+    }
+
+    /// Advances the activity spinner animation by one frame.
+    pub const fn tick_spinner(&mut self) {
+        self.spinner_tick = self.spinner_tick.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
+        self.turn_started_at = started_at;
     }
 
     /// Returns the currently active fullscreen mode, if any.

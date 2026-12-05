@@ -54,15 +54,12 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
 }
 
 #[test]
-fn default_config_uses_model_context_and_busy_status_segments() {
+fn default_config_uses_model_context_and_expanded_without_transient_status() {
     let cfg = StatusLineConfig::default();
     assert_eq!(cfg.command, None);
     assert_eq!(cfg.style, StatusLineStyle::Pill);
     assert_eq!(cfg.left, vec![StatusSegment::Model, StatusSegment::Context]);
-    assert_eq!(
-        cfg.right,
-        vec![StatusSegment::Expanded, StatusSegment::Status]
-    );
+    assert_eq!(cfg.right, vec![StatusSegment::Expanded]);
 }
 
 #[test]
@@ -129,16 +126,46 @@ fn run_statusline_command_rejects_empty_and_failing_commands() {
 }
 
 #[test]
-fn build_statusline_renders_minimal_idle_and_busy_states() {
+fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
     let theme = Theme::default();
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut default_app = App::new("gemini-4-hydrogen");
 
-    let idle_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
+    let idle_text = line_text(&build_statusline(
+        &default_app,
+        render_ctx(&theme, false),
+        80,
+    ));
     assert!(idle_text.contains("gemini-4-hydrogen"));
     assert!(!idle_text.contains('◆'));
     assert!(idle_text.contains("◐ 0k"));
     assert!(!idle_text.contains("idle"));
     assert!(!idle_text.contains("expanded"));
+
+    default_app.submit_user_message("hi".into(), Vec::new());
+    let default_busy = line_text(&build_statusline(
+        &default_app,
+        render_ctx(&theme, true),
+        80,
+    ));
+    assert!(default_busy.contains("▾ expanded"));
+    assert!(!default_busy.contains("thinking"));
+
+    default_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+    });
+    let default_tool = line_text(&build_statusline(
+        &default_app,
+        render_ctx(&theme, false),
+        80,
+    ));
+    assert!(!default_tool.contains("read"));
+
+    let mut app = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_segments(
+        vec![StatusSegment::Model, StatusSegment::Context],
+        vec![StatusSegment::Expanded, StatusSegment::Status],
+    ));
 
     app.submit_user_message("hi".into(), Vec::new());
     let thinking_text = line_text(&build_statusline(&app, render_ctx(&theme, true), 80));
@@ -331,10 +358,18 @@ fn parse_ansi_line_handles_sgr_colors_modifiers_and_incomplete_sequences() {
 fn build_statusline_supports_plain_and_powerline_styles() {
     let theme = Theme::default();
 
+    let with_status_cfg = |style| {
+        StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(style)
+    };
+
     // Plain style: 1-cell left+right margin, bold accent model fg with no bg fill.
     let mut plain_app = App::new("gemini-4")
         .with_context_window(100_000)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
+        .with_statusline(with_status_cfg(StatusLineStyle::Plain));
     plain_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 25_000,
         output_tokens: 0,
@@ -361,7 +396,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     // Powerline style (Unicode): pill backgrounds and powerline chevrons.
     let mut pl_app = App::new("gemini-4")
         .with_context_window(100_000)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
+        .with_statusline(with_status_cfg(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hi".into(), Vec::new());
     let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
     let pl_text = line_text(&pl_line);
@@ -392,7 +427,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
     let mut ascii_app = App::new("gemini-4")
         .with_tui_config(ascii_tui)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
+        .with_statusline(with_status_cfg(StatusLineStyle::Powerline));
     ascii_app.submit_user_message("hi".into(), Vec::new());
     let ascii_text = line_text(&build_statusline(&ascii_app, render_ctx(&theme, false), 60));
     assert!(ascii_text.contains('>'));
@@ -425,9 +460,17 @@ fn build_statusline_supports_plain_and_powerline_styles() {
 fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
 
+    let pill_with_status = || {
+        StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![StatusSegment::Expanded, StatusSegment::Status],
+        )
+        .with_style(StatusLineStyle::Pill)
+    };
+
     let mut app = App::new("gemini-4")
         .with_context_window(100_000)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        .with_statusline(pill_with_status());
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 62_000,
         output_tokens: 0,
@@ -469,7 +512,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     let mut ascii_app = App::new("gemini-4")
         .with_context_window(100_000)
         .with_tui_config(ascii_tui)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        .with_statusline(pill_with_status());
     ascii_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 62_000,
         output_tokens: 0,

@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, FullscreenMode, RewindState, SubagentState, SubagentStatus};
+use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::statusline::render_statusline;
@@ -45,8 +45,11 @@ const HINT_ITEMS: &[&str] = &[
 /// Maximum visible candidate rows in the non-blocking completion popup.
 const MAX_COMPLETION_ROWS: usize = 8;
 
+const UNICODE_SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const ASCII_SPINNER_FRAMES: &[&str] = &["|", "/", "-", "\\"];
+
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
-/// strip, and transient contextual hint.
+/// strip, transient contextual hint, and live activity indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -54,6 +57,17 @@ enum ResolvedSlot {
     CompletionPopup,
     SubagentStrip,
     ContextualHint,
+    ActivityIndicator,
+}
+
+struct LayoutPlanInputs<'a> {
+    config: &'a TuiConfig,
+    overlay: Option<&'a Overlay>,
+    completion: Option<&'a ActiveTrigger>,
+    has_subagents: bool,
+    has_active_hint: bool,
+    has_activity: bool,
+    input_height: u16,
 }
 
 /// Renders the configured TUI layout slots and optional inline overlay into `frame`.
@@ -82,14 +96,15 @@ pub fn render(app: &App, frame: &mut Frame) {
         None
     };
 
-    let (slots, constraints) = build_layout_plan(
+    let (slots, constraints) = build_layout_plan(&LayoutPlanInputs {
         config,
-        app.overlay(),
+        overlay: app.overlay(),
         completion,
-        !app.subagents().is_empty(),
-        app.active_hint().is_some(),
+        has_subagents: !app.subagents().is_empty(),
+        has_active_hint: app.active_hint().is_some(),
+        has_activity: app.is_busy(),
         input_height,
-    );
+    });
     let areas = Layout::vertical(constraints).split(frame.area());
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
@@ -143,6 +158,10 @@ pub fn render(app: &App, frame: &mut Frame) {
 
             ResolvedSlot::SubagentStrip => {
                 render_subagent_strip(app.subagents(), ctx, config, frame, area);
+            }
+
+            ResolvedSlot::ActivityIndicator => {
+                render_activity_indicator(app, ctx, config, ascii, frame, area);
             }
         }
     }
@@ -200,24 +219,21 @@ fn render_rewind_footer(
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn build_layout_plan(
-    config: &TuiConfig,
-    overlay: Option<&Overlay>,
-    completion: Option<&ActiveTrigger>,
-    has_subagents: bool,
-    has_active_hint: bool,
-    input_height: u16,
-) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
-    let needs_transient_hint = has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
-    let extra = usize::from(overlay.is_some())
-        + usize::from(completion.is_some())
-        + usize::from(has_subagents)
-        + usize::from(needs_transient_hint);
+fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
+    let config = inputs.config;
+    let needs_transient_hint =
+        inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
+    let extra = usize::from(inputs.overlay.is_some())
+        + usize::from(inputs.completion.is_some())
+        + usize::from(inputs.has_subagents)
+        + usize::from(needs_transient_hint)
+        + usize::from(inputs.has_activity);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
-    let mut overlay_inserted = overlay.is_none();
-    let mut completion_inserted = completion.is_none();
-    let mut subagent_inserted = !has_subagents;
+    let mut overlay_inserted = inputs.overlay.is_none();
+    let mut completion_inserted = inputs.completion.is_none();
+    let mut subagent_inserted = !inputs.has_subagents;
     let mut hint_inserted = !needs_transient_hint;
+    let mut activity_inserted = !inputs.has_activity;
 
     for &slot in &config.layout.slots {
         if slot == LayoutSlot::Input {
@@ -237,6 +253,10 @@ fn build_layout_plan(
                 slots.push(ResolvedSlot::ContextualHint);
                 hint_inserted = true;
             }
+            if !activity_inserted {
+                slots.push(ResolvedSlot::ActivityIndicator);
+                activity_inserted = true;
+            }
         }
         slots.push(ResolvedSlot::Configured(slot));
     }
@@ -253,21 +273,25 @@ fn build_layout_plan(
     if !hint_inserted {
         slots.push(ResolvedSlot::ContextualHint);
     }
+    if !activity_inserted {
+        slots.push(ResolvedSlot::ActivityIndicator);
+    }
 
-    let overlay_h = overlay.map_or(0, overlay::overlay_height);
-    let completion_h = completion.map_or(0, |t| {
+    let overlay_h = inputs.overlay.map_or(0, overlay::overlay_height);
+    let completion_h = inputs.completion.map_or(0, |t| {
         u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS)).unwrap_or(u16::MAX)
     });
     let constraints = slots
         .iter()
         .map(|slot| match slot {
             ResolvedSlot::Configured(LayoutSlot::Transcript) => Constraint::Min(3),
-            ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(input_height),
+            ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
             ResolvedSlot::Configured(
                 LayoutSlot::Header | LayoutSlot::Statusline | LayoutSlot::Hints,
             )
             | ResolvedSlot::SubagentStrip
-            | ResolvedSlot::ContextualHint => Constraint::Length(1),
+            | ResolvedSlot::ContextualHint
+            | ResolvedSlot::ActivityIndicator => Constraint::Length(1),
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
             ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
         })
@@ -421,6 +445,39 @@ fn render_subagent_strip(
         }
     }
 
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_activity_indicator(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let label = match app.status() {
+        AppStatus::Idle => return,
+        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+        AppStatus::RunningTool(name) => format!("Running {name}..."),
+    };
+    let frames = if ascii {
+        ASCII_SPINNER_FRAMES
+    } else {
+        UNICODE_SPINNER_FRAMES
+    };
+    let spinner = frames[app.spinner_tick() % frames.len()];
+    let sep = if ascii { " | " } else { " · " };
+    let meta = match app.elapsed_turn_secs() {
+        Some(secs) => format!(" ({secs}s{sep}Esc to interrupt)"),
+        None => " (Esc to interrupt)".to_owned(),
+    };
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let spans = vec![
+        Span::styled(format!("{spinner} "), ctx.theme.tool.running),
+        Span::styled(label, ctx.theme.overlay.title),
+        Span::styled(meta, ctx.theme.chrome.muted),
+    ];
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 

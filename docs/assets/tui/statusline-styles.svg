@@ -13,35 +13,30 @@
     <g>
       <rect x="31.6" y="82" width="117.0" height="18" fill="#b4befe"/>
       <rect x="172.0" y="82" width="39.0" height="18" fill="#f9e2af"/>
-      <rect x="507.4" y="82" width="78.0" height="18" fill="#45475a"/>
-      <rect x="608.8" y="82" width="78.0" height="18" fill="#f9e2af"/>
+      <rect x="608.8" y="82" width="78.0" height="18" fill="#45475a"/>
       <rect x="16.0" y="136" width="686.4" height="18" fill="#313244"/>
       <rect x="16.0" y="190" width="132.6" height="18" fill="#b4befe"/>
-      <rect x="148.6" y="190" width="390.0" height="18" fill="#313244"/>
-      <rect x="538.6" y="190" width="85.8" height="18" fill="#b4befe"/>
-      <rect x="624.4" y="190" width="78.0" height="18" fill="#313244"/>
+      <rect x="148.6" y="190" width="475.8" height="18" fill="#313244"/>
+      <rect x="624.4" y="190" width="78.0" height="18" fill="#b4befe"/>
     </g>
     <g>
       <path d="M 32.10 82.00 L 31.60 82.00 A 7.80 9.00 0 0 0 31.60 100.00 L 32.10 100.00 Z" fill="#b4befe"/>
       <path d="M 148.10 82.00 L 148.60 82.00 A 7.80 9.00 0 0 1 148.60 100.00 L 148.10 100.00 Z" fill="#b4befe"/>
       <path d="M 172.50 82.00 L 172.00 82.00 A 7.80 9.00 0 0 0 172.00 100.00 L 172.50 100.00 Z" fill="#f9e2af"/>
       <path d="M 210.50 82.00 L 211.00 82.00 A 7.80 9.00 0 0 1 211.00 100.00 L 210.50 100.00 Z" fill="#f9e2af"/>
-      <path d="M 507.90 82.00 L 507.40 82.00 A 7.80 9.00 0 0 0 507.40 100.00 L 507.90 100.00 Z" fill="#45475a"/>
-      <path d="M 584.90 82.00 L 585.40 82.00 A 7.80 9.00 0 0 1 585.40 100.00 L 584.90 100.00 Z" fill="#45475a"/>
-      <path d="M 609.30 82.00 L 608.80 82.00 A 7.80 9.00 0 0 0 608.80 100.00 L 609.30 100.00 Z" fill="#f9e2af"/>
-      <path d="M 686.30 82.00 L 686.80 82.00 A 7.80 9.00 0 0 1 686.80 100.00 L 686.30 100.00 Z" fill="#f9e2af"/>
+      <path d="M 609.30 82.00 L 608.80 82.00 A 7.80 9.00 0 0 0 608.80 100.00 L 609.30 100.00 Z" fill="#45475a"/>
+      <path d="M 686.30 82.00 L 686.80 82.00 A 7.80 9.00 0 0 1 686.80 100.00 L 686.30 100.00 Z" fill="#45475a"/>
       <path d="M 148.10 190.00 L 148.60 190.00 L 156.40 199.00 L 148.60 208.00 L 148.10 208.00 Z" fill="#b4befe"/>
       <path d="M 233.90 190.00 L 234.40 190.00 L 242.20 199.00 L 234.40 208.00 L 233.90 208.00 Z" fill="#313244"/>
-      <path d="M 539.10 190.00 L 538.60 190.00 L 530.80 199.00 L 538.60 208.00 L 539.10 208.00 Z" fill="#b4befe"/>
-      <path d="M 624.90 190.00 L 624.40 190.00 L 616.60 199.00 L 624.40 208.00 L 624.90 208.00 Z" fill="#313244"/>
+      <path d="M 624.90 190.00 L 624.40 190.00 L 616.60 199.00 L 624.40 208.00 L 624.90 208.00 Z" fill="#b4befe"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="77" xml:space="preserve"><tspan x="16.0" textLength="109.2" lengthAdjust="spacing" fill="#6c7086">pill (default)</tspan></text>
-      <text y="95" xml:space="preserve"><tspan x="31.6" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="172.0" textLength="39.0" lengthAdjust="spacing" fill="#1e1e2e">◕ 62%</tspan><tspan x="507.4" textLength="78.0" lengthAdjust="spacing" fill="#cdd6f4">▾ expanded</tspan><tspan x="608.8" textLength="78.0" lengthAdjust="spacing" fill="#1e1e2e">◌ thinking</tspan></text>
+      <text y="95" xml:space="preserve"><tspan x="31.6" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="172.0" textLength="39.0" lengthAdjust="spacing" fill="#1e1e2e">◕ 62%</tspan><tspan x="608.8" textLength="78.0" lengthAdjust="spacing" fill="#cdd6f4">▾ expanded</tspan></text>
       <text y="131" xml:space="preserve"><tspan x="16.0" textLength="39.0" lengthAdjust="spacing" fill="#6c7086">plain</tspan></text>
-      <text y="149" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#b4befe" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">Ctx: 62%</tspan><tspan x="546.4" textLength="85.8" lengthAdjust="spacing" fill="#6c7086">expanded · </tspan><tspan x="632.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">thinking</tspan></text>
+      <text y="149" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#b4befe" font-weight="bold">Claude Opus 5.5</tspan><tspan x="140.8" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">Ctx: 62%</tspan><tspan x="632.2" textLength="62.4" lengthAdjust="spacing" fill="#6c7086">expanded</tspan></text>
       <text y="185" xml:space="preserve"><tspan x="16.0" textLength="70.2" lengthAdjust="spacing" fill="#6c7086">powerline</tspan></text>
-      <text y="203" xml:space="preserve"><tspan x="16.0" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold"> Claude Opus 5.5 </tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">Ctx: 62%</tspan><tspan x="546.4" textLength="62.4" lengthAdjust="spacing" fill="#1e1e2e">expanded</tspan><tspan x="632.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">thinking</tspan></text>
+      <text y="203" xml:space="preserve"><tspan x="16.0" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold"> Claude Opus 5.5 </tspan><tspan x="164.2" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">Ctx: 62%</tspan><tspan x="632.2" textLength="62.4" lengthAdjust="spacing" fill="#1e1e2e">expanded</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="237" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>

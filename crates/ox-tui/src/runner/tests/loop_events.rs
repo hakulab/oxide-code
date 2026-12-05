@@ -35,7 +35,7 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
-        text.contains("pong") && !text.contains("streaming") && !text.contains("thinking")
+        text.contains("pong") && !text.contains("Thinking...") && !text.contains("Esc to interrupt")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
