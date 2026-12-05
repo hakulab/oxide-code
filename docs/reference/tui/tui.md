@@ -71,7 +71,7 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 #### `[tui.input.paste]`
 
-![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.svg)
+![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.webp)
 
 | Field        | Type      | Default | Description                                                             |
 | ------------ | --------- | ------- | ----------------------------------------------------------------------- |
@@ -133,7 +133,7 @@ To select and copy text natively with your terminal emulator while mouse capture
 
 Interactive confirmations, pickers, and the command palette render inline between the transcript and the composer so the active conversation remains visible.
 
-![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.svg)
+![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 
 ## Related References
 

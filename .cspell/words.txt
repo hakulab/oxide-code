@@ -4,6 +4,7 @@ Catppuccin
 clippy
 cmark
 Consolas
+cwebp
 Deque
 devkit
 direnv
@@ -18,6 +19,7 @@ hakulattic
 indoc
 isom
 libiconv
+libwebp
 magick
 Menlo
 nixfmt
@@ -29,6 +31,8 @@ osascript
 oxalica
 pkgs
 pname
+rasterizes
+resvg
 rfind
 rposition
 RRGGBB
@@ -47,6 +51,7 @@ tspan
 unpoisoned
 usize
 WakaTime
+webp
 workerd
 xclip
 xhigh

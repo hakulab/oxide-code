@@ -1,4 +1,4 @@
-//! Shared deterministic SVG frame generator for the `ox-tui` 4K animated WebP demo.
+//! Shared deterministic SVG frame generator for the `ox-tui` animated WebP demo.
 
 use std::fmt::Write as _;
 
@@ -15,7 +15,7 @@ use ratatui::backend::TestBackend;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-const COLS: u16 = 96;
+const COLS: u16 = 104;
 const ROWS: u16 = 30;
 
 /// Rendered demo frames and timing manifest.
@@ -98,7 +98,7 @@ impl FrameRecorder {
             .expect("demo frame must render");
 
         let options = SvgOptions {
-            title: "ox — oxide-code".to_owned(),
+            title: "ox - oxide-code".to_owned(),
             canvas: mocha_canvas(),
         };
         let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
@@ -166,10 +166,27 @@ fn command_trigger_candidates() -> Vec<TriggerCandidate> {
     ]
 }
 
+fn keystroke_delay_ms(ch: char) -> u32 {
+    match ch {
+        ' ' => 75,
+        '/' | '@' => 80,
+        '.' | '-' | '_' => 60,
+        _ => 50,
+    }
+}
+
+fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {
+    let mut current = prefix.to_owned();
+    for ch in text.chars() {
+        current.push(ch);
+        app.set_input(current.clone());
+        recorder.capture(app, keystroke_delay_ms(ch));
+    }
+}
+
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 1 (1100ms): Clean initial composer with rounded pill statusline (4% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 8_000,
+        input_tokens: 52_000,
         output_tokens: 0,
         reasoning_tokens: 0,
         cache_read_tokens: 0,
@@ -179,12 +196,12 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 2: Natural typing bursts with @ file completion for a Rust bug fix.
-    app.set_input("Fix timeout handling in ".to_owned());
-    recorder.capture(app, 220);
-
-    app.set_input("Fix timeout handling in @crates/ox-core/".to_owned());
-    recorder.capture(app, 420);
+    type_input(
+        app,
+        recorder,
+        "",
+        "Fix timeout handling in @crates/ox-core/",
+    );
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -194,7 +211,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1500);
+    recorder.capture(app, 1100);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -204,24 +221,25 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 600);
+    recorder.capture(app, 650);
 
+    let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
-    app.set_input(
-        "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
-    );
-    recorder.capture(app, 700);
+    app.set_input(completed.to_owned());
+    recorder.capture(app, 240);
+
+    type_input(app, recorder, completed, " and add a test");
+    recorder.capture(app, 650);
 }
 
 fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 3: Agent auto-loads the `rust` skill for `.rs` edits, reads, edits, and runs `cargo test`.
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
         Vec::new(),
     );
     app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "Touching a Rust source file — loading the `rust` skill first, then inspecting plugin.rs."
+        "Touching a Rust source file, loading the `rust` skill first, then inspecting plugin.rs."
             .to_owned(),
     ));
     recorder.capture(app, 1300);
@@ -286,7 +304,6 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 4: Streaming Markdown summary, updated context meter (4% -> 24%), and `/` command lookup.
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
@@ -312,11 +329,11 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
     recorder.capture(app, 320);
 
     app.apply_agent_event(AgentEvent::TextDelta(
-        "- Added `plugin::tests::timeout_returns_error` — `cargo test -p ox-core` passes.\n"
+        "- Added `plugin::tests::timeout_returns_error`, and `cargo test -p ox-core` passes.\n"
             .to_owned(),
     ));
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 48_000,
+        input_tokens: 64_000,
         output_tokens: 380,
         reasoning_tokens: 160,
         cache_read_tokens: 0,
@@ -328,9 +345,11 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
         turns: 1,
         messages,
     });
-    recorder.capture(app, 3500);
+    recorder.capture(app, 2800);
 
-    // User invokes a slash command via inline `/` completion.
+    app.set_input("/".to_owned());
+    recorder.capture(app, 80);
+
     app.set_input("/s".to_owned());
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
@@ -340,10 +359,30 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1800);
+    recorder.capture(app, 1400);
 
     app.set_active_trigger(None);
+    app.set_input("/stats".to_owned());
+    recorder.capture(app, 500);
+
     app.set_input(String::new());
+    app.push_markdown_message(indoc! {"
+        ## Usage Statistics (All time)
+
+        | Metric | Value |
+        | --- | --- |
+        | Turns | 4 |
+        | Input tokens | 64,000 |
+        | Output tokens | 1,420 |
+        | Cache read | 38,200 |
+        | Cache write | 6,400 |
+
+        ### By Model
+
+        | Model | Turns | Input | Output | Cache Read | Cache Write |
+        | --- | --- | --- | --- | --- | --- |
+        | `claude-opus-5-5` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
+    "});
     recorder.capture(app, 3800);
 }
 
