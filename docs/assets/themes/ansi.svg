@@ -11,8 +11,8 @@
     <circle cx="50" cy="17" r="5" fill="#27c93f"/>
     <text x="359.2" y="21" fill="#a0a0a0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - ansi</text>
     <g>
-      <rect x="31.6" y="532" width="132.6" height="18" fill="#56b6c2"/>
-      <rect x="187.6" y="532" width="31.2" height="18" fill="#98c379"/>
+      <rect x="23.8" y="532" width="132.6" height="18" fill="#56b6c2"/>
+      <rect x="179.8" y="532" width="31.2" height="18" fill="#98c379"/>
     </g>
     <g>
       <rect x="27.10" y="342.40" width="211.80" height="1.20" fill="#e5e5e5" fill-opacity="0.6"/>
@@ -25,10 +25,10 @@
       <rect x="175.30" y="342.40" width="1.20" height="91.20" fill="#e5e5e5" fill-opacity="0.6"/>
       <rect x="237.70" y="342.40" width="1.20" height="91.20" fill="#e5e5e5" fill-opacity="0.6"/>
       <rect x="23.80" y="82.00" width="1.95" height="18" fill="#e5e5e5" fill-opacity="0.6"/>
-      <path d="M 31.60 532.00 A 7.80 9.00 0 0 0 31.60 550.00 Z" fill="#56b6c2"/>
-      <path d="M 164.20 532.00 A 7.80 9.00 0 0 1 164.20 550.00 Z" fill="#56b6c2"/>
-      <path d="M 187.60 532.00 A 7.80 9.00 0 0 0 187.60 550.00 Z" fill="#98c379"/>
-      <path d="M 218.80 532.00 A 7.80 9.00 0 0 1 218.80 550.00 Z" fill="#98c379"/>
+      <path d="M 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 Z" fill="#56b6c2"/>
+      <path d="M 156.40 532.00 A 7.80 9.00 0 0 1 156.40 550.00 Z" fill="#56b6c2"/>
+      <path d="M 179.80 532.00 A 7.80 9.00 0 0 0 179.80 550.00 Z" fill="#98c379"/>
+      <path d="M 211.00 532.00 A 7.80 9.00 0 0 1 211.00 550.00 Z" fill="#98c379"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#56b6c2" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#e5e5e5">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
@@ -45,7 +45,7 @@
       <text y="401" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#e5e5e5"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#e5e5e5"> Dark  </tspan></text>
       <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#e5e5e5"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#e5e5e5"> Light </tspan></text>
       <text y="509" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#56b6c2" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#e5e5e5">Show the semantic slots table                                                         </tspan></text>
-      <text y="545" xml:space="preserve"><tspan x="31.6" textLength="132.6" lengthAdjust="spacing" fill="#1c1c1c" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="187.6" textLength="31.2" lengthAdjust="spacing" fill="#1c1c1c">◐ 9%</tspan></text>
+      <text y="545" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#1c1c1c" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="179.8" textLength="31.2" lengthAdjust="spacing" fill="#1c1c1c">◐ 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="561" rx="9.5" ry="9.5" fill="none" stroke="#383838" stroke-width="1"/>
