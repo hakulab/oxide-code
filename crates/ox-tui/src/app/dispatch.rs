@@ -105,6 +105,9 @@ impl App {
             }
             return;
         }
+        if self.fullscreen.is_some() {
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -635,6 +638,7 @@ impl App {
     fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
+            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
             None => None,
         }
     }
@@ -855,6 +859,16 @@ impl App {
 
             CommandEffect::OpenPalette => {
                 self.open_palette();
+                None
+            }
+
+            CommandEffect::OpenResume(Some(session_id)) => self.guard_idle(
+                "Cannot resume session while the agent is busy.",
+                AppAction::SwitchSession(session_id),
+            ),
+
+            CommandEffect::OpenResume(None) => {
+                self.open_resume_from_store();
                 None
             }
 

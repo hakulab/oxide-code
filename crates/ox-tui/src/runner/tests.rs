@@ -577,6 +577,9 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
             },
+            switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
+                anyhow::bail!("no session store configured")
+            },
             on_compact: |_, _| -> super::CompactFuture<'_> {
                 Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
             },
@@ -971,6 +974,9 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         fork_session: |_: Option<usize>| {
             Ok::<Option<(String, Option<Vec<Message>>)>, anyhow::Error>(None)
         },
+        switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
+            anyhow::bail!("no session store configured")
+        },
         on_compact: |_: Option<String>, _: Vec<Message>| {
             Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
                 as super::CompactFuture<'_>
@@ -1137,4 +1143,99 @@ async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
     let active = app.active_hint().expect("plugin hint should be active");
     assert_eq!(active.id, "git-helper:diff-tip");
     assert_eq!(active.text, "Run /diff to inspect changes");
+}
+
+#[test]
+fn handle_switch_session_updates_state_and_reports_errors() {
+    let mut app = App::new("test-model").with_session_id("s-old");
+
+    super::handle_switch_session(&mut app, "s-new", &mut |id| {
+        assert_eq!(id, "s-new");
+        Ok(vec![Message::user("hello"), Message::assistant("world")])
+    });
+    assert_eq!(app.session_id(), Some("s-new"));
+    assert_eq!(
+        app.messages(),
+        &[Message::user("hello"), Message::assistant("world")]
+    );
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Resumed session s-new".into()))
+    );
+
+    super::handle_switch_session(&mut app, "s-missing", &mut |_| {
+        anyhow::bail!("session not found")
+    });
+    assert_eq!(app.session_id(), Some("s-new"));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg.contains("failed to resume session s-missing: session not found")
+    ));
+}
+
+#[test]
+fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
+    // 1. No session store configured.
+    let mut no_store_app = App::new("test-model");
+    super::handle_fork_session(&mut no_store_app, "s-src", &mut |_| {
+        unreachable!("switch_session should not be called without a store")
+    });
+    assert!(matches!(
+        no_store_app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg.contains("failed to fork session s-src: no session store configured")
+    ));
+
+    // 2. With an in-memory session store.
+    let store = Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s-src", "Source", "test-model", "/work")
+            .unwrap();
+        guard
+            .append_message("s-src", &Message::user("hello"))
+            .unwrap();
+    }
+
+    let mut app = App::new("test-model")
+        .with_session_id("s-src")
+        .with_session_store(Arc::clone(&store));
+
+    // 2a. Missing source session fails during fork_session.
+    super::handle_fork_session(&mut app, "s-missing", &mut |_| {
+        unreachable!("switch_session should not be called when fork fails")
+    });
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("failed to fork session s-missing:")
+    ));
+
+    // 2b. Fork succeeds, but switch_session fails.
+    super::handle_fork_session(&mut app, "s-src", &mut |_| anyhow::bail!("switch error"));
+    assert_eq!(app.session_id(), Some("s-src"));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg.contains("but failed to switch: switch error")
+    ));
+
+    // 2c. Fork and switch both succeed.
+    let mut switched_to = None;
+    super::handle_fork_session(&mut app, "s-src", &mut |new_id| {
+        switched_to = Some(new_id.to_owned());
+        Ok(vec![Message::user("hello")])
+    });
+    let new_id = switched_to.expect("switch_session should be called with forked id");
+    assert_eq!(app.session_id(), Some(new_id.as_str()));
+    assert_eq!(app.messages(), &[Message::user("hello")]);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(format!(
+            "Forked session s-src -> {new_id}"
+        )))
+    );
 }

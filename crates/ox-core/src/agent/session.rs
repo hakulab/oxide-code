@@ -1,12 +1,41 @@
 //! Session persistence, rewind, and fork operations for [`Agent`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::Agent;
 use crate::message::Message;
-use crate::session::{SessionError, is_user_turn};
+use crate::session::{SessionError, SessionStore, is_user_turn};
 
 impl Agent {
+    /// Returns the attached [`SessionStore`], if any.
+    pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
+        self.runtime.session.as_ref().map(|(store, _)| store)
+    }
+
+    /// Switches the active session to `session_id`, reloading [`Agent::history`] from SQLite's
+    /// active view of that session and returning the loaded messages.
+    pub fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>, SessionError> {
+        let Some((store, _)) = &self.runtime.session else {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            });
+        };
+
+        let active_messages = {
+            let guard = crate::lock_unpoisoned(store);
+            if guard.get_session(session_id)?.is_none() {
+                return Err(SessionError::NotFound {
+                    id: session_id.to_owned(),
+                });
+            }
+            guard.load_active_messages(session_id)?
+        };
+
+        self.history.clone_from(&active_messages);
+        self.runtime.session = Some((Arc::clone(store), session_id.to_owned()));
+        Ok(active_messages)
+    }
+
     /// Appends `message` to the attached [`SessionStore`](crate::session::SessionStore), or
     /// succeeds as a no-op when no session is attached.
     pub fn append_session_message(&self, message: &Message) -> Result<(), SessionError> {

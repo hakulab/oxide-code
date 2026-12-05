@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use ox_core::agent::SteeringMode;
 use ox_core::message::ContentBlock;
+use ox_core::session::SessionSummary;
 
 use crate::input::command::StatsRange;
 use crate::input::keymap::KeyChord;
@@ -135,6 +136,10 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Switch the active session to `session_id` and reload its transcript.
+    SwitchSession(String),
+    /// Fork `session_id` into a new session and switch to the fork.
+    ForkSession(String),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
     /// Execute a local shell command via `sh -c` in the active working directory.
@@ -192,11 +197,38 @@ pub struct RewindState {
     pub needs_scroll_to_selected: Cell<bool>,
 }
 
+/// State for the fullscreen searchable `/resume` session picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeState {
+    /// All persisted sessions loaded when opening the picker.
+    pub sessions: Vec<SessionSummary>,
+    /// Live search query filtering sessions by title, id, model, or working directory.
+    pub query: String,
+    /// Index of the currently highlighted session within the filtered list.
+    pub selected: usize,
+    /// Whether to show sessions across all projects (`true`) or only the current folder (`false`).
+    pub all_projects: bool,
+    /// Whether the preview pane is toggled on for narrow terminals (`< 100` cols).
+    pub show_preview: bool,
+    /// Identifier of the session whose preview is currently cached in [`Self::preview_lines`].
+    pub preview_session_id: Option<String>,
+    /// Pre-formatted recent message lines for the currently selected session.
+    pub preview_lines: Vec<String>,
+    /// Session identifier awaiting inline `y/n` delete confirmation, if any.
+    pub confirm_delete: Option<String>,
+    /// Active inline rename `(session_id, draft_title)`, if any.
+    pub renaming: Option<(String, String)>,
+    /// Transient inline notice shown in the footer (for example when blocking active-session delete).
+    pub notice: Option<String>,
+}
+
 /// Active fullscreen mode replacing the normal layout slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FullscreenMode {
     /// Fullscreen transcript navigator for `/rewind` and `Esc Esc`.
     Rewind(RewindState),
+    /// Fullscreen searchable session picker for `/resume`.
+    Resume(ResumeState),
 }
 
 /// Purpose-specific metadata attached to an active [`Overlay`].

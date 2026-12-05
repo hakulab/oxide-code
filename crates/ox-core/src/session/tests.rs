@@ -885,3 +885,68 @@ fn compaction_persistence_rewind_and_fork() {
     store.rewind_to_user_turn("s1", 0).expect("rewind to u0");
     assert!(store.latest_compaction("s1").unwrap().is_none());
 }
+
+#[test]
+fn list_session_summaries_returns_counts_and_recency_order() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-empty", "Empty Session", "model-a", "/work/a")
+        .expect("create empty");
+    store
+        .create_session("s-busy", "Busy Session", "model-b", "/work/b")
+        .expect("create busy");
+    store
+        .append_message("s-busy", &Message::user("hello"))
+        .expect("append u1");
+    store
+        .append_message("s-busy", &Message::assistant("world"))
+        .expect("append a1");
+
+    let summaries = store.list_session_summaries().expect("list summaries");
+    assert_eq!(summaries.len(), 2);
+    let busy = summaries.iter().find(|s| s.id == "s-busy").expect("busy");
+    assert_eq!(busy.title, "Busy Session");
+    assert_eq!(busy.model, "model-b");
+    assert_eq!(busy.working_dir, "/work/b");
+    assert_eq!(busy.message_count, 2);
+
+    let empty = summaries.iter().find(|s| s.id == "s-empty").expect("empty");
+    assert_eq!(empty.message_count, 0);
+}
+
+#[test]
+fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compaction() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s1", "Recent", "model-a", "/work")
+        .expect("create session");
+    store.append_message("s1", &Message::user("m0")).unwrap();
+    store
+        .append_message("s1", &Message::assistant("m1"))
+        .unwrap();
+    store.append_message("s1", &Message::user("m2")).unwrap();
+    store
+        .append_message("s1", &Message::assistant("m3"))
+        .unwrap();
+
+    assert_eq!(store.load_recent_messages("s1", 0).unwrap(), Vec::new());
+
+    let last_two = store.load_recent_messages("s1", 2).unwrap();
+    assert_eq!(
+        last_two,
+        vec![Message::user("m2"), Message::assistant("m3")]
+    );
+
+    store
+        .record_compaction("s1", 1, "summary-0-1", "manual")
+        .unwrap();
+    let with_summary = store.load_recent_messages("s1", 5).unwrap();
+    assert_eq!(
+        with_summary,
+        vec![
+            Message::user("summary-0-1"),
+            Message::user("m2"),
+            Message::assistant("m3"),
+        ]
+    );
+}

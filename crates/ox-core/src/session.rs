@@ -108,6 +108,27 @@ pub struct SessionRecord {
     pub updated_at: i64,
 }
 
+/// Summary metadata and message count for a persisted conversation session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// Unique session identifier.
+    pub id: String,
+    /// Human-readable session title.
+    pub title: String,
+    /// Model alias or identifier associated with the session.
+    pub model: String,
+    /// Working directory where the session was created.
+    pub working_dir: String,
+    /// Identifier of the parent session when this session was created by forking.
+    pub parent_session_id: Option<String>,
+    /// Creation timestamp in Unix epoch milliseconds.
+    pub created_at: i64,
+    /// Last modification timestamp in Unix epoch milliseconds.
+    pub updated_at: i64,
+    /// Total number of persisted messages in this session.
+    pub message_count: usize,
+}
+
 /// A persisted conversation message with its storage metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
@@ -220,6 +241,35 @@ impl SessionStore {
         "})?;
 
         let rows = stmt.query_map([], row_to_session)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(SessionError::from)
+    }
+
+    /// Lists all sessions with their persisted message counts, ordered by `updated_at` descending
+    /// and breaking ties by `id` ascending.
+    pub fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, SessionError> {
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
+                   s.created_at, s.updated_at, COUNT(m.id)
+            FROM sessions s
+            LEFT JOIN messages m ON m.session_id = s.id
+            GROUP BY s.id
+            ORDER BY s.updated_at DESC, s.id ASC
+        "})?;
+
+        let rows = stmt.query_map([], |row| {
+            let count: i64 = row.get(7)?;
+            Ok(SessionSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                model: row.get(2)?,
+                working_dir: row.get(3)?,
+                parent_session_id: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+                message_count: usize::try_from(count).unwrap_or(0),
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SessionError::from)
     }
@@ -476,6 +526,56 @@ impl SessionStore {
         }
 
         Ok(active)
+    }
+
+    /// Loads up to the most recent `limit` active messages for `session_id` in chronological order.
+    ///
+    /// Respects the latest compaction summary boundary when present.
+    pub fn load_recent_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Message>, SessionError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let compaction = self.latest_compaction(session_id)?;
+
+        let mut messages = if let Some(ref record) = compaction {
+            let mut stmt = self.conn.prepare(indoc! {"
+                SELECT role, content
+                FROM messages
+                WHERE session_id = ?1 AND seq > ?2
+                ORDER BY seq DESC
+                LIMIT ?3
+            "})?;
+            let rows = stmt.query_map(params![session_id, record.up_to_seq, sql_limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            decode_message_rows(rows)?
+        } else {
+            let mut stmt = self.conn.prepare(indoc! {"
+                SELECT role, content
+                FROM messages
+                WHERE session_id = ?1
+                ORDER BY seq DESC
+                LIMIT ?2
+            "})?;
+            let rows = stmt.query_map(params![session_id, sql_limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            decode_message_rows(rows)?
+        };
+
+        messages.reverse();
+        if let Some(record) = compaction
+            && messages.len() < limit
+        {
+            messages.insert(0, Message::user(record.summary));
+        }
+
+        Ok(messages)
     }
 
     /// Rewinds `session_id` to `message_id`, deleting all messages with a greater `seq` and
@@ -791,6 +891,19 @@ fn role_from_str(raw: &str) -> Result<Role, SessionError> {
             role: other.to_owned(),
         }),
     }
+}
+
+fn decode_message_rows(
+    rows: impl Iterator<Item = rusqlite::Result<(String, String)>>,
+) -> Result<Vec<Message>, SessionError> {
+    let mut messages = Vec::new();
+    for row in rows {
+        let (role_raw, content_raw) = row?;
+        let role = role_from_str(&role_raw)?;
+        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+        messages.push(Message { role, content });
+    }
+    Ok(messages)
 }
 
 #[cfg(test)]

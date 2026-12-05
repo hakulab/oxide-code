@@ -2,6 +2,7 @@
 
 mod dispatch;
 mod events;
+mod resume;
 mod types;
 
 use std::cell::{Cell, RefCell};
@@ -15,6 +16,7 @@ use ox_core::client::Usage;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::Message;
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
+use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 
@@ -22,8 +24,8 @@ pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 use self::types::{ActiveOverlay, OverlayKind, PendingChord};
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, RewindState,
-    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, ResumeState,
+    RewindState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
@@ -45,6 +47,7 @@ struct SessionMeta {
     provider: Option<String>,
     session_id: Option<String>,
     cwd: Option<String>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     state_store: Option<Arc<Mutex<StateStore>>>,
     plugins: Vec<Arc<PluginClient>>,
     skills: Option<Arc<SkillRegistry>>,
@@ -132,6 +135,7 @@ impl App {
                 provider: None,
                 session_id: None,
                 cwd: None,
+                session_store: None,
                 state_store: None,
                 plugins: Vec::new(),
                 skills: None,
@@ -205,6 +209,14 @@ impl App {
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.session.cwd = Some(cwd.into());
+        self
+    }
+
+    /// Attaches a shared [`SessionStore`] for fullscreen `/resume` browsing, previews, rename,
+    /// and delete.
+    #[must_use]
+    pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
+        self.session.session_store = Some(store);
         self
     }
 
@@ -356,6 +368,16 @@ impl App {
     /// Returns the configured working directory path, if set.
     pub fn cwd(&self) -> Option<&str> {
         self.session.cwd.as_deref()
+    }
+
+    /// Returns the shared [`SessionStore`], if attached.
+    pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
+        self.session.session_store.as_ref()
+    }
+
+    /// Attaches or replaces the shared [`SessionStore`].
+    pub fn set_session_store(&mut self, store: Arc<Mutex<SessionStore>>) {
+        self.session.session_store = Some(store);
     }
 
     /// Returns the shared [`StateStore`], if attached.

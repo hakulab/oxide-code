@@ -28,6 +28,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "help",
     "palette",
     "quit",
+    "resume",
     "rewind",
 ];
 
@@ -122,6 +123,8 @@ pub enum CommandEffect {
     ShowStats(StatsRange),
     /// Open the searchable command palette overlay.
     OpenPalette,
+    /// Open the fullscreen searchable session picker, or switch directly to `Some(session_id)`.
+    OpenResume(Option<String>),
     /// Open the interactive rewind picker overlay.
     OpenRewind {
         /// Whether to prefill the input composer with the rewound turn's prompt.

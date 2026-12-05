@@ -2733,3 +2733,80 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
             if name == "mcp__echo" && content == "echo:hi"
     )));
 }
+
+#[test]
+fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::new(vec![]));
+
+    // Without an attached session, session_store() is None and switch_session() returns NotFound.
+    let mut detached = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("mock-model"),
+    );
+    assert!(detached.session_store().is_none());
+    let err = detached
+        .switch_session("missing")
+        .expect_err("detached agent cannot switch sessions");
+    assert!(matches!(
+        err,
+        crate::session::SessionError::NotFound { ref id } if id == "missing"
+    ));
+
+    // Attach a store with two sessions and verify session_store() and switch_session().
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s1", "First", "mock-model", "/work")
+            .unwrap();
+        guard.append_message("s1", &Message::user("u1")).unwrap();
+        guard
+            .append_message("s1", &Message::assistant("a1"))
+            .unwrap();
+        guard
+            .create_session("s2", "Second", "mock-model", "/work")
+            .unwrap();
+        guard.append_message("s2", &Message::user("u2")).unwrap();
+        guard
+            .append_message("s2", &Message::assistant("a2"))
+            .unwrap();
+    }
+
+    let mut agent = Agent::new(
+        wire as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("mock-model"),
+    )
+    .with_session(Arc::clone(&store), "s1")
+    .with_history(vec![Message::user("u1"), Message::assistant("a1")]);
+
+    let attached_store = agent.session_store().expect("session store attached");
+    assert!(Arc::ptr_eq(attached_store, &store));
+
+    let loaded = agent.switch_session("s2").expect("switch to s2");
+    assert_eq!(loaded, vec![Message::user("u2"), Message::assistant("a2")]);
+    assert_eq!(agent.history(), loaded.as_slice());
+
+    // Appending after switching writes to the newly active session ("s2").
+    agent
+        .append_session_message(&Message::user("u3"))
+        .expect("append to s2");
+    let s2_messages = store.lock().unwrap().load_active_messages("s2").unwrap();
+    assert_eq!(s2_messages.len(), 3);
+
+    // Switching to a nonexistent session returns NotFound and leaves history unchanged.
+    let err = agent
+        .switch_session("no-such-session")
+        .expect_err("missing session should fail");
+    assert!(matches!(
+        err,
+        crate::session::SessionError::NotFound { ref id } if id == "no-such-session"
+    ));
+    assert_eq!(agent.history(), loaded.as_slice());
+}
