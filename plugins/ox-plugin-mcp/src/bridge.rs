@@ -943,9 +943,11 @@ mod tests {
     #[tokio::test]
     async fn serve_connection_rejects_invalid_jsonrpc_version() {
         let bridge = Arc::new(Mutex::new(McpBridge::new(McpConfig::default())));
-        let input = concat!(r#"{"jsonrpc":"1.0","id":7,"method":"tools/list"}"#, "\n").as_bytes();
+        let input = indoc! {r#"
+            {"jsonrpc":"1.0","id":7,"method":"tools/list"}
+        "#};
         let mut output = Vec::new();
-        super::serve_connection(input, &mut output, bridge, true)
+        super::serve_connection(input.as_bytes(), &mut output, bridge, true)
             .await
             .expect("serve_connection should complete");
 
@@ -984,10 +986,9 @@ mod tests {
 
         stream
             .write_all(
-                concat!(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
-                    "\n"
-                )
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+                "#}
                 .as_bytes(),
             )
             .await
@@ -1003,10 +1004,9 @@ mod tests {
         // Trigger clean shutdown over stdio and verify socket file removal.
         stdio_client
             .write_all(
-                concat!(
-                    r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}"#,
-                    "\n"
-                )
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
+                "#}
                 .as_bytes(),
             )
             .await
@@ -1075,10 +1075,9 @@ mod tests {
         // Socket shutdown must be rejected with an error.
         write_half
             .write_all(
-                concat!(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}"#,
-                    "\n"
-                )
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
+                "#}
                 .as_bytes(),
             )
             .await
@@ -1093,10 +1092,9 @@ mod tests {
         // Bridge must still be alive and serving requests on the socket.
         write_half
             .write_all(
-                concat!(
-                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-                    "\n"
-                )
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+                "#}
                 .as_bytes(),
             )
             .await
@@ -1111,10 +1109,9 @@ mod tests {
         // Clean shutdown over stdio.
         stdio_client
             .write_all(
-                concat!(
-                    r#"{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}"#,
-                    "\n"
-                )
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
+                "#}
                 .as_bytes(),
             )
             .await

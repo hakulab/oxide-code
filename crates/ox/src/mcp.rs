@@ -195,8 +195,14 @@ mod tests {
             json!({"a": 1})
         );
         assert_eq!(
-            parse_tool_arguments(Some("-"), concat!(r#"{"b":2}"#, "\n").as_bytes())
-                .expect("dash stdin"),
+            parse_tool_arguments(
+                Some("-"),
+                indoc! {r#"
+                    {"b":2}
+                "#}
+                .as_bytes(),
+            )
+            .expect("dash stdin"),
             json!({"b": 2})
         );
         assert_eq!(
@@ -216,7 +222,10 @@ mod tests {
             reader.read_line(&mut req).await.expect("read req");
             server
                 .write_all(
-                    concat!(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#, "\n").as_bytes(),
+                    indoc! {r#"
+                        {"jsonrpc":"2.0","id":1,"result":{"ok":true}}
+                    "#}
+                    .as_bytes(),
                 )
                 .await
                 .expect("write ok");
@@ -235,10 +244,9 @@ mod tests {
             reader.read_line(&mut req).await.expect("read req");
             server
                 .write_all(
-                    concat!(
-                        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"}}"#,
-                        "\n"
-                    )
+                    indoc! {r#"
+                        {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"}}
+                    "#}
                     .as_bytes(),
                 )
                 .await
