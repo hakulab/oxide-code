@@ -4,9 +4,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
-use tokio::sync::mpsc;
-
 use ox_core::hooks::{HookInput, HookRunner, PermissionDecision};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
@@ -14,6 +11,8 @@ use ox_core::plugin::{
     PluginHint, RpcError,
 };
 use ox_core::tools::{ToolContext, ToolRegistry};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
@@ -215,9 +214,6 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use serde_json::{Value, json};
-    use tempfile::TempDir;
-
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::message::ToolSpec;
     use ox_core::plugin::{
@@ -226,6 +222,8 @@ mod tests {
         RPC_METHOD_NOT_FOUND,
     };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
 
     use super::{ScopedHostCallback, WorkspaceHostCallback};
 

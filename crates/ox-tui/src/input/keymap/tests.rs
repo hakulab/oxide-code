@@ -1,5 +1,4 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::config::{KeyBindingValue, KeybindingsConfig};
 
 use super::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};

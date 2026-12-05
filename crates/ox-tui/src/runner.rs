@@ -15,11 +15,6 @@ use anyhow::Result;
 use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use ratatui::Terminal;
-use ratatui::backend::{Backend, CrosstermBackend};
-use tokio::sync::mpsc;
-use tokio::time::Instant;
-
 use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
 };
@@ -28,6 +23,10 @@ use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger}
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError, PluginHint};
 use ox_core::state::{UsageEvent, now_millis};
+use ratatui::Terminal;
+use ratatui::backend::{Backend, CrosstermBackend};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, suspend_and_edit};

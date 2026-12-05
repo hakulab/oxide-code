@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
-
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
+use serde_json::{Value, json};
 
 fn fixture_command(script: &str) -> Vec<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

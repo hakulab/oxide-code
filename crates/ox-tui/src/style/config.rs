@@ -3,13 +3,12 @@
 use std::path::Path;
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-
 pub use ox_core::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
     TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch,
     TuiTriggerPatch,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-
 use ox_core::agent::SteeringMode;
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;

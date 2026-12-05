@@ -8,11 +8,10 @@ use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result};
 use indoc::{formatdoc, indoc};
+use ox_jsonrpc::{Request, Response, RpcError, parse_request, read_line, write_message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
-
-use ox_jsonrpc::{Request, Response, RpcError, parse_request, read_line, write_message};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
 const HOST_METHOD_COMPLETE: &str = "host/complete";
@@ -374,15 +373,14 @@ where
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-    use tokio::io::{BufReader, duplex};
-
     use ox_core::message::Message;
     use ox_core::plugin::{
         CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
         HostCompleteResult, PluginManifest,
     };
     use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
+    use serde_json::json;
+    use tokio::io::{BufReader, duplex};
 
     use super::serve;
 

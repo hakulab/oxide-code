@@ -3,14 +3,13 @@
 use std::path::PathBuf;
 
 use futures_util::StreamExt as _;
-use serde_json::json;
-
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderWire};
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+use serde_json::json;
 
 /// Base64-encoded 1x1 transparent PNG image.
 const TINY_PNG_BASE64: &str =

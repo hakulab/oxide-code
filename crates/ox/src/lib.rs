@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-
 use ox_core::agent::DEFAULT_MAX_TURNS;
 use ox_core::client::{ReasoningEffort, Request};
 use ox_core::message::Message;
@@ -329,11 +328,10 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::Parser as _;
-    use tempfile::TempDir;
-
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_core::session::SessionStore;
+    use tempfile::TempDir;
 
     use super::{Cli, Command, RunArgs, SessionArgs, SessionsCommand, run_sessions_command};
     use crate::sessions::SessionMode;

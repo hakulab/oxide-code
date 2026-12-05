@@ -7,20 +7,18 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, Mouse
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
+use ox_core::client::StopReason;
+use ox_core::tools::{ToolContext, ToolRegistry};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
-use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
-use ox_core::client::StopReason;
-use ox_core::tools::{ToolContext, ToolRegistry};
-
 use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
-use crate::app::{App, AppStatus, TranscriptEntry};
-
 use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
+use crate::app::{App, AppStatus, TranscriptEntry};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {

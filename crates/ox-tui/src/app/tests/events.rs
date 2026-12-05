@@ -1,5 +1,4 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
@@ -8,9 +7,8 @@ use ox_core::message::Message;
 use super::super::{
     App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
-use crate::style::theme::Theme;
-
 use super::{key, type_text};
+use crate::style::theme::Theme;
 
 #[test]
 fn with_theme_sets_active_theme() {

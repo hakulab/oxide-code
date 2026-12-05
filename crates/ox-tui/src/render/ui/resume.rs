@@ -1,18 +1,16 @@
 //! Fullscreen searchable `/resume` session picker rendering.
 
+use ox_core::session::SessionSummary;
+use ox_core::state::now_millis;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use ox_core::session::SessionSummary;
-use ox_core::state::now_millis;
-
+use super::{ASCII_BORDER_SET, inset_horizontal, visible_window};
 use crate::app::{App, ResumeState};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
-
-use super::{ASCII_BORDER_SET, inset_horizontal, visible_window};
 
 /// Minimum terminal width for the 2-column list + preview split layout.
 const WIDE_SPLIT_MIN_WIDTH: u16 = 100;

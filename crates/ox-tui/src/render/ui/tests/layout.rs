@@ -1,18 +1,16 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Position;
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
+use ratatui::layout::Position;
 
+use super::{render_to_string, render_with_cursor};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::style::config::{
     Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
 };
-
-use super::{render_to_string, render_with_cursor};
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {

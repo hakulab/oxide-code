@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-
 use ox_plugin_mcp::bridge::serve_with_socket;
 use ox_plugin_mcp::config::McpConfig;
 

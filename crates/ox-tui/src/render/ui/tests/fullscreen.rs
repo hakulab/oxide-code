@@ -1,9 +1,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::render_to_string;
 use crate::app::App;
 use crate::style::config::TuiConfig;
-
-use super::render_to_string;
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {

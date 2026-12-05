@@ -1,16 +1,14 @@
 //! Plain-style statusline renderer.
 
+use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-
-use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
-
-use crate::app::AppStatus;
-use crate::style::theme::Theme;
 
 use super::{
     RightAlignOpts, StatusContext, append_right_aligned, context_tier_style, format_tokens_k,
 };
+use crate::app::AppStatus;
+use crate::style::theme::Theme;
 
 pub(super) struct SegmentRenderCtx<'a> {
     pub(super) thresholds: ContextThresholds,

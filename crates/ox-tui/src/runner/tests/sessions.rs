@@ -3,12 +3,11 @@ use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-
 use ox_core::agent::{AgentEvent, AgentEventStream, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
 use crate::app::{App, TranscriptEntry};

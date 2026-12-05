@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-
 use ox_core::agent::SystemPromptRefresher;
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::prompt::{PromptSection, SystemPromptBuilder};
@@ -81,10 +80,9 @@ pub(crate) fn make_system_refresher(inputs: SystemPromptInputs) -> SystemPromptR
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use tempfile::TempDir;
-
     use ox_core::memory::{MemoryConfig, MemoryMode};
     use ox_core::trust::TrustDecision;
+    use tempfile::TempDir;
 
     use super::{SystemPromptInputs, build_system_prompt, discover_skills};
 

@@ -4,8 +4,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use tokio::sync::mpsc;
-
 use ox_core::agent::Agent;
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
@@ -20,6 +18,7 @@ use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::ToolRegistry;
+use tokio::sync::mpsc;
 
 use super::callback::{ScopedHostCallback, WorkspaceHostCallback};
 
@@ -203,9 +202,6 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
-    use serde_json::{Value, json};
-    use tempfile::TempDir;
-
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::{ClientError, EventStream, Request, Wire};
     use ox_core::memory::MemoryConfig;
@@ -213,6 +209,8 @@ mod tests {
     use ox_core::prompt::PromptSection;
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
     use ox_core::trust::TrustDecision;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
 
     use super::{
         ToolsAndPluginsParams, build_tools_and_plugins, collect_plugin_prompt_sections,

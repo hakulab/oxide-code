@@ -1,12 +1,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
+use super::render_to_string;
 use crate::app::App;
 use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
-
-use super::render_to_string;
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {

@@ -3,16 +3,15 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-
 use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
 use ox_core::message::{Message, Role};
 use ox_jsonrpc::{
     Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
 use crate::prompt::PromptInput;
 

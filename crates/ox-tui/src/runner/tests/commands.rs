@@ -2,15 +2,14 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use indoc::indoc;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-
 use ox_core::agent::{AgentEventStream, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
 use ox_core::state::StateStore;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 
 use super::super::{
     ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, format_shell_output,

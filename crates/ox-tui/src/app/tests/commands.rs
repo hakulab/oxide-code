@@ -2,17 +2,15 @@ use std::sync::Arc;
 
 use crossterm::event::KeyCode;
 use indoc::indoc;
-use tempfile::TempDir;
-
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use tempfile::TempDir;
 
 use super::super::{App, AppAction, TranscriptEntry};
+use super::{key, type_text};
 use crate::input::overlay::Overlay;
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiTriggerPatch, resolve_tui_config};
-
-use super::{key, type_text};
 
 #[test]
 fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {

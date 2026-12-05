@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::{ReasoningEffort, Wire};
@@ -333,11 +332,10 @@ fn open_state_store_gracefully() -> Option<StateStore> {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
-    use tempfile::{NamedTempFile, TempDir};
-
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_tui::Theme;
+    use tempfile::{NamedTempFile, TempDir};
 
     use super::build_chat_agent_with_default_config;
     use crate::workspace::shutdown_plugins;
