@@ -181,6 +181,7 @@ mod tests {
 
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
     use crossterm::execute;
+    use indoc::indoc;
 
     use super::{enter_screen, leave_screen, open_in_external_editor_with};
 
@@ -192,7 +193,10 @@ mod tests {
         let lf_script = temp.path().join("edit_lf.sh");
         fs::write(
             &lf_script,
-            "content=$(cat \"$1\")\nprintf '%s updated\\n' \"$content\" > \"$1\"\n",
+            indoc! {r#"
+                content=$(cat "$1")
+                printf '%s updated\n' "$content" > "$1"
+            "#},
         )
         .expect("write lf script");
         let edited = open_in_external_editor_with(&format!("sh {}", lf_script.display()), "draft")

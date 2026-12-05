@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use indoc::indoc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -330,10 +331,11 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
         by_server.entry(server).or_default().push(tool);
     }
 
-    let mut content = String::from(
-        "## MCP Tools (Deferred)\n\n\
-         The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.\n",
-    );
+    let mut content = String::from(indoc! {"
+        ## MCP Tools (Deferred)
+
+        The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
+    "});
 
     for (server, server_tools) in by_server {
         _ = writeln!(content, "\n### {server}");

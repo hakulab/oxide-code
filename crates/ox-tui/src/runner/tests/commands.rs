@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use indoc::indoc;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -263,14 +264,17 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
     }));
     assert_eq!(app.latest_context_tokens(), 9_000);
 
-    let compacted_messages = vec![
-        Message::user("<compaction-summary>\nSummary body\n</compaction-summary>"),
-        Message::user("second"),
-    ];
+    let summary = indoc! {"
+        <compaction-summary>
+        Summary body
+        </compaction-summary>
+    "}
+    .trim_end();
+    let compacted_messages = vec![Message::user(summary), Message::user("second")];
     let outcome = CompactionOutcome {
         before_messages: 3,
         after_messages: 2,
-        summary: "<compaction-summary>\nSummary body\n</compaction-summary>".into(),
+        summary: summary.into(),
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
     };

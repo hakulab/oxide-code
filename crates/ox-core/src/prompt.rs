@@ -516,7 +516,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         fs::write(
             dir.path().join("instructions.md"),
-            "{{default}}\n\nWorkspace: {{cwd}}\nModel: {{model}}",
+            indoc! {"
+                {{default}}
+
+                Workspace: {{cwd}}
+                Model: {{model}}
+            "}
+            .trim_end(),
         )
         .unwrap();
 
@@ -531,7 +537,13 @@ mod tests {
         assert_eq!(applied, 1);
         assert_eq!(
             builder.render(),
-            "Base rules.\n\nWorkspace: /work/app\nModel: ox-model"
+            indoc! {"
+                Base rules.
+
+                Workspace: /work/app
+                Model: ox-model
+            "}
+            .trim_end()
         );
     }
 }

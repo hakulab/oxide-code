@@ -388,7 +388,15 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
 fn resolve_compaction_prompt_with_model_renders_placeholders() {
     let dir = tempdir().unwrap();
     let cfg = CompactionConfig {
-        prompt: Some("{{default}}\n\nCWD={{cwd}} MODEL={{model}}".to_owned()),
+        prompt: Some(
+            indoc! {"
+                {{default}}
+
+                CWD={{cwd}} MODEL={{model}}
+            "}
+            .trim_end()
+            .to_owned(),
+        ),
         ..CompactionConfig::default()
     };
 
