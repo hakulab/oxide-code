@@ -366,6 +366,13 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
         return;
     }
 
+    let collapsed = if ctx.render.expanded {
+        None
+    } else {
+        collapsed_thinking_preview(trimmed, &ctx.config.glyphs.tool_collapsed)
+    };
+    let rendered = collapsed.as_deref().unwrap_or(trimmed);
+
     let theme = ctx.render.theme;
     match ctx.config.chrome.message_style {
         MessageStyle::Prefix => {
@@ -374,7 +381,7 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
                 body: theme.message.thinking_body,
                 width: ctx.inner_width,
             };
-            push_prefixed_lines(out, "thinking> ", trimmed, wrap_style);
+            push_prefixed_lines(out, "thinking> ", rendered, wrap_style);
         }
 
         MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
@@ -386,9 +393,33 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
                 body: theme.message.thinking_body,
                 width: ctx.inner_width,
             };
-            push_gutter_lines(out, &ctx.config.glyphs.accent_bar, trimmed, wrap_style);
+            push_gutter_lines(out, &ctx.config.glyphs.accent_bar, rendered, wrap_style);
         }
     }
+}
+
+fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<String> {
+    let mut lines = trimmed.split('\n');
+    let first_raw = lines.next()?;
+    let extra_lines = lines.count();
+    if extra_lines == 0 {
+        return None;
+    }
+
+    let first = first_raw.trim();
+    let preview = if first.is_empty() {
+        trimmed
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map_or_else(|| "...".to_owned(), truncate_preview)
+    } else {
+        truncate_preview(first)
+    };
+    let noun = if extra_lines == 1 { "line" } else { "lines" };
+    Some(format!(
+        "{collapsed_marker} {preview} (+{extra_lines} {noun})"
+    ))
 }
 
 fn render_tool_call(
@@ -671,11 +702,7 @@ fn push_prefixed_lines(
     }
 }
 
-fn first_line_preview(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return "ok".to_owned();
-    }
+fn truncate_preview(line: &str) -> String {
     let mut chars = line.chars();
     let preview: String = chars.by_ref().take(60).collect();
     if chars.next().is_some() {
@@ -683,4 +710,12 @@ fn first_line_preview(text: &str) -> String {
     } else {
         preview
     }
+}
+
+fn first_line_preview(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return "ok".to_owned();
+    }
+    truncate_preview(line)
 }

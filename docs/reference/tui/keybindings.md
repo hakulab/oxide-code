@@ -14,7 +14,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`     | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
 | `Esc Esc`                     | `open-rewind`     | Open fullscreen transcript rewind mode (same as `/rewind`)                                                  |
 | `Ctrl+L`                      | `clear-screen`    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
-| `Ctrl+O`                      | `toggle-expand`   | Toggle expanded tool call details                                                                           |
+| `Ctrl+O`                      | `toggle-expand`   | Toggle expanded thinking blocks and tool call details                                                       |
 | `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                |
 | `Ctrl+C`                      | `quit`            | Quit                                                                                                        |
 | `Ctrl+D`                      | `quit-if-empty`   | Delete character at cursor, or quit when the input buffer is empty                                          |
@@ -80,16 +80,16 @@ The command palette and text input overlays support standard readline editing ch
 
 Opened with `/rewind [--no-prefill]` or `Esc Esc`.
 
-| Key                       | Behavior                                                                    |
-| ------------------------- | --------------------------------------------------------------------------- |
-| `Up`, `k`, `Shift+Tab`    | Select the previous user turn                                               |
-| `Down`, `j`, `Tab`        | Select the next user turn                                                   |
-| `Shift+Up` / `Shift+Down` | Scroll the transcript up or down by 1 line                                  |
-| `PageUp` / `PageDown`     | Scroll the transcript up or down by one page                                |
-| `Ctrl+O`                  | Toggle expanded tool call details (follows your configured `toggle-expand`) |
-| `Enter`                   | Rewind to the selected user turn (prefills composer unless `--no-prefill`)  |
-| `f`                       | Fork from the selected user turn (prefills composer unless `--no-prefill`)  |
-| `Esc`                     | Exit rewind mode without modifying the session                              |
+| Key                       | Behavior                                                                                        |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `Up`, `k`, `Shift+Tab`    | Select the previous user turn                                                                   |
+| `Down`, `j`, `Tab`        | Select the next user turn                                                                       |
+| `Shift+Up` / `Shift+Down` | Scroll the transcript up or down by 1 line                                                      |
+| `PageUp` / `PageDown`     | Scroll the transcript up or down by one page                                                    |
+| `Ctrl+O`                  | Toggle expanded thinking blocks and tool call details (follows your configured `toggle-expand`) |
+| `Enter`                   | Rewind to the selected user turn (prefills composer unless `--no-prefill`)                      |
+| `f`                       | Fork from the selected user turn (prefills composer unless `--no-prefill`)                      |
+| `Esc`                     | Exit rewind mode without modifying the session                                                  |
 
 ### Session Picker
 

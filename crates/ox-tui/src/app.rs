@@ -483,7 +483,7 @@ impl App {
         }
     }
 
-    /// Returns `true` when collapsible tool outputs are expanded.
+    /// Returns `true` when collapsible thinking blocks and tool outputs are expanded.
     pub const fn expanded(&self) -> bool {
         self.transcript.expanded
     }

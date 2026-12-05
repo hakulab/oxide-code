@@ -375,7 +375,7 @@ pub enum CommandId {
     OpenRewind,
     /// Redraw the terminal and hide earlier turns while preserving history.
     ClearScreen,
-    /// Toggle expanded / collapsed tool call details.
+    /// Toggle expanded thinking blocks and tool call details.
     ToggleExpand,
     /// Dismiss an active overlay (or reserve for future generation interrupt).
     DismissOverlay,
@@ -511,7 +511,7 @@ impl CommandId {
             Self::OpenEditor => "Edit prompt in $VISUAL / $EDITOR",
             Self::OpenRewind => "Rewind conversation to an earlier turn",
             Self::ClearScreen => "Clear screen (keep recent turns)",
-            Self::ToggleExpand => "Toggle tool output",
+            Self::ToggleExpand => "Toggle expanded thinking and tool output",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Quit => "Quit",
             Self::QuitIfEmpty => "Delete char or quit when empty",

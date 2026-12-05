@@ -606,7 +606,7 @@ mod tests {
             },
             PaletteEntry {
                 name: "toggle-expand".into(),
-                description: "Toggle tool output".into(),
+                description: "Toggle expanded thinking and tool output".into(),
                 shortcut: Some("Ctrl+O".into()),
                 target: PaletteTarget::KeyAction(CommandId::ToggleExpand),
             },
