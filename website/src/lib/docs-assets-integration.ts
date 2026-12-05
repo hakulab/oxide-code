@@ -81,6 +81,11 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
         });
       },
       'astro:build:done': async ({ dir }) => {
+        try {
+          await fs.access(absAssetsDir);
+        } catch {
+          return;
+        }
         const outDir = fileURLToPath(dir);
         const dest = path.join(outDir, outSubdir);
         await fs.cp(absAssetsDir, dest, { recursive: true });

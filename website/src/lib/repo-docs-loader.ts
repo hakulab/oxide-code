@@ -46,12 +46,32 @@ function extractMetadata(
   description: string;
 } {
   const normalized = raw.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
+  const allLines = normalized.split('\n');
+
+  let contentStart = 0;
+  if (allLines[0]?.trim() === '---') {
+    for (let i = 1; i < allLines.length; i++) {
+      if (allLines[i]?.trim() === '---') {
+        contentStart = i + 1;
+        break;
+      }
+    }
+  }
+  const lines = allLines.slice(contentStart);
 
   let title = fallbackTitle;
   let h1Index = -1;
+  let inHeadingFence = false;
 
   for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] ?? '').trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inHeadingFence = !inHeadingFence;
+      continue;
+    }
+    if (inHeadingFence) {
+      continue;
+    }
     const match = /^#\s+(.+?)\s*$/.exec(lines[i] ?? '');
     if (match?.[1]) {
       title = stripInlineMarkdown(match[1]);
@@ -153,18 +173,21 @@ export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
         store: wrappedStore,
         parseData: async (props) => {
           const data: Record<string, unknown> = { ...props.data };
-          if (props.filePath && !data.title) {
+          if (props.filePath) {
             const absPath = path.isAbsolute(props.filePath)
               ? props.filePath
               : path.resolve(websiteDir, props.filePath);
             const rel = toPosixPath(path.relative(absDocsDir, absPath));
-            const raw = await fs.readFile(absPath, 'utf-8');
-            const { title, description } = extractMetadata(raw, path.basename(props.id));
-            data.title = title;
-            if (description) {
-              data.description ??= description;
-            }
             data.editUrl ??= `${editBase}${rel}`;
+
+            if (!data.title) {
+              const raw = await fs.readFile(absPath, 'utf-8');
+              const { title, description } = extractMetadata(raw, path.basename(props.id));
+              data.title = title;
+              if (description) {
+                data.description ??= description;
+              }
+            }
           }
           return context.parseData({ ...props, data } as typeof props);
         },

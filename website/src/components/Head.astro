@@ -5,7 +5,38 @@ import Default from '@astrojs/starlight/components/Head.astro';
 <Default><slot /></Default>
 
 <script>
-  async function renderMermaidDiagrams() {
+  const CATPPUCCIN_MOCHA_THEME = {
+    primaryColor: '#313244',
+    primaryTextColor: '#cdd6f4',
+    primaryBorderColor: '#89b4fa',
+    lineColor: '#a6adc8',
+    secondaryColor: '#181825',
+    tertiaryColor: '#1e1e2e',
+    background: '#1e1e2e',
+    mainBkg: '#313244',
+    clusterBkg: '#181825',
+    clusterBorder: '#45475a',
+    edgeLabelBackground: '#1e1e2e',
+  };
+
+  const CATPPUCCIN_LATTE_THEME = {
+    primaryColor: '#e6e9ef',
+    primaryTextColor: '#4c4f69',
+    primaryBorderColor: '#1e66f5',
+    lineColor: '#5c5f77',
+    secondaryColor: '#dce0e8',
+    tertiaryColor: '#eff1f5',
+    background: '#eff1f5',
+    mainBkg: '#e6e9ef',
+    clusterBkg: '#dce0e8',
+    clusterBorder: '#bcc0cc',
+    edgeLabelBackground: '#eff1f5',
+  };
+
+  let renderInFlight = false;
+  let renderPending = false;
+
+  async function runMermaidRender() {
     const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
     if (blocks.length === 0) return;
 
@@ -13,7 +44,12 @@ import Default from '@astrojs/starlight/components/Head.astro';
     const isLight = document.documentElement.dataset.theme === 'light';
     mermaid.initialize({
       startOnLoad: false,
-      theme: isLight ? 'default' : 'dark',
+      securityLevel: 'strict',
+      theme: 'base',
+      themeVariables: isLight ? CATPPUCCIN_LATTE_THEME : CATPPUCCIN_MOCHA_THEME,
+      flowchart: {
+        wrappingWidth: 360,
+      },
     });
 
     for (const block of blocks) {
@@ -25,6 +61,22 @@ import Default from '@astrojs/starlight/components/Head.astro';
     }
 
     await mermaid.run({ nodes: blocks });
+  }
+
+  async function renderMermaidDiagrams() {
+    if (renderInFlight) {
+      renderPending = true;
+      return;
+    }
+    renderInFlight = true;
+    try {
+      do {
+        renderPending = false;
+        await runMermaidRender();
+      } while (renderPending);
+    } finally {
+      renderInFlight = false;
+    }
   }
 
   void renderMermaidDiagrams();

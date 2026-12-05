@@ -83,8 +83,13 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
       }
 
       const hashIndex = node.url.indexOf('#');
-      const targetPath = hashIndex >= 0 ? node.url.slice(0, hashIndex) : node.url;
+      const beforeHash = hashIndex >= 0 ? node.url.slice(0, hashIndex) : node.url;
       const hash = hashIndex >= 0 ? node.url.slice(hashIndex) : '';
+
+      const queryIndex = beforeHash.indexOf('?');
+      const targetPath = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+      const query = queryIndex >= 0 ? beforeHash.slice(queryIndex) : '';
+      const suffix = `${query}${hash}`;
 
       if (!targetPath) {
         return;
@@ -94,25 +99,33 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
 
       if (isSubPath(docsRoot, absTarget)) {
         const relFromDocs = toPosixPath(path.relative(docsRoot, absTarget));
-        if (relFromDocs === 'README.md') {
-          node.url = `/${hash}`;
+        if (relFromDocs === 'README.md' || relFromDocs === 'index.md') {
+          node.url = `/${suffix}`;
+          return;
+        }
+        if (relFromDocs.endsWith('/index.md')) {
+          node.url = `/${relFromDocs.slice(0, -'index.md'.length)}${suffix}`;
           return;
         }
         if (relFromDocs.endsWith('.md')) {
-          node.url = `/${relFromDocs.slice(0, -3)}/${hash}`;
+          node.url = `/${relFromDocs.slice(0, -3)}/${suffix}`;
           return;
         }
         if (relFromDocs.startsWith(`${assetsSubdir}/`)) {
-          node.url = `/${relFromDocs}${hash}`;
+          node.url = `/${relFromDocs}${suffix}`;
           return;
         }
-        node.url = `${repoUrl}/blob/${branch}/${docsRelFromRepo}/${relFromDocs}${hash}`;
+        node.url = `${repoUrl}/blob/${branch}/${docsRelFromRepo}/${relFromDocs}${suffix}`;
+        return;
+      }
+
+      if (!isSubPath(repoRoot, absTarget)) {
         return;
       }
 
       const relFromRepo = toPosixPath(path.relative(repoRoot, absTarget));
       const kind = targetPath.endsWith('/') ? 'tree' : 'blob';
-      node.url = `${repoUrl}/${kind}/${branch}/${relFromRepo}${hash}`;
+      node.url = `${repoUrl}/${kind}/${branch}/${relFromRepo}${suffix}`;
     });
 
     visit(tree, 'image', (node: Image) => {

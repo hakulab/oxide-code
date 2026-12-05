@@ -1,3 +1,8 @@
+@layer base, starlight, theme, components, utilities;
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
 /* Catppuccin Mocha (dark default) & Latte (light) theme for Starlight. */
 
 :root {
@@ -24,16 +29,15 @@
   --catppuccin-surface-alt: #313244;
   --catppuccin-border: #45475a;
   --catppuccin-border-focused: #b4befe;
-  --catppuccin-green: #a6e3a1;
+  --catppuccin-red: #f38ba8;
   --catppuccin-yellow: #f9e2af;
-  --catppuccin-mauve: #cba6f7;
-  --catppuccin-sapphire: #74c7ec;
+  --catppuccin-green: #a6e3a1;
 }
 
 :root[data-theme='light'] {
   --sl-color-accent-low: #dce4ff;
   --sl-color-accent: #1e66f5;
-  --sl-color-accent-high: #7287fd;
+  --sl-color-accent-high: #1a4fd6;
 
   --sl-color-white: #4c4f69;
   --sl-color-gray-1: #5c5f77;
@@ -54,19 +58,35 @@
   --catppuccin-surface: #e6e9ef;
   --catppuccin-surface-alt: #ccd0da;
   --catppuccin-border: #bcc0cc;
-  --catppuccin-border-focused: #7287fd;
-  --catppuccin-green: #40a02b;
+  --catppuccin-border-focused: #1e66f5;
+  --catppuccin-red: #d20f39;
   --catppuccin-yellow: #df8e1d;
-  --catppuccin-mauve: #8839ef;
-  --catppuccin-sapphire: #209fb5;
+  --catppuccin-green: #40a02b;
 }
 
-pre.mermaid {
-  background: transparent;
-  border: 1px solid var(--catppuccin-border);
-  border-radius: 0.5rem;
-  padding: 1rem;
-  display: flex;
-  justify-content: center;
-  overflow-x: auto;
+@layer components {
+  .sl-markdown-content td:first-child code {
+    white-space: nowrap;
+  }
+
+  pre.mermaid {
+    display: flex;
+    justify-content: center;
+    overflow-x: auto;
+    border: 1px solid var(--catppuccin-border);
+    border-radius: 0.5rem;
+    background: transparent;
+    padding: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import starlight from '@astrojs/starlight';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
@@ -106,6 +107,7 @@ export default defineConfig({
     ],
   },
   vite: {
+    plugins: [tailwindcss()],
     server: {
       fs: {
         allow: [path.resolve('..')],

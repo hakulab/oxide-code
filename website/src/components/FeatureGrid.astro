@@ -33,53 +33,23 @@ const features: Feature[] = [
 ];
 ---
 
-<section class="ox-features" aria-label="Key features">
+<section
+  class="mt-8 mb-12 grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-5"
+  aria-label="Key features"
+>
   {
     features.map((feature) => (
-      <a class="ox-feature-card" href={feature.href}>
-        <h3>{feature.title}</h3>
-        <p>{feature.description}</p>
+      <a
+        class="block rounded-xl border border-[var(--catppuccin-border)] bg-[var(--catppuccin-surface)] px-5.5 py-5 text-inherit no-underline transition-[border-color,transform] duration-150 ease-out hover:-translate-y-0.5 hover:border-[var(--catppuccin-border-focused)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--catppuccin-border-focused)] motion-reduce:transform-none motion-reduce:transition-none"
+        href={feature.href}
+      >
+        <h2 class="m-0 mb-2 text-[1.05rem] font-semibold text-[var(--sl-color-accent)]">
+          {feature.title}
+        </h2>
+        <p class="m-0 text-[0.92rem] leading-[1.55] text-[var(--sl-color-gray-2)]">
+          {feature.description}
+        </p>
       </a>
     ))
   }
 </section>
-
-<style>
-  .ox-features {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-    gap: 1.25rem;
-    margin: 2rem 0 3rem;
-  }
-
-  .ox-feature-card {
-    display: block;
-    padding: 1.25rem 1.4rem;
-    border: 1px solid var(--catppuccin-border);
-    border-radius: 0.75rem;
-    background: var(--catppuccin-surface);
-    text-decoration: none;
-    color: inherit;
-    transition:
-      border-color 150ms ease,
-      transform 150ms ease;
-  }
-
-  .ox-feature-card:hover {
-    border-color: var(--catppuccin-border-focused);
-    transform: translateY(-2px);
-  }
-
-  .ox-feature-card h3 {
-    margin: 0 0 0.5rem;
-    font-size: 1.05rem;
-    color: var(--sl-color-accent);
-  }
-
-  .ox-feature-card p {
-    margin: 0;
-    font-size: 0.92rem;
-    line-height: 1.55;
-    color: var(--sl-color-gray-2);
-  }
-</style>
