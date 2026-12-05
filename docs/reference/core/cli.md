@@ -2,67 +2,70 @@
 
 This page documents the shipped `ox` subcommands, flags, and session storage.
 
-## Shared Provider Flags
+## Shared Flags
 
-Model-backed commands (`acp`, `chat`, `run`, and `complete`) accept these flags:
+Flags within each table are ordered with required flags first, then optional flags alphabetically by long flag name.
+
+### Provider Flags
+
+Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 
 | Flag                       | Description                                                                    |
 | -------------------------- | ------------------------------------------------------------------------------ |
+| `--api-key <key>`          | Override the API key when no credential is set in config                       |
+| `--base-url <url>`         | Override the provider base URL                                                 |
 | `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
 | `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
 | `--profile <name>`         | Named profile from `[profiles]` in config (falls back to `default_model`)      |
-| `-s`, `--system <text>`    | Optional system instruction                                                    |
-| `--base-url <url>`         | Override the provider base URL                                                 |
-| `--api-key <key>`          | Override the API key when no credential is set in config                       |
 | `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
+| `-s`, `--system <text>`    | Optional system instruction                                                    |
 
 When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/config.toml` and then `~/.config/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
-## Subcommands
+### Workspace Flags
 
-### `ox` / `ox chat`
-
-Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. See [Commands](../tui/commands.md) for interactive slash commands and keybindings.
+Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 
 | Flag                  | Description                                                                             |
 | --------------------- | --------------------------------------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for built-in tools (defaults to current)                              |
 | `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                             |
 | `--trust`             | Trust the working directory (enables project-local skills, memory, models, and prompts) |
-| `--session <id>`      | Resume an existing session by identifier                                                |
-| `--continue`          | Resume the most recently updated session                                                |
-| `--fork`              | Fork the resumed or most recent session into a new session                              |
-| `--no-session`        | Run without reading or persisting session state                                         |
-| `--session-db <path>` | Override the SQLite session database path                                               |
 
-`--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
+### Session Flags
+
+Session-backed commands (`chat` and `run`) accept these flags:
+
+| Flag                  | Description                                                |
+| --------------------- | ---------------------------------------------------------- |
+| `--continue`          | Resume the most recently updated session                   |
+| `--fork`              | Fork the resumed or most recent session into a new session |
+| `--no-session`        | Run without reading or persisting session state            |
+| `--session <id>`      | Resume an existing session by identifier                   |
+| `--session-db <path>` | Override the SQLite session database path                  |
+
+## Subcommands
+
+### `ox` / `ox chat`
+
+Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider](#provider-flags), [Workspace](#workspace-flags), and [Session](#session-flags) flags. See [Commands](../tui/commands.md) for interactive slash commands and keybindings.
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts the same `-C` / `--cwd`, `--max-turns`, and `--trust` flags as `ox chat`. See the [ACP](../extensions/acp.md) reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider](#provider-flags) and [Workspace](#workspace-flags) flags. See the [ACP](../extensions/acp.md) reference for supported methods and streaming notifications.
 
 ### `ox run`
 
-Runs the multi-turn agent loop non-interactively with built-in tools and streams output to stdout.
+Runs the multi-turn agent loop non-interactively with built-in tools and streams output to stdout. Accepts [Provider](#provider-flags), [Workspace](#workspace-flags), and [Session](#session-flags) flags.
 
-| Flag                    | Description                                                                             |
-| ----------------------- | --------------------------------------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                             |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                     |
-| `-C`, `--cwd <path>`    | Working directory for built-in tools (defaults to current)                              |
-| `--max-turns <count>`   | Maximum number of model turns (defaults to `32`)                                        |
-| `--trust`               | Trust the working directory (enables project-local skills, memory, models, and prompts) |
-| `--session <id>`        | Resume an existing session by identifier                                                |
-| `--continue`            | Resume the most recently updated session                                                |
-| `--fork`                | Fork the resumed or most recent session into a new session                              |
-| `--no-session`          | Run without reading or persisting session state                                         |
-| `--session-db <path>`   | Override the SQLite session database path                                               |
-
-`--session` and `--continue` are mutually exclusive, and `--no-session` conflicts with `--session`, `--continue`, and `--fork`.
+| Flag                    | Description                                         |
+| ----------------------- | --------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)         |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable) |
 
 ### `ox complete`
 
-Sends a single prompt directly to the configured provider without tools and streams the response.
+Sends a single prompt directly to the configured provider without tools and streams the response. Accepts [Provider](#provider-flags) flags.
 
 | Flag                    | Description                                 |
 | ----------------------- | ------------------------------------------- |

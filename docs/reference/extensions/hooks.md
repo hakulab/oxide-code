@@ -18,10 +18,10 @@ on_error = "block"
 | Field        | Type       | Default   | Description                                                                   |
 | ------------ | ---------- | --------- | ----------------------------------------------------------------------------- |
 | `event`      | `string`   | Required  | Lifecycle event name (`SessionStart`, `PreToolUse`, `Stop`, and others below) |
-| `matcher`    | `string`   | None      | Optional tool name filter supporting exact names and `*` globs (`mcp__*`)     |
 | `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                     |
-| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed           |
+| `matcher`    | `string`   | None      | Optional tool name filter supporting exact names and `*` globs (`mcp__*`)     |
 | `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events      |
+| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed           |
 
 ## Lifecycle Events
 

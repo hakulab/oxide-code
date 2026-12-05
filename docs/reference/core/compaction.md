@@ -41,7 +41,7 @@ The built-in summarizer resolves its system prompt in precedence order (highest 
 3. `[compaction].prompt`
 4. Built-in initial or incremental template
 
-Custom compaction prompts support [Template Placeholders](system-prompt.md#template-placeholders) (`{{default}}`, `{{cwd}}`, and `{{model}}`).
+Custom compaction prompts support [Template Placeholders](system-prompt.md#template-placeholders).
 
 Additional customization hooks into the same pipeline:
 

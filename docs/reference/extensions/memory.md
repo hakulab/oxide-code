@@ -18,10 +18,10 @@ mode = "global"
 # dir = ".agents/memory"
 ```
 
-| Key    | Type     | Default    | Description                                                                                                                                     |
-| ------ | -------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode` | `string` | `"global"` | `"global"` (`$XDG_DATA_HOME/ox/memory/<project-key>/` or `~/.local/share/ox/memory/<project-key>/`) or `"local"` (`<project-root>/.ox/memory/`) |
-| `dir`  | `path`   | None       | Explicit directory override (absolute paths are used as-is, and relative paths resolve against the project root)                                |
+| Field  | Type     | Default    | Description                                                                            |
+| ------ | -------- | ---------- | -------------------------------------------------------------------------------------- |
+| `mode` | `string` | `"global"` | Storage mode: `"global"` (under XDG data home) or `"local"` (inside the project root)  |
+| `dir`  | `path`   | None       | Explicit directory override taking precedence over `mode` (relative to `project_root`) |
 
 `MemoryStore::resolve(project_root, &config.memory)` resolves the memory directory in this order:
 

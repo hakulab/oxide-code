@@ -160,7 +160,7 @@ An optional table mapping user-defined profile names to keys in `[models.<name>]
 
 ## `[memory]`
 
-Optional per-project memory directory settings (`mode` and `dir`) controlling where `ox` stores and reads project memory files. See [Project Memory](../extensions/memory.md#configuration) for the full field schema, storage layout, and prompt injection behavior.
+Optional per-project memory directory settings. See [Project Memory](../extensions/memory.md#configuration) for the field schema, storage layout, and prompt injection behavior.
 
 ## `[attachments]`
 
@@ -200,7 +200,7 @@ Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process 
 
 ## `[tui]`
 
-Optional declarative TUI preset, layout, input box, transcript chrome, glyph, and contextual hint settings. See [TUI](../tui/tui.md) for the full field schema, built-in presets, and 4-layer precedence order.
+Optional declarative TUI settings and preset selection. See [TUI](../tui/tui.md) for the field schema, built-in presets, and precedence order.
 
 ## `[statusline]`
 
