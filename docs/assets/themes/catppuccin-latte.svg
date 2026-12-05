@@ -46,7 +46,7 @@
       <text y="401" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#4c4f69"> catppuccin-mocha </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#4c4f69"> Dark  </tspan></text>
       <text y="419" xml:space="preserve"><tspan x="31.6" textLength="140.4" lengthAdjust="spacing" fill="#4c4f69"> catppuccin-latte </tspan><tspan x="179.8" textLength="54.6" lengthAdjust="spacing" fill="#4c4f69"> Light </tspan></text>
       <text y="509" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#209fb5" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#4c4f69">Show the semantic slots table                                                         </tspan></text>
-      <text y="545" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#eff1f5">○ 9%</tspan></text>
+      <text y="545" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#eff1f5" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#eff1f5">○ 9%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="561" rx="9.5" ry="9.5" fill="none" stroke="#bcc0cc" stroke-width="1"/>

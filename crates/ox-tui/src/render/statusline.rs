@@ -255,7 +255,7 @@ fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
 fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
     match bg {
         Color::Rgb(r, g, b) => {
-            let needs_dark = relative_luminance(r, g, b) > 0.179;
+            let needs_dark = relative_luminance(r, g, b) > 0.35;
             if let Some(pref @ Color::Rgb(pr, pg, pb)) = preferred {
                 let pref_is_dark = relative_luminance(pr, pg, pb) <= 0.179;
                 if pref_is_dark == needs_dark {

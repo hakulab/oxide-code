@@ -368,7 +368,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     assert!(pl_text.contains("gemini-4"));
     assert!(pl_text.contains("thinking"));
 
-    // Powerline contrast: bright / pastel accent backgrounds get dark fg on both Mocha and Latte.
+    // Powerline contrast: pastel Mocha accent gets dark fg; saturated Latte accent keeps light fg.
     let mocha_model = pl_line
         .spans
         .iter()
@@ -383,7 +383,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         .iter()
         .find(|s| s.content.as_ref() == "gemini-4")
         .expect("latte powerline model span");
-    assert_eq!(latte_model.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+    assert_eq!(latte_model.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
 
     // Powerline style (ASCII fallback): '>' and '<' chevrons.
     let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
