@@ -201,9 +201,38 @@ struct ShellCommandOutcome {
     inject: bool,
 }
 
+type ClipboardPasteOutcome = std::result::Result<crate::clipboard::ClipboardContent, String>;
+
 struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
+    clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
+}
+
+struct BackgroundReceivers {
+    plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
+    shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
+    clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
+}
+
+impl BackgroundSenders {
+    fn channel() -> (Self, BackgroundReceivers) {
+        let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
+        let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
+        let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                plugin_cmd: plugin_cmd_tx,
+                shell_cmd: shell_cmd_tx,
+                clipboard_paste: clipboard_paste_tx,
+            },
+            BackgroundReceivers {
+                plugin_cmd: plugin_cmd_rx,
+                shell_cmd: shell_cmd_rx,
+                clipboard_paste: clipboard_paste_rx,
+            },
+        )
+    }
 }
 
 struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C> {
@@ -271,13 +300,8 @@ where
         steering: None,
     };
     let mut refresher = StatuslineRefresher::new();
-    let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
-    let (shell_cmd_tx, mut shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommandOutcome>();
+    let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
-    let background_tx = BackgroundSenders {
-        plugin_cmd: plugin_cmd_tx,
-        shell_cmd: shell_cmd_tx,
-    };
 
     let mut needs_redraw = true;
     let mut last_draw: Option<Instant> = None;
@@ -340,18 +364,23 @@ where
                 needs_redraw = true;
             }
 
-            Some(outcome) = plugin_cmd_rx.recv() => {
+            Some(outcome) = background_rx.plugin_cmd.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
                 needs_redraw = true;
             }
 
-            Some(outcome) = shell_cmd_rx.recv() => {
+            Some(outcome) = background_rx.shell_cmd.recv() => {
                 app.record_shell_result(
                     outcome.command,
                     outcome.output,
                     outcome.exit_code,
                     outcome.inject,
                 );
+                needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.clipboard_paste.recv() => {
+                apply_clipboard_paste_outcome(app, outcome);
                 needs_redraw = true;
             }
 
@@ -489,6 +518,10 @@ where
         AppAction::ShowStats(range) => handle_show_stats(ctx.app, range),
 
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
+
+        AppAction::PasteClipboard => {
+            spawn_clipboard_paste(ctx.app, &ctx.background_tx.clipboard_paste);
+        }
 
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
 
@@ -694,6 +727,38 @@ fn handle_show_stats(app: &mut App, range: StatsRange) {
 
 fn copy_and_report(app: &mut App, text: &str) {
     copy_and_report_to(app, &mut io::stdout(), text);
+}
+
+fn spawn_clipboard_paste(app: &App, tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
+    let max_bytes = app.attachment_max_bytes();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let outcome =
+            match tokio::task::spawn_blocking(move || crate::clipboard::read_clipboard(max_bytes))
+                .await
+            {
+                Ok(Ok(content)) => Ok(content),
+                Ok(Err(err)) => Err(format!("{err:#}")),
+                Err(err) => Err(err.to_string()),
+            };
+        _ = tx.send(outcome);
+    });
+}
+
+fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPasteOutcome) {
+    match outcome {
+        Ok(crate::clipboard::ClipboardContent::Image { media_type, bytes }) => {
+            app.attach_bytes(&bytes, media_type, None);
+        }
+
+        Ok(crate::clipboard::ClipboardContent::Text(text)) => {
+            app.handle_paste(text);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("clipboard paste failed: {err}"));
+        }
+    }
 }
 
 fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {

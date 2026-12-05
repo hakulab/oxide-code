@@ -868,3 +868,98 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
     app.handle_paste("pasted text".into());
     assert!(app.active_hint().is_none());
 }
+
+#[test]
+fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use ox_core::message::{AttachmentSource, ContentBlock};
+
+    let mut app = App::new("test-model");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+    let b64 = STANDARD.encode(png_bytes);
+    let uri = format!("data:image/png;base64,{b64}");
+
+    app.handle_paste_with_remote(uri, false);
+
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(
+        app.pending_attachments()[0].block,
+        ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("pasted-image.png".into()),
+            source: AttachmentSource::Base64 { data: b64 },
+        }
+    );
+
+    let mut small_app = App::new("test-model").with_attachment_max_bytes(8);
+    let big_uri = format!("data:image/png;base64,{}", "!".repeat(64));
+    small_app.handle_paste_with_remote(big_uri, false);
+    assert_eq!(small_app.input(), "");
+    assert_eq!(small_app.pending_attachments(), []);
+    let Some(TranscriptEntry::System(msg)) = small_app.entries().last() else {
+        panic!("expected system notice for oversized data URI");
+    };
+    assert!(msg.contains("exceeds max attachment size"));
+
+    let mut utf8_app = App::new("test-model");
+    utf8_app.handle_paste_with_remote("你好 🎉".into(), false);
+    assert_eq!(utf8_app.input(), "你好 🎉");
+
+    let mut default_names = App::new("test-model");
+    for (mime, expected_name) in [
+        ("image/png", "clipboard.png"),
+        ("image/jpeg", "clipboard.jpg"),
+        ("image/webp", "clipboard.webp"),
+        ("image/gif", "clipboard.gif"),
+        ("application/pdf", "clipboard.bin"),
+    ] {
+        default_names.attach_bytes(b"1234", mime, None);
+        assert!(
+            default_names
+                .pending_attachments()
+                .last()
+                .expect("staged")
+                .label
+                .contains(expected_name)
+        );
+    }
+
+    let mut tiny = App::new("test-model").with_attachment_max_bytes(2);
+    tiny.attach_bytes(b"1234", "image/png", None);
+    assert_eq!(tiny.pending_attachments(), []);
+    assert!(matches!(
+        tiny.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("failed to attach image")
+    ));
+}
+
+#[test]
+fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
+    let mut app = App::new("test-model");
+    app.handle_paste_with_remote("/Users/alice/Desktop/screenshot.png".into(), true);
+
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments(), []);
+    let Some(TranscriptEntry::System(msg)) = app.entries().last() else {
+        panic!("expected system notice for missing remote media path");
+    };
+    assert!(msg.contains("OX_CLIPBOARD_SOCK"));
+    assert!(msg.contains("ox clip-serve"));
+    assert!(msg.contains("data:image/...;base64,..."));
+    assert!(msg.contains("scp"));
+}
+
+#[test]
+fn paste_clipboard_keybindings_return_paste_clipboard_action() {
+    let mut app = App::new("test-model");
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+        Some(AppAction::PasteClipboard)
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT)),
+        Some(AppAction::PasteClipboard)
+    );
+}

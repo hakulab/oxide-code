@@ -1,5 +1,6 @@
 //! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
 
+mod clip_serve;
 mod headless;
 mod interactive;
 mod logging;
@@ -18,6 +19,7 @@ use ox_core::client::{ReasoningEffort, Request};
 use ox_core::message::Message;
 use ox_core::trust::TrustDecision;
 
+use crate::clip_serve::run_clip_serve;
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
@@ -179,6 +181,12 @@ enum Command {
     Acp(WorkspaceArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
+    /// Serve the local OS clipboard over a Unix domain socket for SSH forwarding.
+    ClipServe {
+        /// Path to the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock` or `$XDG_CACHE_HOME/ox/clip.sock`).
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+    },
     /// Send a single prompt to a configured provider and stream the response.
     Complete {
         /// Prompt and provider flags.
@@ -242,6 +250,7 @@ pub async fn run() -> Result<()> {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
         Some(
             Command::Acp(_)
+            | Command::ClipServe { .. }
             | Command::Complete { .. }
             | Command::Run(_)
             | Command::Sessions { .. }
@@ -256,6 +265,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
         Some(Command::Acp(acp)) => run_acp(acp).await,
         Some(Command::Chat(chat)) => run_chat(chat).await,
+        Some(Command::ClipServe { socket }) => run_clip_serve(socket).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
@@ -586,6 +596,24 @@ mod tests {
             Some(SessionMode::Fork("s1".into()))
         );
         assert_eq!(SessionArgs::default().to_mode(), Some(SessionMode::New));
+    }
+
+    #[test]
+    fn cli_parses_clip_serve_subcommand() {
+        let cli = Cli::try_parse_from(["ox", "clip-serve"]).expect("parse ox clip-serve");
+        assert!(matches!(
+            cli.command,
+            Some(Command::ClipServe { socket: None })
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "clip-serve", "--socket", "/tmp/custom.sock"])
+            .expect("parse ox clip-serve --socket");
+        assert!(matches!(
+            cli.command,
+            Some(Command::ClipServe {
+                socket: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/custom.sock")
+        ));
     }
 
     #[test]

@@ -1,8 +1,11 @@
 //! Bracketed paste normalization, long-paste folding chip storage, and pasted media path parsing.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
 use ox_core::attachments::infer_media_type;
 
@@ -268,7 +271,175 @@ const fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
+/// Decoded image payload extracted from a pasted `data:image/...;base64,...` URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PastedImageData {
+    /// Validated MIME media type (`image/png`, `image/jpeg`, `image/webp`, or `image/gif`).
+    pub(crate) media_type: &'static str,
+    /// Suggested attachment filename matching `media_type`.
+    pub(crate) filename: &'static str,
+    /// Raw decoded image bytes.
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Parses a pasted `data:image/(png|jpeg|webp|gif);base64,<payload>` URI, checking `max_bytes`
+/// before allocating/decoding base64 and validating magic bytes against the declared image type.
+///
+/// Returns `None` when `text` is not a recognized image data URI (so ordinary text or snippet
+/// examples fall through to normal text paste), `Some(Err(reason))` when the payload exceeds
+/// `max_bytes`, and `Some(Ok(data))` when decoded and validated.
+#[must_use]
+pub(crate) fn parse_pasted_data_uri(
+    text: &str,
+    max_bytes: usize,
+) -> Option<Result<PastedImageData, String>> {
+    let trimmed = text.trim();
+    if !trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data:"))
+    {
+        return None;
+    }
+    let (header, payload) = trimmed[5..].split_once(',')?;
+    let (raw_mime, encoding) = header.split_once(';')?;
+    if !encoding.trim().eq_ignore_ascii_case("base64") {
+        return None;
+    }
+
+    let (media_type, filename) = match raw_mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => ("image/png", "pasted-image.png"),
+        "image/jpeg" => ("image/jpeg", "pasted-image.jpg"),
+        "image/webp" => ("image/webp", "pasted-image.webp"),
+        "image/gif" => ("image/gif", "pasted-image.gif"),
+        _ => return None,
+    };
+
+    let encoded_len = payload
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .count();
+    if encoded_len == 0 {
+        return None;
+    }
+    let max_encoded_len = max_bytes.div_ceil(3).saturating_mul(4);
+    if encoded_len > max_encoded_len {
+        return Some(Err(format!(
+            "pasted image data URI exceeds max attachment size ({max_bytes} bytes)"
+        )));
+    }
+
+    let mut compact = String::with_capacity(encoded_len);
+    for ch in payload.chars() {
+        if !ch.is_ascii_whitespace() {
+            compact.push(ch);
+        }
+    }
+
+    let bytes = BASE64_STANDARD.decode(&compact).ok()?;
+    if bytes.len() > max_bytes {
+        return Some(Err(format!(
+            "pasted image ({} bytes) exceeds max attachment size ({max_bytes} bytes)",
+            bytes.len()
+        )));
+    }
+    let sniffed = infer_media_type(None, &bytes);
+    if sniffed != media_type {
+        return None;
+    }
+
+    Some(Ok(PastedImageData {
+        media_type,
+        filename,
+        bytes,
+    }))
+}
+
+/// Parses pasted text that looks like one or more local media file paths (for example from
+/// drag-and-drop on a local workstation) that do not exist on the current host.
+#[must_use]
+pub(crate) fn parse_missing_local_media_paths(text: &str) -> Vec<PathBuf> {
+    let trimmed = text.trim();
+    if looks_like_windows_drive_path(trimmed) && !trimmed.contains(['\n', '\r']) {
+        let path = PathBuf::from(trimmed);
+        if has_media_extension(&path) && fs::metadata(&path).is_err() {
+            return vec![path];
+        }
+        return Vec::new();
+    }
+
+    let Some(tokens) = tokenize_pasted_paths(text) else {
+        return Vec::new();
+    };
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let mut paths = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let is_file_uri = token.starts_with("file://");
+        let Some(path) = parse_single_path_token(&token) else {
+            return Vec::new();
+        };
+        if !is_file_uri && !looks_like_local_path(&token) {
+            return Vec::new();
+        }
+        if !has_media_extension(&path) {
+            return Vec::new();
+        }
+        if fs::metadata(&path).is_ok() {
+            return Vec::new();
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+fn looks_like_windows_drive_path(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+fn looks_like_local_path(token: &str) -> bool {
+    token.starts_with('/')
+        || token.starts_with("~/")
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || looks_like_windows_drive_path(token)
+}
+
+fn has_media_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "pdf"
+            | "svg"
+            | "wav"
+            | "mp3"
+            | "mp4"
+            | "mov"
+            | "webm"
+    )
+}
+
 fn is_attachable_media_file(path: &Path) -> bool {
+    // Inspect metadata before opening so FIFOs and device nodes never block `File::open`.
+    let Ok(pre_meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !pre_meta.is_file() {
+        return false;
+    }
     let Ok(mut file) = File::open(path) else {
         return false;
     };
@@ -454,6 +625,148 @@ mod tests {
         );
         assert_eq!(
             parse_pasted_file_paths("hello world"),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn parse_pasted_data_uri_decodes_valid_images_and_rejects_mismatches() {
+        const LIMIT: usize = 1024;
+        let png = b"\x89PNG\r\n\x1a\nfake-png";
+        let png_uri = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png));
+        assert_eq!(
+            parse_pasted_data_uri(&png_uri, LIMIT),
+            Some(Ok(PastedImageData {
+                media_type: "image/png",
+                filename: "pasted-image.png",
+                bytes: png.to_vec(),
+            }))
+        );
+
+        let jpeg = b"\xFF\xD8\xFF\xE0fake-jpg";
+        let jpeg_b64 = BASE64_STANDARD.encode(jpeg);
+        let wrapped = format!("  DATA:IMAGE/JPEG;BASE64,{jpeg_b64}\n");
+        assert_eq!(
+            parse_pasted_data_uri(&wrapped, LIMIT),
+            Some(Ok(PastedImageData {
+                media_type: "image/jpeg",
+                filename: "pasted-image.jpg",
+                bytes: jpeg.to_vec(),
+            }))
+        );
+
+        let webp = b"RIFF\x00\x00\x00\x00WEBPfake";
+        let webp_uri = format!("data:image/webp;base64,{}", BASE64_STANDARD.encode(webp));
+        assert_eq!(
+            parse_pasted_data_uri(&webp_uri, LIMIT),
+            Some(Ok(PastedImageData {
+                media_type: "image/webp",
+                filename: "pasted-image.webp",
+                bytes: webp.to_vec(),
+            }))
+        );
+
+        let gif = b"GIF89a-fake";
+        let gif_uri = format!("data:image/gif;base64,{}", BASE64_STANDARD.encode(gif));
+        assert_eq!(
+            parse_pasted_data_uri(&gif_uri, LIMIT),
+            Some(Ok(PastedImageData {
+                media_type: "image/gif",
+                filename: "pasted-image.gif",
+                bytes: gif.to_vec(),
+            }))
+        );
+
+        assert_eq!(parse_pasted_data_uri("你好", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("🎉🚀✨", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("日本語テスト", LIMIT), None);
+
+        let oversized_invalid_b64 = format!("data:image/png;base64,{}", "!".repeat(40));
+        let err = parse_pasted_data_uri(&oversized_invalid_b64, 12)
+            .expect("oversized data URI should return Err")
+            .expect_err("expected size error");
+        assert!(err.contains("exceeds max attachment size"));
+
+        let bad_magic = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(b"hello"));
+        assert_eq!(parse_pasted_data_uri(&bad_magic, LIMIT), None);
+
+        assert_eq!(
+            parse_pasted_data_uri("data:image/png;base64,!!!", LIMIT),
+            None
+        );
+        assert_eq!(
+            parse_pasted_data_uri("data:image/png;base64,   ", LIMIT),
+            None
+        );
+        assert_eq!(
+            parse_pasted_data_uri("data:image/png;utf8,abc", LIMIT),
+            None
+        );
+        assert_eq!(parse_pasted_data_uri("data:image/png", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("data:image/png,abc", LIMIT), None);
+        let decoded_over = parse_pasted_data_uri(
+            &format!("data:image/png;base64,{}", BASE64_STANDARD.encode(b"123")),
+            2,
+        )
+        .expect("decoded size error")
+        .expect_err("expected size error");
+        assert!(decoded_over.contains("exceeds max attachment size"));
+        assert_eq!(
+            parse_pasted_data_uri(
+                &format!("data:text/plain;base64,{}", BASE64_STANDARD.encode(b"hi")),
+                LIMIT,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_missing_local_media_paths_detects_nonexistent_media_paths() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let existing_png = dir.path().join("exists.png");
+        std::fs::write(&existing_png, b"\x89PNG\r\n\x1a\n").expect("write png");
+
+        assert_eq!(
+            parse_missing_local_media_paths("/Users/alice/Desktop/screenshot.png"),
+            vec![PathBuf::from("/Users/alice/Desktop/screenshot.png")]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("./local-shot.webp ~/other.gif"),
+            vec![
+                PathBuf::from("./local-shot.webp"),
+                PathBuf::from("~/other.gif"),
+            ]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("file:///Users/alice/my%20doc.pdf"),
+            vec![PathBuf::from("/Users/alice/my doc.pdf")]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("C:\\Users\\alice\\photo.jpg"),
+            vec![PathBuf::from("C:\\Users\\alice\\photo.jpg")]
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("C:\\Users\\alice\\notes.txt"),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths(&existing_png.display().to_string()),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("   "),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("'/unclosed.png"),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("just some normal text"),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            parse_missing_local_media_paths("/nonexistent/notes.txt"),
             Vec::<PathBuf>::new()
         );
     }

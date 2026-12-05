@@ -25,6 +25,7 @@ nixos
 nixpkgs
 nocapture
 noindex
+osascript
 oxalica
 pkgs
 pname
@@ -47,4 +48,5 @@ unpoisoned
 usize
 WakaTime
 workerd
+xclip
 xhigh

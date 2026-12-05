@@ -299,3 +299,32 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
 }
+
+#[test]
+fn apply_clipboard_paste_outcome_handles_image_text_and_error() {
+    let mut app = App::new("test-model");
+
+    super::super::apply_clipboard_paste_outcome(
+        &mut app,
+        Ok(crate::clipboard::ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\nclip".to_vec(),
+        }),
+    );
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert!(app.pending_attachments()[0].label.contains("clipboard.png"));
+
+    super::super::apply_clipboard_paste_outcome(
+        &mut app,
+        Ok(crate::clipboard::ClipboardContent::Text(
+            "pasted from clip".into(),
+        )),
+    );
+    assert_eq!(app.input(), "pasted from clip");
+
+    super::super::apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
+    ));
+}
