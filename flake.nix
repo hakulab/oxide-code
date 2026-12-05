@@ -90,7 +90,7 @@
               "ox-plugin-compaction"
             ];
             meta = {
-              description = "Reference conversation compaction plugin for oxide-code";
+              description = "Conversation compaction plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
               license = pkgs.lib.licenses.mit;
               mainProgram = "ox-plugin-compaction";
@@ -107,7 +107,7 @@
               "ox-plugin-mcp"
             ];
             meta = {
-              description = "MCP client plugin for oxide-code";
+              description = "MCP bridge plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
               license = pkgs.lib.licenses.mit;
               mainProgram = "ox-plugin-mcp";
@@ -124,7 +124,7 @@
               "ox-plugin-stats"
             ];
             meta = {
-              description = "Reference /stats usage summary plugin for oxide-code";
+              description = "Usage statistics (/stats) plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
               license = pkgs.lib.licenses.mit;
               mainProgram = "ox-plugin-stats";
