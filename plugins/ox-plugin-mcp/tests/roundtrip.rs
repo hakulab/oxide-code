@@ -117,10 +117,9 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 1. initialize
     stdin
         .write_all(
-            concat!(
-                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}"#,
-                "\n"
-            )
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
+            "#}
             .as_bytes(),
         )
         .await
@@ -136,10 +135,9 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 2. tool/call -> stdio server
     stdin
         .write_all(
-            concat!(
-                r#"{"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"local__echo","arguments":{"text":"hi"}}}"#,
-                "\n"
-            )
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"local__echo","arguments":{"text":"hi"}}}
+            "#}
             .as_bytes(),
         )
         .await
@@ -152,10 +150,9 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 3. tool/call -> HTTP SSE server
     stdin
         .write_all(
-            concat!(
-                r#"{"jsonrpc":"2.0","id":3,"method":"tool/call","params":{"name":"remote__fail","arguments":{}}}"#,
-                "\n"
-            )
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":3,"method":"tool/call","params":{"name":"remote__fail","arguments":{}}}
+            "#}
             .as_bytes(),
         )
         .await
@@ -168,10 +165,9 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     // 4. shutdown
     stdin
         .write_all(
-            concat!(
-                r#"{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}"#,
-                "\n"
-            )
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}
+            "#}
             .as_bytes(),
         )
         .await

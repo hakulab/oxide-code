@@ -540,7 +540,7 @@ mod tests {
         // Hidden files and non-toml files are skipped.
         fs::write(
             root.join("config.d/.hidden.toml"),
-            concat!(r#"default_model = "bad""#, "\n"),
+            r#"default_model = "bad""#,
         )
         .unwrap();
         fs::write(root.join("config.d/README.md"), "not toml\n").unwrap();
@@ -568,11 +568,7 @@ mod tests {
         .unwrap();
 
         fs::create_dir_all(root.join("profiles")).unwrap();
-        fs::write(
-            root.join("profiles/daily.toml"),
-            concat!(r#"model = "fast""#, "\n"),
-        )
-        .unwrap();
+        fs::write(root.join("profiles/daily.toml"), r#"model = "fast""#).unwrap();
 
         fs::create_dir_all(root.join("hooks")).unwrap();
         fs::write(
@@ -625,11 +621,7 @@ mod tests {
         let root = dir.path();
 
         fs::create_dir_all(root.join("providers")).unwrap();
-        fs::write(
-            root.join("providers/google.toml"),
-            concat!(r#"wire = "google""#, "\n"),
-        )
-        .unwrap();
+        fs::write(root.join("providers/google.toml"), r#"wire = "google""#).unwrap();
 
         let loaded = Config::load_from_dir(root).unwrap();
         assert_eq!(loaded.config.providers["google"].wire, ProviderWire::Google);
@@ -647,11 +639,7 @@ mod tests {
         fs::create_dir_all(pkg_a.join("skills")).unwrap();
         fs::create_dir_all(pkg_a.join("prompts")).unwrap();
         fs::create_dir_all(pkg_a.join("themes")).unwrap();
-        fs::write(
-            pkg_a.join("package.toml"),
-            concat!(r#"name = "alpha""#, "\n"),
-        )
-        .unwrap();
+        fs::write(pkg_a.join("package.toml"), r#"name = "alpha""#).unwrap();
         fs::write(
             pkg_a.join("providers/shared.toml"),
             indoc! {r#"
@@ -729,11 +717,7 @@ mod tests {
         fs::create_dir_all(&pkg).unwrap();
         fs::create_dir_all(&user_root).unwrap();
 
-        fs::write(
-            pkg.join("config.toml"),
-            concat!(r#"default_model = "hijack""#, "\n"),
-        )
-        .unwrap();
+        fs::write(pkg.join("config.toml"), r#"default_model = "hijack""#).unwrap();
         fs::write(
             user_root.join("config.toml"),
             format!("package_roots = [\"{}\"]\n", pkg.display()),
@@ -749,11 +733,7 @@ mod tests {
             }
         ));
 
-        fs::write(
-            pkg.join("config.toml"),
-            concat!(r#"theme = "hijack""#, "\n"),
-        )
-        .unwrap();
+        fs::write(pkg.join("config.toml"), r#"theme = "hijack""#).unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(
             err,
@@ -779,7 +759,7 @@ mod tests {
 
         fs::write(
             pkg.join("config.toml"),
-            concat!(r#"package_roots = ["/tmp/nested"]"#, "\n"),
+            r#"package_roots = ["/tmp/nested"]"#,
         )
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
@@ -804,7 +784,7 @@ mod tests {
         fs::create_dir_all(&ro_root).unwrap();
 
         let store_cfg = store.join("config.toml");
-        fs::write(&store_cfg, concat!(r#"default_model = "ro-model""#, "\n")).unwrap();
+        fs::write(&store_cfg, r#"default_model = "ro-model""#).unwrap();
         fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o444)).unwrap();
 
         let linked_cfg = ro_root.join("config.toml");
@@ -842,12 +822,12 @@ mod tests {
         fs::create_dir_all(root.join("config.d/subdir.toml")).unwrap();
         fs::write(
             root.join("config.d/02-second.toml"),
-            concat!(r#"default_model = "second""#, "\n"),
+            r#"default_model = "second""#,
         )
         .unwrap();
         fs::write(
             root.join("config.d/01-first.toml"),
-            concat!(r#"default_model = "first""#, "\n"),
+            r#"default_model = "first""#,
         )
         .unwrap();
 
@@ -953,7 +933,7 @@ mod tests {
         .unwrap();
         fs::write(
             user_root.join("config.toml"),
-            concat!(r#"package_roots = ["../pkg-rel"]"#, "\n"),
+            r#"package_roots = ["../pkg-rel"]"#,
         )
         .unwrap();
 
@@ -969,7 +949,7 @@ mod tests {
 
         // Package config.d drop-ins must also reject top-level scalars.
         let bad_drop_in = pkg.join("config.d/01-bad.toml");
-        fs::write(&bad_drop_in, concat!(r#"theme = "hijack""#, "\n")).unwrap();
+        fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(
             err,
