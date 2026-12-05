@@ -29,6 +29,17 @@ pub fn format_skill_block(name: &str, body: &str) -> String {
     }
 }
 
+/// Formats a user-invoked skill prompt with trimmed [`format_skill_block`] and optional `args`.
+#[must_use]
+pub fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
+    let block = format_skill_block(name, body.trim());
+    if args.is_empty() {
+        block
+    } else {
+        format!("{block}\n\n{args}")
+    }
+}
+
 /// Errors produced while parsing or loading a skill.
 #[derive(Debug, thiserror::Error)]
 pub enum SkillError {
@@ -477,6 +488,36 @@ mod tests {
         let path = skill_dir.join(SKILL_FILENAME);
         std::fs::write(&path, contents).expect("write SKILL.md");
         path
+    }
+
+    #[test]
+    fn format_skill_prompt_omits_trailing_section_when_args_empty() {
+        let prompt = format_skill_prompt("review", "\nCheck edge cases.\n", "");
+        assert_eq!(
+            prompt,
+            indoc! {r#"
+                <skill name="review">
+                Check edge cases.
+                </skill>
+            "#}
+            .trim_end()
+        );
+    }
+
+    #[test]
+    fn format_skill_prompt_appends_non_empty_args() {
+        let prompt = format_skill_prompt("review", "\nCheck edge cases.\n", "focus on auth");
+        assert_eq!(
+            prompt,
+            indoc! {r#"
+                <skill name="review">
+                Check edge cases.
+                </skill>
+
+                focus on auth
+            "#}
+            .trim_end()
+        );
     }
 
     #[test]

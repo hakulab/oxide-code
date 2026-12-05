@@ -21,17 +21,7 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register(
         "clear-screen",
         "Redraw screen and hide earlier turns (keeps history)",
-        |args| {
-            if args.is_empty() {
-                CommandEffect::ClearScreen(None)
-            } else if let Ok(keep) = args.parse::<usize>() {
-                CommandEffect::ClearScreen(Some(keep))
-            } else {
-                CommandEffect::SystemMessage(format!(
-                    "invalid turn count for /clear-screen: {args}"
-                ))
-            }
-        },
+        handle_clear_screen_command,
     );
     registry.register(
         "compact",
@@ -59,15 +49,7 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register(
         "fork",
         "Fork the active session (optionally up to a user turn index)",
-        |args| {
-            if args.is_empty() {
-                CommandEffect::Fork(None)
-            } else if let Ok(turn) = args.parse::<usize>() {
-                CommandEffect::Fork(Some(turn))
-            } else {
-                CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
-            }
-        },
+        handle_fork_command,
     );
     registry.register_with_context(
         CommandSpec {
@@ -81,30 +63,6 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
     });
-    register_session_builtins(registry);
-    registry.register_with_context(
-        CommandSpec {
-            name: "stats".into(),
-            description: "Show token usage statistics ([day|week|month|all])".into(),
-            usage: Some("[day|week|month|all]".into()),
-            source: CommandSource::BuiltIn,
-        },
-        |args, _| match args {
-            "" | "all" => CommandEffect::ShowStats(StatsRange::All),
-            "day" => CommandEffect::ShowStats(StatsRange::Day),
-            "week" => CommandEffect::ShowStats(StatsRange::Week),
-            "month" => CommandEffect::ShowStats(StatsRange::Month),
-            other => CommandEffect::SystemMessage(format!(
-                "unknown range for /stats: {other} (usage: /stats [day|week|month|all])"
-            )),
-        },
-    );
-    registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
-    registry.register_alias("exit", "quit");
-    registry.register_alias("q", "quit");
-}
-
-fn register_session_builtins(registry: &mut CommandRegistry) {
     registry.register_with_context(
         CommandSpec {
             name: "resume".into(),
@@ -112,22 +70,25 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
             usage: Some("[id]".into()),
             source: CommandSource::BuiltIn,
         },
-        |args, _| {
-            let id = (!args.is_empty()).then(|| args.to_owned());
-            CommandEffect::OpenResume(id)
-        },
+        handle_resume_command,
     );
     registry.register(
         "rewind",
         "Rewind conversation to an earlier user turn",
-        |args| match args {
-            "" => CommandEffect::OpenRewind { prefill: true },
-            "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
-            other => CommandEffect::SystemMessage(format!(
-                "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
-            )),
-        },
+        handle_rewind_command,
     );
+    registry.register_with_context(
+        CommandSpec {
+            name: "stats".into(),
+            description: "Show token usage statistics ([day|week|month|all])".into(),
+            usage: Some("[day|week|month|all]".into()),
+            source: CommandSource::BuiltIn,
+        },
+        handle_stats_command,
+    );
+    registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
+    registry.register_alias("exit", "quit");
+    registry.register_alias("q", "quit");
 }
 
 /// Formats a [`UsageSummary`] for `range` as a Markdown report with totals and per-model breakdown.
@@ -179,15 +140,6 @@ pub fn format_usage_summary_markdown(range: StatsRange, summary: &UsageSummary) 
     lines.join("\n")
 }
 
-pub(super) fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
-    let block = ox_core::skills::format_skill_block(name, body.trim());
-    if args.is_empty() {
-        block
-    } else {
-        format!("{block}\n\n{args}")
-    }
-}
-
 fn format_count(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -198,6 +150,16 @@ fn format_count(value: u64) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+fn handle_clear_screen_command(args: &str) -> CommandEffect {
+    if args.is_empty() {
+        CommandEffect::ClearScreen(None)
+    } else if let Ok(keep) = args.parse::<usize>() {
+        CommandEffect::ClearScreen(Some(keep))
+    } else {
+        CommandEffect::SystemMessage(format!("invalid turn count for /clear-screen: {args}"))
+    }
 }
 
 fn handle_compact_command(args: &str) -> CommandEffect {
@@ -271,6 +233,43 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
     };
 
     CommandEffect::WriteFile { path, content }
+}
+
+fn handle_fork_command(args: &str) -> CommandEffect {
+    if args.is_empty() {
+        CommandEffect::Fork(None)
+    } else if let Ok(turn) = args.parse::<usize>() {
+        CommandEffect::Fork(Some(turn))
+    } else {
+        CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
+    }
+}
+
+fn handle_resume_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let id = (!args.is_empty()).then(|| args.to_owned());
+    CommandEffect::OpenResume(id)
+}
+
+fn handle_rewind_command(args: &str) -> CommandEffect {
+    match args {
+        "" => CommandEffect::OpenRewind { prefill: true },
+        "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
+        other => CommandEffect::SystemMessage(format!(
+            "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
+        )),
+    }
+}
+
+fn handle_stats_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    match args {
+        "" | "all" => CommandEffect::ShowStats(StatsRange::All),
+        "day" => CommandEffect::ShowStats(StatsRange::Day),
+        "week" => CommandEffect::ShowStats(StatsRange::Week),
+        "month" => CommandEffect::ShowStats(StatsRange::Month),
+        other => CommandEffect::SystemMessage(format!(
+            "unknown range for /stats: {other} (usage: /stats [day|week|month|all])"
+        )),
+    }
 }
 
 #[cfg(test)]

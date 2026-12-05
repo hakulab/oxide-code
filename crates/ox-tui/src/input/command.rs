@@ -311,7 +311,7 @@ impl CommandRegistry {
                     source: CommandSource::Skill,
                 },
                 move |args, _| match registry.load_body(&skill_name) {
-                    Ok(body) => CommandEffect::SubmitPrompt(builtins::format_skill_prompt(
+                    Ok(body) => CommandEffect::SubmitPrompt(ox_core::skills::format_skill_prompt(
                         &skill_name,
                         &body,
                         args,
