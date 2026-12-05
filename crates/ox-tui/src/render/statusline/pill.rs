@@ -5,8 +5,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::{
-    RightAlignOpts, StatusContext, append_right_aligned, context_tier_style, contrast_fg_for,
-    format_tokens_k,
+    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, append_right_aligned,
+    context_tier_style, contrast_fg_for, fit_status_segments, format_tokens_k,
+    segment_can_truncate, segment_drop_priority,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -23,8 +24,21 @@ pub(super) fn render_pill_bar(
     theme: &Theme,
 ) -> Line<'static> {
     let bar_style = track_style(theme);
-    let left_spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
-    let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
+    let mut left_slots = collect_pill_slots(&config.left, config.context_thresholds, ctx, theme);
+    let mut right_slots = collect_pill_slots(&config.right, config.context_thresholds, ctx, theme);
+    fit_status_segments(
+        &mut left_slots,
+        &mut right_slots,
+        FitBudget {
+            available: usize::from(ctx.width).saturating_sub(2),
+            sep_width: 1,
+            min_gap: 1,
+            ascii: ctx.ascii,
+        },
+    );
+
+    let left_spans = build_pill_spans(&left_slots, ctx, theme);
+    let right_spans = build_pill_spans(&right_slots, ctx, theme);
     if left_spans.is_empty() && right_spans.is_empty() {
         return Line::default();
     }
@@ -47,39 +61,55 @@ pub(super) fn render_pill_bar(
     Line::from(spans)
 }
 
-fn render_pill_group(
+fn collect_pill_slots(
     segments: &[StatusSegment],
     thresholds: ContextThresholds,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Vec<SegmentSlot<(Option<Color>, Style)>> {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let (label, pill_bg, body_style) =
+                render_pill_segment(segment, thresholds, ctx, theme)?;
+            let overhead = if ctx.ascii || pill_bg.is_some() { 2 } else { 0 };
+            Some(SegmentSlot {
+                label,
+                overhead,
+                can_truncate: segment_can_truncate(segment),
+                drop_priority: segment_drop_priority(segment),
+                payload: (pill_bg, body_style),
+            })
+        })
+        .collect()
+}
+
+fn build_pill_spans(
+    slots: &[SegmentSlot<(Option<Color>, Style)>],
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     let bar_style = track_style(theme);
     let mut out = Vec::new();
-    let mut first = true;
 
-    for segment in segments {
-        let Some((label, pill_bg, body_style)) =
-            render_pill_segment(segment, thresholds, ctx, theme)
-        else {
-            continue;
-        };
-        if !first {
+    for (idx, slot) in slots.iter().enumerate() {
+        if idx > 0 {
             out.push(Span::styled(" ", bar_style));
         }
+        let (pill_bg, body_style) = slot.payload;
         if ctx.ascii {
             let cap_style = bar_style.patch(theme.chrome.muted);
             out.push(Span::styled("[", cap_style));
-            out.push(Span::styled(label, body_style));
+            out.push(Span::styled(slot.label.clone(), body_style));
             out.push(Span::styled("]", cap_style));
         } else if let Some(bg) = pill_bg {
             let cap_style = bar_style.fg(bg);
             out.push(Span::styled("\u{e0b6}", cap_style));
-            out.push(Span::styled(label, body_style));
+            out.push(Span::styled(slot.label.clone(), body_style));
             out.push(Span::styled("\u{e0b4}", cap_style));
         } else {
-            out.push(Span::styled(label, body_style));
+            out.push(Span::styled(slot.label.clone(), body_style));
         }
-        first = false;
     }
 
     out

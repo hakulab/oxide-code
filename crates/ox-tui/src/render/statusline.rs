@@ -12,8 +12,10 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, AppStatus};
+use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::{RenderCtx, Theme};
 
 mod pill;
@@ -228,6 +230,135 @@ struct RightAlignOpts {
     trailing_pad: usize,
     min_gap: usize,
     gap_style: Option<Style>,
+}
+
+const MIN_TRUNCATED_LABEL_WIDTH: usize = 4;
+
+struct SegmentSlot<T> {
+    label: String,
+    overhead: usize,
+    can_truncate: bool,
+    drop_priority: u8,
+    payload: T,
+}
+
+#[derive(Clone, Copy)]
+struct FitBudget {
+    available: usize,
+    sep_width: usize,
+    min_gap: usize,
+    ascii: bool,
+}
+
+const fn segment_can_truncate(segment: &StatusSegment) -> bool {
+    matches!(segment, StatusSegment::Model | StatusSegment::Command(_))
+}
+
+const fn segment_drop_priority(segment: &StatusSegment) -> u8 {
+    match segment {
+        StatusSegment::Model => 0,
+        StatusSegment::Context | StatusSegment::Status | StatusSegment::Command(_) => 1,
+        StatusSegment::Expanded => 2,
+    }
+}
+
+fn group_width<T>(items: &[SegmentSlot<T>], sep_width: usize) -> usize {
+    if items.is_empty() {
+        return 0;
+    }
+    let content: usize = items.iter().map(|i| i.label.width() + i.overhead).sum();
+    content + sep_width.saturating_mul(items.len() - 1)
+}
+
+fn combined_width<T>(
+    left: &[SegmentSlot<T>],
+    right: &[SegmentSlot<T>],
+    budget: FitBudget,
+) -> usize {
+    let lw = group_width(left, budget.sep_width);
+    let rw = group_width(right, budget.sep_width);
+    if !left.is_empty() && !right.is_empty() {
+        lw + budget.min_gap + rw
+    } else {
+        lw + rw
+    }
+}
+
+fn fit_status_segments<T>(
+    left: &mut Vec<SegmentSlot<T>>,
+    right: &mut Vec<SegmentSlot<T>>,
+    budget: FitBudget,
+) {
+    if budget.available == 0 {
+        left.clear();
+        right.clear();
+        return;
+    }
+    if combined_width(left, right, budget) <= budget.available {
+        return;
+    }
+
+    while combined_width(left, right, budget) > budget.available && !right.is_empty() {
+        if left.is_empty() && right.len() == 1 {
+            break;
+        }
+        if let Some((drop_idx, _)) = right
+            .iter()
+            .enumerate()
+            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
+        {
+            right.remove(drop_idx);
+        }
+    }
+
+    if combined_width(left, right, budget) <= budget.available {
+        return;
+    }
+
+    let primary = if left.is_empty() { right } else { left };
+
+    let min_keep = if primary.len() == 1 {
+        1
+    } else {
+        MIN_TRUNCATED_LABEL_WIDTH
+    };
+    for idx in 0..primary.len() {
+        let current = group_width(primary, budget.sep_width);
+        if current <= budget.available {
+            return;
+        }
+        let slot = &mut primary[idx];
+        if !slot.can_truncate {
+            continue;
+        }
+        let label_w = slot.label.width();
+        if label_w <= min_keep {
+            continue;
+        }
+        let overflow = current - budget.available;
+        let reducible = label_w - min_keep;
+        let target = label_w - overflow.min(reducible);
+        slot.label = truncate_to_width(&slot.label, target, budget.ascii);
+    }
+
+    while group_width(primary, budget.sep_width) > budget.available && primary.len() > 1 {
+        if let Some((drop_idx, _)) = primary
+            .iter()
+            .enumerate()
+            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
+        {
+            primary.remove(drop_idx);
+        }
+    }
+
+    if primary.len() == 1 && group_width(primary, budget.sep_width) > budget.available {
+        if primary[0].overhead >= budget.available {
+            primary.clear();
+        } else {
+            let max_label = budget.available - primary[0].overhead;
+            primary[0].label = truncate_to_width(&primary[0].label, max_label, budget.ascii);
+        }
+    }
 }
 
 const DARK_CONTRAST_FG: Color = Color::Rgb(0x1e, 0x1e, 0x2e);

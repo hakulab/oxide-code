@@ -3,9 +3,12 @@
 use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    RightAlignOpts, StatusContext, append_right_aligned, context_tier_style, format_tokens_k,
+    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, append_right_aligned,
+    context_tier_style, fit_status_segments, format_tokens_k, segment_can_truncate,
+    segment_drop_priority,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -26,8 +29,21 @@ pub(super) fn render_plain_bar(
         ctx,
         theme,
     };
-    let left_spans = render_segments(&config.left, &seg_ctx);
-    let right_spans = render_segments(&config.right, &seg_ctx);
+    let mut left_slots = collect_plain_slots(&config.left, &seg_ctx);
+    let mut right_slots = collect_plain_slots(&config.right, &seg_ctx);
+    fit_status_segments(
+        &mut left_slots,
+        &mut right_slots,
+        FitBudget {
+            available: usize::from(ctx.width).saturating_sub(2),
+            sep_width: ctx.separator.width(),
+            min_gap: 2,
+            ascii: ctx.ascii,
+        },
+    );
+
+    let left_spans = build_plain_spans(&left_slots, &seg_ctx);
+    let right_spans = build_plain_spans(&right_slots, &seg_ctx);
     if left_spans.is_empty() && right_spans.is_empty() {
         return Line::default();
     }
@@ -50,27 +66,39 @@ pub(super) fn render_plain_bar(
     Line::from(spans)
 }
 
-fn render_segments(
+fn collect_plain_slots(
     segments: &[StatusSegment],
+    seg_ctx: &SegmentRenderCtx<'_>,
+) -> Vec<SegmentSlot<Style>> {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let span = render_segment(segment, seg_ctx)?;
+            Some(SegmentSlot {
+                label: span.content.into_owned(),
+                overhead: 0,
+                can_truncate: segment_can_truncate(segment),
+                drop_priority: segment_drop_priority(segment),
+                payload: span.style,
+            })
+        })
+        .collect()
+}
+
+fn build_plain_spans(
+    slots: &[SegmentSlot<Style>],
     seg_ctx: &SegmentRenderCtx<'_>,
 ) -> Vec<Span<'static>> {
     let mut out = Vec::new();
-    let mut first = true;
-
-    for segment in segments {
-        let Some(span) = render_segment(segment, seg_ctx) else {
-            continue;
-        };
-        if !first {
+    for (idx, slot) in slots.iter().enumerate() {
+        if idx > 0 {
             out.push(Span::styled(
                 seg_ctx.ctx.separator.to_owned(),
                 seg_ctx.theme.chrome.muted,
             ));
         }
-        out.push(span);
-        first = false;
+        out.push(Span::styled(slot.label.clone(), slot.payload));
     }
-
     out
 }
 

@@ -4,7 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use textwrap::wrap_algorithms::Penalties;
 use textwrap::{Options, WordSplitter, WrapAlgorithm};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 /// Configuration for wrapping a single Ratatui [`Line`].
 #[derive(Debug, Clone)]
@@ -35,6 +35,44 @@ impl<'a> WrapOptions<'a> {
         self.subsequent_indent = spans;
         self
     }
+}
+
+/// Truncates `text` to at most `max_width` display columns, appending an ellipsis (`…` or `...`
+/// when `ascii` is true) if truncation occurs.
+pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
+    if text.width() <= max_width {
+        return text.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+
+    let ellipsis = if ascii {
+        if max_width < 3 {
+            return ".".repeat(max_width);
+        }
+        "..."
+    } else {
+        "…"
+    };
+    let ellipsis_width = ellipsis.width();
+    let target = max_width.saturating_sub(ellipsis_width);
+    if target == 0 {
+        return ellipsis.to_owned();
+    }
+
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if used + ch_width > target {
+            break;
+        }
+        out.push(ch);
+        used += ch_width;
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 /// Wraps a single raw line and returns `(start, end)` byte ranges into `raw_line`.
@@ -196,7 +234,7 @@ mod tests {
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
 
-    use super::{WrapOptions, wrap_line, wrap_lines, wrap_raw_line_ranges};
+    use super::{WrapOptions, truncate_to_width, wrap_line, wrap_lines, wrap_raw_line_ranges};
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
@@ -306,5 +344,30 @@ mod tests {
         let wrapped = wrap_lines(&lines, 6);
         let texts: Vec<String> = wrapped.iter().map(line_text).collect();
         assert_eq!(texts, vec!["hello", "world", "", "ok"]);
+    }
+
+    #[test]
+    fn truncate_to_width_handles_unicode_ascii_cjk_and_tiny_widths() {
+        let cases = [
+            ("hello", 10, false, "hello"),
+            ("hello", 5, false, "hello"),
+            ("hello", 4, false, "hel…"),
+            ("hello", 1, false, "…"),
+            ("hello", 0, false, ""),
+            ("hello world", 8, true, "hello..."),
+            ("hello", 3, true, "..."),
+            ("hello", 2, true, ".."),
+            ("hello", 1, true, "."),
+            ("你好世界", 4, false, "你…"),
+            ("你好世界", 5, false, "你好…"),
+        ];
+
+        for (input, max_width, ascii, expected) in cases {
+            let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(
+                actual, expected,
+                "input={input:?}, max_width={max_width}, ascii={ascii}"
+            );
+        }
     }
 }

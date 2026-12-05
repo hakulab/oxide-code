@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
+use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
 
 /// Maximum visible rows inside a select overlay.
@@ -103,13 +104,14 @@ fn render_select_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let inner_width = usize::from(area.width.saturating_sub(4));
     let mut lines = vec![Line::from(Span::styled(
-        format!("filter: {}", view.filter),
+        truncate_to_width(&format!("filter: {}", view.filter), inner_width, ascii),
         ctx.theme.chrome.muted,
     ))];
     if view.items.is_empty() {
         lines.push(Line::from(Span::styled(
-            "(no matches)",
+            truncate_to_width("(no matches)", inner_width, ascii),
             ctx.theme.chrome.muted,
         )));
     } else {
@@ -125,14 +127,18 @@ fn render_select_overlay(
             } else {
                 ctx.theme.overlay.item
             };
-            lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
+            let fitted = truncate_to_width(item, inner_width.saturating_sub(2), ascii);
+            lines.push(Line::from(Span::styled(format!("{prefix}{fitted}"), style)));
         }
     }
-    let widget = Paragraph::new(lines).block(overlay_block(
-        format!(" {} (Enter select, Esc cancel) ", view.title),
-        ctx.theme.chrome.border_focused,
+    let title = format_overlay_title(
+        view.title,
+        "Enter select, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
         ascii,
-    ));
+    );
+    let widget =
+        Paragraph::new(lines).block(overlay_block(title, ctx.theme.chrome.border_focused, ascii));
     frame.render_widget(widget, area);
 }
 
@@ -145,6 +151,7 @@ fn render_confirm_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let inner_width = usize::from(area.width.saturating_sub(4));
     let yes_style = if selected {
         ctx.theme.overlay.selected
     } else {
@@ -156,7 +163,10 @@ fn render_confirm_overlay(
         ctx.theme.overlay.selected
     };
     let lines = vec![
-        Line::from(Span::styled(message.to_owned(), ctx.theme.overlay.title)),
+        Line::from(Span::styled(
+            truncate_to_width(message, inner_width, ascii),
+            ctx.theme.overlay.title,
+        )),
         Line::default(),
         Line::from(vec![
             Span::styled(" [Yes] ", yes_style),
@@ -164,8 +174,14 @@ fn render_confirm_overlay(
             Span::styled(" [No] ", no_style),
         ]),
     ];
+    let block_title = format_overlay_title(
+        title,
+        "y/n, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
     let widget = Paragraph::new(lines).block(overlay_block(
-        format!(" {title} (y/n, Esc cancel) "),
+        block_title,
         ctx.theme.chrome.border_focused,
         ascii,
     ));
@@ -180,8 +196,15 @@ fn render_input_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let widget = Paragraph::new(value).block(overlay_block(
-        format!(" {title} (Enter confirm, Esc cancel) "),
+    let inner_width = usize::from(area.width.saturating_sub(4));
+    let block_title = format_overlay_title(
+        title,
+        "Enter confirm, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
+    let widget = Paragraph::new(truncate_to_width(value, inner_width, ascii)).block(overlay_block(
+        block_title,
         ctx.theme.chrome.border_focused,
         ascii,
     ));
@@ -220,13 +243,21 @@ fn render_palette_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let inner_width = usize::from(area.width.saturating_sub(4));
+    let query_budget = inner_width.saturating_sub(search_icon.width() + 1);
     let query_span = if palette.query.is_empty() {
-        Span::styled("Type to filter...", ctx.theme.chrome.muted)
+        Span::styled(
+            truncate_to_width("Type to filter...", query_budget, ascii),
+            ctx.theme.chrome.muted,
+        )
     } else {
-        Span::styled(palette.query.to_owned(), ctx.theme.overlay.item)
+        Span::styled(
+            truncate_to_width(palette.query, query_budget, ascii),
+            ctx.theme.overlay.item,
+        )
     };
     let divider_ch = if ascii { "-" } else { "─" };
-    let divider = divider_ch.repeat(usize::from(area.width.saturating_sub(4)));
+    let divider = divider_ch.repeat(inner_width);
 
     let mut lines = vec![
         Line::from(vec![
@@ -237,7 +268,7 @@ fn render_palette_overlay(
     ];
     if palette.entries.is_empty() {
         lines.push(Line::from(Span::styled(
-            "(no matching commands)",
+            truncate_to_width("(no matching commands)", inner_width, ascii),
             ctx.theme.chrome.muted,
         )));
     } else {
@@ -266,23 +297,123 @@ fn render_palette_overlay(
             } else {
                 ctx.theme.chrome.muted
             };
-            let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
-            let mut spans = vec![
-                Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
-                Span::styled(format!("  {}", entry.description), detail_style),
-            ];
-            if let Some(shortcut) = &entry.shortcut {
-                spans.push(Span::styled(format!("  [{shortcut}]"), detail_style));
-            }
-            lines.push(Line::from(spans));
+            lines.push(fit_palette_row(
+                entry,
+                prefix,
+                name_col_width,
+                inner_width,
+                name_style,
+                detail_style,
+                ascii,
+            ));
         }
     }
-    let widget = Paragraph::new(lines).block(overlay_block(
-        format!(" {} (Enter run, Esc cancel) ", palette.title),
-        ctx.theme.chrome.border_focused,
+    let title = format_overlay_title(
+        palette.title,
+        "Enter run, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
         ascii,
-    ));
+    );
+    let widget =
+        Paragraph::new(lines).block(overlay_block(title, ctx.theme.chrome.border_focused, ascii));
     frame.render_widget(widget, area);
+}
+
+fn fit_palette_row(
+    entry: &PaletteEntry,
+    prefix: &str,
+    name_col_width: usize,
+    inner_width: usize,
+    name_style: Style,
+    detail_style: Style,
+    ascii: bool,
+) -> Line<'static> {
+    let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
+    let shortcut_w = shortcut_text
+        .as_deref()
+        .map_or(0, unicode_width::UnicodeWidthStr::width);
+    let full_width = 2 + name_col_width + 2 + entry.description.width() + shortcut_w;
+
+    if full_width <= inner_width {
+        let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
+        let mut spans = vec![
+            Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
+            Span::styled(format!("  {}", entry.description), detail_style),
+        ];
+        if let Some(shortcut) = shortcut_text {
+            spans.push(Span::styled(shortcut, detail_style));
+        }
+        return Line::from(spans);
+    }
+
+    if inner_width == 0 {
+        return Line::default();
+    }
+    let name_budget = inner_width.saturating_sub(2);
+    if entry.name.width() >= name_budget {
+        return Line::from(Span::styled(
+            format!(
+                "{prefix}{}",
+                truncate_to_width(&entry.name, name_budget, ascii)
+            ),
+            name_style,
+        ));
+    }
+
+    let col_width = if name_col_width + 2 < name_budget {
+        name_col_width
+    } else {
+        entry.name.width()
+    };
+    let pad = " ".repeat(col_width.saturating_sub(entry.name.width()));
+    let remaining = inner_width.saturating_sub(2 + col_width);
+    if remaining <= 2 {
+        return Line::from(Span::styled(format!("{prefix}{}", entry.name), name_style));
+    }
+
+    let detail_budget = remaining - 2;
+    let mut spans = vec![Span::styled(
+        format!("{prefix}{}{pad}", entry.name),
+        name_style,
+    )];
+    if let Some(shortcut) = shortcut_text
+        && shortcut_w + 4 <= detail_budget
+    {
+        let desc_budget = detail_budget - shortcut_w;
+        spans.push(Span::styled(
+            format!(
+                "  {}",
+                truncate_to_width(&entry.description, desc_budget, ascii)
+            ),
+            detail_style,
+        ));
+        spans.push(Span::styled(shortcut, detail_style));
+    } else {
+        spans.push(Span::styled(
+            format!(
+                "  {}",
+                truncate_to_width(&entry.description, detail_budget, ascii)
+            ),
+            detail_style,
+        ));
+    }
+    Line::from(spans)
+}
+
+fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {
+    let full = format!(" {title} ({hint}) ");
+    if full.width() <= max_width {
+        return full;
+    }
+    let compact = format!(" {title} ");
+    if compact.width() <= max_width {
+        return compact;
+    }
+    if max_width >= 3 {
+        format!(" {} ", truncate_to_width(title, max_width - 2, ascii))
+    } else {
+        truncate_to_width(title, max_width, ascii)
+    }
 }
 
 fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {

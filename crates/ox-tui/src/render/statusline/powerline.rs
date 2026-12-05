@@ -5,7 +5,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::plain::{SegmentRenderCtx, render_segment};
-use super::{RightAlignOpts, StatusContext, append_right_aligned, contrast_fg_for};
+use super::{
+    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, append_right_aligned, contrast_fg_for,
+    fit_status_segments, segment_can_truncate, segment_drop_priority,
+};
 use crate::style::theme::Theme;
 
 pub(super) fn render_powerline_bar(
@@ -18,15 +21,26 @@ pub(super) fn render_powerline_bar(
         ctx,
         theme,
     };
-    let left_items: Vec<Span<'static>> = config
-        .left
-        .iter()
-        .filter_map(|seg| render_segment(seg, &seg_ctx))
+    let mut left_slots = collect_powerline_slots(&config.left, &seg_ctx);
+    let mut right_slots = collect_powerline_slots(&config.right, &seg_ctx);
+    fit_status_segments(
+        &mut left_slots,
+        &mut right_slots,
+        FitBudget {
+            available: usize::from(ctx.width),
+            sep_width: 0,
+            min_gap: 1,
+            ascii: ctx.ascii,
+        },
+    );
+
+    let left_items: Vec<Span<'static>> = left_slots
+        .into_iter()
+        .map(|slot| Span::styled(slot.label, slot.payload))
         .collect();
-    let right_items: Vec<Span<'static>> = config
-        .right
-        .iter()
-        .filter_map(|seg| render_segment(seg, &seg_ctx))
+    let right_items: Vec<Span<'static>> = right_slots
+        .into_iter()
+        .map(|slot| Span::styled(slot.label, slot.payload))
         .collect();
 
     let left_chevron = if ctx.ascii { ">" } else { "\u{e0b0}" };
@@ -46,6 +60,25 @@ pub(super) fn render_powerline_bar(
     );
 
     Line::from(spans)
+}
+
+fn collect_powerline_slots(
+    segments: &[ox_core::config::StatusSegment],
+    seg_ctx: &SegmentRenderCtx<'_>,
+) -> Vec<SegmentSlot<Style>> {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let span = render_segment(segment, seg_ctx)?;
+            Some(SegmentSlot {
+                label: span.content.into_owned(),
+                overhead: 3,
+                can_truncate: segment_can_truncate(segment),
+                drop_priority: segment_drop_priority(segment),
+                payload: span.style,
+            })
+        })
+        .collect()
 }
 
 fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
