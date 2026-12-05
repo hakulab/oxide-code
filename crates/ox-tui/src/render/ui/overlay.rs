@@ -16,6 +16,12 @@ use crate::style::theme::RenderCtx;
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
 
+/// Horizontal padding inside overlay borders (2 cells balances ~2:1 monospace cell aspect ratio).
+const OVERLAY_HORIZONTAL_PADDING: u16 = 2;
+
+/// Total horizontal columns occupied by overlay borders (2) plus left/right padding.
+const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
+
 /// Placeholder displayed inside empty overlay search bars.
 const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
@@ -30,7 +36,7 @@ pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool)
         }
 
         Overlay::Confirm { message, .. } => {
-            let content_width = ctx.width.saturating_sub(4);
+            let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
             let message_rows =
                 u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
                     .unwrap_or(u16::MAX);
@@ -170,7 +176,7 @@ fn render_select_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let mut lines = search_bar_lines(
         view.filter,
         SEARCH_PLACEHOLDER,
@@ -238,7 +244,7 @@ fn render_confirm_overlay(
     } else {
         ctx.theme.overlay.selected
     };
-    let content_width = area.width.saturating_sub(4);
+    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let mut lines = confirm_message_lines(message, content_width, ctx, ascii);
     lines.push(Line::default());
     lines.push(Line::from(vec![
@@ -268,7 +274,7 @@ fn render_input_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let block_title = format_overlay_title(
         title,
         "Enter confirm, Esc cancel",
@@ -315,7 +321,7 @@ fn render_palette_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(4));
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let mut lines = search_bar_lines(
         palette.query,
         SEARCH_PLACEHOLDER,
@@ -484,7 +490,7 @@ fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'
     let block = Block::bordered()
         .title(title)
         .border_style(border_style)
-        .padding(Padding::horizontal(1));
+        .padding(Padding::horizontal(OVERLAY_HORIZONTAL_PADDING));
     if ascii {
         block.border_set(ASCII_BORDER_SET)
     } else {
