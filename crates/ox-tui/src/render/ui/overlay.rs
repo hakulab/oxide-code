@@ -16,6 +16,9 @@ use crate::style::theme::RenderCtx;
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
 
+/// Maximum visible wrapped message rows inside a confirm overlay.
+const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
+
 /// Horizontal padding inside overlay borders (2 cells balances ~2:1 monospace cell aspect ratio).
 const OVERLAY_HORIZONTAL_PADDING: u16 = 2;
 
@@ -152,12 +155,28 @@ fn confirm_message_lines(
         width_opt,
         ascii,
     );
-    let wrapped = wrap_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
     if wrapped.is_empty() {
-        vec![Line::default()]
-    } else {
-        wrapped
+        return vec![Line::default()];
     }
+    if wrapped.len() > MAX_CONFIRM_MESSAGE_LINES {
+        let overflow_text = wrapped[MAX_CONFIRM_MESSAGE_LINES - 1..]
+            .iter()
+            .map(|row| {
+                row.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        wrapped.truncate(MAX_CONFIRM_MESSAGE_LINES - 1);
+        wrapped.push(Line::from(Span::styled(
+            truncate_to_width(&overflow_text, usize::from(content_width), ascii),
+            ctx.theme.overlay.title,
+        )));
+    }
+    wrapped
 }
 
 #[derive(Clone, Copy)]

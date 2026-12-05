@@ -406,8 +406,8 @@ fn narrow_overlays_and_completion_popup_truncate_gracefully() {
         assert!(confirm_screen.contains("[Yes]"), "confirm width={width}");
         if width <= 40 {
             assert!(
-                confirm_screen.contains('…'),
-                "confirm message should truncate at width={width}:\n{confirm_screen}"
+                confirm_screen.contains("workspace?") || confirm_screen.contains('…'),
+                "confirm message should wrap completely or truncate at width={width}:\n{confirm_screen}"
             );
         }
 
