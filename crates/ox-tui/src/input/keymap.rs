@@ -348,9 +348,13 @@ pub enum CommandId {
     KillToLineEnd,
     /// Yank the most recently killed text at the cursor.
     Yank,
-    /// Recall the previous prompt from session history.
+    /// Undo the last edit to the input buffer.
+    Undo,
+    /// Redo the last undone edit to the input buffer.
+    Redo,
+    /// Move up a line in multi-line input or recall the previous prompt from history.
     HistoryPrev,
-    /// Recall the next prompt from session history.
+    /// Move down a line in multi-line input or recall the next prompt from history.
     HistoryNext,
     /// Open interactive reverse search over session prompt history.
     ReverseSearch,
@@ -401,6 +405,8 @@ impl CommandId {
         Self::KillToLineStart,
         Self::KillToLineEnd,
         Self::Yank,
+        Self::Undo,
+        Self::Redo,
         Self::HistoryPrev,
         Self::HistoryNext,
         Self::ReverseSearch,
@@ -440,6 +446,8 @@ impl CommandId {
             Self::KillToLineStart => "kill-to-line-start",
             Self::KillToLineEnd => "kill-to-line-end",
             Self::Yank => "yank",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::HistoryPrev => "history-prev",
             Self::HistoryNext => "history-next",
             Self::ReverseSearch => "reverse-search",
@@ -486,8 +494,10 @@ impl CommandId {
             Self::KillToLineStart => "Kill to start of line",
             Self::KillToLineEnd => "Kill to end of line",
             Self::Yank => "Yank killed text",
-            Self::HistoryPrev => "Previous prompt in history",
-            Self::HistoryNext => "Next prompt in history",
+            Self::Undo => "Undo last input edit",
+            Self::Redo => "Redo last undone input edit",
+            Self::HistoryPrev => "Move up or previous prompt in history",
+            Self::HistoryNext => "Move down or next prompt in history",
             Self::ReverseSearch => "Reverse search prompt history",
             Self::ScrollUp => "Scroll transcript up",
             Self::ScrollDown => "Scroll transcript down",
@@ -650,9 +660,38 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     );
     insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
     insert_chord(bindings, KeyChord::ctrl('y'), CommandId::Yank);
+    insert_chord(bindings, KeyChord::ctrl('_'), CommandId::Undo);
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
+        CommandId::Undo,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(
+            KeyCode::Char('z'),
+            KeyModifiers::SUPER | KeyModifiers::SHIFT,
+        ),
+        CommandId::Redo,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        CommandId::Redo,
+    );
 
     // History and search
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Up),
+        CommandId::HistoryPrev,
+    );
     insert_chord(bindings, KeyChord::ctrl('p'), CommandId::HistoryPrev);
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Down),
+        CommandId::HistoryNext,
+    );
     insert_chord(bindings, KeyChord::ctrl('n'), CommandId::HistoryNext);
     insert_chord(bindings, KeyChord::ctrl('r'), CommandId::ReverseSearch);
 
@@ -678,10 +717,14 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
 
 fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Transcript scroll
-    insert_chord(bindings, KeyChord::plain(KeyCode::Up), CommandId::ScrollUp);
     insert_chord(
         bindings,
-        KeyChord::plain(KeyCode::Down),
+        KeyChord::new(KeyCode::Up, KeyModifiers::SHIFT),
+        CommandId::ScrollUp,
+    );
+    insert_chord(
+        bindings,
+        KeyChord::new(KeyCode::Down, KeyModifiers::SHIFT),
         CommandId::ScrollDown,
     );
     insert_chord(

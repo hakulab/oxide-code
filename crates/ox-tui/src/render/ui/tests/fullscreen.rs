@@ -19,16 +19,19 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
     }
     app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-    let rendered = render_to_string(&app, 100, 16);
+    let rendered = render_to_string(&app, 104, 16);
     assert!(rendered.contains("first prompt"));
     assert!(rendered.contains("second prompt"));
     assert!(rendered.contains("Rewind [turn 2/2]"));
+    assert!(rendered.contains("↑/↓ turn"));
+    assert!(rendered.contains("Shift+↑/↓ scroll"));
     assert!(rendered.contains("Enter rewind"));
     assert!(rendered.contains("f fork"));
+    assert!(rendered.contains("Esc cancel"));
     assert!(!rendered.contains("gemini-4-hydrogen"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-    let rendered_prev = render_to_string(&app, 100, 16);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let rendered_prev = render_to_string(&app, 104, 16);
     assert!(rendered_prev.contains("Rewind [turn 1/2]"));
 }
 

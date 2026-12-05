@@ -181,8 +181,8 @@ fn render_rewind_footer(
     let selected = state.selected_turn + 1;
     let total = state.turn_count;
     let hints = [
-        "←/→ turn",
-        "↑/↓ scroll",
+        "↑/↓ turn",
+        "Shift+↑/↓ scroll",
         "Ctrl+O expand",
         "Enter rewind",
         "f fork",

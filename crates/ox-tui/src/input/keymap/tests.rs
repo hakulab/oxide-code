@@ -174,6 +174,54 @@ fn default_keymap_maps_modern_editing_history_and_editor_chords() {
 }
 
 #[test]
+fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
+    let keymap = Keymap::default();
+    let expected = [
+        (KeyChord::ctrl('_'), CommandId::Undo),
+        (
+            KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
+            CommandId::Undo,
+        ),
+        (
+            KeyChord::new(
+                KeyCode::Char('Z'),
+                KeyModifiers::SUPER | KeyModifiers::SHIFT,
+            ),
+            CommandId::Redo,
+        ),
+        (
+            KeyChord::new(
+                KeyCode::Char('z'),
+                KeyModifiers::SUPER | KeyModifiers::SHIFT,
+            ),
+            CommandId::Redo,
+        ),
+        (
+            KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            CommandId::Redo,
+        ),
+        (KeyChord::plain(KeyCode::Up), CommandId::HistoryPrev),
+        (KeyChord::plain(KeyCode::Down), CommandId::HistoryNext),
+        (
+            KeyChord::new(KeyCode::Up, KeyModifiers::SHIFT),
+            CommandId::ScrollUp,
+        ),
+        (
+            KeyChord::new(KeyCode::Down, KeyModifiers::SHIFT),
+            CommandId::ScrollDown,
+        ),
+    ];
+
+    for (chord, command) in expected {
+        assert_eq!(
+            keymap.resolve(&KeyEvent::new(chord.code, chord.modifiers)),
+            Some(command),
+            "expected {chord:?} -> {command:?}"
+        );
+    }
+}
+
+#[test]
 fn key_chord_parses_and_formats_canonically() {
     assert_eq!(KeyChord::ctrl('Q'), KeyChord::ctrl('q'));
     assert_eq!(KeyChord::alt('X'), KeyChord::alt('x'));
@@ -321,6 +369,12 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
         ),
         (CommandId::KillWordRight, &["Ctrl+Delete", "Alt+Delete"]),
         (CommandId::KillToLineStart, &["Ctrl+U", "Cmd+Backspace"]),
+        (CommandId::Undo, &["Ctrl+_", "Cmd+Z"]),
+        (CommandId::Redo, &["Alt+Shift+_", "Shift+Cmd+Z"]),
+        (CommandId::HistoryPrev, &["Up", "Ctrl+P"]),
+        (CommandId::HistoryNext, &["Down", "Ctrl+N"]),
+        (CommandId::ScrollUp, &["Shift+Up"]),
+        (CommandId::ScrollDown, &["Shift+Down"]),
         (
             CommandId::InsertNewline,
             &["Shift+Enter", "Ctrl+J", "Alt+Enter"],

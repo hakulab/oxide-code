@@ -192,7 +192,7 @@ impl App {
         }
 
         match (key.code, key.modifiers) {
-            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
+            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
                 if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
                     state.selected_turn = state.selected_turn.saturating_sub(1);
                     state.needs_scroll_to_selected.set(true);
@@ -200,7 +200,7 @@ impl App {
                 None
             }
 
-            (KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab, KeyModifiers::NONE) => {
+            (KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab, KeyModifiers::NONE) => {
                 if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
                     let max_turn = state.turn_count.saturating_sub(1);
                     state.selected_turn = (state.selected_turn + 1).min(max_turn);
@@ -209,7 +209,7 @@ impl App {
                 None
             }
 
-            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
+            (KeyCode::Up, KeyModifiers::SHIFT) => {
                 if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
                     state.scroll.set(state.scroll.get().saturating_add(1));
                     state.needs_scroll_to_selected.set(false);
@@ -217,7 +217,7 @@ impl App {
                 None
             }
 
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
+            (KeyCode::Down, KeyModifiers::SHIFT) => {
                 if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
                     state.scroll.set(state.scroll.get().saturating_sub(1));
                     state.needs_scroll_to_selected.set(false);
@@ -700,8 +700,26 @@ impl App {
                 self.composer.input.yank();
                 self.reset_history_browsing();
             }
-            CommandId::HistoryPrev => self.history_prev(),
-            CommandId::HistoryNext => self.history_next(),
+            CommandId::Undo => {
+                if self.composer.input.undo() {
+                    self.reset_history_browsing();
+                }
+            }
+            CommandId::Redo => {
+                if self.composer.input.redo() {
+                    self.reset_history_browsing();
+                }
+            }
+            CommandId::HistoryPrev => {
+                if !self.composer.input.move_up() {
+                    self.history_prev();
+                }
+            }
+            CommandId::HistoryNext => {
+                if !self.composer.input.move_down() {
+                    self.history_next();
+                }
+            }
             CommandId::ReverseSearch => self.open_reverse_search(),
             _ => {}
         }
