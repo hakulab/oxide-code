@@ -14,36 +14,10 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Highlights
 
-- **Interactive TUI built for daily workflows**
-
-  - Customizable themes, rounded `pill` statusline, multi-chord keybindings (`Esc Esc`, `Ctrl+X Ctrl+E`), and multimodal attachments.
-  - Built-in `/compact`, `/rewind`, `/copy`, `/export`, `/fork`, and `/stats` commands alongside mid-stream steering and inline `@file` / `$skill` triggers.
-
-- **Minimal core and customizable extensions**
-
-  - Small Rust core (`ox-core`) with a multi-wire SSE client, 4 built-in tools, SQLite session persistence, and a workspace trust gate.
-  - Customizable subprocess command hooks, language-agnostic stdio JSON-RPC 2.0 plugins, and replaceable system prompt sections. See [Building Plugins](docs/guides/building-plugins.md) to extend tools, commands, compaction, hooks, prompts, and attachments.
-  - Out-of-process MCP (`ox-plugin-mcp`), external tools, and slash commands, keeping `ox-core` MCP-agnostic.
-
-- **Open, customizable package ecosystem**
-
-  - Read-only, layered declarative configuration with user and project overrides.
-  - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix / Home Manager setups.
-
-- **Customizable multi-wire client and model catalog**
-
-  - Direct Google, OpenAI, and Anthropic wires with custom gateways, headers, and external credential commands.
-  - Objective model catalog with user and project overrides alongside user-defined profiles.
-
-- **Customizable subagents and permission gate**
-
-  - Unified context and lifecycle subagent primitives with configurable depth caps and narrowing tool allowlists.
-  - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
-
-- **Native ACP and headless modes**
-
-  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for custom editor and IDE integrations.
-  - Headless `ox run` alongside interactive `ox chat`.
+- **Minimal Rust core with out-of-process JSON-RPC extensions**: Fast native binary (`ox-core`) with zero TUI dependencies. Tools, prompts, slash commands, compaction, hooks, and attachments extend via language-agnostic stdio JSON-RPC 2.0 plugins (see [Building Plugins](docs/guides/building-plugins.md)), out-of-process MCP (`ox-plugin-mcp`), and a native `ox acp` server.
+- **Provider-agnostic wire layer**: Direct streaming across Anthropic, OpenAI, and Google Gemini wires with custom gateways, headers, and external credential commands, backed by layered TOML profiles and a workspace trust gate.
+- **Composable, declarative TUI**: Mix TOML color palettes, glyph and layout presets (`default`, `nerd`, `ascii`, `compact`), and configurable statusline styles (`pill`, `plain`, `powerline`) with external command segments.
+- **Local-first and reproducible**: SQLite-backed session persistence, zero telemetry, and shareable `package_roots` designed for Nix and Home Manager setups.
 
 ## Documentation
 
