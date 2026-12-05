@@ -1,4 +1,4 @@
-//! Reference `/stats` plugin for `oxide-code`.
+//! Out-of-process `/stats` plugin for `oxide-code`.
 //!
 //! Queries the host's SQLite state database over NDJSON-RPC 2.0 and renders usage statistics for
 //! `day`, `week`, `month`, or `all` as a Markdown table.

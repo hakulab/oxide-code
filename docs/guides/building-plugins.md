@@ -76,11 +76,18 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 | `host/complete`       | Request a one-shot LLM completion from the configured provider         |
 | `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                     |
 
+## Official Plugins
+
+The workspace ships three official out-of-process plugins under `plugins/`:
+
+- [`ox-plugin-mcp`](../../plugins/ox-plugin-mcp/): Bridges stdio and Streamable HTTP MCP servers as plugin tools.
+- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/): Overrides `/stats` by querying the SQLite state database and advertising a contextual TUI hint.
+- [`ox-plugin-compaction`](../../plugins/ox-plugin-compaction/): Implements `compaction/compact` using the `host/complete` callback.
+
 ## Next Steps
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [MCP Plugin](../reference/extensions/mcp-plugin.md): Official out-of-process plugin bridging stdio and Streamable HTTP MCP servers.
-- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/src/lib.rs): Official reference plugin overriding `/stats` by querying the SQLite state database and advertising a contextual TUI hint.
-- [`ox-plugin-compaction`](../../plugins/ox-plugin-compaction/src/lib.rs): Official reference plugin implementing `compaction/compact` with the `host/complete` callback.
+- [MCP Plugin](../reference/extensions/mcp-plugin.md): Configuring `ox-plugin-mcp` for stdio and Streamable HTTP MCP servers.
+- [Compaction](../reference/core/compaction.md): Automatic and manual compaction, preservation, and session boundaries.
 - [Hooks](../reference/extensions/hooks.md): Lifecycle hook events, matchers, and error policies.
 - [Configuration](../reference/core/configuration.md): Layering `config.toml` and bundling plugins in `package_roots`.

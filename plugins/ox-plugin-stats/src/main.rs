@@ -1,4 +1,4 @@
-//! Out-of-process `/stats` reference plugin binary for `oxide-code`.
+//! Out-of-process `/stats` plugin binary for `oxide-code`.
 
 use anyhow::Result;
 

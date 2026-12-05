@@ -1,4 +1,4 @@
-//! Out-of-process compaction reference plugin binary for `oxide-code`.
+//! Out-of-process conversation compaction plugin binary for `oxide-code`.
 
 use anyhow::Result;
 

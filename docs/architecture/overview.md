@@ -12,9 +12,9 @@
 | `crates/ox-tui`                | Terminal UI crate built on `ox-core`.                                                                             |
 | `crates/ox-acp`                | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                |
 | `crates/ox`                    | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                           |
-| `plugins/ox-plugin-compaction` | Reference conversation compaction plugin communicating with `ox-core` over stdio JSON-RPC.                        |
+| `plugins/ox-plugin-compaction` | Standalone conversation compaction plugin communicating with `ox-core` over stdio JSON-RPC.                       |
 | `plugins/ox-plugin-mcp`        | Standalone MCP bridge plugin communicating with `ox-core` over stdio JSON-RPC.                                    |
-| `plugins/ox-plugin-stats`      | Reference `/stats` usage summary plugin communicating with `ox-core` over stdio JSON-RPC.                         |
+| `plugins/ox-plugin-stats`      | Standalone `/stats` usage statistics plugin communicating with `ox-core` over stdio JSON-RPC.                     |
 
 ## Dependency Boundaries
 
