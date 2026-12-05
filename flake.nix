@@ -192,6 +192,7 @@
             packages = [
               rustToolchain
             ]
+            ++ builtins.attrValues dk.nodeToolchain
             ++ (with pkgs; [
               cargo-deny
               cargo-llvm-cov

@@ -89,6 +89,9 @@ jobs:
       - name: Set up Nix
         uses: hakulab/devkit/.github/actions/setup-nix@v3
 
+      - name: Install dependencies
+        run: nix develop -c pnpm --dir website install --frozen-lockfile
+
       - name: Download built site
         uses: actions/download-artifact@v4
         with:
@@ -123,6 +126,9 @@ jobs:
 
       - name: Set up Nix
         uses: hakulab/devkit/.github/actions/setup-nix@v3
+
+      - name: Install dependencies
+        run: nix develop -c pnpm --dir website install --frozen-lockfile
 
       - name: Download built site
         uses: actions/download-artifact@v4

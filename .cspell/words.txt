@@ -44,4 +44,5 @@ tspan
 unpoisoned
 usize
 WakaTime
+workerd
 xhigh
