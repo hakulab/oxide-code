@@ -296,40 +296,6 @@ where
     Ok(())
 }
 
-async fn next_plugin_hint(
-    rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-) -> Option<(String, PluginHint)> {
-    match rx.as_mut() {
-        Some(receiver) => receiver.recv().await,
-        None => None,
-    }
-}
-
-fn handle_plugin_hint_event(
-    maybe_hint: Option<(String, PluginHint)>,
-    app: &mut App,
-    plugin_hint_rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-) {
-    match maybe_hint {
-        Some((plugin_name, hint)) => {
-            if let Err(reason) = app.push_plugin_hint(&plugin_name, &hint) {
-                tracing::warn!(
-                    plugin = %plugin_name,
-                    hint_id = %hint.id,
-                    reason,
-                    "ignoring dynamic plugin hint"
-                );
-            } else {
-                app.evaluate_hints();
-            }
-        }
-
-        None => {
-            *plugin_hint_rx = None;
-        }
-    }
-}
-
 async fn handle_terminal_event<'a, B, F, R, E, K, W, C>(
     maybe_event: Option<io::Result<Event>>,
     ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
@@ -463,6 +429,35 @@ where
     Ok(LoopControl::Continue)
 }
 
+fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
+where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    let (tx, rx) = steering_channel();
+    active_turn.steering = Some(tx);
+    active_turn.stream = Some(start_turn(messages, rx));
+}
+
+fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
+    match result {
+        Ok(Some((new_id, synced_messages))) => {
+            if let Some(messages) = synced_messages {
+                app.replace_messages(messages);
+            }
+            app.set_session_id(&new_id);
+            app.push_system_message(format!("Forked session -> {new_id}"));
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot fork.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("fork failed: {err}"));
+        }
+    }
+}
+
 fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
 where
     W: FnMut(&str) -> Result<Vec<Message>>,
@@ -514,207 +509,6 @@ where
     }
 }
 
-fn spawn_shell_command(
-    app: &App,
-    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
-    command: String,
-    inject: bool,
-) {
-    let cwd = app.cwd().map(ToOwned::to_owned);
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
-        _ = tx.send(ShellCommandOutcome {
-            command,
-            output,
-            exit_code,
-            inject,
-        });
-    });
-}
-
-fn spawn_plugin_command(
-    app: &mut App,
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
-    plugin: String,
-    command: String,
-    args: String,
-) {
-    let Some(client) = app.plugin_by_name(&plugin) else {
-        app.push_system_message(format!("plugin `{plugin}` is not available"));
-        return;
-    };
-    let cmd_ctx = app.plugin_command_context();
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
-        _ = tx.send(PluginCommandOutcome {
-            plugin,
-            command,
-            result,
-        });
-    });
-}
-
-fn record_turn_usage(app: &App, usage: Usage) {
-    let Some(store) = app.state_store() else {
-        return;
-    };
-    let event = UsageEvent {
-        ts_ms: now_millis(),
-        session_id: app.session_id().map(str::to_owned),
-        provider: app.provider().unwrap_or("unknown").to_owned(),
-        model: app.model().to_owned(),
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-        cost_micros: None,
-        duration_ms: None,
-    };
-    if let Ok(guard) = store.lock() {
-        _ = guard.record_usage(&event);
-    }
-}
-
-fn handle_show_stats(app: &mut App, range: StatsRange) {
-    let Some(store) = app.state_store().cloned() else {
-        app.push_system_message("usage statistics are unavailable (no state store configured)");
-        return;
-    };
-    let result = store
-        .lock()
-        .map_err(|_| "state store lock poisoned".to_owned())
-        .and_then(|guard| {
-            guard
-                .query_usage_since(range.since_ms(now_millis()))
-                .map_err(|err| err.to_string())
-        });
-    match result {
-        Ok(summary) => app.push_markdown_message(format_usage_summary_markdown(range, &summary)),
-        Err(err) => app.push_system_message(format!("failed to query usage statistics: {err}")),
-    }
-}
-
-fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        app.push_system_message(format!("failed to write {}: {err}", path.display()));
-        return;
-    }
-
-    match fs::write(path, content) {
-        Ok(()) => {
-            let (lines, bytes) = text_line_and_byte_counts(content);
-            let line_word = if lines == 1 { "line" } else { "lines" };
-            app.push_system_message(format!(
-                "Exported {lines} {line_word} ({bytes} bytes) to {}",
-                path.display()
-            ));
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to write {}: {err}", path.display()));
-        }
-    }
-}
-
-fn apply_plugin_command_outcome<F, R, E, K, W, C>(
-    outcome: PluginCommandOutcome,
-    app: &mut App,
-    active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
-) where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
-{
-    match outcome.result {
-        Ok(output) => match output.mode {
-            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
-
-            PluginCommandOutputMode::System => app.push_system_message(output.content),
-
-            PluginCommandOutputMode::Prompt => {
-                if app.is_busy() {
-                    app.push_system_message(
-                        "cannot submit plugin prompt while a turn is in progress",
-                    );
-                } else {
-                    let messages = app.submit_user_message(output.content, Vec::new());
-                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
-                }
-            }
-        },
-
-        Err(err) => {
-            app.push_system_message(format!(
-                "plugin `{}` command `/{}` failed: {err}",
-                outcome.plugin, outcome.command
-            ));
-        }
-    }
-}
-
-fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
-where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
-{
-    let (tx, rx) = steering_channel();
-    active_turn.steering = Some(tx);
-    active_turn.stream = Some(start_turn(messages, rx));
-}
-
-fn handle_agent_event(
-    maybe_agent: Option<AgentEvent>,
-    app: &mut App,
-    active_turn: &mut ActiveTurn,
-) {
-    let Some(event) = maybe_agent else {
-        active_turn.stream = None;
-        active_turn.steering = None;
-        if app.is_busy() {
-            app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
-        }
-        return;
-    };
-    if let AgentEvent::TurnUsage(usage) = &event {
-        record_turn_usage(app, *usage);
-    }
-    app.apply_agent_event(event);
-}
-
-fn copy_and_report(app: &mut App, text: &str) {
-    copy_and_report_to(app, &mut io::stdout(), text);
-}
-
-fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
-    match crate::clipboard::copy_to_clipboard(writer, text) {
-        Ok(summary) => {
-            let line_word = if summary.lines == 1 { "line" } else { "lines" };
-            let mut msg = format!(
-                "Copied {} {line_word} ({} bytes) to clipboard",
-                summary.lines, summary.bytes
-            );
-            if summary.exceeds_limit {
-                msg.push_str(" (large payload may be truncated by terminal)");
-            }
-            app.push_system_message(msg);
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to copy to clipboard: {err}"));
-        }
-    }
-}
-
-async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {
-    match stream {
-        Some(inner) => inner.next().await,
-        None => None,
-    }
-}
-
 fn apply_compact_result(app: &mut App, result: CompactResult) {
     match result {
         Ok((messages, outcome)) => {
@@ -737,24 +531,23 @@ fn apply_compact_result(app: &mut App, result: CompactResult) {
     }
 }
 
-fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
-    match result {
-        Ok(Some((new_id, synced_messages))) => {
-            if let Some(messages) = synced_messages {
-                app.replace_messages(messages);
-            }
-            app.set_session_id(&new_id);
-            app.push_system_message(format!("Forked session -> {new_id}"));
-        }
-
-        Ok(None) => {
-            app.push_system_message("Session persistence is disabled, cannot fork.");
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
+fn spawn_shell_command(
+    app: &App,
+    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
+    command: String,
+    inject: bool,
+) {
+    let cwd = app.cwd().map(ToOwned::to_owned);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
+        _ = tx.send(ShellCommandOutcome {
+            command,
+            output,
+            exit_code,
+            inject,
+        });
+    });
 }
 
 async fn run_local_shell_command(command: &str, cwd: Option<&str>) -> (String, Option<i32>) {
@@ -797,6 +590,213 @@ fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
         text.push_str("\n... [output truncated at 64 KiB]");
     }
     text
+}
+
+fn handle_show_stats(app: &mut App, range: StatsRange) {
+    let Some(store) = app.state_store().cloned() else {
+        app.push_system_message("usage statistics are unavailable (no state store configured)");
+        return;
+    };
+    let result = store
+        .lock()
+        .map_err(|_| "state store lock poisoned".to_owned())
+        .and_then(|guard| {
+            guard
+                .query_usage_since(range.since_ms(now_millis()))
+                .map_err(|err| err.to_string())
+        });
+    match result {
+        Ok(summary) => app.push_markdown_message(format_usage_summary_markdown(range, &summary)),
+        Err(err) => app.push_system_message(format!("failed to query usage statistics: {err}")),
+    }
+}
+
+fn copy_and_report(app: &mut App, text: &str) {
+    copy_and_report_to(app, &mut io::stdout(), text);
+}
+
+fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
+    match crate::clipboard::copy_to_clipboard(writer, text) {
+        Ok(summary) => {
+            let line_word = if summary.lines == 1 { "line" } else { "lines" };
+            let mut msg = format!(
+                "Copied {} {line_word} ({} bytes) to clipboard",
+                summary.lines, summary.bytes
+            );
+            if summary.exceeds_limit {
+                msg.push_str(" (large payload may be truncated by terminal)");
+            }
+            app.push_system_message(msg);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to copy to clipboard: {err}"));
+        }
+    }
+}
+
+fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        return;
+    }
+
+    match fs::write(path, content) {
+        Ok(()) => {
+            let (lines, bytes) = text_line_and_byte_counts(content);
+            let line_word = if lines == 1 { "line" } else { "lines" };
+            app.push_system_message(format!(
+                "Exported {lines} {line_word} ({bytes} bytes) to {}",
+                path.display()
+            ));
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        }
+    }
+}
+
+fn spawn_plugin_command(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        app.push_system_message(format!("plugin `{plugin}` is not available"));
+        return;
+    };
+    let cmd_ctx = app.plugin_command_context();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
+        _ = tx.send(PluginCommandOutcome {
+            plugin,
+            command,
+            result,
+        });
+    });
+}
+
+async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {
+    match stream {
+        Some(inner) => inner.next().await,
+        None => None,
+    }
+}
+
+fn handle_agent_event(
+    maybe_agent: Option<AgentEvent>,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+) {
+    let Some(event) = maybe_agent else {
+        active_turn.stream = None;
+        active_turn.steering = None;
+        if app.is_busy() {
+            app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
+        }
+        return;
+    };
+    if let AgentEvent::TurnUsage(usage) = &event {
+        record_turn_usage(app, *usage);
+    }
+    app.apply_agent_event(event);
+}
+
+fn record_turn_usage(app: &App, usage: Usage) {
+    let Some(store) = app.state_store() else {
+        return;
+    };
+    let event = UsageEvent {
+        ts_ms: now_millis(),
+        session_id: app.session_id().map(str::to_owned),
+        provider: app.provider().unwrap_or("unknown").to_owned(),
+        model: app.model().to_owned(),
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cost_micros: None,
+        duration_ms: None,
+    };
+    if let Ok(guard) = store.lock() {
+        _ = guard.record_usage(&event);
+    }
+}
+
+fn apply_plugin_command_outcome<F, R, E, K, W, C>(
+    outcome: PluginCommandOutcome,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
+) where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    match outcome.result {
+        Ok(output) => match output.mode {
+            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+
+            PluginCommandOutputMode::System => app.push_system_message(output.content),
+
+            PluginCommandOutputMode::Prompt => {
+                if app.is_busy() {
+                    app.push_system_message(
+                        "cannot submit plugin prompt while a turn is in progress",
+                    );
+                } else {
+                    let messages = app.submit_user_message(output.content, Vec::new());
+                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
+                }
+            }
+        },
+
+        Err(err) => {
+            app.push_system_message(format!(
+                "plugin `{}` command `/{}` failed: {err}",
+                outcome.plugin, outcome.command
+            ));
+        }
+    }
+}
+
+async fn next_plugin_hint(
+    rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+) -> Option<(String, PluginHint)> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => None,
+    }
+}
+
+fn handle_plugin_hint_event(
+    maybe_hint: Option<(String, PluginHint)>,
+    app: &mut App,
+    plugin_hint_rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+) {
+    match maybe_hint {
+        Some((plugin_name, hint)) => {
+            if let Err(reason) = app.push_plugin_hint(&plugin_name, &hint) {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    hint_id = %hint.id,
+                    reason,
+                    "ignoring dynamic plugin hint"
+                );
+            } else {
+                app.evaluate_hints();
+            }
+        }
+
+        None => {
+            *plugin_hint_rx = None;
+        }
+    }
 }
 
 #[cfg(test)]

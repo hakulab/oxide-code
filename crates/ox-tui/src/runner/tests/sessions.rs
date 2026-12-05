@@ -14,6 +14,83 @@ use super::super::{EditorOutcome, LoopHandlers, run_loop};
 use crate::app::{App, TranscriptEntry};
 
 #[tokio::test]
+async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut app = App::new("gemini-4-hydrogen");
+
+    app.submit_user_message("first".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("first"), Message::assistant("reply 1")],
+    });
+    app.submit_user_message("second".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![
+            Message::user("first"),
+            Message::assistant("reply 1"),
+            Message::user("second"),
+            Message::assistant("reply 2"),
+        ],
+    });
+
+    let mut key_events: Vec<io::Result<Event>> = "/rewind"
+        .chars()
+        .map(|ch| {
+            Ok(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            )))
+        })
+        .collect();
+    key_events.push(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ))));
+    key_events.push(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    ))));
+    key_events.push(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ))));
+    key_events.push(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    ))));
+
+    let mut events = Box::pin(stream::iter(key_events));
+    let mut observed: Option<(usize, usize)> = None;
+
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        |_, _| Box::pin(stream::empty()),
+        |turn_index, messages| {
+            observed = Some((turn_index, messages.len()));
+            Err("sqlite locked".into())
+        },
+        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+    )
+    .await
+    .expect("run_loop should handle rewind cleanly");
+
+    assert_eq!(observed, Some((1, 2)));
+    assert_eq!(app.input(), "second");
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "failed to rewind session: sqlite locked".into()
+        ))
+    );
+}
+
+#[tokio::test]
 async fn run_loop_with_fork_handles_ok_none_and_error() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
@@ -91,83 +168,6 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
         system_msgs
             .iter()
             .any(|s| s.contains("fork failed: sqlite busy"))
-    );
-}
-
-#[tokio::test]
-async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
-    let backend = TestBackend::new(80, 12);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
-
-    app.submit_user_message("first".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: vec![Message::user("first"), Message::assistant("reply 1")],
-    });
-    app.submit_user_message("second".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: vec![
-            Message::user("first"),
-            Message::assistant("reply 1"),
-            Message::user("second"),
-            Message::assistant("reply 2"),
-        ],
-    });
-
-    let mut key_events: Vec<io::Result<Event>> = "/rewind"
-        .chars()
-        .map(|ch| {
-            Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char(ch),
-                KeyModifiers::NONE,
-            )))
-        })
-        .collect();
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Down,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('c'),
-        KeyModifiers::CONTROL,
-    ))));
-
-    let mut events = Box::pin(stream::iter(key_events));
-    let mut observed: Option<(usize, usize)> = None;
-
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        |_, _| Box::pin(stream::empty()),
-        |turn_index, messages| {
-            observed = Some((turn_index, messages.len()));
-            Err("sqlite locked".into())
-        },
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should handle rewind cleanly");
-
-    assert_eq!(observed, Some((1, 2)));
-    assert_eq!(app.input(), "second");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "failed to rewind session: sqlite locked".into()
-        ))
     );
 }
 

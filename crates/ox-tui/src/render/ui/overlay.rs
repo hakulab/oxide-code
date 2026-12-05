@@ -38,18 +38,6 @@ pub(super) fn overlay_height(overlay: &Overlay) -> u16 {
     }
 }
 
-fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {
-    let block = Block::bordered()
-        .title(title)
-        .border_style(border_style)
-        .padding(Padding::horizontal(1));
-    if ascii {
-        block.border_set(ASCII_BORDER_SET)
-    } else {
-        block.border_type(BorderType::Rounded)
-    }
-}
-
 pub(super) fn render_overlay(
     overlay: &Overlay,
     ctx: RenderCtx<'_>,
@@ -98,22 +86,6 @@ pub(super) fn render_overlay(
             render_palette_overlay(view, ctx, search_icon, ascii, frame, area);
         }
     }
-}
-
-fn render_input_overlay(
-    title: &str,
-    value: &str,
-    ctx: RenderCtx<'_>,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let widget = Paragraph::new(value).block(overlay_block(
-        format!(" {title} (Enter confirm, Esc cancel) "),
-        ctx.theme.chrome.border_focused,
-        ascii,
-    ));
-    frame.render_widget(widget, area);
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +166,22 @@ fn render_confirm_overlay(
     ];
     let widget = Paragraph::new(lines).block(overlay_block(
         format!(" {title} (y/n, Esc cancel) "),
+        ctx.theme.chrome.border_focused,
+        ascii,
+    ));
+    frame.render_widget(widget, area);
+}
+
+fn render_input_overlay(
+    title: &str,
+    value: &str,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let widget = Paragraph::new(value).block(overlay_block(
+        format!(" {title} (Enter confirm, Esc cancel) "),
         ctx.theme.chrome.border_focused,
         ascii,
     ));
@@ -295,4 +283,16 @@ fn render_palette_overlay(
         ascii,
     ));
     frame.render_widget(widget, area);
+}
+
+fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {
+    let block = Block::bordered()
+        .title(title)
+        .border_style(border_style)
+        .padding(Padding::horizontal(1));
+    if ascii {
+        block.border_set(ASCII_BORDER_SET)
+    } else {
+        block.border_type(BorderType::Rounded)
+    }
 }
