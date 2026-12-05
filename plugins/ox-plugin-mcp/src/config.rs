@@ -12,6 +12,10 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 /// Default per-request timeout for MCP server calls (30 seconds).
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
+const fn default_defer_tools() -> bool {
+    true
+}
+
 /// Errors returned while loading or validating MCP bridge configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -43,11 +47,23 @@ pub enum ConfigError {
 }
 
 /// Top-level MCP bridge configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfig {
+    /// Whether discovered MCP tools are marked `deferred: true` by default.
+    #[serde(default = "default_defer_tools")]
+    pub defer_tools: bool,
     /// Configured MCP servers keyed by namespace name.
     #[serde(default, alias = "mcpServers")]
     pub servers: BTreeMap<String, McpServerConfig>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            defer_tools: default_defer_tools(),
+            servers: BTreeMap::new(),
+        }
+    }
 }
 
 /// Configuration for a single MCP server.
@@ -58,6 +74,16 @@ pub enum McpServerConfig {
     Stdio(StdioServerConfig),
     /// Streamable HTTP transport connecting to a remote URL.
     Http(HttpServerConfig),
+}
+
+impl McpServerConfig {
+    /// Returns the per-server `defer_tools` override, if configured.
+    pub const fn defer_tools(&self) -> Option<bool> {
+        match self {
+            Self::Stdio(stdio) => stdio.defer_tools,
+            Self::Http(http) => http.defer_tools,
+        }
+    }
 }
 
 /// Configuration for a stdio MCP server.
@@ -73,6 +99,8 @@ pub struct StdioServerConfig {
     pub env: BTreeMap<String, String>,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Optional per-server override for `defer_tools`.
+    pub defer_tools: Option<bool>,
 }
 
 /// Command specification accepting either a single executable string or an argv array.
@@ -112,6 +140,8 @@ pub struct HttpServerConfig {
     pub headers: BTreeMap<String, String>,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Optional per-server override for `defer_tools`.
+    pub defer_tools: Option<bool>,
 }
 
 impl HttpServerConfig {
@@ -152,6 +182,7 @@ impl McpConfig {
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: None,
+            defer_tools: None,
         });
         validate_server(name, &server)?;
         self.servers.insert(name.to_owned(), server);
@@ -165,10 +196,16 @@ impl McpConfig {
             url: url.trim().to_owned(),
             headers: BTreeMap::new(),
             timeout_ms: None,
+            defer_tools: None,
         });
         validate_server(name, &server)?;
         self.servers.insert(name.to_owned(), server);
         Ok(())
+    }
+
+    /// Returns whether tools discovered from `server` should be marked deferred.
+    pub fn should_defer_tools(&self, server: &McpServerConfig) -> bool {
+        server.defer_tools().unwrap_or(self.defer_tools)
     }
 
     /// Validates all configured server entries.
@@ -240,6 +277,7 @@ mod tests {
             args: vec!["-y".to_owned(), "mcp-server".to_owned()],
             env: BTreeMap::new(),
             timeout_ms: None,
+            defer_tools: None,
         };
         assert_eq!(single.argv(), vec!["npx", "-y", "mcp-server"]);
         assert_eq!(single.timeout(), Duration::from_millis(DEFAULT_TIMEOUT_MS));
@@ -249,6 +287,7 @@ mod tests {
             args: vec!["server".to_owned()],
             env: BTreeMap::new(),
             timeout_ms: Some(5_000),
+            defer_tools: None,
         };
         assert_eq!(list.argv(), vec!["python3", "-m", "server"]);
         assert_eq!(list.timeout(), Duration::from_millis(5_000));
@@ -336,6 +375,7 @@ mod tests {
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: None,
+                defer_tools: None,
             })
         };
         let http = |url: &str| {
@@ -343,6 +383,7 @@ mod tests {
                 url: url.to_owned(),
                 headers: BTreeMap::new(),
                 timeout_ms: None,
+                defer_tools: None,
             })
         };
 
@@ -358,12 +399,71 @@ mod tests {
         for (name, server) in cases {
             let mut servers = BTreeMap::new();
             servers.insert(name.to_owned(), server);
-            let config = McpConfig { servers };
+            let config = McpConfig {
+                servers,
+                ..McpConfig::default()
+            };
             let err = config.validate().expect_err("invalid config should fail");
             assert!(
                 matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
                 "unexpected error for `{name}`: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn defer_tools_defaults_to_true_and_supports_overrides() {
+        assert!(McpConfig::default().defer_tools);
+
+        let default_toml: McpConfig = toml::from_str(indoc! {r#"
+            [servers.fs]
+            command = ["mcp-fs"]
+
+            [servers.eager_http]
+            url = "https://mcp.example.com/rpc"
+            defer_tools = false
+        "#})
+        .expect("parse default toml");
+        assert!(default_toml.defer_tools);
+        assert_eq!(default_toml.servers["fs"].defer_tools(), None);
+        assert!(default_toml.should_defer_tools(&default_toml.servers["fs"]));
+        assert_eq!(
+            default_toml.servers["eager_http"].defer_tools(),
+            Some(false)
+        );
+        assert!(!default_toml.should_defer_tools(&default_toml.servers["eager_http"]));
+
+        let eager_toml: McpConfig = toml::from_str(indoc! {r#"
+            defer_tools = false
+
+            [servers.fs]
+            command = ["mcp-fs"]
+
+            [servers.deferred_stdio]
+            command = ["mcp-git"]
+            defer_tools = true
+
+            [servers.eager_http]
+            url = "https://mcp.example.com/rpc"
+        "#})
+        .expect("parse eager toml");
+        assert!(!eager_toml.defer_tools);
+        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["fs"]));
+        assert!(eager_toml.should_defer_tools(&eager_toml.servers["deferred_stdio"]));
+        assert!(!eager_toml.should_defer_tools(&eager_toml.servers["eager_http"]));
+
+        let eager_json: McpConfig = serde_json::from_str(indoc! {r#"
+            {
+              "defer_tools": false,
+              "mcpServers": {
+                "git": { "command": "uvx", "args": ["mcp-server-git"] },
+                "remote": { "url": "https://mcp.example.com/rpc", "defer_tools": true }
+              }
+            }
+        "#})
+        .expect("parse eager json");
+        assert!(!eager_json.defer_tools);
+        assert!(!eager_json.should_defer_tools(&eager_json.servers["git"]));
+        assert!(eager_json.should_defer_tools(&eager_json.servers["remote"]));
     }
 }

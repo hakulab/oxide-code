@@ -179,7 +179,11 @@ impl McpClient {
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
-    pub async fn list_tools(&self, server_name: &str) -> Result<Vec<ToolDefinition>, McpError> {
+    pub async fn list_tools(
+        &self,
+        server_name: &str,
+        deferred: bool,
+    ) -> Result<Vec<ToolDefinition>, McpError> {
         self.paginate_list("tools/list", false, |page: ToolsListResult| {
             let tools = page
                 .tools
@@ -190,7 +194,7 @@ impl McpClient {
                     input_schema: tool
                         .input_schema
                         .unwrap_or_else(|| json!({"type": "object"})),
-                    deferred: true,
+                    deferred,
                 })
                 .collect();
             (tools, page.next_cursor)
@@ -365,12 +369,21 @@ mod tests {
             url: server.uri(),
             headers,
             timeout_ms: Some(5_000),
+            defer_tools: None,
         });
 
         let client = McpClient::connect(&config).await.expect("connect http");
-        let tools = client.list_tools("remote").await.expect("list tools");
+        let tools = client.list_tools("remote", true).await.expect("list tools");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "remote__ping");
+        assert!(tools[0].deferred);
+
+        let eager_tools = client
+            .list_tools("remote", false)
+            .await
+            .expect("list eager tools");
+        assert_eq!(eager_tools.len(), 1);
+        assert!(!eager_tools[0].deferred);
 
         let result = client
             .call_tool("ping", json!({}))
@@ -426,9 +439,10 @@ mod tests {
             url: server.uri(),
             headers: BTreeMap::new(),
             timeout_ms: Some(5_000),
+            defer_tools: None,
         });
         let client = McpClient::connect(&config).await.expect("connect");
-        let tools = client.list_tools("srv").await.expect("list tools");
+        let tools = client.list_tools("srv", true).await.expect("list tools");
         assert_eq!(tools.len(), 2);
         client.shutdown().await;
     }
@@ -440,6 +454,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(5_000),
+            defer_tools: None,
         });
         let err = McpClient::connect(&eof_cfg)
             .await
@@ -464,6 +479,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(5_000),
+            defer_tools: None,
         });
         let client = McpClient::connect(&noisy_cfg)
             .await
@@ -475,6 +491,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(50),
+            defer_tools: None,
         });
         let err = McpClient::connect(&timeout_cfg)
             .await

@@ -40,6 +40,8 @@ command = [
 ### TOML Example
 
 ```toml
+defer_tools = true
+
 [servers.fs]
 command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
 timeout_ms = 30000
@@ -48,6 +50,7 @@ env = { NODE_ENV = "production" }
 [servers.remote]
 url = "https://mcp.example.com/rpc"
 timeout_ms = 15000
+defer_tools = false
 headers = { Authorization = "Bearer token" }
 ```
 
@@ -76,16 +79,18 @@ Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisi
 
 ## Deferred Tool Discovery
 
-Discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
+By default (`defer_tools = true`), discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping deferred tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
+
+Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly into model requests, or set `defer_tools` on an individual server entry to override the top-level setting for that server. Eager tools (`deferred: false`) are omitted from the `mcp_tools` prompt section, and the section itself is omitted when no deferred tools remain.
 
 When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full schemas in subsequent turns. On auto-compaction, recently used deferred tool schemas are retained within a character budget, and evicted tools return to the compact index so they can be reloaded later.
 
 ## Protocol Behavior
 
-- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], marks discovered tools `deferred: true`, builds the `mcp_tools` prompt section, and returns the aggregated `PluginManifest`.
+- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], marks discovered tools according to each server's effective `defer_tools` setting (default `true`), builds the `mcp_tools` prompt section for deferred tools, and returns the aggregated `PluginManifest`.
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 - **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
-- **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no MCP tools are discovered), initializing lazily if needed.
+- **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no deferred MCP tools are discovered), initializing lazily if needed.
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits.
