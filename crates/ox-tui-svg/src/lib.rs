@@ -18,6 +18,7 @@ const PAD_X: u32 = 16;
 const PAD_Y: u32 = 12;
 const TITLE_BAR_H: u32 = 34;
 const BOX_STROKE: f64 = 1.2;
+const PILL_SEAM_OVERLAP: f64 = 0.5;
 
 const FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
@@ -401,17 +402,19 @@ fn write_point_vector_glyph(
         VectorGlyph::PillRight => {
             let rx = CELL_W;
             let ry = f64::from(CELL_H) / 2.0;
+            let inner_x = x0 - PILL_SEAM_OVERLAP;
             _ = writeln!(
                 svg,
-                r#"      <path d="M {x0:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 1 {x0:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
+                r#"      <path d="M {inner_x:.2} {y0:.2} L {x0:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 1 {x0:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
             );
         }
         VectorGlyph::PillLeft => {
             let rx = CELL_W;
             let ry = f64::from(CELL_H) / 2.0;
+            let inner_x = x1 + PILL_SEAM_OVERLAP;
             _ = writeln!(
                 svg,
-                r#"      <path d="M {x1:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 0 {x1:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
+                r#"      <path d="M {inner_x:.2} {y0:.2} L {x1:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 0 {x1:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
             );
         }
     }
@@ -929,6 +932,36 @@ mod tests {
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
         }
+    }
+
+    #[test]
+    fn renders_pill_caps_as_overlapping_vector_paths() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let cap_style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
+        let body_style = Style::default()
+            .fg(Color::Rgb(0x1e, 0x1e, 0x2e))
+            .bg(Color::Rgb(0xb4, 0xbe, 0xfe));
+        buf.set_string(0, 0, "\u{e0b6}", cap_style);
+        buf.set_string(1, 0, "ok", body_style);
+        buf.set_string(3, 0, "\u{e0b4}", cap_style);
+
+        let svg = render_buffer_to_svg(
+            &buf,
+            &SvgOptions {
+                title: "pill-caps".to_owned(),
+                canvas: TEST_CANVAS,
+            },
+        );
+
+        assert_eq!(svg.matches("<path ").count(), 2);
+        assert!(svg.contains(
+            r##"<path d="M 24.30 46.00 L 23.80 46.00 A 7.80 9.00 0 0 0 23.80 64.00 L 24.30 64.00 Z" fill="#b4befe"/>"##
+        ));
+        assert!(svg.contains(
+            r##"<path d="M 38.90 46.00 L 39.40 46.00 A 7.80 9.00 0 0 1 39.40 64.00 L 38.90 64.00 Z" fill="#b4befe"/>"##
+        ));
+        assert!(!svg.contains('\u{e0b6}'));
+        assert!(!svg.contains('\u{e0b4}'));
     }
 
     #[test]

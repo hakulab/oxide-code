@@ -21,7 +21,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::message::ContentBlock;
 use ox_tui::{
     ActiveTrigger, App, HintContext, Overlay, PendingAttachment, RenderCtx, StatusLineConfig,
-    StatusLineStyle, Theme, TriggerCandidate, TuiConfig, build_statusline, render,
+    StatusLineStyle, Theme, TriggerCandidate, TuiConfig, render, render_statusline,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 
@@ -424,9 +424,10 @@ fn build_statusline_styles_svg() -> String {
                     Paragraph::new(Line::from(Span::styled(label, label_style))),
                     Rect::new(0, y, FEATURE_COLS, 1),
                 );
-                let line = build_statusline(&app, render_ctx, FEATURE_COLS);
-                frame.render_widget(
-                    Paragraph::new(line).style(theme.chrome.status_bar),
+                render_statusline(
+                    &app,
+                    render_ctx,
+                    frame,
                     Rect::new(0, y + 1, FEATURE_COLS, 1),
                 );
             }

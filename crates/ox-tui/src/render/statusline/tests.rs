@@ -1,3 +1,6 @@
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
@@ -8,7 +11,7 @@ use ox_core::compaction::CompactionTrigger;
 use super::{
     ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,
     StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line,
-    run_statusline_command,
+    render_statusline, run_statusline_command,
 };
 use crate::app::App;
 use crate::style::theme::{RenderCtx, Theme};
@@ -484,6 +487,65 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
         let narrow_text = line_text(&build_statusline(&app, render_ctx(&theme, true), width));
         assert!(narrow_text.contains("gemini-4"));
         assert!(narrow_text.contains("◌ thinking"));
+    }
+
+    for span in &line.spans {
+        if matches!(span.content.as_ref(), "\u{e0b6}" | "\u{e0b4}")
+            || span.content.trim().is_empty()
+        {
+            assert_eq!(
+                span.style.bg, None,
+                "pill track/cap span `{}`",
+                span.content
+            );
+        }
+    }
+}
+
+#[test]
+fn render_statusline_uses_transparent_track_only_for_pill_style() {
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+    let expected_bar_bg = theme.chrome.status_bar.bg.expect("mocha status_bar bg");
+
+    let pill_app = App::new("m")
+        .with_context_window(100_000)
+        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+    let mut pill_term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
+    _ = pill_term
+        .draw(|frame| {
+            render_statusline(
+                &pill_app,
+                render_ctx(&theme, false),
+                frame,
+                Rect::new(0, 0, 40, 1),
+            );
+        })
+        .expect("draw pill statusline");
+    let pill_buf = pill_term.backend().buffer();
+    assert_eq!(pill_buf[(0, 0)].symbol(), "\u{e0b6}");
+    assert_eq!(pill_buf[(0, 0)].bg, Color::Reset);
+    assert_eq!(pill_buf[(39, 0)].bg, Color::Reset);
+
+    for style in [StatusLineStyle::Plain, StatusLineStyle::Powerline] {
+        let app = App::new("m")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(style));
+        let mut term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
+        _ = term
+            .draw(|frame| {
+                render_statusline(
+                    &app,
+                    render_ctx(&theme, false),
+                    frame,
+                    Rect::new(0, 0, 40, 1),
+                );
+            })
+            .expect("draw statusline");
+        assert_eq!(
+            term.backend().buffer()[(39, 0)].bg,
+            expected_bar_bg,
+            "trailing track cell for {style:?}"
+        );
     }
 }
 

@@ -12,11 +12,8 @@
     <text x="359.2" y="21" fill="#cac4d0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - material-dark</text>
     <g>
       <rect x="148.6" y="190" width="163.8" height="18" fill="#36343b"/>
-      <rect x="16.0" y="532" width="7.8" height="18" fill="#36343b"/>
       <rect x="23.8" y="532" width="117.0" height="18" fill="#d0bcff"/>
-      <rect x="140.8" y="532" width="23.4" height="18" fill="#36343b"/>
       <rect x="164.2" y="532" width="31.2" height="18" fill="#81c995"/>
-      <rect x="195.4" y="532" width="507.0" height="18" fill="#36343b"/>
     </g>
     <g>
       <rect x="27.10" y="342.40" width="211.80" height="1.20" fill="#938f99"/>
@@ -29,10 +26,10 @@
       <rect x="175.30" y="342.40" width="1.20" height="91.20" fill="#938f99"/>
       <rect x="237.70" y="342.40" width="1.20" height="91.20" fill="#938f99"/>
       <rect x="23.80" y="82.00" width="1.95" height="18" fill="#938f99"/>
-      <path d="M 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 Z" fill="#d0bcff"/>
-      <path d="M 140.80 532.00 A 7.80 9.00 0 0 1 140.80 550.00 Z" fill="#d0bcff"/>
-      <path d="M 164.20 532.00 A 7.80 9.00 0 0 0 164.20 550.00 Z" fill="#81c995"/>
-      <path d="M 195.40 532.00 A 7.80 9.00 0 0 1 195.40 550.00 Z" fill="#81c995"/>
+      <path d="M 24.30 532.00 L 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 L 24.30 550.00 Z" fill="#d0bcff"/>
+      <path d="M 140.30 532.00 L 140.80 532.00 A 7.80 9.00 0 0 1 140.80 550.00 L 140.30 550.00 Z" fill="#d0bcff"/>
+      <path d="M 164.70 532.00 L 164.20 532.00 A 7.80 9.00 0 0 0 164.20 550.00 L 164.70 550.00 Z" fill="#81c995"/>
+      <path d="M 194.90 532.00 L 195.40 532.00 A 7.80 9.00 0 0 1 195.40 550.00 L 194.90 550.00 Z" fill="#81c995"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#ccc2dc" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#e6e0e9">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>

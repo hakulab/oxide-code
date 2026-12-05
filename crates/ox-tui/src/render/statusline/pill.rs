@@ -13,12 +13,18 @@ use super::{
     format_tokens_k,
 };
 
+pub(super) fn track_style(theme: &Theme) -> Style {
+    let mut style = theme.chrome.status_bar;
+    style.bg = None;
+    style
+}
+
 pub(super) fn render_pill_bar(
     config: &StatusLineConfig,
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Line<'static> {
-    let bar_style = theme.chrome.status_bar;
+    let bar_style = track_style(theme);
     let mut spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
     let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
 
@@ -42,7 +48,7 @@ fn render_pill_group(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Vec<Span<'static>> {
-    let bar_style = theme.chrome.status_bar;
+    let bar_style = track_style(theme);
     let mut out = Vec::new();
     let mut first = true;
 
@@ -116,7 +122,7 @@ fn render_pill_model(ctx: &StatusContext<'_>, theme: &Theme) -> (String, Option<
         theme.overlay.selected.bg,
         theme.overlay.selected.fg,
         true,
-        theme.chrome.status_bar,
+        track_style(theme),
     );
     (label, bg, style)
 }
@@ -125,7 +131,7 @@ fn render_pill_expanded(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Option<(String, Option<Color>, Style)> {
-    let bar_style = theme.chrome.status_bar;
+    let bar_style = track_style(theme);
     ctx.expanded.then(|| {
         let label = if ctx.ascii {
             "expanded".to_owned()
@@ -142,7 +148,7 @@ fn render_pill_command(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Option<(String, Option<Color>, Style)> {
-    let bar_style = theme.chrome.status_bar;
+    let bar_style = track_style(theme);
     let output = ctx.command_outputs.get(cmd)?;
     let first_line = output.lines().next().unwrap_or_default().trim();
     if first_line.is_empty() {
@@ -182,7 +188,7 @@ fn render_pill_context(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> (String, Option<Color>, Style) {
-    let bar_style = theme.chrome.status_bar;
+    let bar_style = track_style(theme);
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
         let seg_style = context_tier_style(pct, thresholds, theme);

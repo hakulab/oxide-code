@@ -13,19 +13,16 @@
     <g>
       <rect x="281.2" y="82" width="296.4" height="18" fill="#313244"/>
       <rect x="23.8" y="262" width="639.6" height="18" fill="#b4befe"/>
-      <rect x="16.0" y="388" width="7.8" height="18" fill="#313244"/>
       <rect x="23.8" y="388" width="117.0" height="18" fill="#b4befe"/>
-      <rect x="140.8" y="388" width="23.4" height="18" fill="#313244"/>
       <rect x="164.2" y="388" width="31.2" height="18" fill="#89b4fa"/>
-      <rect x="195.4" y="388" width="507.0" height="18" fill="#313244"/>
     </g>
     <g>
       <rect x="16.00" y="342.40" width="686.40" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="378.40" width="686.40" height="1.20" fill="#b4befe"/>
-      <path d="M 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 Z" fill="#b4befe"/>
-      <path d="M 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 Z" fill="#b4befe"/>
-      <path d="M 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 Z" fill="#89b4fa"/>
-      <path d="M 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 Z" fill="#89b4fa"/>
+      <path d="M 24.30 388.00 L 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 L 24.30 406.00 Z" fill="#b4befe"/>
+      <path d="M 140.30 388.00 L 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 L 140.30 406.00 Z" fill="#b4befe"/>
+      <path d="M 164.70 388.00 L 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 L 164.70 406.00 Z" fill="#89b4fa"/>
+      <path d="M 194.90 388.00 L 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 L 194.90 406.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Where is the TUI statusline rendered?                                                </tspan></text>

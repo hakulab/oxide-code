@@ -188,7 +188,13 @@ impl<'a> StatusContext<'a> {
 /// Renders the statusline for `app` into `area`.
 pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
     let line = build_statusline(app, ctx, area.width);
-    let widget = Paragraph::new(line).style(ctx.theme.chrome.status_bar);
+    let uses_external = app.statusline().command.is_some() && app.external_statusline().is_some();
+    let bar_style = if !uses_external && app.statusline().style == StatusLineStyle::Pill {
+        pill::track_style(ctx.theme)
+    } else {
+        ctx.theme.chrome.status_bar
+    };
+    let widget = Paragraph::new(line).style(bar_style);
     frame.render_widget(widget, area);
 }
 

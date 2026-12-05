@@ -25,10 +25,10 @@
       <rect x="175.30" y="342.40" width="1.20" height="91.20" fill="#e5e5e5" fill-opacity="0.6"/>
       <rect x="237.70" y="342.40" width="1.20" height="91.20" fill="#e5e5e5" fill-opacity="0.6"/>
       <rect x="23.80" y="82.00" width="1.95" height="18" fill="#e5e5e5" fill-opacity="0.6"/>
-      <path d="M 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 Z" fill="#56b6c2"/>
-      <path d="M 140.80 532.00 A 7.80 9.00 0 0 1 140.80 550.00 Z" fill="#56b6c2"/>
-      <path d="M 164.20 532.00 A 7.80 9.00 0 0 0 164.20 550.00 Z" fill="#98c379"/>
-      <path d="M 195.40 532.00 A 7.80 9.00 0 0 1 195.40 550.00 Z" fill="#98c379"/>
+      <path d="M 24.30 532.00 L 23.80 532.00 A 7.80 9.00 0 0 0 23.80 550.00 L 24.30 550.00 Z" fill="#56b6c2"/>
+      <path d="M 140.30 532.00 L 140.80 532.00 A 7.80 9.00 0 0 1 140.80 550.00 L 140.30 550.00 Z" fill="#56b6c2"/>
+      <path d="M 164.70 532.00 L 164.20 532.00 A 7.80 9.00 0 0 0 164.20 550.00 L 164.70 550.00 Z" fill="#98c379"/>
+      <path d="M 194.90 532.00 L 195.40 532.00 A 7.80 9.00 0 0 1 195.40 550.00 L 194.90 550.00 Z" fill="#98c379"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#56b6c2" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#e5e5e5">Summarize how Theme::by_name loads built-in palettes.                                </tspan></text>
