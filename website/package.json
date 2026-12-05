@@ -22,10 +22,10 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.0",
+    "@astrojs/starlight": "^0.34.3",
     "astro": "^5.7.13",
     "mermaid": "^11.6.0",
-    "starlight-links-validator": "^0.27.0",
+    "starlight-links-validator": "^0.17.0",
     "unist-util-visit": "^5.0.0"
   },
   "devDependencies": {
