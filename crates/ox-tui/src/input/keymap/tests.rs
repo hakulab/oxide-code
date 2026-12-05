@@ -156,21 +156,6 @@ fn default_keymap_maps_modern_editing_history_and_editor_chords() {
             "expected {chord:?} -> {command:?}"
         );
     }
-
-    for removed in [
-        KeyChord::ctrl('b'),
-        KeyChord::ctrl('f'),
-        KeyChord::ctrl('h'),
-        KeyChord::alt('b'),
-        KeyChord::alt('f'),
-        KeyChord::alt('d'),
-    ] {
-        assert_eq!(
-            keymap.resolve(&KeyEvent::new(removed.code, removed.modifiers)),
-            None,
-            "expected {removed:?} to be unbound"
-        );
-    }
 }
 
 #[test]

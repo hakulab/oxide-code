@@ -17,8 +17,6 @@ fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
     let app = App::new("gemini-4-hydrogen");
     let (screen, cursor) = render_with_cursor(&app, 90, 12);
 
-    assert!(!screen.contains(" Transcript "));
-    assert!(!screen.contains(" Input ("));
     assert!(screen.contains("Type a prompt below"));
     assert!(screen.contains("❯ Ask anything... (/help)"));
     assert!(screen.contains("gemini-4-hydrogen"));

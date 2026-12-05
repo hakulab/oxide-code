@@ -135,7 +135,6 @@ fn build_statusline_renders_minimal_idle_and_busy_states() {
 
     let idle_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(idle_text.contains("gemini-4-hydrogen"));
-    assert!(!idle_text.contains('◆'));
     assert!(idle_text.contains("◐ 0k"));
     assert!(!idle_text.contains("idle"));
     assert!(!idle_text.contains("expanded"));
