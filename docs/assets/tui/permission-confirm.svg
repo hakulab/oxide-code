@@ -11,6 +11,8 @@
     <circle cx="50" cy="17" r="5" fill="#27c93f"/>
     <text x="359.2" y="21" fill="#a6adc8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - permission confirm</text>
     <g>
+      <rect x="78.4" y="244" width="31.2" height="18" fill="#313244"/>
+      <rect x="172.0" y="244" width="312.0" height="18" fill="#313244"/>
       <rect x="31.6" y="280" width="54.6" height="18" fill="#b4befe"/>
       <rect x="31.6" y="388" width="117.0" height="18" fill="#b4befe"/>
       <rect x="172.0" y="388" width="31.2" height="18" fill="#89b4fa"/>
@@ -35,7 +37,7 @@
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Run the ox-tui snapshot suite to verify the alignment fix.                           </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="23.8" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">▸ ⋯ bash</tspan></text>
       <text y="239" xml:space="preserve"><tspan x="23.8" textLength="327.6" lengthAdjust="spacing" fill="#b4befe"> Approve tool execution (y/n, Esc cancel) </tspan></text>
-      <text y="257" xml:space="preserve"><tspan x="31.6" textLength="491.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?</tspan></text>
+      <text y="257" xml:space="preserve"><tspan x="31.6" textLength="46.8" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Allow </tspan><tspan x="78.4" textLength="31.2" lengthAdjust="spacing" fill="#f9e2af">bash</tspan><tspan x="109.6" textLength="62.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold"> to run </tspan><tspan x="172.0" textLength="312.0" lengthAdjust="spacing" fill="#f9e2af">cargo test -p ox-tui --test tui_previews</tspan><tspan x="484.0" fill="#89b4fa" font-weight="bold">?</tspan></text>
       <text y="293" xml:space="preserve"><tspan x="31.6" textLength="54.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold"> [Yes] </tspan><tspan x="86.2" textLength="608.4" lengthAdjust="spacing" fill="#cdd6f4">   [No]                                                                       </tspan></text>
       <text y="329" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#f9e2af">⠋ </tspan><tspan x="39.4" textLength="117.0" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Running bash...</tspan><tspan x="156.4" textLength="39.0" lengthAdjust="spacing" fill="#6c7086"> (2s)</tspan></text>
       <text y="365" xml:space="preserve"><tspan x="23.8" textLength="93.6" lengthAdjust="spacing" fill="#6c7086">❯ Working...</tspan></text>

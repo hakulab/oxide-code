@@ -86,6 +86,7 @@ pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
 struct MarkdownOptions<'a> {
     first_prefix: Option<(&'a str, Style)>,
     theme: &'a Theme,
+    base_style: Style,
     width: Option<u16>,
     ascii: bool,
 }
@@ -125,6 +126,28 @@ pub fn render_markdown_with_options(
     let opts = MarkdownOptions {
         first_prefix,
         theme,
+        base_style: theme.message.assistant_body,
+        width,
+        ascii,
+    };
+    let mut renderer = MarkdownRenderer::new(text, opts);
+    renderer.render();
+    renderer.finish()
+}
+
+/// Renders a Markdown string into styled Ratatui lines using `base_style` for normal text, an
+/// optional viewport `width`, and optional 7-bit ASCII chrome fallback.
+pub(crate) fn render_markdown_with_base_style(
+    text: &str,
+    base_style: Style,
+    theme: &Theme,
+    width: Option<u16>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let opts = MarkdownOptions {
+        first_prefix: None,
+        theme,
+        base_style,
         width,
         ascii,
     };
@@ -161,6 +184,7 @@ struct TableBuilder {
 struct MarkdownRenderer<'a> {
     source: &'a str,
     theme: &'a Theme,
+    base_style: Style,
     first_prefix: Option<(&'a str, Style)>,
     width: Option<u16>,
     rule_width: Option<usize>,
@@ -187,6 +211,7 @@ impl<'a> MarkdownRenderer<'a> {
         Self {
             source,
             theme: opts.theme,
+            base_style: opts.base_style,
             first_prefix: opts.first_prefix,
             width: opts.width,
             rule_width: opts.width.map(|w| usize::from(w).clamp(12, 60)),
@@ -194,7 +219,7 @@ impl<'a> MarkdownRenderer<'a> {
             out: Vec::new(),
             current_spans: Vec::new(),
             line_has_content: false,
-            style_stack: vec![opts.theme.message.assistant_body],
+            style_stack: vec![opts.base_style],
             blockquote_depth: 0,
             list_stack: Vec::new(),
             in_link: false,
@@ -206,10 +231,7 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn current_style(&self) -> Style {
-        self.style_stack
-            .last()
-            .copied()
-            .unwrap_or(self.theme.message.assistant_body)
+        self.style_stack.last().copied().unwrap_or(self.base_style)
     }
 
     fn render(&mut self) {
@@ -340,7 +362,7 @@ impl<'a> MarkdownRenderer<'a> {
                 if let Some(table) = self.table.as_mut() {
                     table.current_row.clear();
                 }
-                self.style_stack.push(self.theme.message.assistant_body);
+                self.style_stack.push(self.base_style);
             }
 
             Tag::TableCell => {
@@ -631,10 +653,8 @@ impl<'a> MarkdownRenderer<'a> {
                 self.current_spans
                     .push(Span::styled(marker, self.theme.markdown.bullet));
             } else {
-                self.current_spans.push(Span::styled(
-                    "  ".repeat(depth),
-                    self.theme.message.assistant_body,
-                ));
+                self.current_spans
+                    .push(Span::styled("  ".repeat(depth), self.base_style));
             }
         }
     }
