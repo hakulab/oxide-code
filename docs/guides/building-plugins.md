@@ -1,4 +1,7 @@
-# Building Plugins
+---
+title: Building Plugins
+description: Guide to writing out-of-process oxide-code plugins over stdio JSON-RPC 2.0.
+---
 
 `oxide-code` (`ox`) keeps its Rust core (`ox-core`) minimal and exposes every major agent surface to out-of-process plugins. Plugins communicate with the host over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), so you can write them in Rust, Python, TypeScript, Go, or any language that reads stdin and writes stdout.
 

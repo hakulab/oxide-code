@@ -1,4 +1,7 @@
-# Nix
+---
+title: Nix
+description: Exported Nix packages, overlay, and Home Manager module from the oxide-code flake.
+---
 
 `oxide-code` exports Nix packages, an overlay, and a Home Manager module from its flake.
 

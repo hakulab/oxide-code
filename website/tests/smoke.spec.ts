@@ -19,19 +19,19 @@ test.describe('oxide-code docs smoke tests', () => {
       .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
       .toBe(true);
 
-    const themeToggle = page.locator('starlight-theme-toggle button').first();
-    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+    const themeSelect = page.locator('starlight-theme-select select').first();
+    await expect(themeSelect).toHaveValue('auto');
 
-    await themeToggle.click();
-    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'dark');
+    await themeSelect.selectOption('dark');
+    await expect(themeSelect).toHaveValue('dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
-    await themeToggle.click();
-    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'light');
+    await themeSelect.selectOption('light');
+    await expect(themeSelect).toHaveValue('light');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
-    await themeToggle.click();
-    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+    await themeSelect.selectOption('auto');
+    await expect(themeSelect).toHaveValue('auto');
 
     expect(errors).toEqual([]);
   });
@@ -110,8 +110,8 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/architecture/overview/');
     await expect(page.locator('h1')).toContainText('Architecture Overview');
 
-    const expectRenderedMermaid = async (theme: 'dark' | 'light') => {
-      const svg = page.locator(`pre.mermaid[data-mermaid-theme="${theme}"] svg`).first();
+    const expectRenderedMermaid = async () => {
+      const svg = page.locator('pre.mermaid[data-processed="true"] svg').first();
       await expect(svg).toBeVisible({ timeout: 15_000 });
       await expect
         .poll(async () => {
@@ -121,21 +121,19 @@ test.describe('oxide-code docs smoke tests', () => {
         .toBeGreaterThan(0);
     };
 
-    const initialTheme =
-      (await page.locator('html').getAttribute('data-theme')) === 'light' ? 'light' : 'dark';
-    await expectRenderedMermaid(initialTheme);
+    await expectRenderedMermaid();
 
-    const themeToggle = page.locator('starlight-theme-toggle button').first();
+    const themeSelect = page.locator('starlight-theme-select select').first();
     for (const nextTheme of ['dark', 'light'] as const) {
-      await themeToggle.click();
-      await expect(themeToggle).toHaveAttribute('data-theme-preference', nextTheme);
+      await themeSelect.selectOption(nextTheme);
+      await expect(themeSelect).toHaveValue(nextTheme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
-      await expectRenderedMermaid(nextTheme);
+      await expectRenderedMermaid();
     }
 
-    await themeToggle.click();
-    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
-    await expectRenderedMermaid(initialTheme);
+    await themeSelect.selectOption('auto');
+    await expect(themeSelect).toHaveValue('auto');
+    await expectRenderedMermaid();
 
     await expect(
       page.locator(

@@ -1,4 +1,7 @@
-# Subagents
+---
+title: Subagents
+description: Delegating self-contained tasks via Agent, SpawnSpec, and AgentSpawner.
+---
 
 `ox-core` delegates self-contained tasks through the unified `Agent` and `SpawnSpec` abstraction in `ox_core::subagent`. A spawned subagent is a regular `Agent` instance with its own `ToolContext`, optional tool allowlist, and depth limit.
 

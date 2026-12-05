@@ -1,4 +1,7 @@
-# Configuration
+---
+title: Configuration
+description: Read-only TOML configuration discovery, layering, drop-ins, and schema reference.
+---
 
 `ox` loads its configuration from a TOML file passed via `-c` / `--config <path>`, the `OX_CONFIG` environment variable, or XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`).
 

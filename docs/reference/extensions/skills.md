@@ -1,4 +1,7 @@
-# Skills
+---
+title: Skills
+description: Skill discovery, progressive disclosure, auto-loading, and agent role metadata via SKILL.md.
+---
 
 `ox-core` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure, deterministic auto-loading, and agent role metadata.
 

@@ -1,4 +1,7 @@
-# Compaction
+---
+title: Compaction
+description: Automatic and manual conversation compaction into structured summaries.
+---
 
 Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 

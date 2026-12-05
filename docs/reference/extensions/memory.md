@@ -1,4 +1,7 @@
-# Project Memory
+---
+title: Project Memory
+description: Per-project Markdown memory directories, MEMORY.md index, and prompt injection via MemoryStore.
+---
 
 `ox-core` provides a per-project Markdown memory directory through `MemoryStore`. Each project receives a deterministic directory containing a `MEMORY.md` index and topic Markdown files, along with bounded prompt-section formatting for system prompt injection.
 

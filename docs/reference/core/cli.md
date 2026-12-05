@@ -1,4 +1,7 @@
-# CLI
+---
+title: CLI
+description: Shipped ox subcommands, shared flags, and session storage paths.
+---
 
 This page documents the shipped `ox` subcommands, flags, and session storage.
 
