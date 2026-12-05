@@ -325,10 +325,7 @@ fn render_completion_popup(
             let tag_pad = " ".repeat(tag_col_width.saturating_sub(candidate.source_tag.width()));
             let mut spans = vec![
                 Span::styled(marker.to_owned(), row_style),
-                Span::styled(
-                    format!("{}{tag_pad} ", candidate.source_tag),
-                    ctx.theme.chrome.muted,
-                ),
+                Span::styled(format!("{}{tag_pad} ", candidate.source_tag), row_style),
                 Span::styled(candidate.insert_text.clone(), row_style),
             ];
             if !candidate.description.is_empty() {
@@ -336,7 +333,7 @@ fn render_completion_popup(
                     " ".repeat(text_col_width.saturating_sub(candidate.insert_text.width()));
                 spans.push(Span::styled(
                     format!("{text_pad}  {}", candidate.description),
-                    ctx.theme.chrome.muted,
+                    row_style,
                 ));
             }
             Line::from(spans)

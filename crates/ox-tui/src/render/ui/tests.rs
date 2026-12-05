@@ -931,6 +931,74 @@ fn render_completion_popup_aligns_description_column() {
 }
 
 #[test]
+fn render_completion_popup_highlights_selected_row_source_tag() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+
+    let width = 100;
+    let height = 24;
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    terminal
+        .draw(|frame| render(&app, frame))
+        .expect("draw frame");
+    let buf = terminal.backend().buffer();
+
+    let selected_style = app.theme().overlay.selected;
+    let muted_style = app.theme().chrome.muted;
+
+    let row_text =
+        |y: u16| -> String { (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>() };
+
+    let selected_y = (0..height)
+        .find(|&y| row_text(y).contains("> [cmd]"))
+        .expect("selected completion row");
+    let selected_line = row_text(selected_y);
+    let tag = "[cmd]";
+    let tag_x = u16::try_from(selected_line.find(tag).expect("source tag on selected row"))
+        .expect("column fits in u16");
+    let tag_len = u16::try_from(tag.len()).expect("tag length fits in u16");
+    for offset in 0..tag_len {
+        let cell_style = buf[(tag_x + offset, selected_y)].style();
+        assert_eq!(
+            cell_style.fg, selected_style.fg,
+            "selected row source_tag fg at offset {offset} should match overlay.selected"
+        );
+        assert_eq!(
+            cell_style.bg, selected_style.bg,
+            "selected row source_tag bg at offset {offset} should match overlay.selected"
+        );
+        assert_eq!(
+            cell_style.add_modifier, selected_style.add_modifier,
+            "selected row source_tag modifiers at offset {offset} should match overlay.selected"
+        );
+    }
+
+    let unselected_y = (0..height)
+        .find(|&y| {
+            let line = row_text(y);
+            line.contains("  [cmd]") && !line.contains("> [cmd]")
+        })
+        .expect("unselected completion row");
+    let unselected_line = row_text(unselected_y);
+    let unselected_tag_x = u16::try_from(
+        unselected_line
+            .find(tag)
+            .expect("source tag on unselected row"),
+    )
+    .expect("column fits in u16");
+    let unselected_cell_style = buf[(unselected_tag_x, unselected_y)].style();
+    assert_eq!(
+        unselected_cell_style.fg, muted_style.fg,
+        "unselected row source_tag fg should match chrome.muted"
+    );
+    assert_ne!(
+        unselected_cell_style.bg, selected_style.bg,
+        "unselected row source_tag should not use overlay.selected bg"
+    );
+}
+
+#[test]
 fn render_completion_popup_and_shell_transcript_entry() {
     let mut app = App::new("gemini-4-hydrogen");
     app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
