@@ -12,10 +12,10 @@
     <text x="359.2" y="21" fill="#a6adc8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - statusline styles</text>
     <g>
       <rect x="16.0" y="82" width="7.8" height="18" fill="#313244"/>
-      <rect x="23.8" y="82" width="132.6" height="18" fill="#b4befe"/>
-      <rect x="156.4" y="82" width="23.4" height="18" fill="#313244"/>
-      <rect x="179.8" y="82" width="39.0" height="18" fill="#f9e2af"/>
-      <rect x="218.8" y="82" width="296.4" height="18" fill="#313244"/>
+      <rect x="23.8" y="82" width="117.0" height="18" fill="#b4befe"/>
+      <rect x="140.8" y="82" width="23.4" height="18" fill="#313244"/>
+      <rect x="164.2" y="82" width="39.0" height="18" fill="#f9e2af"/>
+      <rect x="203.2" y="82" width="312.0" height="18" fill="#313244"/>
       <rect x="515.2" y="82" width="78.0" height="18" fill="#45475a"/>
       <rect x="593.2" y="82" width="23.4" height="18" fill="#313244"/>
       <rect x="616.6" y="82" width="78.0" height="18" fill="#f9e2af"/>
@@ -28,9 +28,9 @@
     </g>
     <g>
       <path d="M 23.80 82.00 A 7.80 9.00 0 0 0 23.80 100.00 Z" fill="#b4befe"/>
-      <path d="M 156.40 82.00 A 7.80 9.00 0 0 1 156.40 100.00 Z" fill="#b4befe"/>
-      <path d="M 179.80 82.00 A 7.80 9.00 0 0 0 179.80 100.00 Z" fill="#f9e2af"/>
-      <path d="M 218.80 82.00 A 7.80 9.00 0 0 1 218.80 100.00 Z" fill="#f9e2af"/>
+      <path d="M 140.80 82.00 A 7.80 9.00 0 0 1 140.80 100.00 Z" fill="#b4befe"/>
+      <path d="M 164.20 82.00 A 7.80 9.00 0 0 0 164.20 100.00 Z" fill="#f9e2af"/>
+      <path d="M 203.20 82.00 A 7.80 9.00 0 0 1 203.20 100.00 Z" fill="#f9e2af"/>
       <path d="M 515.20 82.00 A 7.80 9.00 0 0 0 515.20 100.00 Z" fill="#45475a"/>
       <path d="M 593.20 82.00 A 7.80 9.00 0 0 1 593.20 100.00 Z" fill="#45475a"/>
       <path d="M 616.60 82.00 A 7.80 9.00 0 0 0 616.60 100.00 Z" fill="#f9e2af"/>
@@ -42,7 +42,7 @@
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="77" xml:space="preserve"><tspan x="16.0" textLength="109.2" lengthAdjust="spacing" fill="#6c7086">pill (default)</tspan></text>
-      <text y="95" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="179.8" textLength="39.0" lengthAdjust="spacing" fill="#1e1e2e">◐ 62%</tspan><tspan x="515.2" textLength="78.0" lengthAdjust="spacing" fill="#cdd6f4">▾ expanded</tspan><tspan x="616.6" textLength="78.0" lengthAdjust="spacing" fill="#1e1e2e">◌ thinking</tspan></text>
+      <text y="95" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="39.0" lengthAdjust="spacing" fill="#1e1e2e">◕ 62%</tspan><tspan x="515.2" textLength="78.0" lengthAdjust="spacing" fill="#cdd6f4">▾ expanded</tspan><tspan x="616.6" textLength="78.0" lengthAdjust="spacing" fill="#1e1e2e">◌ thinking</tspan></text>
       <text y="131" xml:space="preserve"><tspan x="16.0" textLength="39.0" lengthAdjust="spacing" fill="#6c7086">plain</tspan></text>
       <text y="149" xml:space="preserve"><tspan x="16.0" textLength="117.0" lengthAdjust="spacing" fill="#b4befe" font-weight="bold">Claude Opus 5.5</tspan><tspan x="133.0" textLength="23.4" lengthAdjust="spacing" fill="#6c7086"> · </tspan><tspan x="156.4" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">Ctx: 62%</tspan><tspan x="554.2" textLength="85.8" lengthAdjust="spacing" fill="#6c7086">expanded · </tspan><tspan x="640.0" textLength="62.4" lengthAdjust="spacing" fill="#f9e2af">thinking</tspan></text>
       <text y="185" xml:space="preserve"><tspan x="16.0" textLength="70.2" lengthAdjust="spacing" fill="#6c7086">powerline</tspan></text>

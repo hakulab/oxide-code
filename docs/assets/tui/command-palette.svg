@@ -15,10 +15,10 @@
       <rect x="382.6" y="82" width="62.4" height="18" fill="#313244"/>
       <rect x="31.6" y="262" width="390.0" height="18" fill="#b4befe"/>
       <rect x="16.0" y="424" width="7.8" height="18" fill="#313244"/>
-      <rect x="23.8" y="424" width="132.6" height="18" fill="#b4befe"/>
-      <rect x="156.4" y="424" width="23.4" height="18" fill="#313244"/>
-      <rect x="179.8" y="424" width="31.2" height="18" fill="#89b4fa"/>
-      <rect x="211.0" y="424" width="491.4" height="18" fill="#313244"/>
+      <rect x="23.8" y="424" width="117.0" height="18" fill="#b4befe"/>
+      <rect x="140.8" y="424" width="23.4" height="18" fill="#313244"/>
+      <rect x="164.2" y="424" width="31.2" height="18" fill="#89b4fa"/>
+      <rect x="195.4" y="424" width="507.0" height="18" fill="#313244"/>
     </g>
     <g>
       <rect x="343.60" y="198.40" width="351.00" height="1.20" fill="#b4befe"/>
@@ -33,9 +33,9 @@
       <path d="M 19.90 352.00 L 19.90 357.10 Q 19.90 361.00 23.80 361.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 698.50 352.00 L 698.50 357.10 Q 698.50 361.00 694.60 361.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 23.80 424.00 A 7.80 9.00 0 0 0 23.80 442.00 Z" fill="#b4befe"/>
-      <path d="M 156.40 424.00 A 7.80 9.00 0 0 1 156.40 442.00 Z" fill="#b4befe"/>
-      <path d="M 179.80 424.00 A 7.80 9.00 0 0 0 179.80 442.00 Z" fill="#89b4fa"/>
-      <path d="M 211.00 424.00 A 7.80 9.00 0 0 1 211.00 442.00 Z" fill="#89b4fa"/>
+      <path d="M 140.80 424.00 A 7.80 9.00 0 0 1 140.80 442.00 Z" fill="#b4befe"/>
+      <path d="M 164.20 424.00 A 7.80 9.00 0 0 0 164.20 442.00 Z" fill="#89b4fa"/>
+      <path d="M 195.40 424.00 A 7.80 9.00 0 0 1 195.40 442.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Check which commands can compact or copy the transcript.                             </tspan></text>
@@ -49,7 +49,7 @@
       <text y="329" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /help   </tspan><tspan x="109.6" textLength="366.6" lengthAdjust="spacing" fill="#6c7086">  Show available slash commands and keybindings</tspan></text>
       <text y="347" xml:space="preserve"><tspan x="23.8" textLength="85.8" lengthAdjust="spacing" fill="#cdd6f4">   /palette</tspan><tspan x="109.6" textLength="257.4" lengthAdjust="spacing" fill="#6c7086">  Open searchable command palette</tspan></text>
       <text y="401" xml:space="preserve"><tspan x="16.0" textLength="195.0" lengthAdjust="spacing" fill="#6c7086">❯ Ask anything... (/help)</tspan></text>
-      <text y="437" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="179.8" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">◐ 6%</tspan></text>
+      <text y="437" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 6%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="453" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>

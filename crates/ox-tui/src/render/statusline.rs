@@ -17,6 +17,9 @@ pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, 
 use crate::app::{App, AppStatus};
 use crate::style::theme::{RenderCtx, Theme};
 
+mod pill;
+mod powerline;
+
 /// Workspace metadata passed to external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInput {
@@ -120,6 +123,8 @@ pub struct StatusContext<'a> {
     pub separator: &'a str,
     /// Whether ASCII-only fallback glyphs should be used instead of Unicode/Powerline symbols.
     pub ascii: bool,
+    /// Whether Nerd Font glyphs are active in the current glyph preset.
+    pub nerd: bool,
     /// Cached stdout from an external statusline command, if any.
     pub external_output: Option<&'a str>,
     /// Cached stdout values for configured [`StatusSegment::Command`] entries.
@@ -141,6 +146,7 @@ impl<'a> StatusContext<'a> {
             width,
             separator: app.tui_config().glyphs.status_separator.as_str(),
             ascii: app.tui_config().glyphs.is_ascii(),
+            nerd: app.tui_config().glyphs.is_nerd(),
             external_output: app.external_statusline(),
             command_outputs: app.command_segment_outputs(),
         }
@@ -204,9 +210,9 @@ fn render_segment_statusline(
     theme: &Theme,
 ) -> Line<'static> {
     match config.style {
-        StatusLineStyle::Pill => render_pill_bar(config, ctx, theme),
+        StatusLineStyle::Pill => pill::render_pill_bar(config, ctx, theme),
         StatusLineStyle::Plain => render_plain_bar(config, ctx, theme),
-        StatusLineStyle::Powerline => render_powerline_bar(config, ctx, theme),
+        StatusLineStyle::Powerline => powerline::render_powerline_bar(config, ctx, theme),
     }
 }
 
@@ -284,153 +290,6 @@ fn append_right_aligned(
     spans.extend(right_spans);
 }
 
-fn render_pill_bar(
-    config: &StatusLineConfig,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Line<'static> {
-    let bar_style = theme.chrome.status_bar;
-    let mut spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
-    let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
-
-    append_right_aligned(
-        &mut spans,
-        right_spans,
-        RightAlignOpts {
-            width: ctx.width,
-            trailing_pad: 0,
-            min_gap: 1,
-            gap_style: Some(bar_style),
-        },
-    );
-
-    Line::from(spans)
-}
-
-fn render_pill_group(
-    segments: &[StatusSegment],
-    thresholds: ContextThresholds,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    let bar_style = theme.chrome.status_bar;
-    let mut out = Vec::new();
-    let mut first = true;
-
-    for segment in segments {
-        let Some((label, pill_bg, body_style)) =
-            render_pill_segment(segment, thresholds, ctx, theme)
-        else {
-            continue;
-        };
-        if !first {
-            out.push(Span::styled(" ", bar_style));
-        }
-        if ctx.ascii {
-            let cap_style = bar_style.patch(theme.chrome.muted);
-            out.push(Span::styled("[", cap_style));
-            out.push(Span::styled(label, body_style));
-            out.push(Span::styled("]", cap_style));
-        } else if let Some(bg) = pill_bg {
-            let cap_style = bar_style.fg(bg);
-            out.push(Span::styled("\u{e0b6}", cap_style));
-            out.push(Span::styled(label, body_style));
-            out.push(Span::styled("\u{e0b4}", cap_style));
-        } else {
-            out.push(Span::styled(label, body_style));
-        }
-        first = false;
-    }
-
-    out
-}
-
-fn pill_body_style(
-    bg: Option<Color>,
-    fg: Option<Color>,
-    bold: bool,
-    fallback: Style,
-) -> (Option<Color>, Style) {
-    let Some(bg) = bg else {
-        let style = if bold {
-            fallback.add_modifier(Modifier::BOLD)
-        } else {
-            fallback
-        };
-        return (None, style);
-    };
-    let mut style = Style::default().bg(bg).fg(contrast_fg_for(bg, fg));
-    if bold {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    (Some(bg), style)
-}
-
-fn render_pill_segment(
-    segment: &StatusSegment,
-    thresholds: ContextThresholds,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Option<(String, Option<ratatui::style::Color>, Style)> {
-    match segment {
-        StatusSegment::Model => Some(render_pill_model(ctx, theme)),
-        StatusSegment::Context => Some(render_pill_context(thresholds, ctx, theme)),
-        StatusSegment::Expanded => render_pill_expanded(ctx, theme),
-        StatusSegment::Status => render_pill_status(ctx, theme),
-        StatusSegment::Command(cmd) => render_pill_command(cmd, ctx, theme),
-    }
-}
-
-fn render_pill_model(
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> (String, Option<ratatui::style::Color>, Style) {
-    let label = if ctx.ascii {
-        ctx.model_display.to_owned()
-    } else {
-        format!("◆ {}", ctx.model_display)
-    };
-    let (bg, style) = pill_body_style(
-        theme.overlay.selected.bg,
-        theme.overlay.selected.fg,
-        true,
-        theme.chrome.status_bar,
-    );
-    (label, bg, style)
-}
-
-fn render_pill_expanded(
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Option<(String, Option<ratatui::style::Color>, Style)> {
-    let bar_style = theme.chrome.status_bar;
-    ctx.expanded.then(|| {
-        let label = if ctx.ascii {
-            "expanded".to_owned()
-        } else {
-            "▾ expanded".to_owned()
-        };
-        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-        (label, bg, style)
-    })
-}
-
-fn render_pill_command(
-    cmd: &[String],
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Option<(String, Option<ratatui::style::Color>, Style)> {
-    let bar_style = theme.chrome.status_bar;
-    let output = ctx.command_outputs.get(cmd)?;
-    let first_line = output.lines().next().unwrap_or_default().trim();
-    if first_line.is_empty() {
-        None
-    } else {
-        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-        Some((first_line.to_owned(), bg, style))
-    }
-}
-
 fn context_tier_style(pct: u64, thresholds: ContextThresholds, theme: &Theme) -> Style {
     if pct >= u64::from(thresholds.error_pct) {
         theme.tool.error
@@ -439,70 +298,6 @@ fn context_tier_style(pct: u64, thresholds: ContextThresholds, theme: &Theme) ->
     } else {
         theme.tool.ok
     }
-}
-
-fn render_pill_context(
-    thresholds: ContextThresholds,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> (String, Option<ratatui::style::Color>, Style) {
-    let bar_style = theme.chrome.status_bar;
-    if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
-        let pct = ctx.used_tokens.saturating_mul(100) / window;
-        let seg_style = context_tier_style(pct, thresholds, theme);
-        let label = if ctx.ascii {
-            format!("{pct}%")
-        } else {
-            format!("◐ {pct}%")
-        };
-        let (bg, style) =
-            pill_body_style(seg_style.fg, theme.overlay.selected.fg, false, seg_style);
-        (label, bg, style)
-    } else {
-        let used = format_tokens_k(ctx.used_tokens);
-        let label = if ctx.ascii {
-            used
-        } else {
-            format!("◐ {used}")
-        };
-        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-        (label, bg, style)
-    }
-}
-
-fn render_pill_status(
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Option<(String, Option<ratatui::style::Color>, Style)> {
-    let (label, seg_style) = match ctx.status {
-        AppStatus::Idle => return None,
-        AppStatus::Thinking => (
-            if ctx.ascii {
-                "thinking".to_owned()
-            } else {
-                "◌ thinking".to_owned()
-            },
-            theme.tool.running,
-        ),
-        AppStatus::Streaming => (
-            if ctx.ascii {
-                "streaming".to_owned()
-            } else {
-                "▸ streaming".to_owned()
-            },
-            theme.tool.ok,
-        ),
-        AppStatus::RunningTool(name) => (
-            if ctx.ascii {
-                name.clone()
-            } else {
-                format!("› {name}")
-            },
-            theme.tool.running,
-        ),
-    };
-    let (bg, style) = pill_body_style(seg_style.fg, theme.overlay.selected.fg, false, seg_style);
-    Some((label, bg, style))
 }
 
 fn render_plain_bar(
@@ -531,121 +326,6 @@ fn render_plain_bar(
     );
 
     Line::from(spans)
-}
-
-fn render_powerline_bar(
-    config: &StatusLineConfig,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Line<'static> {
-    let seg_ctx = SegmentRenderCtx {
-        thresholds: config.context_thresholds,
-        ctx,
-        theme,
-        separator: "",
-    };
-    let left_items: Vec<Span<'static>> = config
-        .left
-        .iter()
-        .filter_map(|seg| render_segment(seg, &seg_ctx))
-        .collect();
-    let right_items: Vec<Span<'static>> = config
-        .right
-        .iter()
-        .filter_map(|seg| render_segment(seg, &seg_ctx))
-        .collect();
-
-    let left_chevron = if ctx.ascii { ">" } else { "\u{e0b0}" };
-    let right_chevron = if ctx.ascii { "<" } else { "\u{e0b2}" };
-
-    let mut spans = build_powerline_left(&left_items, left_chevron, theme);
-    let right_spans = build_powerline_right(&right_items, right_chevron, theme);
-    append_right_aligned(
-        &mut spans,
-        right_spans,
-        RightAlignOpts {
-            width: ctx.width,
-            trailing_pad: 0,
-            min_gap: 1,
-            gap_style: Some(theme.chrome.status_bar),
-        },
-    );
-
-    Line::from(spans)
-}
-
-fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
-    if index.is_multiple_of(2) {
-        theme.overlay.selected
-    } else {
-        theme.chrome.status_bar
-    }
-}
-
-fn apply_pill_bg(span: &Span<'static>, pill_style: Style, theme: &Theme) -> Span<'static> {
-    let mut style = match pill_style.bg {
-        Some(bg) => span.style.bg(bg),
-        None => span.style,
-    };
-    if let Some(bg) = pill_style.bg
-        && pill_style.bg == theme.overlay.selected.bg
-    {
-        style = style.fg(contrast_fg_for(bg, theme.overlay.selected.fg));
-    }
-    Span::styled(span.content.clone(), style)
-}
-
-fn chevron_style(from_style: Style, to_style: Style) -> Style {
-    let mut style = Style::default();
-    if let Some(fg) = from_style.bg {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = to_style.bg {
-        style = style.bg(bg);
-    }
-    style
-}
-
-fn build_powerline_left(
-    items: &[Span<'static>],
-    chevron: &'static str,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    let mut out = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        let pill = powerline_pill_style(idx, theme);
-        let next_bg = if idx + 1 < items.len() {
-            powerline_pill_style(idx + 1, theme)
-        } else {
-            theme.chrome.status_bar
-        };
-        out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(item, pill, theme));
-        out.push(Span::styled(" ", pill));
-        out.push(Span::styled(chevron, chevron_style(pill, next_bg)));
-    }
-    out
-}
-
-fn build_powerline_right(
-    items: &[Span<'static>],
-    chevron: &'static str,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    let mut out = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        let pill = powerline_pill_style(idx, theme);
-        let prev_bg = if idx > 0 {
-            powerline_pill_style(idx - 1, theme)
-        } else {
-            theme.chrome.status_bar
-        };
-        out.push(Span::styled(chevron, chevron_style(pill, prev_bg)));
-        out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(item, pill, theme));
-        out.push(Span::styled(" ", pill));
-    }
-    out
 }
 
 fn render_segments(

@@ -131,7 +131,8 @@ fn build_statusline_renders_minimal_idle_and_busy_states() {
     let mut app = App::new("gemini-4-hydrogen");
 
     let idle_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
-    assert!(idle_text.contains("◆ gemini-4-hydrogen"));
+    assert!(idle_text.contains("gemini-4-hydrogen"));
+    assert!(!idle_text.contains('◆'));
     assert!(idle_text.contains("◐ 0k"));
     assert!(!idle_text.contains("idle"));
     assert!(!idle_text.contains("expanded"));
@@ -432,8 +433,8 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     // Unicode mode: flush-left opening cap, rounded pill caps, and 1-cell Unicode icons.
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
     let text = line_text(&line);
-    assert!(text.starts_with("\u{e0b6}◆ gemini-4\u{e0b4}"));
-    assert!(text.contains("\u{e0b6}◐ 62%\u{e0b4}"));
+    assert!(text.starts_with("\u{e0b6}gemini-4\u{e0b4}"));
+    assert!(text.contains("\u{e0b6}◕ 62%\u{e0b4}"));
     assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
 
@@ -441,7 +442,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     let model_span = line
         .spans
         .iter()
-        .find(|s| s.content.as_ref() == "◆ gemini-4")
+        .find(|s| s.content.as_ref() == "gemini-4")
         .expect("model pill span");
     assert_eq!(model_span.style.bg, theme.overlay.selected.bg);
     assert_eq!(model_span.style.fg, theme.overlay.selected.fg);
@@ -451,7 +452,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     let ctx_span = line
         .spans
         .iter()
-        .find(|s| s.content.as_ref() == "◐ 62%")
+        .find(|s| s.content.as_ref() == "◕ 62%")
         .expect("context pill span");
     assert_eq!(ctx_span.style.bg, theme.tool.running.fg);
     assert_eq!(ctx_span.style.fg, theme.overlay.selected.fg);
@@ -481,8 +482,83 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     // Narrow widths never panic and preserve segments.
     for width in [5_u16, 0_u16] {
         let narrow_text = line_text(&build_statusline(&app, render_ctx(&theme, true), width));
-        assert!(narrow_text.contains("◆ gemini-4"));
+        assert!(narrow_text.contains("gemini-4"));
         assert!(narrow_text.contains("◌ thinking"));
+    }
+}
+
+#[test]
+fn pill_context_usage_icon_progresses_across_five_thresholds() {
+    let theme = Theme::default();
+    let cases = [
+        (0_u64, "○ 0%"),
+        (11_000, "○ 11%"),
+        (12_000, "◔ 12%"),
+        (36_000, "◔ 36%"),
+        (37_000, "◑ 37%"),
+        (61_000, "◑ 61%"),
+        (62_000, "◕ 62%"),
+        (86_000, "◕ 86%"),
+        (87_000, "● 87%"),
+        (100_000, "● 100%"),
+    ];
+
+    for (used, expected) in cases {
+        let mut app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: used,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+
+        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
+        assert!(
+            text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
+            "expected `{expected}` for {used} tokens, got `{text}`"
+        );
+    }
+}
+
+#[test]
+fn pill_context_usage_icon_uses_nerd_font_circle_slices_when_nerd_preset_active() {
+    let theme = Theme::default();
+    let nerd_patch = crate::style::config::load_builtin_tui_preset("nerd").expect("nerd");
+    let nerd_tui = crate::style::config::resolve_tui_config(None, None, &nerd_patch);
+    assert!(nerd_tui.glyphs.is_nerd());
+    assert!(!crate::style::config::TuiGlyphsConfig::default().is_nerd());
+
+    let cases = [
+        (0_u64, "\u{f0130} 0%"),
+        (5_000, "\u{f0130} 5%"),
+        (6_000, "\u{f0a9e} 6%"),
+        (19_000, "\u{f0a9f} 19%"),
+        (31_000, "\u{f0aa0} 31%"),
+        (44_000, "\u{f0aa1} 44%"),
+        (56_000, "\u{f0aa2} 56%"),
+        (69_000, "\u{f0aa3} 69%"),
+        (81_000, "\u{f0aa4} 81%"),
+        (94_000, "\u{f0aa5} 94%"),
+        (100_000, "\u{f0aa5} 100%"),
+    ];
+
+    for (used, expected) in cases {
+        let mut app = App::new("gemini-4")
+            .with_context_window(100_000)
+            .with_tui_config(nerd_tui.clone())
+            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+            input_tokens: used,
+            output_tokens: 0,
+            ..Usage::default()
+        }));
+
+        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
+        assert!(
+            text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
+            "expected `{expected}` for {used} tokens, got `{text}`"
+        );
     }
 }
 
