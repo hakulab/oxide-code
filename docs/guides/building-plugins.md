@@ -9,7 +9,7 @@ See [Plugin Protocol](../reference/extensions/plugin-protocol.md) for the full w
 - **Zero language lock-in**: Each plugin is a standalone executable spawned by the host over stdio NDJSON, with no Rust crate dependency on `ox-core` internals.
 - **One protocol for every surface**: A single plugin process can provide tools, slash commands, lifecycle hooks, system prompt sections, attachment converters, compaction, and contextual hints.
 - **Declarative configuration**: Users configure plugins under `[[plugins]]` in `config.toml`, passing custom `env` variables and an arbitrary `config` object that `ox` forwards in `initialize`.
-- **Safe defaults and graceful lifecycle**: The host inherits plugin stderr for diagnostics, enforces per-request timeouts (`timeout_ms`), sends `shutdown` on exit, and terminates the child process on drop (`kill_on_drop`).
+- **Safe defaults and graceful lifecycle**: The host inherits plugin stderr for diagnostics, enforces per-request timeouts (`timeout_ms`), sends `shutdown` on exit, and terminates the child process on exit.
 
 ## Configuring a Plugin
 
@@ -80,7 +80,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
 - [MCP Plugin](../reference/extensions/mcp-plugin.md): Official out-of-process plugin bridging stdio and Streamable HTTP MCP servers.
-- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/src/lib.rs): Official reference plugin overriding `/stats` by querying `StateStore` and advertising a contextual TUI hint.
+- [`ox-plugin-stats`](../../plugins/ox-plugin-stats/src/lib.rs): Official reference plugin overriding `/stats` by querying the SQLite state database and advertising a contextual TUI hint.
 - [`ox-plugin-compaction`](../../plugins/ox-plugin-compaction/src/lib.rs): Official reference plugin implementing `compaction/compact` with the `host/complete` callback.
 - [Hooks](../reference/extensions/hooks.md): Lifecycle hook events, matchers, and error policies.
 - [Configuration](../reference/core/configuration.md): Layering `config.toml` and bundling plugins in `package_roots`.

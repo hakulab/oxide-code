@@ -1,6 +1,6 @@
 # Plugin Protocol
 
-`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host inherits plugin stderr for diagnostics and terminates the child process on drop (`kill_on_drop`).
+`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host inherits plugin stderr for diagnostics and terminates the child process on exit.
 
 ## Configuration
 
@@ -272,7 +272,7 @@ Response:
 
 While handling an in-flight host request, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
-The host dispatches each incoming request to `HostCallback::handle_request`, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) are dispatched to `HostCallback::handle_notification` without a reply.
+The host handles each incoming request, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) receive no reply.
 
 Standardized `host/*` callback methods:
 
@@ -284,4 +284,4 @@ Standardized `host/*` callback methods:
 | `host/complete`       | `{ prompt, system?, max_tokens? }`  | `{ content }`                    |
 | `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted, reason? }`          |
 
-Hints advertised in `PluginManifest.hints` or emitted via `host/emit_hint` are namespaced as `<plugin_name>:<id>`, stripped of ANSI escape sequences and control characters, collapsed to a single line of at most 120 characters, clamped to priority `0..=20` (≤ 20 so built-in high-priority hints stay ahead), and subject to TUI rate-limiting, cooldowns, single-slot display, and user dismissal. An `accepted: true` reply from `host/emit_hint` means the hint was accepted for TUI evaluation. Invalid hints or non-TUI hosts return `accepted: false` with a `reason`.
+Plugin hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `host/emit_hint` returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.

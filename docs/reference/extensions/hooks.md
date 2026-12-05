@@ -27,7 +27,7 @@ on_error = "block"
 
 | Event               | When It Fires                                              | Blocking | Context Injection               |
 | ------------------- | ---------------------------------------------------------- | -------- | ------------------------------- |
-| `SessionStart`      | Before the first turn of an `Agent::run`                   | No       | Appended to system instruction  |
+| `SessionStart`      | Before the first turn of a session run                     | No       | Appended to system instruction  |
 | `UserPromptSubmit`  | Before the user prompt is sent to the model                | Yes      | Appended to latest user prompt  |
 | `PreToolUse`        | Before a tool call executes                                | Yes      | Appended to tool result         |
 | `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask | Yes      | Ignored                         |
@@ -36,7 +36,7 @@ on_error = "block"
 | `SubagentStop`      | When a spawned subagent finishes executing                 | No       | Ignored                         |
 | `TurnEnd`           | After each model turn completes                            | No       | Ignored                         |
 | `Stop`              | When the agent loop finishes                               | No       | Ignored                         |
-| `SessionEnd`        | When an `Agent::run` exits (normal or error)               | No       | Ignored                         |
+| `SessionEnd`        | When a session run exits (normal or error)                 | No       | Ignored                         |
 
 ## Stdin Payload
 
@@ -76,7 +76,7 @@ Event-specific optional fields are omitted when absent:
   ```
 
   - `updatedInput` replaces the tool input JSON on `PreToolUse` and chains into subsequent matching hooks.
-  - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the fallback `PermissionHandler`.
+  - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the host's default permission handler.
   - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
   - Plain text or empty stdout on exit `0` is ignored.
 

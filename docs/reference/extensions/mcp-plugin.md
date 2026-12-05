@@ -76,9 +76,9 @@ Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisi
 
 ## Deferred Tool Discovery
 
-Discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping tools by server with one-line descriptions (capped at 120 characters) and instructions to call `load_tool_schemas`.
+Discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
 
-When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full `ToolSpec` definitions in subsequent turns. On auto-compaction, active deferred tool schemas are greedily retained in most-recently-used order (breaking ties alphabetically) under an 8,000-character budget, returning evicted tools to the compact index so they can be reloaded later.
+When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full schemas in subsequent turns. On auto-compaction, recently used deferred tool schemas are retained within a character budget, and evicted tools return to the compact index so they can be reloaded later.
 
 ## Protocol Behavior
 
