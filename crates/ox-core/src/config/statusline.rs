@@ -32,10 +32,8 @@ pub enum StatusLineStyle {
     /// Rounded pill badges with theme-derived backgrounds and semantic icons.
     #[default]
     Pill,
-    /// Spaced segments with a leading margin and theme separator.
+    /// Spaced segments with a clean accent model label and theme separator.
     Plain,
-    /// Condensed single-space layout with shorter context labels.
-    Compact,
     /// Alternating pill backgrounds joined by powerline chevron transitions.
     Powerline,
 }
@@ -64,7 +62,7 @@ pub enum StatusSegment {
 pub struct StatusLineConfig {
     /// Full external command replacement (`statusline.command`).
     pub command: Option<Vec<String>>,
-    /// Visual layout style for built-in segment mode (`pill`, `plain`, `compact`, or `powerline`).
+    /// Visual layout style for built-in segment mode (`pill`, `plain`, or `powerline`).
     #[serde(default)]
     pub style: StatusLineStyle,
     /// Left-aligned segments in built-in segment mode.

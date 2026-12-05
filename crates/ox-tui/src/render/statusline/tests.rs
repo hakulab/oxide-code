@@ -325,39 +325,62 @@ fn parse_ansi_line_handles_sgr_colors_modifiers_and_incomplete_sequences() {
 }
 
 #[test]
-fn build_statusline_supports_compact_and_powerline_styles() {
+fn build_statusline_supports_plain_and_powerline_styles() {
     let theme = Theme::default();
 
-    // Compact style: no leading space, single-space separator, short context label.
-    let mut compact_app = App::new("gemini-4")
+    // Plain style: flush-left (no leading space), bold accent model fg with no bg fill.
+    let mut plain_app = App::new("gemini-4")
         .with_context_window(100_000)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Compact));
-    compact_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
+    plain_app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 25_000,
         output_tokens: 0,
         ..Usage::default()
     }));
-    compact_app.submit_user_message("hi".into(), Vec::new());
+    plain_app.submit_user_message("hi".into(), Vec::new());
 
-    let compact_text = line_text(&build_statusline(
-        &compact_app,
-        render_ctx(&theme, false),
-        40,
-    ));
-    assert!(compact_text.starts_with("gemini-4 25%"));
-    assert!(!compact_text.contains("Ctx:"));
-    assert!(compact_text.ends_with("thinking"));
+    let plain_line = build_statusline(&plain_app, render_ctx(&theme, false), 40);
+    let plain_text = line_text(&plain_line);
+    assert!(plain_text.starts_with("gemini-4"));
+    assert!(plain_text.contains("Ctx: 25%"));
+    assert!(plain_text.ends_with("thinking"));
+    assert_eq!(plain_line.spans[0].style.fg, theme.chrome.border_focused.fg);
+    assert_eq!(plain_line.spans[0].style.bg, None);
+    assert!(
+        plain_line.spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD)
+    );
 
     // Powerline style (Unicode): pill backgrounds and powerline chevrons.
     let mut pl_app = App::new("gemini-4")
         .with_context_window(100_000)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hi".into(), Vec::new());
-    let pl_text = line_text(&build_statusline(&pl_app, render_ctx(&theme, false), 60));
+    let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
+    let pl_text = line_text(&pl_line);
     assert!(pl_text.contains('\u{e0b0}'));
     assert!(pl_text.contains('\u{e0b2}'));
     assert!(pl_text.contains("gemini-4"));
     assert!(pl_text.contains("thinking"));
+
+    // Powerline contrast: bright/pastel accent backgrounds get dark fg on both Mocha and Latte.
+    let mocha_model = pl_line
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "gemini-4")
+        .expect("mocha powerline model span");
+    assert_eq!(mocha_model.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+
+    let latte = Theme::by_name("catppuccin-latte").expect("catppuccin-latte theme");
+    let latte_pl = build_statusline(&pl_app, render_ctx(&latte, false), 60);
+    let latte_model = latte_pl
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "gemini-4")
+        .expect("latte powerline model span");
+    assert_eq!(latte_model.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
 
     // Powerline style (ASCII fallback): '>' and '<' chevrons.
     let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
@@ -372,11 +395,10 @@ fn build_statusline_supports_compact_and_powerline_styles() {
     assert!(!ascii_text.contains('\u{e0b0}'));
     assert!(!ascii_text.contains('\u{e0b2}'));
 
-    // Serde deserialization for all four styles and default.
+    // Serde deserialization for all three styles and default.
     for (raw, expected) in [
         (r#"style = "pill""#, StatusLineStyle::Pill),
         (r#"style = "plain""#, StatusLineStyle::Plain),
-        (r#"style = "compact""#, StatusLineStyle::Compact),
         (r#"style = "powerline""#, StatusLineStyle::Powerline),
         ("", StatusLineStyle::Pill),
     ] {
@@ -386,7 +408,7 @@ fn build_statusline_supports_compact_and_powerline_styles() {
 
     // Narrow widths (width = 5 and width = 0) never panic and keep at least 1-space gap.
     for width in [5_u16, 0_u16] {
-        for app in [&compact_app, &pl_app] {
+        for app in [&plain_app, &pl_app] {
             let narrow_text = line_text(&build_statusline(app, render_ctx(&theme, false), width));
             assert!(narrow_text.contains("gemini-4"));
             assert!(narrow_text.contains("thinking"));
@@ -408,10 +430,10 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     }));
     app.submit_user_message("hi".into(), Vec::new());
 
-    // Unicode mode: rounded pill caps and 1-cell Unicode icons.
+    // Unicode mode: flush-left opening cap, rounded pill caps, and 1-cell Unicode icons.
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
     let text = line_text(&line);
-    assert!(text.contains("\u{e0b6}◆ gemini-4\u{e0b4}"));
+    assert!(text.starts_with("\u{e0b6}◆ gemini-4\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◐ 62%\u{e0b4}"));
     assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
@@ -482,7 +504,6 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
     for style in [
         StatusLineStyle::Pill,
         StatusLineStyle::Plain,
-        StatusLineStyle::Compact,
         StatusLineStyle::Powerline,
     ] {
         let cfg = StatusLineConfig::with_segments(vec![], vec![]).with_style(style);

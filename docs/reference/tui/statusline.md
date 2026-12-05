@@ -16,11 +16,10 @@ By default, the statusline renders rounded pill badges split into left and right
 | Style       | Description                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `pill`      | Default. Rounded pill badges with theme-derived backgrounds and 1-cell Unicode icons (falling back to `[` / `]` in ASCII) |
-| `plain`     | Spaced segments with a leading margin, configured `status_separator`, and `Ctx: <pct>%` labels                            |
-| `compact`   | Condensed layout with no leading margin, single-space separators, and short `<pct>%` labels                               |
+| `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels           |
 | `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII)                           |
 
-![Comparison of pill, plain, compact, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
+![Comparison of pill, plain, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
 
 ### Built-in Segments
 

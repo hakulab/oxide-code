@@ -391,11 +391,10 @@ fn build_statusline_styles_svg() -> String {
     let rows = [
         ("pill (default)", StatusLineStyle::Pill, 1_u16),
         ("plain", StatusLineStyle::Plain, 4_u16),
-        ("compact", StatusLineStyle::Compact, 7_u16),
-        ("powerline", StatusLineStyle::Powerline, 10_u16),
+        ("powerline", StatusLineStyle::Powerline, 7_u16),
     ];
 
-    let backend = TestBackend::new(FEATURE_COLS, 13);
+    let backend = TestBackend::new(FEATURE_COLS, 10);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| {

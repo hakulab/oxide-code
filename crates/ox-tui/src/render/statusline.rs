@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, Result, bail};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
@@ -206,7 +206,6 @@ fn render_segment_statusline(
     match config.style {
         StatusLineStyle::Pill => render_pill_bar(config, ctx, theme),
         StatusLineStyle::Plain => render_plain_bar(config, ctx, theme),
-        StatusLineStyle::Compact => render_compact_bar(config, ctx, theme),
         StatusLineStyle::Powerline => render_powerline_bar(config, ctx, theme),
     }
 }
@@ -224,7 +223,42 @@ struct SegmentRenderCtx<'a> {
     ctx: &'a StatusContext<'a>,
     theme: &'a Theme,
     separator: &'a str,
-    compact: bool,
+}
+
+const DARK_CONTRAST_FG: Color = Color::Rgb(0x1e, 0x1e, 0x2e);
+const LIGHT_CONTRAST_FG: Color = Color::Rgb(0xef, 0xf1, 0xf5);
+
+fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
+    fn linearize(channel: u8) -> f64 {
+        let s = f64::from(channel) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
+    match bg {
+        Color::Rgb(r, g, b) => {
+            let needs_dark = relative_luminance(r, g, b) > 0.179;
+            if let Some(pref @ Color::Rgb(pr, pg, pb)) = preferred {
+                let pref_is_dark = relative_luminance(pr, pg, pb) <= 0.179;
+                if pref_is_dark == needs_dark {
+                    return pref;
+                }
+            }
+            if needs_dark {
+                DARK_CONTRAST_FG
+            } else {
+                LIGHT_CONTRAST_FG
+            }
+        }
+        Color::Black | Color::Blue | Color::Red | Color::Magenta | Color::DarkGray => Color::White,
+        _ => Color::Black,
+    }
 }
 
 fn append_right_aligned(
@@ -256,18 +290,15 @@ fn render_pill_bar(
     theme: &Theme,
 ) -> Line<'static> {
     let bar_style = theme.chrome.status_bar;
-    let left_spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
+    let mut spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
     let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
 
-    let mut spans = Vec::new();
-    spans.push(Span::styled(" ", bar_style));
-    spans.extend(left_spans);
     append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
             width: ctx.width,
-            trailing_pad: 1,
+            trailing_pad: 0,
             min_gap: 1,
             gap_style: Some(bar_style),
         },
@@ -315,11 +346,11 @@ fn render_pill_group(
 }
 
 fn pill_body_style(
-    bg: Option<ratatui::style::Color>,
-    fg: Option<ratatui::style::Color>,
+    bg: Option<Color>,
+    fg: Option<Color>,
     bold: bool,
     fallback: Style,
-) -> (Option<ratatui::style::Color>, Style) {
+) -> (Option<Color>, Style) {
     let Some(bg) = bg else {
         let style = if bold {
             fallback.add_modifier(Modifier::BOLD)
@@ -328,10 +359,7 @@ fn pill_body_style(
         };
         return (None, style);
     };
-    let mut style = Style::default().bg(bg);
-    if let Some(fg) = fg {
-        style = style.fg(fg);
-    }
+    let mut style = Style::default().bg(bg).fg(contrast_fg_for(bg, fg));
     if bold {
         style = style.add_modifier(Modifier::BOLD);
     }
@@ -487,51 +515,17 @@ fn render_plain_bar(
         ctx,
         theme,
         separator: ctx.separator,
-        compact: false,
     };
-    let left_spans = render_segments(&config.left, &seg_ctx);
+    let mut spans = render_segments(&config.left, &seg_ctx);
     let right_spans = render_segments(&config.right, &seg_ctx);
 
-    let mut spans = Vec::new();
-    spans.push(Span::raw(" "));
-    spans.extend(left_spans);
-    append_right_aligned(
-        &mut spans,
-        right_spans,
-        RightAlignOpts {
-            width: ctx.width,
-            trailing_pad: 1,
-            min_gap: 2,
-            gap_style: None,
-        },
-    );
-
-    Line::from(spans)
-}
-
-fn render_compact_bar(
-    config: &StatusLineConfig,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Line<'static> {
-    let seg_ctx = SegmentRenderCtx {
-        thresholds: config.context_thresholds,
-        ctx,
-        theme,
-        separator: " ",
-        compact: true,
-    };
-    let left_spans = render_segments(&config.left, &seg_ctx);
-    let right_spans = render_segments(&config.right, &seg_ctx);
-
-    let mut spans = left_spans;
     append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
             width: ctx.width,
             trailing_pad: 0,
-            min_gap: 1,
+            min_gap: 2,
             gap_style: None,
         },
     );
@@ -549,7 +543,6 @@ fn render_powerline_bar(
         ctx,
         theme,
         separator: "",
-        compact: false,
     };
     let left_items: Vec<Span<'static>> = config
         .left
@@ -594,11 +587,10 @@ fn apply_pill_bg(span: &Span<'static>, pill_style: Style, theme: &Theme) -> Span
         Some(bg) => span.style.bg(bg),
         None => span.style,
     };
-    if pill_style.bg.is_some()
+    if let Some(bg) = pill_style.bg
         && pill_style.bg == theme.overlay.selected.bg
-        && let Some(fg) = theme.overlay.selected.fg
     {
-        style = style.fg(fg);
+        style = style.fg(contrast_fg_for(bg, theme.overlay.selected.fg));
     }
     Span::styled(span.content.clone(), style)
 }
@@ -687,10 +679,18 @@ fn render_segment(
     let ctx = seg_ctx.ctx;
     let theme = seg_ctx.theme;
     match segment {
-        StatusSegment::Model => Some(Span::styled(
-            ctx.model_display.to_owned(),
-            theme.chrome.status_bar.add_modifier(Modifier::BOLD),
-        )),
+        StatusSegment::Model => {
+            let mut style = Style::default().add_modifier(Modifier::BOLD);
+            if let Some(fg) = theme
+                .chrome
+                .border_focused
+                .fg
+                .or(theme.chrome.status_bar.fg)
+            {
+                style = style.fg(fg);
+            }
+            Some(Span::styled(ctx.model_display.to_owned(), style))
+        }
 
         StatusSegment::Context => Some(render_context_segment(seg_ctx)),
 
@@ -725,19 +725,9 @@ fn render_context_segment(seg_ctx: &SegmentRenderCtx<'_>) -> Span<'static> {
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
         let style = context_tier_style(pct, seg_ctx.thresholds, theme);
-        let label = if seg_ctx.compact {
-            format!("{pct}%")
-        } else {
-            format!("Ctx: {pct}%")
-        };
-        Span::styled(label, style)
+        Span::styled(format!("Ctx: {pct}%"), style)
     } else {
-        let label = if seg_ctx.compact {
-            used_label
-        } else {
-            format!("Ctx: {used_label}")
-        };
-        Span::styled(label, theme.chrome.status_bar)
+        Span::styled(format!("Ctx: {used_label}"), theme.chrome.status_bar)
     }
 }
 
