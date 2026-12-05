@@ -702,6 +702,7 @@ impl App {
                 let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
                     return None;
                 };
+                self.transcript.expanded = state.saved_expanded;
                 self.apply_rewind(state.selected_turn, state.prefill);
                 Some(AppAction::Rewind {
                     turn_index: state.selected_turn,

@@ -40,13 +40,19 @@ struct ToolBody<'a> {
     summary_style: Style,
 }
 
-pub(super) fn render_transcript(
+struct PreparedTranscript<'a> {
+    render_area: Rect,
+    block: Option<Block<'static>>,
+    inner_height: usize,
+    ctx: TranscriptCtx<'a>,
+}
+
+fn prepare_transcript_frame<'a>(
     app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
     area: Rect,
-) {
+) -> PreparedTranscript<'a> {
     let ascii = config.glyphs.is_ascii();
     let (render_area, block) = if config.chrome.transcript_border {
         let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
@@ -67,35 +73,49 @@ pub(super) fn render_transcript(
         (render_area.width, render_area.height)
     };
     app.set_viewport_height(viewport_height);
-    let inner_height = usize::from(viewport_height);
 
-    let ctx = TranscriptCtx {
-        render: ctx,
-        config,
-        inner_width,
-        ascii,
-    };
+    PreparedTranscript {
+        render_area,
+        block,
+        inner_height: usize::from(viewport_height),
+        ctx: TranscriptCtx {
+            render: ctx,
+            config,
+            inner_width,
+            ascii,
+        },
+    }
+}
+
+pub(super) fn render_transcript(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
     let (raw_lines, _) = build_transcript_lines(
         app.visible_entries(),
         app.hidden_turns(),
         None,
-        ctx,
+        prepared.ctx,
         &mut caches,
     );
-    let lines = wrap_lines(&raw_lines, usize::from(inner_width));
+    let lines = wrap_lines(&raw_lines, usize::from(prepared.ctx.inner_width));
 
     let total_lines = lines.len();
-    let max_scroll = total_lines.saturating_sub(inner_height);
+    let max_scroll = total_lines.saturating_sub(prepared.inner_height);
     let scroll_offset = usize::from(app.scroll()).min(max_scroll);
     let start = max_scroll.saturating_sub(scroll_offset);
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
     let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    if let Some(block) = block {
+    if let Some(block) = prepared.block {
         widget = widget.block(block);
     }
-    frame.render_widget(widget, render_area);
+    frame.render_widget(widget, prepared.render_area);
 }
 
 pub(super) fn render_rewind_transcript(
@@ -106,43 +126,16 @@ pub(super) fn render_rewind_transcript(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let ascii = config.glyphs.is_ascii();
-    let (render_area, block) = if config.chrome.transcript_border {
-        let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
-        if ascii {
-            block = block.border_set(ASCII_BORDER_SET);
-        }
-        (area, Some(block))
-    } else {
-        (inset_horizontal(area, config.layout.padding_x), None)
-    };
-
-    let (inner_width, viewport_height) = if config.chrome.transcript_border {
-        (
-            render_area.width.saturating_sub(2),
-            render_area.height.saturating_sub(2),
-        )
-    } else {
-        (render_area.width, render_area.height)
-    };
-    app.set_viewport_height(viewport_height);
-    let inner_height = usize::from(viewport_height);
-
-    let ctx = TranscriptCtx {
-        render: ctx,
-        config,
-        inner_width,
-        ascii,
-    };
+    let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
     let (raw_lines, selected_raw_range) = build_transcript_lines(
         app.entries(),
         0,
         Some(state.selected_turn),
-        ctx,
+        prepared.ctx,
         &mut caches,
     );
-    let width = usize::from(inner_width);
+    let width = usize::from(prepared.ctx.inner_width);
     let (lines, selected_wrapped_start) = if let Some(range) = selected_raw_range {
         let mut before = wrap_lines(&raw_lines[..range.start], width);
         let start = before.len();
@@ -153,7 +146,7 @@ pub(super) fn render_rewind_transcript(
     };
 
     let total_lines = lines.len();
-    let max_scroll = total_lines.saturating_sub(inner_height);
+    let max_scroll = total_lines.saturating_sub(prepared.inner_height);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
 
     if state.needs_scroll_to_selected.get() {
@@ -173,10 +166,10 @@ pub(super) fn render_rewind_transcript(
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
     let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    if let Some(block) = block {
+    if let Some(block) = prepared.block {
         widget = widget.block(block);
     }
-    frame.render_widget(widget, render_area);
+    frame.render_widget(widget, prepared.render_area);
 }
 
 fn build_transcript_lines(

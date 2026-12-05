@@ -184,7 +184,7 @@ pub struct RewindState {
     pub turn_count: usize,
     /// Whether confirming a rewind or fork prefills the input composer with the turn's prompt.
     pub prefill: bool,
-    /// Saved `transcript.expanded` state restored if the user cancels with `Esc`.
+    /// Saved `transcript.expanded` state restored when leaving rewind mode.
     pub saved_expanded: bool,
     /// Lines scrolled upward from the bottom of the fullscreen transcript (`0` = bottom).
     pub scroll: Cell<u16>,
