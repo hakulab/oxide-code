@@ -117,12 +117,10 @@ fn unescape_double_quoted(inner: &str) -> Result<String, String> {
             Some('\\') => out.push('\\'),
             Some('n') => out.push('\n'),
             Some('t') => out.push('\t'),
-
             Some(other) => {
                 out.push('\\');
                 out.push(other);
             }
-
             None => return Err("trailing escape in double-quoted string".into()),
         }
     }
