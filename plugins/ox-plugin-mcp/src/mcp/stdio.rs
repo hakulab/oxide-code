@@ -77,7 +77,9 @@ impl StdioMcpClient {
             if io.poisoned {
                 return Err(McpError::Closed);
             }
-            ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
+            ox_jsonrpc::write_message(&mut io.stdin, &payload)
+                .await
+                .map_err(map_stdin_write_err)?;
 
             loop {
                 let Some(line) = ox_jsonrpc::read_line(&mut io.stdout).await? else {
@@ -109,7 +111,9 @@ impl StdioMcpClient {
         if io.poisoned {
             return Err(McpError::Closed);
         }
-        ox_jsonrpc::write_message(&mut io.stdin, &payload).await?;
+        ox_jsonrpc::write_message(&mut io.stdin, &payload)
+            .await
+            .map_err(map_stdin_write_err)?;
         Ok(())
     }
 
@@ -118,6 +122,13 @@ impl StdioMcpClient {
         drop(io.stdin);
         _ = tokio::time::timeout(Duration::from_secs(2), io.child.wait()).await;
         _ = io.child.kill().await;
+    }
+}
+
+fn map_stdin_write_err(err: std::io::Error) -> McpError {
+    match err.kind() {
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof => McpError::Closed,
+        _ => McpError::Io(err),
     }
 }
 
@@ -140,5 +151,21 @@ mod tests {
             .err()
             .expect("empty argv error");
         assert!(matches!(err, McpError::Spawn { .. }));
+    }
+
+    #[test]
+    fn map_stdin_write_err_maps_closed_pipe_errors() {
+        let broken_pipe = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed");
+        assert!(matches!(map_stdin_write_err(broken_pipe), McpError::Closed));
+
+        let unexpected_eof =
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unexpected eof");
+        assert!(matches!(
+            map_stdin_write_err(unexpected_eof),
+            McpError::Closed
+        ));
+
+        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(matches!(map_stdin_write_err(other), McpError::Io(_)));
     }
 }
