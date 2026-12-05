@@ -582,8 +582,8 @@ mod tests {
             ),
             (
                 "standalone bearer token",
-                "header=\"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\"",
-                "header=\"Bearer [REDACTED]\"",
+                r#"header="Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig""#,
+                r#"header="Bearer [REDACTED]""#,
             ),
             (
                 "authorization header with bearer",
@@ -602,8 +602,8 @@ mod tests {
             ),
             (
                 "x-api-key json field",
-                "{\"x-api-key\": \"sk-proj-1234567890abcdef\"}",
-                "{\"x-api-key\": \"[REDACTED]\"}",
+                r#"{"x-api-key": "sk-proj-1234567890abcdef"}"#,
+                r#"{"x-api-key": "[REDACTED]"}"#,
             ),
             (
                 "x-goog-api-key header",

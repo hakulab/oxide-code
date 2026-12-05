@@ -237,7 +237,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         call_id: "call_1".to_owned(),
         name: "load_skill".to_owned(),
         content:
-            "<skill name=\"rust\">Rust style, error handling, and cargo test rules loaded.</skill>"
+            r#"<skill name="rust">Rust style, error handling, and cargo test rules loaded.</skill>"#
                 .to_owned(),
         is_error: false,
     });
