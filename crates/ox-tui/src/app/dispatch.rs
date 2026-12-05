@@ -1,5 +1,6 @@
 //! Keyboard, mouse, slash-command, and prompt-history dispatch for [`App`].
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,12 +22,10 @@ use crate::input::trigger::{
 use crate::render::markdown::CodeBlockSnippet;
 
 use super::{
-    App, AppAction, OverlayKind, PendingAttachment, PendingChord, format_attachment_label,
-    message_text,
+    App, AppAction, FullscreenMode, OverlayKind, PendingAttachment, PendingChord, RewindState,
+    format_attachment_label, message_text,
 };
 
-/// Maximum character length of a user prompt preview in the `/rewind` picker.
-const REWIND_PREVIEW_MAX_CHARS: usize = 60;
 /// Maximum character length of a code preview line in the `/copy code` picker.
 const CODE_PREVIEW_MAX_CHARS: usize = 50;
 
@@ -39,10 +38,10 @@ enum ChordDispatch {
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
-    /// Paste events are ignored while an inline overlay is open.
+    /// Paste events are ignored while a fullscreen mode or inline overlay is open.
     pub fn handle_paste(&mut self, text: String) {
         self.pending_chord = None;
-        if self.overlay.is_some() {
+        if self.fullscreen.is_some() || self.overlay.is_some() {
             return;
         }
         let media_paths = parse_pasted_file_paths(&text);
@@ -87,12 +86,29 @@ impl App {
 
     /// Handles a terminal mouse event for transcript wheel scrolling.
     ///
-    /// Mouse wheel events are ignored while an inline overlay is open.
-    pub const fn handle_mouse(&mut self, mouse: MouseEvent) {
+    /// Mouse wheel events scroll the active fullscreen view when open, and are ignored while an
+    /// inline overlay is open.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    state.scroll.set(state.scroll.get().saturating_add(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+
+                MouseEventKind::ScrollDown => {
+                    state.scroll.set(state.scroll.get().saturating_sub(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+
+                _ => {}
+            }
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
-        let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.transcript.scroll = self.transcript.scroll.saturating_add(step);
@@ -123,6 +139,11 @@ impl App {
             self.pending_chord = None;
             self.should_quit = true;
             return Some(AppAction::Quit);
+        }
+
+        if self.fullscreen.is_some() {
+            self.pending_chord = None;
+            return self.handle_fullscreen_key(key);
         }
 
         if self.overlay.is_some() {
@@ -215,13 +236,6 @@ impl App {
                 self.set_input(value.clone());
                 None
             }
-            (OverlayKind::RewindPicker { prefill }, OverlayOutcome::Selected { index, .. }) => {
-                self.apply_rewind(*index, prefill);
-                Some(AppAction::Rewind {
-                    turn_index: *index,
-                    prefill,
-                })
-            }
             (OverlayKind::CopyCodeBlock { blocks }, OverlayOutcome::Selected { index, .. }) => {
                 blocks
                     .get(*index)
@@ -292,7 +306,7 @@ impl App {
     }
 
     fn refresh_trigger(&mut self) {
-        if self.overlay.is_some() {
+        if self.fullscreen.is_some() || self.overlay.is_some() {
             self.composer.active_trigger = None;
             self.composer.cached_trigger_files = None;
             return;
@@ -596,25 +610,133 @@ impl App {
             self.push_system_message("Cannot rewind while the agent is busy.");
             return;
         }
-        let items: Vec<String> = self
+        let turn_count = self
             .transcript
             .messages
             .iter()
             .filter(|message| is_user_turn(message))
-            .enumerate()
-            .map(|(idx, message)| {
-                let preview = truncate_rewind_preview(&message_text(message));
-                format!("#{}: {preview}", idx + 1)
-            })
-            .collect();
-        if items.is_empty() {
+            .count();
+        if turn_count == 0 {
             self.push_system_message("no user turns to rewind to");
             return;
         }
-        self.open_overlay_with_kind(
-            Overlay::select("Rewind to turn", items),
-            OverlayKind::RewindPicker { prefill },
-        );
+        self.overlay = None;
+        self.composer.active_trigger = None;
+        self.composer.cached_trigger_files = None;
+        self.fullscreen = Some(FullscreenMode::Rewind(RewindState {
+            selected_turn: turn_count - 1,
+            turn_count,
+            prefill,
+            saved_expanded: self.transcript.expanded,
+            scroll: Cell::new(0),
+            needs_scroll_to_selected: Cell::new(true),
+        }));
+    }
+
+    fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
+            None => None,
+        }
+    }
+
+    fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
+            self.transcript.expanded = !self.transcript.expanded;
+            return None;
+        }
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
+                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
+                    state.selected_turn = state.selected_turn.saturating_sub(1);
+                    state.needs_scroll_to_selected.set(true);
+                }
+                None
+            }
+
+            (KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab, KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
+                    let max_turn = state.turn_count.saturating_sub(1);
+                    state.selected_turn = (state.selected_turn + 1).min(max_turn);
+                    state.needs_scroll_to_selected.set(true);
+                }
+                None
+            }
+
+            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_add(1));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_sub(1));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::PageUp, KeyModifiers::NONE) => {
+                let step = self.page_scroll_step();
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_add(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::PageDown, KeyModifiers::NONE) => {
+                let step = self.page_scroll_step();
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_sub(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+                    return None;
+                };
+                self.transcript.expanded = state.saved_expanded;
+                self.apply_rewind(state.selected_turn, state.prefill);
+                Some(AppAction::Rewind {
+                    turn_index: state.selected_turn,
+                    prefill: state.prefill,
+                })
+            }
+
+            (KeyCode::Char('f'), KeyModifiers::NONE) => {
+                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+                    return None;
+                };
+                self.transcript.expanded = state.saved_expanded;
+                if state.prefill
+                    && let Some(msg) = self
+                        .transcript
+                        .messages
+                        .iter()
+                        .filter(|message| is_user_turn(message))
+                        .nth(state.selected_turn)
+                {
+                    self.set_input(message_text(msg));
+                }
+                Some(AppAction::Fork(Some(state.selected_turn)))
+            }
+
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() {
+                    self.transcript.expanded = state.saved_expanded;
+                }
+                None
+            }
+
+            _ => None,
+        }
     }
 
     fn record_history(&mut self, text: &str) {
@@ -866,10 +988,6 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
-}
-
-fn truncate_rewind_preview(text: &str) -> String {
-    truncate_preview(text, REWIND_PREVIEW_MAX_CHARS)
 }
 
 fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {

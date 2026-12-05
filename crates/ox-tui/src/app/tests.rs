@@ -21,7 +21,8 @@ use crate::style::config::{
 use crate::style::theme::Theme;
 
 use super::{
-    App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    App, AppAction, AppStatus, FullscreenMode, SubagentState, SubagentStatus, ToolCallStatus,
+    TranscriptEntry,
 };
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -886,7 +887,7 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
     // Empty history shows a system notice.
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
@@ -920,15 +921,14 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
     // Open /rewind, dismiss with Esc, and verify no state changed.
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.overlay(), Some(Overlay::Select { .. })));
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
     assert_eq!(app.messages().len(), 4);
 
-    // Open /rewind, move Down to turn #2, confirm -> truncates and prefills composer.
+    // Open /rewind (starts on turn #2), confirm -> truncates and prefills composer.
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Rewind {
@@ -936,6 +936,7 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
             prefill: true,
         })
     );
+    assert!(app.fullscreen().is_none());
     assert_eq!(app.messages().len(), 2);
     assert_eq!(app.input(), long_prompt);
 
@@ -950,6 +951,7 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
             prefill: false,
         })
     );
+    assert!(app.fullscreen().is_none());
     assert_eq!(app.messages(), []);
     assert_eq!(app.input(), "");
 
@@ -957,13 +959,77 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
     app.submit_user_message("busy turn".into(), Vec::new());
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
             "Cannot rewind while the agent is busy.".into()
         ))
     );
+}
+
+#[test]
+fn fullscreen_rewind_navigation_scroll_expand_and_fork() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.replace_messages(vec![
+        Message::user("first turn"),
+        Message::assistant("reply 1"),
+        Message::user("second turn"),
+        Message::assistant("reply 2"),
+        Message::user("third turn"),
+        Message::assistant("reply 3"),
+    ]);
+    assert!(!app.expanded());
+
+    // Open /rewind: starts at last turn (index 2 of 3).
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let selected = |a: &App| match a.fullscreen() {
+        Some(FullscreenMode::Rewind(s)) => (s.selected_turn, s.scroll.get()),
+        None => panic!("expected fullscreen rewind"),
+    };
+    assert_eq!(selected(&app), (2, 0));
+
+    // Left / h / Right / l navigate turns and clamp at bounds.
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(selected(&app).0, 1);
+    assert_eq!(app.handle_key(key(KeyCode::Char('h'))), None);
+    assert_eq!(selected(&app).0, 0);
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(selected(&app).0, 0);
+    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(selected(&app).0, 1);
+    assert_eq!(app.handle_key(key(KeyCode::Char('l'))), None);
+    assert_eq!(selected(&app).0, 2);
+
+    // Up / k / Down / j scroll the fullscreen transcript.
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
+    assert_eq!(selected(&app).1, 2);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('j'))), None);
+    assert_eq!(selected(&app).1, 0);
+
+    // Ctrl+O toggles expanded; Esc restores saved_expanded.
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
+        None
+    );
+    assert!(app.expanded());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.fullscreen().is_none());
+    assert!(!app.expanded());
+
+    // Open /rewind, select turn #2 (index 1), press 'f' -> forks and prefills composer.
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('f'))),
+        Some(AppAction::Fork(Some(1)))
+    );
+    assert!(app.fullscreen().is_none());
+    assert_eq!(app.input(), "second turn");
 }
 
 #[test]
@@ -1457,9 +1523,9 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
 
     let t0 = std::time::Instant::now();
     assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
 
-    // Second Esc within timeout opens the rewind picker.
+    // Second Esc within timeout opens fullscreen rewind mode.
     assert_eq!(
         app.handle_key_at(
             key(KeyCode::Esc),
@@ -1467,9 +1533,9 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
         ),
         None
     );
-    assert!(app.overlay().is_some());
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
 
-    // Single Esc dismisses the overlay immediately with zero delay.
+    // Single Esc dismisses fullscreen rewind immediately with zero delay.
     assert_eq!(
         app.handle_key_at(
             key(KeyCode::Esc),
@@ -1477,7 +1543,7 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
         ),
         None
     );
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
 
     // First Esc followed by another Esc past timeout does not open rewind.
     let t1 = t0 + std::time::Duration::from_secs(2);
@@ -1489,7 +1555,7 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
         ),
         None
     );
-    assert!(app.overlay().is_none());
+    assert!(app.fullscreen().is_none());
 }
 
 #[test]

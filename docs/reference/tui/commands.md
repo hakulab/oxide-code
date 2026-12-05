@@ -4,25 +4,25 @@ Built-in interactive TUI slash commands and default keybindings.
 
 ## Slash Commands
 
-| Command                          | Aliases       | Description                                                                                                                          |
-| -------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `/clear`                         | None          | Clear transcript and conversation history                                                                                            |
-| `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                              |
-| `/compact [focus]`               | None          | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction](../core/compaction.md)) |
-| `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                    |
-| `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                   |
-| `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                                               |
-| `/help`                          | None          | Show available slash commands and keybindings                                                                                        |
-| `/palette`                       | None          | Open searchable command palette                                                                                                      |
-| `/quit`                          | `/exit`, `/q` | Exit the TUI                                                                                                                         |
-| `/rewind [--no-prefill]`         | None          | Open an interactive picker to rewind before an earlier user turn (prefills composer unless `--no-prefill`)                           |
-| `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`, overridable by plugins)                                          |
+| Command                          | Aliases       | Description                                                                                                                                                                                           |
+| -------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/clear`                         | None          | Clear transcript and conversation history                                                                                                                                                             |
+| `/clear-screen [N]`              | None          | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                                                                               |
+| `/compact [focus]`               | None          | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction](../core/compaction.md))                                                                  |
+| `/copy [code [n]]`               | None          | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                                                                     |
+| `/export [path]`                 | None          | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                                                                    |
+| `/fork [turn]`                   | None          | Fork the active session, optionally up to a zero-based user turn index                                                                                                                                |
+| `/help`                          | None          | Show available slash commands and keybindings                                                                                                                                                         |
+| `/palette`                       | None          | Open searchable command palette                                                                                                                                                                       |
+| `/quit`                          | `/exit`, `/q` | Exit the TUI                                                                                                                                                                                          |
+| `/rewind [--no-prefill]`         | None          | Open fullscreen transcript rewind mode to jump between user turns (`←`/`→`), scroll (`↑`/`↓`), expand tool calls (`Ctrl+O`), rewind (`Enter`), or fork (`f`). Prefills composer unless `--no-prefill` |
+| `/stats [day\|week\|month\|all]` | None          | Show token usage statistics for the selected period (default `all`, overridable by plugins)                                                                                                           |
 
 Active plugins can register additional slash commands and override `/stats` (other core built-ins cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
 
 ![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.svg)
 
-![Interactive rewind picker selecting an earlier user turn](../../assets/tui/rewind-picker.svg)
+![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.svg)
 
 ## Input Triggers and Local Shell
 
@@ -73,7 +73,7 @@ While the non-blocking completion popup is open, `Up` and `Down` navigate candid
 | `PageDown`                                  | `page-down`          | Scroll transcript down by one page                                                                          |
 | `Ctrl+Shift+P`, `Cmd+Shift+P`               | `open-palette`       | Open searchable command palette (same as `/palette`)                                                        |
 | `Ctrl+G`, `Ctrl+X Ctrl+E`                   | `open-editor`        | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
-| `Esc Esc`                                   | `open-rewind`        | Open the interactive rewind picker (same as `/rewind`)                                                      |
+| `Esc Esc`                                   | `open-rewind`        | Open fullscreen transcript rewind mode (same as `/rewind`)                                                  |
 | `Ctrl+L`                                    | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
 | `Ctrl+O`                                    | `toggle-expand`      | Toggle expanded tool call details                                                                           |
 | `Esc`                                       | `dismiss-overlay`    | Dismiss active overlay or completion popup                                                                  |

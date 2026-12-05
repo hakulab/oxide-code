@@ -311,9 +311,9 @@ fn build_rewind_picker_svg() -> String {
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     _ = app.handle_key_at(esc, now);
     _ = app.handle_key_at(esc, now);
-    _ = app.handle_key_at(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), now);
+    _ = app.handle_key_at(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), now);
 
-    render_app_svg(&app, FEATURE_COLS, 22, "ox - rewind picker", mocha_canvas())
+    render_app_svg(&app, 98, 22, "ox - rewind picker", mocha_canvas())
 }
 
 fn build_permission_confirm_svg() -> String {

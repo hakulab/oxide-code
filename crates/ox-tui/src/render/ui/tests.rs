@@ -1146,3 +1146,30 @@ fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs
     _ = render_to_string(&bordered_app, 80, 20);
     assert_eq!(bordered_app.viewport_height(), borderless_height - 2);
 }
+
+#[test]
+fn render_fullscreen_rewind_shows_transcript_and_footer() {
+    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
+        ox_core::message::Message::user("first prompt"),
+        ox_core::message::Message::assistant("first answer"),
+        ox_core::message::Message::user("second prompt"),
+        ox_core::message::Message::assistant("second answer"),
+    ]);
+
+    for ch in "/rewind".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    let rendered = render_to_string(&app, 100, 16);
+    assert!(rendered.contains("first prompt"));
+    assert!(rendered.contains("second prompt"));
+    assert!(rendered.contains("Rewind [turn 2/2]"));
+    assert!(rendered.contains("Enter rewind"));
+    assert!(rendered.contains("f fork"));
+    assert!(!rendered.contains("gemini-4-hydrogen"));
+
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    let rendered_prev = render_to_string(&app, 100, 16);
+    assert!(rendered_prev.contains("Rewind [turn 1/2]"));
+}

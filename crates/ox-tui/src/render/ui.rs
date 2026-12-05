@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, SubagentState, SubagentStatus};
+use crate::app::{App, FullscreenMode, RewindState, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::statusline::render_statusline;
@@ -63,6 +63,10 @@ pub fn render(app: &App, frame: &mut Frame) {
         expanded: app.expanded(),
     };
     let config = app.tui_config();
+    if let Some(mode) = app.fullscreen() {
+        render_fullscreen(app, mode, ctx, config, frame);
+        return;
+    }
     let ascii = config.glyphs.is_ascii();
     let input_height = input::compute_input_height(
         app.input(),
@@ -141,6 +145,54 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
         }
     }
+}
+
+fn render_fullscreen(
+    app: &App,
+    mode: &FullscreenMode,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+) {
+    let [content_area, footer_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+    match mode {
+        FullscreenMode::Rewind(state) => {
+            transcript::render_rewind_transcript(app, state, ctx, config, frame, content_area);
+            render_rewind_footer(state, ctx, config, frame, footer_area);
+        }
+    }
+}
+
+fn render_rewind_footer(
+    state: &RewindState,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let inner = inset_horizontal(area, config.layout.padding_x);
+    let sep = &config.glyphs.status_separator;
+    let selected = state.selected_turn + 1;
+    let total = state.turn_count;
+    let hints = [
+        "←/→ turn",
+        "↑/↓ scroll",
+        "Ctrl+O expand",
+        "Enter rewind",
+        "f fork",
+        "Esc cancel",
+    ]
+    .join(sep);
+    let spans = vec![
+        Span::styled(
+            format!("Rewind [turn {selected}/{total}]"),
+            ctx.theme.overlay.title,
+        ),
+        Span::styled(sep.clone(), ctx.theme.chrome.muted),
+        Span::styled(hints, ctx.theme.chrome.muted),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
 fn build_layout_plan(
