@@ -96,6 +96,7 @@ export default defineConfig({
           label: 'Extensions',
           items: [
             { slug: 'reference/extensions/plugin-protocol' },
+            { slug: 'reference/extensions/official-plugins' },
             { slug: 'reference/extensions/mcp-plugin' },
             { slug: 'reference/extensions/hooks' },
             { slug: 'reference/extensions/skills' },

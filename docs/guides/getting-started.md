@@ -58,7 +58,8 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
+- [Configuration Reference](../reference/core/configuration.md): providers, models, profiles, and layered `config.toml`.
 - [CLI Reference](../reference/core/cli.md): subcommands, flags, and session management.
-- [Configuration Reference](../reference/core/configuration.md): full `config.toml` schema and credential precedence.
-- [Commands](../reference/tui/commands.md), [Keybindings](../reference/tui/keybindings.md), [TUI](../reference/tui/tui.md), and [Themes](../reference/tui/themes.md): interactive slash commands, keyboard shortcuts, layout presets, and palettes.
-- [Architecture Overview](../architecture/overview.md): workspace crates and dependency boundaries.
+- [Commands](../reference/tui/commands.md) and [Keybindings](../reference/tui/keybindings.md): interactive slash commands and shortcuts.
+- [TUI](../reference/tui/tui.md) and [Themes](../reference/tui/themes.md): layout presets, statusline styles, and color palettes.
+- [Official Plugins](../reference/extensions/official-plugins.md): enabling MCP servers, `/stats`, or custom compaction.
