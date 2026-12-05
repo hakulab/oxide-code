@@ -111,6 +111,7 @@ pub struct App {
     usage: UsageState,
     status: AppStatus,
     turn_started_at: Option<Instant>,
+    elapsed_turn_secs_override: Option<u64>,
     spinner_tick: usize,
     theme: Theme,
     tui_config: TuiConfig,
@@ -169,6 +170,7 @@ impl App {
             usage: UsageState::default(),
             status: AppStatus::Idle,
             turn_started_at: None,
+            elapsed_turn_secs_override: None,
             spinner_tick: 0,
             theme: Theme::default(),
             tui_config,
@@ -603,8 +605,16 @@ impl App {
     /// Returns whole seconds elapsed since the active turn started, if a turn is running.
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
+        if let Some(secs) = self.elapsed_turn_secs_override {
+            return Some(secs);
+        }
         self.turn_started_at
             .map(|started| started.elapsed().as_secs())
+    }
+
+    #[doc(hidden)]
+    pub const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
+        self.elapsed_turn_secs_override = secs;
     }
 
     /// Returns the current activity spinner animation tick.

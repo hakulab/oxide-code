@@ -467,17 +467,14 @@ fn render_activity_indicator(
         UNICODE_SPINNER_FRAMES
     };
     let spinner = frames[app.spinner_tick() % frames.len()];
-    let sep = if ascii { " | " } else { " · " };
-    let meta = match app.elapsed_turn_secs() {
-        Some(secs) => format!(" ({secs}s{sep}Esc to interrupt)"),
-        None => " (Esc to interrupt)".to_owned(),
-    };
     let inner = inset_horizontal(area, config.layout.padding_x);
-    let spans = vec![
+    let mut spans = vec![
         Span::styled(format!("{spinner} "), ctx.theme.tool.running),
         Span::styled(label, ctx.theme.overlay.title),
-        Span::styled(meta, ctx.theme.chrome.muted),
     ];
+    if let Some(secs) = app.elapsed_turn_secs() {
+        spans.push(Span::styled(format!(" ({secs}s)"), ctx.theme.chrome.muted));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 

@@ -66,12 +66,14 @@ fn base_app() -> App {
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = false;
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    App::new("claude-opus-5-5")
+    let mut app = App::new("claude-opus-5-5")
         .with_model_display_name("Claude Opus 5.5")
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)
-        .with_cwd("oxide-code")
+        .with_cwd("oxide-code");
+    app.set_elapsed_turn_secs_override(Some(0));
+    app
 }
 
 struct FrameRecorder {

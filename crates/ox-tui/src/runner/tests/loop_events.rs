@@ -35,7 +35,7 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
-        text.contains("pong") && !text.contains("Thinking...") && !text.contains("Esc to interrupt")
+        text.contains("pong") && !text.contains("Thinking...")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -636,7 +636,7 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(100, 12, tx.clone(), move |text| {
-        text.contains(&expected_pred) && !text.contains("streaming") && !text.contains("thinking")
+        text.contains(&expected_pred) && !text.contains("Thinking...")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -959,4 +959,69 @@ async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
         rendered.contains("deferred-tail"),
         "pending streaming redraw must flush before run_loop exits, got:\n{rendered}"
     );
+}
+
+#[tokio::test]
+async fn run_loop_ticks_spinner_only_while_busy() {
+    let mut idle_app = App::new("gemini-4-hydrogen");
+    let mut idle_terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut idle_events = Box::pin(stream::unfold(false, |done| async move {
+        if done {
+            None
+        } else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            Some((Ok(Event::Resize(80, 12)), true))
+        }
+    }));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut idle_terminal,
+            &mut idle_app,
+            &mut idle_events,
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("idle run_loop should exit on EOF")
+    .expect("idle run_loop should succeed");
+    assert_eq!(idle_app.spinner_tick(), 0);
+
+    let mut busy_app = App::new("gemini-4-hydrogen");
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend =
+        QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("⠹ Thinking..."));
+    let mut busy_terminal = Terminal::new(backend).expect("create test terminal");
+
+    tx.send(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Char('h'),
+        KeyModifiers::NONE,
+    ))))
+    .expect("send key");
+    tx.send(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ))))
+    .expect("send enter");
+
+    let mut busy_events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut busy_terminal,
+            &mut busy_app,
+            &mut busy_events,
+            |_, _| Box::pin(stream::pending()),
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("busy run_loop should advance spinner and quit")
+    .expect("busy run_loop should succeed");
+
+    assert!(busy_app.spinner_tick() >= 2);
 }

@@ -660,7 +660,6 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let mut app = App::new("gemini-4-hydrogen");
     let idle_screen = render_to_string(&app, 80, 14);
     assert!(!idle_screen.contains("Thinking..."));
-    assert!(!idle_screen.contains("Esc to interrupt"));
     assert!(!idle_screen.contains('⠋'));
 
     app.submit_user_message("check status".into(), Vec::new());
@@ -670,8 +669,9 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let rows: Vec<&str> = thinking_screen.lines().collect();
     let activity_y = rows
         .iter()
-        .position(|r| r.contains("⠋ Thinking... (4s · Esc to interrupt)"))
+        .position(|r| r.contains("⠋ Thinking... (4s)"))
         .expect("activity row while thinking");
+    assert!(!thinking_screen.contains("Esc to interrupt"));
     let input_top_rule_y = rows
         .iter()
         .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
@@ -684,11 +684,11 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 
     app.tick_spinner();
     let ticked_screen = render_to_string(&app, 80, 14);
-    assert!(ticked_screen.contains("⠙ Thinking... (4s · Esc to interrupt)"));
+    assert!(ticked_screen.contains("⠙ Thinking... (4s)"));
 
     app.apply_agent_event(AgentEvent::TextDelta("working on it".into()));
     let streaming_screen = render_to_string(&app, 80, 14);
-    assert!(streaming_screen.contains("⠙ Thinking... (4s · Esc to interrupt)"));
+    assert!(streaming_screen.contains("⠙ Thinking... (4s)"));
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -696,7 +696,16 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         arguments: serde_json::json!({ "command": "cargo test" }),
     });
     let tool_screen = render_to_string(&app, 80, 14);
-    assert!(tool_screen.contains("⠙ Running bash... (4s · Esc to interrupt)"));
+    assert!(tool_screen.contains("⠙ Running bash... (4s)"));
+
+    app.set_turn_started_at(None);
+    let no_elapsed_screen = render_to_string(&app, 80, 14);
+    assert!(no_elapsed_screen.contains("⠙ Running bash..."));
+    assert!(!no_elapsed_screen.contains("Running bash... ("));
+
+    for width in [0_u16, 1, 2, 10] {
+        _ = render_to_string(&app, width, 14);
+    }
 
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -708,7 +717,6 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let done_screen = render_to_string(&app, 80, 14);
     assert!(!done_screen.contains("Thinking..."));
     assert!(!done_screen.contains("Running bash..."));
-    assert!(!done_screen.contains("Esc to interrupt"));
 }
 
 #[test]
@@ -721,7 +729,7 @@ fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
 
     for expected_frame in ["|", "/", "-", "\\", "|"] {
         let screen = render_to_string(&app, 80, 14);
-        let expected = format!("{expected_frame} Thinking... (2s | Esc to interrupt)");
+        let expected = format!("{expected_frame} Thinking... (2s)");
         assert!(
             screen.contains(&expected),
             "expected `{expected}` in:\n{screen}"
