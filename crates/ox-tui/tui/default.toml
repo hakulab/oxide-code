@@ -30,7 +30,7 @@ shell_inject_default = true
 
 [chrome]
 transcript_border = false
-message_style = "accent_bar"
+message_style = "prompt"
 tool_style = "compact"
 density = "normal"
 show_dividers = false

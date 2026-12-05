@@ -20,14 +20,13 @@
     <g>
       <rect x="16.00" y="288.40" width="686.40" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="342.40" width="686.40" height="1.20" fill="#b4befe"/>
-      <rect x="23.80" y="46.00" width="1.95" height="18" fill="#74c7ec"/>
       <path d="M 31.60 352.00 A 7.80 9.00 0 0 0 31.60 370.00 Z" fill="#b4befe"/>
       <path d="M 164.20 352.00 A 7.80 9.00 0 0 1 164.20 370.00 Z" fill="#b4befe"/>
       <path d="M 187.60 352.00 A 7.80 9.00 0 0 0 187.60 370.00 Z" fill="#89b4fa"/>
       <path d="M 218.80 352.00 A 7.80 9.00 0 0 1 218.80 370.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
-      <text y="59" xml:space="preserve"><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Review the updated architecture diagram and test output.                             </tspan></text>
+      <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Review the updated architecture diagram and test output.                             </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="16.0" textLength="686.4" lengthAdjust="spacing" fill="#cdd6f4"> Ready to inspect the attached diagram and pasted log snippet.                          </tspan></text>
       <text y="275" xml:space="preserve"><tspan x="23.8" textLength="577.2" lengthAdjust="spacing" fill="#6c7086">Tip: Prefix a prompt with ! to run a local shell command  (Esc to dismiss)</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="16.0" textLength="140.4" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">◫ architecture.png</tspan></text>

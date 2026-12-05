@@ -93,8 +93,8 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
     });
 
     let compact_screen = render_to_string(&app, 90, 24);
-    assert!(compact_screen.contains("▎ check files"));
-    assert!(compact_screen.contains("▎ line two"));
+    assert!(compact_screen.contains("❯ check files"));
+    assert!(compact_screen.contains("   line two"));
     assert!(compact_screen.contains("▎ reading repo"));
     assert!(compact_screen.contains("▸ ✓ read  first line"));
     assert!(!compact_screen.contains("second line"));
@@ -610,15 +610,17 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
         .lines()
         .filter(|row| row.trim_start().starts_with('▎'))
         .collect();
-    // One row for user ("hi") and one for thinking ("step one"), without trailing empty rows.
-    assert_eq!(accent_rows.len(), 2, "unexpected accent rows:\n{screen}");
-    assert!(accent_rows[0].contains("hi"));
-    assert!(accent_rows[1].contains("step one"));
+    // Only the thinking block ("step one") uses the accent bar, without trailing empty rows.
+    assert!(screen.contains("❯ hi"), "missing user prompt:\n{screen}");
+    assert_eq!(accent_rows.len(), 1, "unexpected accent rows:\n{screen}");
+    assert!(accent_rows[0].contains("step one"));
 }
 
 #[test]
 fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.message_style = MessageStyle::AccentBar;
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
     app.submit_user_message(
         "alpha beta gamma delta epsilon zeta eta theta".into(),
         Vec::new(),

@@ -38,9 +38,9 @@ pub enum InputBorderStyle {
 #[serde(rename_all = "snake_case")]
 pub enum MessageStyle {
     /// Left accent bar (`▎ `) on user and thinking messages, unprefixed assistant prose.
-    #[default]
     AccentBar,
     /// Prompt glyph (`❯ `) on user messages, unprefixed assistant prose.
+    #[default]
     Prompt,
     /// Classic text prefixes (`you> `, `thinking> `, `ox> `).
     Prefix,

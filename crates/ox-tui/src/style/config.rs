@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(cfg.input.triggers.skill, '$');
         assert!(cfg.input.triggers.shell_inject_default);
         assert!(!cfg.chrome.transcript_border);
-        assert_eq!(cfg.chrome.message_style, MessageStyle::AccentBar);
+        assert_eq!(cfg.chrome.message_style, MessageStyle::Prompt);
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);
         assert_eq!(cfg.chrome.density, Density::Normal);
         assert!(!cfg.chrome.show_dividers);
