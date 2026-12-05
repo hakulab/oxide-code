@@ -49,11 +49,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
-        run: pnpm lint
-
       - name: Type check
         run: pnpm check
+
+      - name: Lint
+        run: pnpm lint
 
       - name: Build site
         run: pnpm build
