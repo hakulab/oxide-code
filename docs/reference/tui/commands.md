@@ -28,19 +28,25 @@ Active plugins can register additional slash commands and override `/stats` (oth
 
 Open the searchable command palette with `/palette` (or `Ctrl+Shift+P` / `Cmd+Shift+P`) to filter commands and inspect their keybinding hints.
 
-![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.svg)
+![Command palette filtering commands and keybinding hints](../../assets/tui/command-palette.webp)
+
+### Session Picker
+
+Open the fullscreen searchable session picker with `/resume` to browse, filter, preview, resume, fork, rename, or delete saved sessions across the current folder or all projects.
+
+![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 
 ### Transcript Rewind
 
 Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode](keybindings.md#rewind-mode) for navigation shortcuts).
 
-![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.svg)
+![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.webp)
 
 ## Input Triggers and Local Shell
 
 Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` (see [TUI](tui.md#tuiinputtriggers)).
 
-![Inline trigger completion popup showing filtered file candidates](../../assets/tui/trigger-completion.svg)
+![Inline trigger completion popup showing filtered file candidates](../../assets/tui/trigger-completion.webp)
 
 | Prefix  | Scope      | Behavior                                                                                                                     |
 | ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |

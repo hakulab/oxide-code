@@ -30,19 +30,19 @@ theme = "catppuccin-mocha"
 
 #### `catppuccin-mocha`
 
-![Catppuccin Mocha theme preview](../../assets/themes/catppuccin-mocha.svg)
+![Catppuccin Mocha theme preview](../../assets/themes/catppuccin-mocha.webp)
 
 #### `catppuccin-latte`
 
-![Catppuccin Latte theme preview](../../assets/themes/catppuccin-latte.svg)
+![Catppuccin Latte theme preview](../../assets/themes/catppuccin-latte.webp)
 
 #### `material-dark`
 
-![Material Dark theme preview](../../assets/themes/material-dark.svg)
+![Material Dark theme preview](../../assets/themes/material-dark.webp)
 
 #### `ansi`
 
-![ANSI theme preview](../../assets/themes/ansi.svg)
+![ANSI theme preview](../../assets/themes/ansi.webp)
 
 ## Writing a Custom Theme
 

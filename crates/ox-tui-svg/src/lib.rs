@@ -10,7 +10,7 @@ use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use unicode_width::UnicodeWidthStr as _;
 
-const CELL_W: f64 = 7.8;
+const CELL_W: f64 = 8.0;
 const CELL_H: u32 = 18;
 const FONT_SIZE: u32 = 13;
 const BASELINE_OFFSET: u32 = 13;
@@ -774,8 +774,7 @@ mod tests {
             },
         );
 
-        // Two adjacent cells with the same bg merge into one 15.6px rect.
-        assert!(svg.contains(r##"width="15.6" height="18" fill="#223344""##));
+        assert!(svg.contains(r##"width="16.0" height="18" fill="#223344""##));
         // REVERSED swaps fg and bg.
         assert!(svg.contains(r##"fill="#112233""##));
         assert!(svg.contains(r##"fill="#eeff00">rev</tspan>"##));
@@ -881,15 +880,15 @@ mod tests {
 
         // Every run anchors to its cell column, and multi-column runs set textLength.
         assert!(svg.contains(
-            r##"<tspan x="16.0" textLength="31.2" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="47.2" textLength="31.2" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="78.4" fill="#e6e0e9" font-weight="bold">.</tspan>"##
+            r##"<tspan x="16.0" textLength="32.0" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="48.0" textLength="32.0" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="80.0" fill="#e6e0e9" font-weight="bold">.</tspan>"##
         ));
-        // Run after skipped whitespace-only run emits x (16.0 + 11 * 7.8 = 101.8).
+        // Run after skipped whitespace-only run emits x (16.0 + 11 * 8.0 = 104.0).
         assert!(svg.contains(
-            r##"<tspan x="101.8" textLength="23.4" lengthAdjust="spacing" fill="#ff8844">gap</tspan>"##
+            r##"<tspan x="104.0" textLength="24.0" lengthAdjust="spacing" fill="#ff8844">gap</tspan>"##
         ));
-        // Run after vector glyph emits x (16.0 + 15 * 7.8 = 133.0) and spans columns 15..20 (39.0).
+        // Run after vector glyph emits x (16.0 + 15 * 8.0 = 136.0) and spans columns 15..20 (40.0).
         assert!(svg.contains(
-            r##"<tspan x="133.0" textLength="39.0" lengthAdjust="spacing" fill="#e6e0e9">end"##
+            r##"<tspan x="136.0" textLength="40.0" lengthAdjust="spacing" fill="#e6e0e9">end"##
         ));
     }
 
@@ -930,10 +929,10 @@ mod tests {
 
         assert_eq!(svg.matches("<path ").count(), 4);
         assert!(svg.contains(
-            r##"<path d="M 15.50 46.00 L 16.00 46.00 L 23.80 55.00 L 16.00 64.00 L 15.50 64.00 Z" fill="#b4befe"/>"##
+            r##"<path d="M 15.50 46.00 L 16.00 46.00 L 24.00 55.00 L 16.00 64.00 L 15.50 64.00 Z" fill="#b4befe"/>"##
         ));
         assert!(svg.contains(
-            r##"<path d="M 32.10 46.00 L 31.60 46.00 L 23.80 55.00 L 31.60 64.00 L 32.10 64.00 Z" fill="#b4befe"/>"##
+            r##"<path d="M 32.50 46.00 L 32.00 46.00 L 24.00 55.00 L 32.00 64.00 L 32.50 64.00 Z" fill="#b4befe"/>"##
         ));
         assert!(svg.contains(r##"fill="#b4befe""##));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
@@ -962,10 +961,10 @@ mod tests {
 
         assert_eq!(svg.matches("<path ").count(), 2);
         assert!(svg.contains(
-            r##"<path d="M 24.30 46.00 L 23.80 46.00 A 7.80 9.00 0 0 0 23.80 64.00 L 24.30 64.00 Z" fill="#b4befe"/>"##
+            r##"<path d="M 24.50 46.00 L 24.00 46.00 A 8.00 9.00 0 0 0 24.00 64.00 L 24.50 64.00 Z" fill="#b4befe"/>"##
         ));
         assert!(svg.contains(
-            r##"<path d="M 38.90 46.00 L 39.40 46.00 A 7.80 9.00 0 0 1 39.40 64.00 L 38.90 64.00 Z" fill="#b4befe"/>"##
+            r##"<path d="M 39.50 46.00 L 40.00 46.00 A 8.00 9.00 0 0 1 40.00 64.00 L 39.50 64.00 Z" fill="#b4befe"/>"##
         ));
         assert!(!svg.contains('\u{e0b6}'));
         assert!(!svg.contains('\u{e0b4}'));
@@ -988,9 +987,9 @@ mod tests {
             },
         );
 
-        // Top and bottom borders each coalesce into one horizontal rect (width = 4 * 7.8 + 1.2 = 32.40).
+        // Top and bottom borders each coalesce into one horizontal rect (width = 4 * 8.0 + 1.2 = 33.20).
         assert_eq!(
-            svg.matches(r##"width="32.40" height="1.20" fill="#7287fd"/>"##)
+            svg.matches(r##"width="33.20" height="1.20" fill="#7287fd"/>"##)
                 .count(),
             2
         );

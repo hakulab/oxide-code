@@ -1,4 +1,4 @@
-//! Shared deterministic SVG frame generator for the `ox-tui` 4K animated WebP demo.
+//! Shared deterministic SVG frame generator for the `ox-tui` animated WebP demo.
 
 use std::fmt::Write as _;
 
@@ -15,7 +15,7 @@ use ratatui::backend::TestBackend;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-const COLS: u16 = 96;
+const COLS: u16 = 104;
 const ROWS: u16 = 30;
 
 /// Rendered demo frames and timing manifest.
@@ -50,29 +50,18 @@ impl DemoFrames {
     }
 }
 
-fn mocha_canvas() -> CanvasPalette {
-    CanvasPalette {
-        bg: "#1e1e2e",
-        fg: "#cdd6f4",
-        chrome_bg: "#181825",
-        border: "#45475a",
-        title_fg: "#a6adc8",
-    }
-}
+/// Renders all deterministic demo frames in memory.
+#[must_use]
+pub fn render_demo_frames() -> DemoFrames {
+    let mut recorder = FrameRecorder::new();
+    let mut app = base_app();
 
-fn base_app() -> App {
-    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
-    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-    tui_config.hints.enabled = false;
-    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    let mut app = App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_context_window(200_000)
-        .with_cwd("oxide-code");
-    app.set_elapsed_turn_secs_override(Some(0));
-    app
+    record_scene_1_initial(&mut app, &mut recorder);
+    record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
+    record_scene_3_skill_and_tools(&mut app, &mut recorder);
+    record_scene_4_summary_and_command(&mut app, &mut recorder);
+
+    recorder.finish()
 }
 
 struct FrameRecorder {
@@ -98,7 +87,7 @@ impl FrameRecorder {
             .expect("demo frame must render");
 
         let options = SvgOptions {
-            title: "ox — oxide-code".to_owned(),
+            title: "ox - oxide-code".to_owned(),
             canvas: mocha_canvas(),
         };
         let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
@@ -114,62 +103,24 @@ impl FrameRecorder {
     }
 }
 
-fn file_trigger_candidates() -> Vec<TriggerCandidate> {
-    vec![
-        TriggerCandidate {
-            label: "crates/ox-core/src/agent.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/agent.rs".to_owned(),
-            description: "Agent loop and tool execution".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/plugin.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/plugin.rs".to_owned(),
-            description: "JSON-RPC plugin host and timeouts".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/skills.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/skills.rs".to_owned(),
-            description: "Skill discovery and on-demand loading".to_owned(),
-            source_tag: "[file]",
-        },
-        TriggerCandidate {
-            label: "crates/ox-core/src/tools.rs".to_owned(),
-            insert_text: "@crates/ox-core/src/tools.rs".to_owned(),
-            description: "Built-in tool registry".to_owned(),
-            source_tag: "[file]",
-        },
-    ]
-}
-
-fn command_trigger_candidates() -> Vec<TriggerCandidate> {
-    vec![
-        TriggerCandidate {
-            label: "/stats".to_owned(),
-            insert_text: "/stats".to_owned(),
-            description: "Show token usage and session metrics".to_owned(),
-            source_tag: "[cmd]",
-        },
-        TriggerCandidate {
-            label: "/skills".to_owned(),
-            insert_text: "/skills".to_owned(),
-            description: "List loaded and available skills".to_owned(),
-            source_tag: "[cmd]",
-        },
-        TriggerCandidate {
-            label: "/diff".to_owned(),
-            insert_text: "/diff".to_owned(),
-            description: "Inspect uncommitted workspace changes".to_owned(),
-            source_tag: "[cmd]",
-        },
-    ]
+fn base_app() -> App {
+    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
+    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
+    tui_config.hints.enabled = false;
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
+    let mut app = App::new("claude-opus-5-5")
+        .with_model_display_name("Claude Opus 5.5")
+        .with_theme(theme)
+        .with_tui_config(tui_config)
+        .with_context_window(200_000)
+        .with_cwd("oxide-code");
+    app.set_elapsed_turn_secs_override(Some(0));
+    app
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 1 (1100ms): Clean initial composer with rounded pill statusline (4% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 8_000,
+        input_tokens: 52_000,
         output_tokens: 0,
         reasoning_tokens: 0,
         cache_read_tokens: 0,
@@ -179,12 +130,12 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 2: Natural typing bursts with @ file completion for a Rust bug fix.
-    app.set_input("Fix timeout handling in ".to_owned());
-    recorder.capture(app, 220);
-
-    app.set_input("Fix timeout handling in @crates/ox-core/".to_owned());
-    recorder.capture(app, 420);
+    type_input(
+        app,
+        recorder,
+        "",
+        "Fix timeout handling in @crates/ox-core/",
+    );
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -194,7 +145,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1500);
+    recorder.capture(app, 1100);
 
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
@@ -204,24 +155,25 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 600);
+    recorder.capture(app, 650);
 
+    let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
-    app.set_input(
-        "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
-    );
-    recorder.capture(app, 700);
+    app.set_input(completed.to_owned());
+    recorder.capture(app, 240);
+
+    type_input(app, recorder, completed, " and add a test");
+    recorder.capture(app, 650);
 }
 
 fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 3: Agent auto-loads the `rust` skill for `.rs` edits, reads, edits, and runs `cargo test`.
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
         Vec::new(),
     );
     app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "Touching a Rust source file — loading the `rust` skill first, then inspecting plugin.rs."
+        "Touching a Rust source file, loading the `rust` skill first, then inspecting plugin.rs."
             .to_owned(),
     ));
     recorder.capture(app, 1300);
@@ -286,7 +238,6 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 4: Streaming Markdown summary, updated context meter (4% -> 24%), and `/` command lookup.
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
@@ -312,11 +263,11 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
     recorder.capture(app, 320);
 
     app.apply_agent_event(AgentEvent::TextDelta(
-        "- Added `plugin::tests::timeout_returns_error` — `cargo test -p ox-core` passes.\n"
+        "- Added `plugin::tests::timeout_returns_error`, and `cargo test -p ox-core` passes.\n"
             .to_owned(),
     ));
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: 48_000,
+        input_tokens: 64_000,
         output_tokens: 380,
         reasoning_tokens: 160,
         cache_read_tokens: 0,
@@ -328,9 +279,11 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
         turns: 1,
         messages,
     });
-    recorder.capture(app, 3500);
+    recorder.capture(app, 2800);
 
-    // User invokes a slash command via inline `/` completion.
+    app.set_input("/".to_owned());
+    recorder.capture(app, 80);
+
     app.set_input("/s".to_owned());
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
@@ -340,23 +293,109 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1800);
+    recorder.capture(app, 1400);
 
     app.set_active_trigger(None);
+    app.set_input("/stats".to_owned());
+    recorder.capture(app, 500);
+
     app.set_input(String::new());
+    app.push_markdown_message(indoc! {"
+        ## Usage Statistics (All time)
+
+        | Metric | Value |
+        | --- | --- |
+        | Turns | 4 |
+        | Input tokens | 64,000 |
+        | Output tokens | 1,420 |
+        | Cache read | 38,200 |
+        | Cache write | 6,400 |
+
+        ### By Model
+
+        | Model | Turns | Input | Output | Cache Read | Cache Write |
+        | --- | --- | --- | --- | --- | --- |
+        | `claude-opus-5-5` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
+    "});
     recorder.capture(app, 3800);
 }
 
-/// Renders all deterministic demo frames in memory.
-#[must_use]
-pub fn render_demo_frames() -> DemoFrames {
-    let mut recorder = FrameRecorder::new();
-    let mut app = base_app();
+fn mocha_canvas() -> CanvasPalette {
+    CanvasPalette {
+        bg: "#1e1e2e",
+        fg: "#cdd6f4",
+        chrome_bg: "#181825",
+        border: "#45475a",
+        title_fg: "#a6adc8",
+    }
+}
 
-    record_scene_1_initial(&mut app, &mut recorder);
-    record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
-    record_scene_3_skill_and_tools(&mut app, &mut recorder);
-    record_scene_4_summary_and_command(&mut app, &mut recorder);
+fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {
+    let mut current = prefix.to_owned();
+    for ch in text.chars() {
+        current.push(ch);
+        app.set_input(current.clone());
+        recorder.capture(app, keystroke_delay_ms(ch));
+    }
+}
 
-    recorder.finish()
+fn keystroke_delay_ms(ch: char) -> u32 {
+    match ch {
+        ' ' => 75,
+        '/' | '@' => 80,
+        '.' | '-' | '_' => 60,
+        _ => 50,
+    }
+}
+
+fn file_trigger_candidates() -> Vec<TriggerCandidate> {
+    vec![
+        TriggerCandidate {
+            label: "crates/ox-core/src/agent.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/agent.rs".to_owned(),
+            description: "Agent loop and tool execution".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/plugin.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/plugin.rs".to_owned(),
+            description: "JSON-RPC plugin host and timeouts".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/skills.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/skills.rs".to_owned(),
+            description: "Skill discovery and on-demand loading".to_owned(),
+            source_tag: "[file]",
+        },
+        TriggerCandidate {
+            label: "crates/ox-core/src/tools.rs".to_owned(),
+            insert_text: "@crates/ox-core/src/tools.rs".to_owned(),
+            description: "Built-in tool registry".to_owned(),
+            source_tag: "[file]",
+        },
+    ]
+}
+
+fn command_trigger_candidates() -> Vec<TriggerCandidate> {
+    vec![
+        TriggerCandidate {
+            label: "/stats".to_owned(),
+            insert_text: "/stats".to_owned(),
+            description: "Show token usage and session metrics".to_owned(),
+            source_tag: "[cmd]",
+        },
+        TriggerCandidate {
+            label: "/skills".to_owned(),
+            insert_text: "/skills".to_owned(),
+            description: "List loaded and available skills".to_owned(),
+            source_tag: "[cmd]",
+        },
+        TriggerCandidate {
+            label: "/diff".to_owned(),
+            insert_text: "/diff".to_owned(),
+            description: "Inspect uncommitted workspace changes".to_owned(),
+            source_tag: "[cmd]",
+        },
+    ]
 }

@@ -1,39 +1,35 @@
 ---
 name: tui-previews
-description: Design, regenerate, and visually inspect deterministic SVG previews for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview scenes.
+description: Design, regenerate, and visually inspect deterministic Maple Mono NF lossless WebP previews and animated hero demo for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview scenes.
 ---
 
 # TUI Previews
 
-Generate deterministic SVG snapshots of `ox-tui` using `ox-tui-svg` and visually inspect the rendered PNGs before finishing a change.
+Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` through the unified `Buffer` -> `ox-tui-svg` -> `resvg --zoom 2` -> `cwebp -lossless` / `img2webp -lossless` pipeline, verify intermediate-SVG SHA-256 parity, and visually inspect the rendered `.webp` files before finishing a change.
 
 ## Workflow
 
-1. **Design the scene** in `crates/ox-tui/tests/tui_previews.rs`. Keep theme previews compact enough to fit inside the fixed `88x28` test viewport while exercising headings, lists, inline code, links, fenced code blocks, tables, tool calls, input, and the statusline, and keep feature previews focused on a single interaction surface.
+1. **Design the scene** in `crates/ox-tui/tests/common/preview_scenes.rs` (static theme and feature previews) or `crates/ox-tui/tests/common/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while exercising headings, lists, inline code, links, fenced code blocks, tables, tool calls, input, and the statusline, and keep feature previews focused on a single interaction surface.
 
-2. **Regenerate the SVGs** for all built-in themes under `docs/assets/themes/` and feature UIs under `docs/assets/tui/`:
-
-   ```bash
-   OX_UPDATE_TUI_PREVIEWS=1 cargo test -p ox-tui --test tui_previews
-   ```
-
-3. **Rasterize to PNG and inspect** with ImageMagick (`magick`) and `read_file`:
+2. **Regenerate all WebP previews and SHA-256 checksums** (`docs/assets/themes/*.webp`, `docs/assets/tui/*.webp`, `docs/assets/demo/ox-demo.webp`, `docs/assets/previews.sha256`, and `docs/assets/demo/ox-demo.sha256`):
 
    ```bash
-   mkdir -p /tmp/ox/previews && magick -density 192 docs/assets/themes/catppuccin-mocha.svg /tmp/ox/previews/catppuccin-mocha.png
+   ./scripts/render-previews.sh
    ```
 
-   Open the PNG with `read_file` and check:
+   This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and updates the deterministic SHA-256 manifests.
+
+3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/tui/statusline-styles.webp`) and check:
 
    - Table borders and vertical gutters are straight, continuous, and pixel-aligned.
    - Code block gutters align cleanly with the language label and highlighted code lines.
    - Blank lines separate adjacent Markdown blocks so nothing crowds the line above it.
    - The prompt (`❯`) aligns with the left edge of the transcript.
-   - Inline code pills, links, overlays, and statusline segments have readable contrast, exact background alignment, and no clipping.
+   - Inline code pills, links, overlays, Nerd Font icons, context progress slice, and statusline pill/powerline caps have readable contrast, exact background alignment, and no clipping.
 
 4. **Iterate until clean**. Adjust `ox-tui` rendering, `ox-tui-svg` geometry, or the preview scene, then repeat steps 2 and 3.
 
-5. **Verify snapshot parity** without `OX_UPDATE_TUI_PREVIEWS`:
+5. **Verify CI SHA-256 parity** without `OX_UPDATE_TUI_PREVIEWS` (runs without Maple Mono NF installed):
 
    ```bash
    cargo test -p ox-tui --test tui_previews

@@ -16,7 +16,7 @@ By default, the statusline renders rounded pill badges split into left and right
 
 ### Layout Styles (`statusline.style`)
 
-![Comparison of pill, plain, and powerline statusline styles](../../assets/tui/statusline-styles.svg)
+![Comparison of pill, plain, and powerline statusline styles](../../assets/tui/statusline-styles.webp)
 
 | Style       | Description                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------- |

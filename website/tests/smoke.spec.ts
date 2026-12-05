@@ -52,7 +52,7 @@ test.describe('oxide-code docs smoke tests', () => {
     });
   });
 
-  test('getting-started and themes pages load with SVGs, source links, and editUrl', async ({
+  test('getting-started and themes pages load with WebP previews, source links, and editUrl', async ({
     page,
   }) => {
     const errors: string[] = [];
