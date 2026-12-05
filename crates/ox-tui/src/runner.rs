@@ -9,13 +9,16 @@ use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{Event, EventStream};
-use futures_util::{Stream, StreamExt as _};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use ratatui::Terminal;
-use ratatui::backend::Backend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
@@ -36,6 +39,48 @@ use crate::transcript::text_line_and_byte_counts;
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Minimum interval between streaming-only redraws (~60 fps).
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Maximum number of additional immediately-ready agent events drained per tick.
+const MAX_DRAIN_AGENT_EVENTS: usize = 256;
+
+/// Backend extension for DEC Mode 2026 synchronized terminal output.
+trait SyncOutputBackend: Backend {
+    fn begin_synchronized_update(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn end_synchronized_update(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<W: io::Write> SyncOutputBackend for CrosstermBackend<W> {
+    fn begin_synchronized_update(&mut self) -> io::Result<()> {
+        crossterm::queue!(self, BeginSynchronizedUpdate)
+    }
+
+    fn end_synchronized_update(&mut self) -> io::Result<()> {
+        crossterm::execute!(self, EndSynchronizedUpdate)
+    }
+}
+
+#[cfg(test)]
+impl SyncOutputBackend for ratatui::backend::TestBackend {}
+
+fn draw_synchronized<B: SyncOutputBackend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
+    terminal.backend_mut().begin_synchronized_update()?;
+    let draw_result = terminal.draw(|frame| render(app, frame)).map(|_| ());
+    let end_result = terminal.backend_mut().end_synchronized_update();
+    draw_result?;
+    end_result?;
+    Ok(())
+}
 
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
@@ -87,10 +132,7 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
                 agent.set_history(messages.to_vec());
                 result.map(|_| ()).map_err(|err| err.to_string())
             },
-            open_editor: |terminal: &mut Terminal<
-                ratatui::backend::CrosstermBackend<io::Stdout>,
-            >,
-                          initial: &str| {
+            open_editor: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, initial: &str| {
                 suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
             },
             fork_session: |turn| {
@@ -182,7 +224,7 @@ async fn run_loop<B, S, F, R, E>(
     open_editor: E,
 ) -> Result<()>
 where
-    B: Backend,
+    B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
@@ -214,7 +256,7 @@ async fn run_loop_with_fork<'a, B, S, F, R, E, K, W, C>(
     mut handlers: LoopHandlers<F, R, E, K, W, C>,
 ) -> Result<()>
 where
-    B: Backend,
+    B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
@@ -237,10 +279,20 @@ where
         shell_cmd: shell_cmd_tx,
     };
 
-    loop {
-        refresher.poll_refresh(app);
+    let mut needs_redraw = true;
+    let mut last_draw: Option<Instant> = None;
+    let mut redraw_pending = false;
+    let redraw_timer = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(redraw_timer);
 
-        terminal.draw(|frame| render(app, frame))?;
+    loop {
+        if needs_redraw {
+            refresher.poll_refresh(app);
+            draw_synchronized(terminal, app)?;
+            needs_redraw = false;
+            redraw_pending = false;
+            last_draw = Some(Instant::now());
+        }
         if app.should_quit() {
             break;
         }
@@ -256,16 +308,41 @@ where
                 };
                 let control = handle_terminal_event(maybe_event, &mut ctx).await?;
                 if matches!(control, LoopControl::Break) {
+                    if redraw_pending {
+                        draw_synchronized(terminal, app)?;
+                    }
                     break;
                 }
+                needs_redraw = true;
             }
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
-                handle_agent_event(maybe_agent, app, &mut active_turn);
+                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn);
+                if immediate {
+                    needs_redraw = true;
+                } else {
+                    match last_draw {
+                        Some(prev) if prev.elapsed() < FRAME_INTERVAL => {
+                            if !redraw_pending {
+                                redraw_timer.as_mut().reset(prev + FRAME_INTERVAL);
+                                redraw_pending = true;
+                            }
+                        }
+                        _ => {
+                            needs_redraw = true;
+                        }
+                    }
+                }
+            }
+
+            () = &mut redraw_timer, if redraw_pending => {
+                redraw_pending = false;
+                needs_redraw = true;
             }
 
             Some(outcome) = plugin_cmd_rx.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
+                needs_redraw = true;
             }
 
             Some(outcome) = shell_cmd_rx.recv() => {
@@ -275,20 +352,24 @@ where
                     outcome.exit_code,
                     outcome.inject,
                 );
+                needs_redraw = true;
             }
 
             maybe_hint = next_plugin_hint(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
                 handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
+                needs_redraw = true;
             }
 
             Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
                 refresher.external_in_flight = false;
                 app.set_external_statusline(output);
+                needs_redraw = true;
             }
 
             Some((cmd, output)) = refresher.segment_rx.recv(), if refresher.segments_in_flight > 0 => {
                 refresher.segments_in_flight = refresher.segments_in_flight.saturating_sub(1);
                 app.set_command_segment_output(cmd, output);
+                needs_redraw = true;
             }
         }
     }
@@ -690,23 +771,49 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
     }
 }
 
+/// Applies `first` and drains any additional immediately-ready agent events from the stream.
+///
+/// Returns `true` if any applied event requires an immediate redraw (turn completion, error, or
+/// stream EOF).
+fn drain_agent_events(
+    first: Option<AgentEvent>,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+) -> bool {
+    let mut immediate = handle_agent_event(first, app, active_turn);
+    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        let Some(stream) = active_turn.stream.as_mut() else {
+            break;
+        };
+        let Some(next) = stream.next().now_or_never() else {
+            break;
+        };
+        if handle_agent_event(next, app, active_turn) {
+            immediate = true;
+        }
+    }
+    immediate
+}
+
 fn handle_agent_event(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-) {
+) -> bool {
     let Some(event) = maybe_agent else {
         active_turn.stream = None;
         active_turn.steering = None;
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
-        return;
+        return true;
     };
+    let immediate = matches!(event, AgentEvent::Done { .. } | AgentEvent::Error(_));
     if let AgentEvent::TurnUsage(usage) = &event {
         record_turn_usage(app, *usage);
     }
     app.apply_agent_event(event);
+    immediate
 }
 
 fn record_turn_usage(app: &App, usage: Usage) {
