@@ -414,17 +414,7 @@ where
         }
 
         AppAction::RunShell { command, inject } => {
-            let cwd = ctx.app.cwd().map(ToOwned::to_owned);
-            let tx = ctx.background_tx.shell_cmd.clone();
-            tokio::spawn(async move {
-                let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
-                _ = tx.send(ShellCommandOutcome {
-                    command,
-                    output,
-                    exit_code,
-                    inject,
-                });
-            });
+            spawn_shell_command(ctx.app, &ctx.background_tx.shell_cmd, command, inject);
         }
 
         AppAction::ShowStats(range) => handle_show_stats(ctx.app, range),
@@ -437,28 +427,60 @@ where
             plugin,
             command,
             args,
-        } => {
-            let Some(client) = ctx.app.plugin_by_name(&plugin) else {
-                ctx.app
-                    .push_system_message(format!("plugin `{plugin}` is not available"));
-                return Ok(LoopControl::Continue);
-            };
-            let cmd_ctx = ctx.app.plugin_command_context();
-            let tx = ctx.background_tx.plugin_cmd.clone();
-            tokio::spawn(async move {
-                let result = client.invoke_command(&command, &args, &cmd_ctx).await;
-                _ = tx.send(PluginCommandOutcome {
-                    plugin,
-                    command,
-                    result,
-                });
-            });
-        }
+        } => spawn_plugin_command(
+            ctx.app,
+            &ctx.background_tx.plugin_cmd,
+            plugin,
+            command,
+            args,
+        ),
 
         AppAction::Quit => return Ok(LoopControl::Break),
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn spawn_shell_command(
+    app: &App,
+    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
+    command: String,
+    inject: bool,
+) {
+    let cwd = app.cwd().map(ToOwned::to_owned);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
+        _ = tx.send(ShellCommandOutcome {
+            command,
+            output,
+            exit_code,
+            inject,
+        });
+    });
+}
+
+fn spawn_plugin_command(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        app.push_system_message(format!("plugin `{plugin}` is not available"));
+        return;
+    };
+    let cmd_ctx = app.plugin_command_context();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
+        _ = tx.send(PluginCommandOutcome {
+            plugin,
+            command,
+            result,
+        });
+    });
 }
 
 fn record_turn_usage(app: &App, usage: Usage) {

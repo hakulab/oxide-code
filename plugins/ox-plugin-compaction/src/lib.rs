@@ -33,7 +33,8 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 
     ## Constraints
 
-    Explicit user requirements, conventions, or pitfalls to preserve."};
+    Explicit user requirements, conventions, or pitfalls to preserve.
+"};
 
 #[derive(Debug, Default, Deserialize)]
 struct CompactionPluginConfig {
@@ -117,11 +118,12 @@ fn plugin_manifest_json() -> Value {
 }
 
 fn default_compaction_prompt(is_incremental: bool) -> String {
+    let sections = COMPACTION_SECTIONS.trim_end();
     if is_incremental {
         formatdoc! {"
             You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
 
-            {COMPACTION_SECTIONS}
+            {sections}
 
             Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
         "}
@@ -129,7 +131,7 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
         formatdoc! {"
             You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
 
-            {COMPACTION_SECTIONS}
+            {sections}
 
             Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
         "}

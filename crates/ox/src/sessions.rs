@@ -127,20 +127,7 @@ pub(crate) fn prepare_session(
     mut stderr: impl Write,
 ) -> Result<ActiveSession> {
     match mode {
-        SessionMode::New => {
-            let id = generate_session_id();
-            let title = derive_session_title(ctx.prompt);
-            let working_dir = ctx.workdir.display().to_string();
-            store
-                .create_session(&id, &title, ctx.model, &working_dir)
-                .with_context(|| format!("failed to create session {id}"))?;
-            writeln!(stderr, "[session] created {id}")?;
-            Ok(ActiveSession {
-                id,
-                prior_messages: Vec::new(),
-            })
-        }
-
+        SessionMode::New => create_session(store, ctx, &mut stderr),
         SessionMode::Resume(id) => {
             let session = store
                 .get_session(id)
@@ -148,29 +135,44 @@ pub(crate) fn prepare_session(
                 .with_context(|| format!("session not found: {id}"))?;
             resume_session(store, session.id, &mut stderr)
         }
-
         SessionMode::Continue => {
-            let latest = store
-                .list_sessions()
-                .context("failed to list sessions")?
-                .into_iter()
-                .next()
-                .context("no sessions found to continue")?;
-            resume_session(store, latest.id, &mut stderr)
+            let id = latest_session_id(store, "no sessions found to continue")?;
+            resume_session(store, id, &mut stderr)
         }
-
         SessionMode::Fork(source_id) => fork_session(store, source_id, &mut stderr),
-
         SessionMode::ForkLatest => {
-            let latest = store
-                .list_sessions()
-                .context("failed to list sessions")?
-                .into_iter()
-                .next()
-                .context("no sessions found to fork")?;
-            fork_session(store, &latest.id, &mut stderr)
+            let id = latest_session_id(store, "no sessions found to fork")?;
+            fork_session(store, &id, &mut stderr)
         }
     }
+}
+
+fn create_session(
+    store: &SessionStore,
+    ctx: &SessionContext<'_>,
+    stderr: &mut dyn Write,
+) -> Result<ActiveSession> {
+    let id = generate_session_id();
+    let title = derive_session_title(ctx.prompt);
+    let working_dir = ctx.workdir.display().to_string();
+    store
+        .create_session(&id, &title, ctx.model, &working_dir)
+        .with_context(|| format!("failed to create session {id}"))?;
+    writeln!(stderr, "[session] created {id}")?;
+    Ok(ActiveSession {
+        id,
+        prior_messages: Vec::new(),
+    })
+}
+
+fn latest_session_id(store: &SessionStore, empty_error: &str) -> Result<String> {
+    store
+        .list_sessions()
+        .context("failed to list sessions")?
+        .into_iter()
+        .next()
+        .map(|session| session.id)
+        .with_context(|| empty_error.to_owned())
 }
 
 fn fork_session(
@@ -646,7 +648,9 @@ mod tests {
         let summary = indoc! {"
             <compaction-summary>
             Compacted turn 1
-            </compaction-summary>"};
+            </compaction-summary>
+        "}
+        .trim_end();
         let stored = store.load_messages(&created.id).expect("load messages");
         store
             .record_compaction(&created.id, stored[1].seq, summary, "manual")
@@ -700,7 +704,9 @@ mod tests {
         let summary = indoc! {"
             <compaction-summary>
             Compacted turn 1
-            </compaction-summary>"};
+            </compaction-summary>
+        "}
+        .trim_end();
         let stored = store.load_messages(&created.id).expect("load messages");
         store
             .record_compaction(&created.id, stored[1].seq, summary, "manual")

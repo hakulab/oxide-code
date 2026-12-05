@@ -2,13 +2,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use indoc::formatdoc;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
-use crate::skills::SkillRegistry;
+use crate::skills::{SkillRegistry, format_skill_block};
 use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas};
 
 use super::steering::cancelled_or_pending;
@@ -316,11 +315,7 @@ pub(crate) fn extract_file_path(arguments: &Value) -> Option<&str> {
 }
 
 fn format_loaded_skill(name: &str, body: &str) -> String {
-    let body = body.trim_end();
-    formatdoc! {r#"
-        <skill name="{name}">
-        {body}
-        </skill>"#}
+    format_skill_block(name, body.trim_end())
 }
 
 fn append_tool_context(content: &mut String, ctx: &str) {

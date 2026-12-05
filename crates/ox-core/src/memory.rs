@@ -380,7 +380,10 @@ impl MemoryStore {
 
             Memory directory: `{dir}`
 
-            {snippet}"};
+            {snippet}
+        "}
+        .trim_end()
+        .to_owned();
 
         if truncated {
             _ = write!(

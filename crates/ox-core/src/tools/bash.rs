@@ -139,11 +139,16 @@ fn append_status_line(body: &mut String, status_line: Option<&str>) {
 
 fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => formatdoc! {"
-            stdout:
-            {stdout}
-            stderr:
-            {stderr}"},
+        (false, false) => {
+            let mut formatted = formatdoc! {"
+                stdout:
+                {stdout}
+                stderr:
+                {stderr}
+            "};
+            formatted.pop();
+            formatted
+        }
         (false, true) => stdout.to_owned(),
         (true, false) => format!("stderr:\n{stderr}"),
         (true, true) => String::new(),
@@ -178,11 +183,14 @@ fn format_bounded_output(
             let stderr_part = truncate_utf8_tail(stderr, stderr_cap);
             let stdout_cap = content_budget.saturating_sub(stderr_part.len());
             let stdout_part = truncate_utf8(stdout, stdout_cap);
-            formatdoc! {"
+            let mut formatted = formatdoc! {"
                 stdout:
                 {stdout_part}
                 stderr:
-                {stderr_part}"}
+                {stderr_part}
+            "};
+            formatted.pop();
+            formatted
         }
 
         (false, true) => truncate_utf8(stdout, body_budget),

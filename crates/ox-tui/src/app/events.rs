@@ -39,105 +39,117 @@ impl App {
     /// Applies an incremental [`AgentEvent`] to the UI state.
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TextDelta(text) => {
-                if text.is_empty() {
-                    return;
-                }
-                self.status = AppStatus::Streaming;
-                if let Some(TranscriptEntry::Assistant(existing)) =
-                    self.transcript.entries.last_mut()
-                {
-                    existing.push_str(&text);
-                } else {
-                    self.transcript
-                        .entries
-                        .push(TranscriptEntry::Assistant(text));
-                }
-            }
-
-            AgentEvent::ThinkingDelta(text) => {
-                if text.is_empty() {
-                    return;
-                }
-                self.status = AppStatus::Thinking;
-                if let Some(TranscriptEntry::Thinking(existing)) =
-                    self.transcript.entries.last_mut()
-                {
-                    existing.push_str(&text);
-                } else {
-                    self.transcript
-                        .entries
-                        .push(TranscriptEntry::Thinking(text));
-                }
-            }
-
+            AgentEvent::TextDelta(text) => self.apply_text_delta(text),
+            AgentEvent::ThinkingDelta(text) => self.apply_thinking_delta(text),
             AgentEvent::ToolCallStart {
                 id,
                 name,
                 arguments,
-            } => {
-                self.status = AppStatus::RunningTool(name.clone());
-                self.transcript.entries.push(TranscriptEntry::ToolCall {
-                    id,
-                    name,
-                    arguments: arguments.to_string(),
-                    status: ToolCallStatus::Running,
-                });
-            }
-
+            } => self.apply_tool_call_start(id, name, &arguments),
             AgentEvent::ToolResult {
                 call_id,
                 name,
                 content,
                 is_error,
             } => self.apply_tool_result(call_id, name, content, is_error),
-
             AgentEvent::TurnUsage(turn) => self.apply_turn_usage(turn),
-
             AgentEvent::Done {
                 reason,
                 turns,
                 messages,
-            } => {
-                self.transcript.messages = messages;
-                self.status = AppStatus::Idle;
-                if matches!(reason, AgentStopReason::MaxTurnsReached) {
-                    self.transcript
-                        .entries
-                        .push(TranscriptEntry::System(format!(
-                            "max turns ({turns}) reached"
-                        )));
-                }
-                self.evaluate_hints();
-            }
-
-            AgentEvent::SteeringInjected { content, .. } => {
-                self.transcript.entries.push(TranscriptEntry::User(content));
-                self.transcript.scroll = 0;
-            }
-
+            } => self.apply_done(&reason, turns, messages),
+            AgentEvent::SteeringInjected { content, .. } => self.apply_steering_injected(content),
             AgentEvent::Compacted {
                 before_messages,
                 after_messages,
                 summary_chars,
                 trigger,
-            } => {
-                self.usage.latest_context_tokens = 0;
-                let trigger_label = trigger.as_str();
-                self.transcript.entries.push(TranscriptEntry::System(format!(
-                    "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
-                )));
-                self.transcript.scroll = 0;
-            }
-
-            AgentEvent::Error(err) => {
-                self.status = AppStatus::Idle;
-                self.transcript
-                    .entries
-                    .push(TranscriptEntry::System(format!("error: {err}")));
-                self.evaluate_hints();
-            }
+            } => self.apply_compacted(
+                before_messages,
+                after_messages,
+                summary_chars,
+                trigger.as_str(),
+            ),
+            AgentEvent::Error(err) => self.apply_error(&err),
         }
+    }
+
+    fn apply_text_delta(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.status = AppStatus::Streaming;
+        if let Some(TranscriptEntry::Assistant(existing)) = self.transcript.entries.last_mut() {
+            existing.push_str(&text);
+        } else {
+            self.transcript
+                .entries
+                .push(TranscriptEntry::Assistant(text));
+        }
+    }
+
+    fn apply_thinking_delta(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.status = AppStatus::Thinking;
+        if let Some(TranscriptEntry::Thinking(existing)) = self.transcript.entries.last_mut() {
+            existing.push_str(&text);
+        } else {
+            self.transcript
+                .entries
+                .push(TranscriptEntry::Thinking(text));
+        }
+    }
+
+    fn apply_tool_call_start(&mut self, id: String, name: String, arguments: &serde_json::Value) {
+        self.status = AppStatus::RunningTool(name.clone());
+        self.transcript.entries.push(TranscriptEntry::ToolCall {
+            id,
+            name,
+            arguments: arguments.to_string(),
+            status: ToolCallStatus::Running,
+        });
+    }
+
+    fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
+        self.transcript.messages = messages;
+        self.status = AppStatus::Idle;
+        if matches!(reason, AgentStopReason::MaxTurnsReached) {
+            self.transcript
+                .entries
+                .push(TranscriptEntry::System(format!(
+                    "max turns ({turns}) reached"
+                )));
+        }
+        self.evaluate_hints();
+    }
+
+    fn apply_steering_injected(&mut self, content: String) {
+        self.transcript.entries.push(TranscriptEntry::User(content));
+        self.transcript.scroll = 0;
+    }
+
+    fn apply_compacted(
+        &mut self,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger_label: &str,
+    ) {
+        self.usage.latest_context_tokens = 0;
+        self.transcript.entries.push(TranscriptEntry::System(format!(
+            "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+        )));
+        self.transcript.scroll = 0;
+    }
+
+    fn apply_error(&mut self, err: &str) {
+        self.status = AppStatus::Idle;
+        self.transcript
+            .entries
+            .push(TranscriptEntry::System(format!("error: {err}")));
+        self.evaluate_hints();
     }
 
     fn apply_tool_result(
