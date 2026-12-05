@@ -124,16 +124,8 @@ pub struct ToolSpec {
     /// JSON Schema describing the tool's input object.
     pub input_schema: Value,
     /// When `true`, the full schema is omitted from model requests until explicitly loaded.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires &T signature"
-)]
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 #[cfg(test)]
