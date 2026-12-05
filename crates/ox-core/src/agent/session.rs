@@ -36,8 +36,8 @@ impl Agent {
         Ok(active_messages)
     }
 
-    /// Appends `message` to the attached [`SessionStore`](crate::session::SessionStore), or
-    /// succeeds as a no-op when no session is attached.
+    /// Appends `message` to the attached [`SessionStore`], or succeeds as a no-op when no session
+    /// is attached.
     pub fn append_session_message(&self, message: &Message) -> Result<(), SessionError> {
         if let Some((store, session_id)) = &self.runtime.session {
             crate::lock_unpoisoned(store).append_message(session_id, message)?;
@@ -45,11 +45,10 @@ impl Agent {
         Ok(())
     }
 
-    /// Rewinds the conversation to the zero-based `user_turn_index`. When a
-    /// [`SessionStore`](crate::session::SessionStore) is attached, SQLite is rewound and
-    /// [`Agent::history`] is reloaded from the active session view so post-compaction rewinds stay
-    /// in sync and a storage failure leaves [`Agent::history`] unchanged. Returns the number of
-    /// removed messages.
+    /// Rewinds the conversation to the zero-based `user_turn_index`. When a [`SessionStore`] is
+    /// attached, SQLite is rewound and [`Agent::history`] is reloaded from the active session view
+    /// so post-compaction rewinds stay in sync and a storage failure leaves [`Agent::history`]
+    /// unchanged. Returns the number of removed messages.
     pub fn rewind_to_user_message(
         &mut self,
         user_turn_index: usize,
@@ -58,10 +57,10 @@ impl Agent {
     }
 
     /// Rewinds the conversation to before the zero-based `user_turn_index`, deleting that user turn
-    /// and all subsequent messages. When a [`SessionStore`](crate::session::SessionStore) is
-    /// attached, SQLite is rewound and [`Agent::history`] is reloaded from the active session view
-    /// so post-compaction rewinds stay in sync and a storage failure leaves [`Agent::history`]
-    /// unchanged. Returns the number of removed messages.
+    /// and all subsequent messages. When a [`SessionStore`] is attached, SQLite is rewound and
+    /// [`Agent::history`] is reloaded from the active session view so post-compaction rewinds stay
+    /// in sync and a storage failure leaves [`Agent::history`] unchanged. Returns the number of
+    /// removed messages.
     pub fn rewind_before_user_message(
         &mut self,
         user_turn_index: usize,
@@ -75,7 +74,7 @@ impl Agent {
     /// When `user_turn_index` is `Some(idx)`, the fork includes messages up to and including that
     /// zero-based human user turn. Reloads [`Agent::history`] from SQLite's active view of the
     /// forked session so post-compaction forks stay in sync. Returns `Ok(None)` when no
-    /// [`SessionStore`](crate::session::SessionStore) is attached.
+    /// [`SessionStore`] is attached.
     pub fn fork_session(
         &mut self,
         user_turn_index: Option<usize>,
