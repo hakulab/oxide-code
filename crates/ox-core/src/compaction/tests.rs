@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use indoc::{formatdoc, indoc};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::{
@@ -10,13 +12,15 @@ use super::{
     MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
     default_compaction_prompt, estimate_message_tokens, extract_active_skills_block, extract_files,
     find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
-    format_transcript, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
+    format_transcript, prune_deferred_tools, resolve_compaction_prompt,
+    resolve_compaction_prompt_with_model,
 };
 use crate::client::{ResponseEvent, StopReason};
 use crate::config::CompactionConfig;
-use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 use crate::skills::SkillRegistry;
 use crate::test_support::ScriptedWire;
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 fn write_skill(
     skills_root: &Path,
@@ -472,16 +476,6 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
 
 #[test]
 fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use serde_json::{Value, json};
-
-    use super::prune_deferred_tools;
-    use crate::message::ToolSpec;
-    use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
-
     struct SizedDeferredTool {
         name: &'static str,
         description: String,
