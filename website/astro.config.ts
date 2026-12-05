@@ -75,6 +75,7 @@ export default defineConfig({
           items: [
             { slug: 'reference/tui/tui' },
             { slug: 'reference/tui/commands' },
+            { slug: 'reference/tui/keybindings' },
             { slug: 'reference/tui/themes' },
             { slug: 'reference/tui/statusline' },
           ],

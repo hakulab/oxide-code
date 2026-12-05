@@ -136,4 +136,5 @@ Interactive confirmations, pickers, and the command palette render inline betwee
 
 - [Themes](themes.md): color palettes, semantic slots, and theme-bundled `[tui]` defaults.
 - [Statusline](statusline.md): built-in statusline styles, segments, and external ANSI command protocol.
-- [Commands](commands.md): interactive TUI slash commands and default keybindings.
+- [Commands](commands.md): interactive TUI slash commands and input triggers.
+- [Keybindings](keybindings.md): default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.

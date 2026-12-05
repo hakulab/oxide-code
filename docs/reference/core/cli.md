@@ -46,7 +46,7 @@ Session-backed commands (`chat` and `run`) accept these flags:
 
 ### `ox` / `ox chat`
 
-Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider](#provider-flags), [Workspace](#workspace-flags), and [Session](#session-flags) flags. See [Commands](../tui/commands.md) for interactive slash commands and keybindings.
+Launches the interactive terminal UI with built-in tools. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider](#provider-flags), [Workspace](#workspace-flags), and [Session](#session-flags) flags. See [Commands](../tui/commands.md) and [Keybindings](../tui/keybindings.md) for interactive slash commands and keyboard shortcuts.
 
 ### `ox acp`
 

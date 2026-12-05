@@ -216,4 +216,4 @@ Optional TUI statusline layout style, segment configuration, context usage thres
 
 ### `[keybindings]`
 
-Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings](../tui/commands.md#customizing-keybindings) for action names and chord syntax.
+Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings](../tui/keybindings.md#customizing-keybindings) for action names and chord syntax.
