@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::super::render;
 use super::render_to_string;
@@ -71,14 +72,26 @@ fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
 
     let title_style = app.theme().overlay.title;
     let code_style = app.theme().markdown.inline_code;
-    let allow_x = u16::try_from(msg_line.find("Allow").expect("Allow text")).expect("fits u16");
-    let bash_x = u16::try_from(msg_line.find("bash").expect("bash inline code")).expect("fits u16");
+    let allow_byte = msg_line.find("Allow").expect("Allow text");
+    let bash_byte = msg_line.find("bash").expect("bash inline code");
+    let allow_x = u16::try_from(msg_line[..allow_byte].width()).expect("fits u16");
+    let bash_x = u16::try_from(msg_line[..bash_byte].width()).expect("fits u16");
     assert_eq!(buf[(allow_x, msg_y)].style().fg, title_style.fg);
     assert_eq!(buf[(bash_x, msg_y)].style().fg, code_style.fg);
     assert_eq!(buf[(bash_x, msg_y)].style().bg, code_style.bg);
 
     let narrow_screen = render_to_string(&app, 42, 16);
-    assert!(narrow_screen.contains("Allow bash"));
+    let narrow_lines: Vec<&str> = narrow_screen.lines().collect();
+    let first_msg_row = narrow_lines
+        .iter()
+        .position(|line| line.contains("Allow bash"))
+        .expect("first wrapped confirm message row");
+    assert!(
+        narrow_lines[first_msg_row + 1..]
+            .iter()
+            .any(|line| line.contains("tui_previews?")),
+        "expected wrapped tail on a subsequent row:\n{narrow_screen}"
+    );
     assert!(narrow_screen.contains("[Yes]"));
     assert!(narrow_screen.contains("[No]"));
 }
@@ -227,6 +240,39 @@ fn render_completion_popup_hides_homogeneous_source_tags() {
     assert!(
         !rendered.contains("[file]"),
         "homogeneous [file] tags should be hidden:\n{rendered}"
+    );
+}
+
+#[test]
+fn render_completion_popup_shows_source_tags_when_distinct_tag_is_past_visible_window() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let mut candidates: Vec<TriggerCandidate> = (0..8)
+        .map(|i| TriggerCandidate {
+            label: format!("/cmd-{i}"),
+            insert_text: format!("/cmd-{i}"),
+            description: format!("Command {i}"),
+            source_tag: "[cmd]",
+        })
+        .collect();
+    candidates.push(TriggerCandidate {
+        label: "/review".to_owned(),
+        insert_text: "/review".to_owned(),
+        description: "Code review skill".to_owned(),
+        source_tag: "[skill]",
+    });
+    app.set_active_trigger(Some(ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates,
+        selected: 0,
+    }));
+
+    let rendered = render_to_string(&app, 100, 24);
+    assert!(
+        rendered.contains("> [cmd] /cmd-0"),
+        "source_tag column should remain visible when a distinct tag lies past MAX_COMPLETION_ROWS:\n{rendered}"
     );
 }
 
