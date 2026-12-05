@@ -15,6 +15,7 @@ import { SITE_CONFIG } from './src/site.config';
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
   output: 'static',
+
   integrations: [
     starlight({
       title: 'oxide-code',
@@ -57,6 +58,7 @@ export default defineConfig({
             { slug: 'guides/nix' },
           ],
         },
+
         {
           label: 'Core Reference',
           items: [
@@ -70,6 +72,7 @@ export default defineConfig({
             { slug: 'reference/core/trust' },
           ],
         },
+
         {
           label: 'TUI Reference',
           items: [
@@ -79,6 +82,7 @@ export default defineConfig({
             { slug: 'reference/tui/statusline' },
           ],
         },
+
         {
           label: 'Extensions',
           items: [
@@ -91,20 +95,24 @@ export default defineConfig({
             { slug: 'reference/extensions/acp' },
           ],
         },
+
         {
           label: 'Architecture',
           items: [{ slug: 'architecture/overview' }],
         },
+
         {
           label: 'Contributing',
           items: [{ slug: 'conventions' }, { slug: 'testing' }],
         },
       ],
     }),
+
     docsAssetsIntegration({
       assetsDir: SITE_CONFIG.assetsDir,
     }),
   ],
+
   markdown: {
     processor: unified({
       remarkPlugins: [
@@ -121,6 +129,7 @@ export default defineConfig({
       ],
     }),
   },
+
   vite: {
     plugins: [tailwindcss()],
     server: {

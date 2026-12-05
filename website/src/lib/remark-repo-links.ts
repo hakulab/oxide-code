@@ -8,27 +8,24 @@ import { isSubPath, toPosixPath } from './paths';
 export interface RemarkRepoLinksOptions {
   /** Directory containing repository Markdown docs (relative to websiteDir or absolute). */
   docsDir: string;
+
   /** Repository root directory (relative to websiteDir or absolute). Defaults to parent of docsDir. */
   repoRoot?: string;
+
   /** Repository web URL for out-of-docs source links (e.g. 'https://github.com/owner/repo'). */
   repoUrl: string;
+
   /** Default branch name for out-of-docs source links. Defaults to 'main'. */
   branch?: string;
+
   /** Subdirectory inside docsDir containing static assets. Defaults to 'assets'. */
   assetsSubdir?: string;
+
   /** Starlight content docs directory used to normalize vfile paths. Defaults to './src/content/docs'. */
   contentDocsDir?: string;
+
   /** Website root directory used to resolve relative paths. Defaults to process.cwd(). */
   websiteDir?: string;
-}
-
-function isRelativeUrl(url: string): boolean {
-  return (
-    url.length > 0 &&
-    !url.startsWith('#') &&
-    !url.startsWith('/') &&
-    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
-  );
 }
 
 interface VFileLike {
@@ -99,15 +96,19 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
         if (relFromDocs === 'README.md' || relFromDocs === 'index.md') {
           return `/${suffix}`;
         }
+
         if (relFromDocs.endsWith('/index.md')) {
           return `/${relFromDocs.slice(0, -'index.md'.length)}${suffix}`;
         }
+
         if (relFromDocs.endsWith('.md')) {
           return `/${relFromDocs.slice(0, -3)}/${suffix}`;
         }
+
         if (relFromDocs.startsWith(`${assetsSubdir}/`)) {
           return `/${relFromDocs}${suffix}`;
         }
+
         const kind = targetPath.endsWith('/') ? 'tree' : 'blob';
         const repoPath = [docsRelFromRepo, relFromDocs].filter(Boolean).join('/');
         return `${repoUrl}/${kind}/${branch}/${repoPath}${suffix}`;
@@ -153,4 +154,13 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
     file.path = normalizedPath;
     file.history = [normalizedPath];
   };
+}
+
+function isRelativeUrl(url: string): boolean {
+  return (
+    url.length > 0 &&
+    !url.startsWith('#') &&
+    !url.startsWith('/') &&
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
+  );
 }

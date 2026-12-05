@@ -71,6 +71,7 @@ test.describe('oxide-code docs smoke tests', () => {
 
     const themePreviews = page.locator('img[src^="/assets/themes/"]');
     await expect(themePreviews).toHaveCount(4);
+
     for (let i = 0; i < 4; i++) {
       const img = themePreviews.nth(i);
       await expect

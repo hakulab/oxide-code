@@ -49,6 +49,25 @@ import Default from '@astrojs/starlight/components/Head.astro';
   let renderInFlight = false;
   let renderPending = false;
 
+  async function renderMermaidDiagrams() {
+    if (renderInFlight) {
+      renderPending = true;
+      return;
+    }
+
+    renderInFlight = true;
+    try {
+      do {
+        renderPending = false;
+        await runMermaidRender();
+      } while (renderPending);
+    } catch (error) {
+      console.error('Failed to render Mermaid diagrams:', error);
+    } finally {
+      renderInFlight = false;
+    }
+  }
+
   async function runMermaidRender() {
     const blocks = document.querySelectorAll<HTMLElement>('pre.mermaid');
     if (blocks.length === 0) {
@@ -73,6 +92,7 @@ import Default from '@astrojs/starlight/components/Head.astro';
         source = block.textContent ?? '';
         mermaidSources.set(block, source);
       }
+
       block.removeAttribute('data-processed');
       block.removeAttribute('data-mermaid-theme');
       block.textContent = source;
@@ -85,30 +105,13 @@ import Default from '@astrojs/starlight/components/Head.astro';
     }
   }
 
-  async function renderMermaidDiagrams() {
-    if (renderInFlight) {
-      renderPending = true;
-      return;
-    }
-    renderInFlight = true;
-    try {
-      do {
-        renderPending = false;
-        await runMermaidRender();
-      } while (renderPending);
-    } catch (error) {
-      console.error('Failed to render Mermaid diagrams:', error);
-    } finally {
-      renderInFlight = false;
-    }
-  }
-
   void renderMermaidDiagrams();
 
   if (document.querySelector('pre.mermaid')) {
     const observer = new MutationObserver(() => {
       void renderMermaidDiagrams();
     });
+
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-theme'],

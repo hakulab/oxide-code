@@ -9,8 +9,10 @@ import { isSubPath } from './paths';
 export interface DocsAssetsOptions {
   /** Directory containing static docs assets (relative to websiteDir or absolute). */
   assetsDir: string;
+
   /** URL route prefix to serve and copy assets under. Defaults to '/assets'. */
   routePrefix?: string;
+
   /** Website root directory used to resolve relative paths. Defaults to process.cwd(). */
   websiteDir?: string;
 }
@@ -47,6 +49,7 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
                       next();
                       return;
                     }
+
                     let rel: string;
                     try {
                       rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
@@ -54,11 +57,13 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
                       next();
                       return;
                     }
+
                     const filePath = path.resolve(absAssetsDir, rel);
                     if (!isSubPath(absAssetsDir, filePath)) {
                       next();
                       return;
                     }
+
                     void fs
                       .readFile(filePath)
                       .then((content) => {
@@ -79,12 +84,14 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
           },
         });
       },
+
       'astro:build:done': async ({ dir }) => {
         try {
           await fs.access(absAssetsDir);
         } catch {
           return;
         }
+
         const outDir = fileURLToPath(dir);
         const dest = path.join(outDir, outSubdir);
         await fs.cp(absAssetsDir, dest, { recursive: true });

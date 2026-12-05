@@ -30,6 +30,7 @@ import { Icon } from '@astrojs/starlight/components';
     });
   })();`}
 />
+
 <style>
   @layer components {
     starlight-theme-toggle button:not([data-theme-preference='auto']) :global(.sl-theme-icon-auto),
@@ -46,11 +47,13 @@ import { Icon } from '@astrojs/starlight/components';
   type ThemePreference = 'auto' | 'dark' | 'light';
 
   const STORAGE_KEY = 'starlight-theme';
+
   const NEXT_THEME: Record<ThemePreference, ThemePreference> = {
     auto: 'dark',
     dark: 'light',
     light: 'auto',
   };
+
   const THEME_LABELS: Record<ThemePreference, string> = {
     auto: 'Theme: Auto',
     dark: 'Theme: Dark',
@@ -84,6 +87,7 @@ import { Icon } from '@astrojs/starlight/components';
         button.setAttribute('aria-label', label);
         button.setAttribute('title', label);
       });
+
     document.documentElement.dataset.theme = pref === 'auto' ? getPreferredColorScheme() : pref;
     storeTheme(pref);
   }
@@ -98,6 +102,7 @@ import { Icon } from '@astrojs/starlight/components';
     constructor() {
       super();
       applyTheme(loadTheme());
+
       this.querySelector('button')?.addEventListener('click', () => {
         applyTheme(NEXT_THEME[loadTheme()]);
       });
