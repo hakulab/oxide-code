@@ -670,8 +670,8 @@ impl SessionStore {
     /// Creates a new session forked from `source_id`, copying metadata and all messages up to and
     /// including `up_to_seq` (or all messages when `up_to_seq` is `None`).
     ///
-    /// Content-addressed blob references are preserved without duplicating rows in `blobs`. Returns
-    /// the newly created session identifier.
+    /// Content-addressed blob references are preserved without duplicating rows in `blobs`.
+    /// Returns the newly created session identifier.
     pub fn fork_session(
         &self,
         source_id: &str,
