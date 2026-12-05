@@ -5,8 +5,21 @@
 @import 'tailwindcss/utilities.css' layer(utilities);
 
 @layer components {
-  .sl-markdown-content td:not(:last-child) code {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .sl-markdown-content td code {
     white-space: nowrap;
+  }
+
+  .sl-markdown-content th {
+    white-space: nowrap;
+  }
+
+  .sl-markdown-content td:last-child {
+    min-width: 12rem;
   }
 
   pre.mermaid {

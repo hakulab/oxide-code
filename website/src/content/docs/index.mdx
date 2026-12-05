@@ -4,7 +4,7 @@ description: Minimal Rust core AI coding agent harness with external extension p
 template: splash
 hero:
   title: oxide-code
-  tagline: Minimal Rust core AI coding agent harness with process-isolated external extensions, declarative TUI, and ACP support.
+  tagline: Minimal Rust AI coding agent harness with out-of-process extensions, declarative TUI, and ACP.
   actions:
     - text: Get Started
       link: /guides/getting-started/
@@ -24,20 +24,19 @@ import HeroDemo from '../../components/HeroDemo.astro';
 
 <CardGrid>
   <Card title="Minimal Rust Core" icon="rocket">
-    Fast single-binary harness owning the session loop, SQLite persistence, wire adapters, and
-    built-in filesystem and shell tools. [Read the architecture overview](/architecture/overview/).
+    Single-binary session loop with SQLite persistence and built-in tools. [Architecture
+    →](/architecture/overview/)
   </Card>
-  <Card title="Out-of-Process Extensions" icon="puzzle">
-    Isolate MCP bridges, hooks, compaction, and custom tools over stdio NDJSON-RPC 2.0 in any
-    language with zero core coupling. [Read the plugin
-    protocol](/reference/extensions/plugin-protocol/).
+  <Card title="Out-of-Process Plugins" icon="puzzle">
+    Extend tools, MCP, hooks, and compaction over stdio JSON-RPC. [Plugin protocol
+    →](/reference/extensions/plugin-protocol/)
   </Card>
-  <Card title="Declarative TUI & Themes" icon="setting">
-    Customize layout, chrome, glyphs, statusline segments, and true-color TOML palettes including
-    Catppuccin Mocha and Latte. [Read the TUI reference](/reference/tui/tui/).
+  <Card title="Declarative TUI" icon="setting">
+    Customize layout, themes, glyphs, and statusline presets in TOML. [TUI reference
+    →](/reference/tui/tui/)
   </Card>
-  <Card title="ACP & Reproducible Nix" icon="laptop">
-    Expose sessions over Agent Client Protocol for editor integrations and deploy reproducibly with
-    the flake overlay and Home Manager. [Read the Nix guide](/guides/nix/).
+  <Card title="ACP & Nix" icon="laptop">
+    Native Agent Client Protocol server with flake overlay and Home Manager. [Nix guide
+    →](/guides/nix/)
   </Card>
 </CardGrid>

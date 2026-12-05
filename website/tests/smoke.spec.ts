@@ -19,11 +19,19 @@ test.describe('oxide-code docs smoke tests', () => {
       .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
       .toBe(true);
 
-    const themeSelect = page.locator('starlight-theme-select select').first();
-    await themeSelect.selectOption('light');
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await themeSelect.selectOption('dark');
+    const themeToggle = page.locator('starlight-theme-toggle button').first();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
 
     expect(errors).toEqual([]);
   });
@@ -116,12 +124,17 @@ test.describe('oxide-code docs smoke tests', () => {
       (await page.locator('html').getAttribute('data-theme')) === 'light' ? 'light' : 'dark';
     await expectRenderedMermaid(initialTheme);
 
-    const themeSelect = page.locator('starlight-theme-select select').first();
-    for (const nextTheme of ['dark', 'light', 'dark'] as const) {
-      await themeSelect.selectOption(nextTheme);
+    const themeToggle = page.locator('starlight-theme-toggle button').first();
+    for (const nextTheme of ['dark', 'light'] as const) {
+      await themeToggle.click();
+      await expect(themeToggle).toHaveAttribute('data-theme-preference', nextTheme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
       await expectRenderedMermaid(nextTheme);
     }
+
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAttribute('data-theme-preference', 'auto');
+    await expectRenderedMermaid(initialTheme);
 
     await expect(
       page.locator(

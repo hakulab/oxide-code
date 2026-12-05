@@ -29,9 +29,15 @@ export default defineConfig({
       customCss: ['./src/styles/global.css'],
       components: {
         Head: './src/components/Head.astro',
+        ThemeSelect: './src/components/ThemeToggle.astro',
       },
       expressiveCode: {
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
+        styleOverrides: {
+          codeBackground: 'var(--sl-color-bg-nav)',
+          borderColor: 'var(--sl-color-hairline)',
+          borderRadius: '0.5rem',
+        },
       },
       plugins: [
         catppuccin({
