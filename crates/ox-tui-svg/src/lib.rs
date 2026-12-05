@@ -18,7 +18,7 @@ const PAD_X: u32 = 16;
 const PAD_Y: u32 = 12;
 const TITLE_BAR_H: u32 = 34;
 const BOX_STROKE: f64 = 1.2;
-const PILL_SEAM_OVERLAP: f64 = 0.5;
+const SEAM_OVERLAP: f64 = 0.5;
 
 const FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
@@ -388,21 +388,23 @@ fn write_point_vector_glyph(
             );
         }
         VectorGlyph::PowerlineRight => {
+            let inner_x = x0 - SEAM_OVERLAP;
             _ = writeln!(
                 svg,
-                r#"      <polygon points="{x0:.2},{y0:.2} {x1:.2},{cy:.2} {x0:.2},{y1:.2}" fill="{fg}"{opacity}/>"#
+                r#"      <path d="M {inner_x:.2} {y0:.2} L {x0:.2} {y0:.2} L {x1:.2} {cy:.2} L {x0:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
             );
         }
         VectorGlyph::PowerlineLeft => {
+            let inner_x = x1 + SEAM_OVERLAP;
             _ = writeln!(
                 svg,
-                r#"      <polygon points="{x1:.2},{y0:.2} {x0:.2},{cy:.2} {x1:.2},{y1:.2}" fill="{fg}"{opacity}/>"#
+                r#"      <path d="M {inner_x:.2} {y0:.2} L {x1:.2} {y0:.2} L {x0:.2} {cy:.2} L {x1:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
             );
         }
         VectorGlyph::PillRight => {
             let rx = CELL_W;
             let ry = f64::from(CELL_H) / 2.0;
-            let inner_x = x0 - PILL_SEAM_OVERLAP;
+            let inner_x = x0 - SEAM_OVERLAP;
             _ = writeln!(
                 svg,
                 r#"      <path d="M {inner_x:.2} {y0:.2} L {x0:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 1 {x0:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
@@ -411,7 +413,7 @@ fn write_point_vector_glyph(
         VectorGlyph::PillLeft => {
             let rx = CELL_W;
             let ry = f64::from(CELL_H) / 2.0;
-            let inner_x = x1 + PILL_SEAM_OVERLAP;
+            let inner_x = x1 + SEAM_OVERLAP;
             _ = writeln!(
                 svg,
                 r#"      <path d="M {inner_x:.2} {y0:.2} L {x1:.2} {y0:.2} A {rx:.2} {ry:.2} 0 0 0 {x1:.2} {y1:.2} L {inner_x:.2} {y1:.2} Z" fill="{fg}"{opacity}/>"#
@@ -926,8 +928,13 @@ mod tests {
             },
         );
 
-        assert_eq!(svg.matches("<polygon ").count(), 2);
-        assert_eq!(svg.matches("<path ").count(), 2);
+        assert_eq!(svg.matches("<path ").count(), 4);
+        assert!(svg.contains(
+            r##"<path d="M 15.50 46.00 L 16.00 46.00 L 23.80 55.00 L 16.00 64.00 L 15.50 64.00 Z" fill="#b4befe"/>"##
+        ));
+        assert!(svg.contains(
+            r##"<path d="M 32.10 46.00 L 31.60 46.00 L 23.80 55.00 L 31.60 64.00 L 32.10 64.00 Z" fill="#b4befe"/>"##
+        ));
         assert!(svg.contains(r##"fill="#b4befe""##));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");

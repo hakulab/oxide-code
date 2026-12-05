@@ -30,10 +30,10 @@
       <path d="M 592.70 82.00 L 593.20 82.00 A 7.80 9.00 0 0 1 593.20 100.00 L 592.70 100.00 Z" fill="#45475a"/>
       <path d="M 617.10 82.00 L 616.60 82.00 A 7.80 9.00 0 0 0 616.60 100.00 L 617.10 100.00 Z" fill="#f9e2af"/>
       <path d="M 694.10 82.00 L 694.60 82.00 A 7.80 9.00 0 0 1 694.60 100.00 L 694.10 100.00 Z" fill="#f9e2af"/>
-      <polygon points="148.60,190.00 156.40,199.00 148.60,208.00" fill="#b4befe"/>
-      <polygon points="234.40,190.00 242.20,199.00 234.40,208.00" fill="#313244"/>
-      <polygon points="538.60,190.00 530.80,199.00 538.60,208.00" fill="#b4befe"/>
-      <polygon points="624.40,190.00 616.60,199.00 624.40,208.00" fill="#313244"/>
+      <path d="M 148.10 190.00 L 148.60 190.00 L 156.40 199.00 L 148.60 208.00 L 148.10 208.00 Z" fill="#b4befe"/>
+      <path d="M 233.90 190.00 L 234.40 190.00 L 242.20 199.00 L 234.40 208.00 L 233.90 208.00 Z" fill="#313244"/>
+      <path d="M 539.10 190.00 L 538.60 190.00 L 530.80 199.00 L 538.60 208.00 L 539.10 208.00 Z" fill="#b4befe"/>
+      <path d="M 624.90 190.00 L 624.40 190.00 L 616.60 199.00 L 624.40 208.00 L 624.90 208.00 Z" fill="#313244"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="77" xml:space="preserve"><tspan x="16.0" textLength="109.2" lengthAdjust="spacing" fill="#6c7086">pill (default)</tspan></text>
