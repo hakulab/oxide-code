@@ -25,15 +25,22 @@ pub(super) fn render_pill_bar(
     theme: &Theme,
 ) -> Line<'static> {
     let bar_style = track_style(theme);
-    let mut spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
+    let left_spans = render_pill_group(&config.left, config.context_thresholds, ctx, theme);
     let right_spans = render_pill_group(&config.right, config.context_thresholds, ctx, theme);
+    if left_spans.is_empty() && right_spans.is_empty() {
+        return Line::default();
+    }
+
+    let mut spans = Vec::with_capacity(left_spans.len() + 1);
+    spans.push(Span::styled(" ", bar_style));
+    spans.extend(left_spans);
 
     append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
             width: ctx.width,
-            trailing_pad: 0,
+            trailing_pad: 1,
             min_gap: 1,
             gap_style: Some(bar_style),
         },

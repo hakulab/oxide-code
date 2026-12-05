@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, inset_horizontal};
@@ -14,10 +14,7 @@ use crate::style::config::{InputBorderStyle, TuiInputConfig};
 use crate::style::theme::RenderCtx;
 
 fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
-    let inner_width = match cfg.border {
-        InputBorderStyle::Rounded | InputBorderStyle::Plain => area_width.saturating_sub(2),
-        InputBorderStyle::TopBottom | InputBorderStyle::None => area_width,
-    };
+    let inner_width = area_width.saturating_sub(2);
     let pad = cfg.padding_x.min(inner_width / 2);
     usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
 }
@@ -100,12 +97,15 @@ fn render_input_border(
     let block = match border {
         InputBorderStyle::TopBottom => Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
+            .padding(Padding::horizontal(1))
             .border_style(border_style),
         InputBorderStyle::Rounded => Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(border_style),
         InputBorderStyle::Plain => Block::bordered().border_style(border_style),
-        InputBorderStyle::None => return area,
+        InputBorderStyle::None => {
+            return Block::default().padding(Padding::horizontal(1)).inner(area);
+        }
     };
     let block = if ascii {
         block.border_set(ASCII_BORDER_SET)

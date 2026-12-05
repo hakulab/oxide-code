@@ -11,24 +11,24 @@
     <circle cx="50" cy="17" r="5" fill="#27c93f"/>
     <text x="359.2" y="21" fill="#a6adc8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">ox - composer chrome</text>
     <g>
-      <rect x="23.8" y="352" width="117.0" height="18" fill="#b4befe"/>
-      <rect x="164.2" y="352" width="31.2" height="18" fill="#89b4fa"/>
+      <rect x="31.6" y="352" width="117.0" height="18" fill="#b4befe"/>
+      <rect x="172.0" y="352" width="31.2" height="18" fill="#89b4fa"/>
     </g>
     <g>
       <rect x="16.00" y="288.40" width="686.40" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="342.40" width="686.40" height="1.20" fill="#b4befe"/>
-      <path d="M 24.30 352.00 L 23.80 352.00 A 7.80 9.00 0 0 0 23.80 370.00 L 24.30 370.00 Z" fill="#b4befe"/>
-      <path d="M 140.30 352.00 L 140.80 352.00 A 7.80 9.00 0 0 1 140.80 370.00 L 140.30 370.00 Z" fill="#b4befe"/>
-      <path d="M 164.70 352.00 L 164.20 352.00 A 7.80 9.00 0 0 0 164.20 370.00 L 164.70 370.00 Z" fill="#89b4fa"/>
-      <path d="M 194.90 352.00 L 195.40 352.00 A 7.80 9.00 0 0 1 195.40 370.00 L 194.90 370.00 Z" fill="#89b4fa"/>
+      <path d="M 32.10 352.00 L 31.60 352.00 A 7.80 9.00 0 0 0 31.60 370.00 L 32.10 370.00 Z" fill="#b4befe"/>
+      <path d="M 148.10 352.00 L 148.60 352.00 A 7.80 9.00 0 0 1 148.60 370.00 L 148.10 370.00 Z" fill="#b4befe"/>
+      <path d="M 172.50 352.00 L 172.00 352.00 A 7.80 9.00 0 0 0 172.00 370.00 L 172.50 370.00 Z" fill="#89b4fa"/>
+      <path d="M 202.70 352.00 L 203.20 352.00 A 7.80 9.00 0 0 1 203.20 370.00 L 202.70 370.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Review the updated architecture diagram and test output.                             </tspan></text>
       <text y="95" xml:space="preserve"><tspan x="16.0" textLength="686.4" lengthAdjust="spacing" fill="#cdd6f4"> Ready to inspect the attached diagram and pasted log snippet.                          </tspan></text>
       <text y="275" xml:space="preserve"><tspan x="23.8" textLength="577.2" lengthAdjust="spacing" fill="#6c7086">Tip: Prefix a prompt with ! to run a local shell command  (Esc to dismiss)</tspan></text>
-      <text y="311" xml:space="preserve"><tspan x="16.0" textLength="140.4" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">◫ architecture.png</tspan></text>
-      <text y="329" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">[Pasted text #1 +14 lines] Explain the failure in the second stage.                   </tspan></text>
-      <text y="365" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 5%</tspan></text>
+      <text y="311" xml:space="preserve"><tspan x="23.8" textLength="140.4" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">◫ architecture.png</tspan></text>
+      <text y="329" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">[Pasted text #1 +14 lines] Explain the failure in the second stage.                  </tspan></text>
+      <text y="365" xml:space="preserve"><tspan x="31.6" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="172.0" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 5%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="381" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>
