@@ -115,7 +115,9 @@ env = { RUST_LOG = "info" }
 | `theme`         | `string` | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes](../tui/themes.md). |
 | `package_roots` | `path[]` | `[]`    | Declarative package root directories loaded in list order before user configuration                                                                   |
 
-## `[providers.<name>]`
+## Models and Providers
+
+### `[providers.<name>]`
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
@@ -133,7 +135,7 @@ Each table under `[providers.<name>]` defines connection, authentication, and TL
 | `max_retries`         | `integer`             | None     | Maximum number of retry attempts for transient HTTP or transport errors |
 | `retry_base_delay_ms` | `integer`             | None     | Base backoff delay in milliseconds between retry attempts               |
 
-### Credential Resolution Precedence
+#### Credential Resolution Precedence
 
 Provider credentials are resolved in the following order, trimming surrounding whitespace:
 
@@ -143,7 +145,7 @@ Provider credentials are resolved in the following order, trimming surrounding w
 
 If none of these fields are set in the provider entry, `--api-key` from the CLI is used when supplied.
 
-## `[models.<name>]`
+### `[models.<name>]`
 
 Each table under `[models.<name>]` binds a provider name to a wire-level model identifier.
 
@@ -154,15 +156,17 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 | `max_output_tokens` | `integer` | None     | Default maximum output token cap                                                       |
 | `reasoning_effort`  | `string`  | None     | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 
-## `[profiles]`
+### `[profiles]`
 
 An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog and profile details.
 
-## `[memory]`
+## Agent Behavior
+
+### `[memory]`
 
 Optional per-project memory directory settings. See [Project Memory](../extensions/memory.md#configuration) for the field schema, storage layout, and prompt injection behavior.
 
-## `[attachments]`
+### `[attachments]`
 
 Optional multimodal attachment resolution settings controlling how non-text attachments are validated, passed through natively, or converted by plugins.
 
@@ -177,7 +181,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 - `plugin_first`: tries a matching converter plugin first, falling back to native pass-through when supported and within `max_bytes`.
 - `error`: rejects all non-text attachments with an error.
 
-## `[compaction]`
+### `[compaction]`
 
 Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction](compaction.md) for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
@@ -190,22 +194,26 @@ Optional conversation compaction settings controlling automatic context window c
 | `prompt`             | `string`  | None    | Optional inline summarization prompt overriding the built-in compaction template                        |
 | `prompt_file`        | `path`    | None    | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template |
 
-## `[[hooks]]`
+## Extensions
+
+### `[[hooks]]`
 
 Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](../extensions/hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.
 
-## `[[plugins]]`
+### `[[plugins]]`
 
 Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. See [Plugin Protocol](../extensions/plugin-protocol.md#configuration) for the full field schema and wire protocol.
 
-## `[tui]`
+## TUI
+
+### `[tui]`
 
 Optional declarative TUI settings and preset selection. See [TUI](../tui/tui.md) for the field schema, built-in presets, and precedence order.
 
-## `[statusline]`
+### `[statusline]`
 
 Optional TUI statusline layout style, segment configuration, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
 
-## `[keybindings]`
+### `[keybindings]`
 
 Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings](../tui/commands.md#customizing-keybindings) for action names and chord syntax.
