@@ -250,6 +250,7 @@ pub async fn run() -> Result<()> {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
         Some(
             Command::Acp(_)
+            | Command::ClipServe { .. }
             | Command::Complete { .. }
             | Command::Run(_)
             | Command::Sessions { .. }

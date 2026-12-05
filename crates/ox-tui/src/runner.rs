@@ -209,6 +209,32 @@ struct BackgroundSenders {
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
 }
 
+struct BackgroundReceivers {
+    plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
+    shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
+    clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
+}
+
+impl BackgroundSenders {
+    fn channel() -> (Self, BackgroundReceivers) {
+        let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
+        let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
+        let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                plugin_cmd: plugin_cmd_tx,
+                shell_cmd: shell_cmd_tx,
+                clipboard_paste: clipboard_paste_tx,
+            },
+            BackgroundReceivers {
+                plugin_cmd: plugin_cmd_rx,
+                shell_cmd: shell_cmd_rx,
+                clipboard_paste: clipboard_paste_rx,
+            },
+        )
+    }
+}
+
 struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C> {
     terminal: &'ctx mut Terminal<B>,
     app: &'ctx mut App,
@@ -274,16 +300,8 @@ where
         steering: None,
     };
     let mut refresher = StatuslineRefresher::new();
-    let (plugin_cmd_tx, mut plugin_cmd_rx) = mpsc::unbounded_channel::<PluginCommandOutcome>();
-    let (shell_cmd_tx, mut shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommandOutcome>();
-    let (clipboard_paste_tx, mut clipboard_paste_rx) =
-        mpsc::unbounded_channel::<ClipboardPasteOutcome>();
+    let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
-    let background_tx = BackgroundSenders {
-        plugin_cmd: plugin_cmd_tx,
-        shell_cmd: shell_cmd_tx,
-        clipboard_paste: clipboard_paste_tx,
-    };
 
     let mut needs_redraw = true;
     let mut last_draw: Option<Instant> = None;
@@ -346,12 +364,12 @@ where
                 needs_redraw = true;
             }
 
-            Some(outcome) = plugin_cmd_rx.recv() => {
+            Some(outcome) = background_rx.plugin_cmd.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
                 needs_redraw = true;
             }
 
-            Some(outcome) = shell_cmd_rx.recv() => {
+            Some(outcome) = background_rx.shell_cmd.recv() => {
                 app.record_shell_result(
                     outcome.command,
                     outcome.output,
@@ -361,8 +379,9 @@ where
                 needs_redraw = true;
             }
 
-            Some(outcome) = clipboard_paste_rx.recv() => {
+            Some(outcome) = background_rx.clipboard_paste.recv() => {
                 apply_clipboard_paste_outcome(app, outcome);
+                needs_redraw = true;
             }
 
             maybe_hint = next_plugin_hint(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
