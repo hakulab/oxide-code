@@ -78,15 +78,15 @@ fn handle_key_edits_input_and_submits() {
 fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     let mut app = App::new("gemini-4-hydrogen");
 
-    app.handle_key(key(KeyCode::Up));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
     assert_eq!(app.scroll(), 1);
     app.handle_key(key(KeyCode::PageUp));
     assert_eq!(app.scroll(), 6);
-    app.handle_key(key(KeyCode::Down));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
     assert_eq!(app.scroll(), 5);
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(app.scroll(), 0);
-    app.handle_key(key(KeyCode::Down));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
     assert_eq!(app.scroll(), 0);
 
     // Ctrl+O toggles expanded tool output
@@ -244,6 +244,93 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     assert_eq!(app.input(), "second!");
     app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
     assert_eq!(app.input(), "second!");
+}
+
+#[test]
+fn up_and_down_navigate_multiline_input_before_history_boundaries() {
+    let mut app = App::new("gemini-4-hydrogen");
+
+    for prompt in ["older prompt", "recent prompt"] {
+        type_text(&mut app, prompt);
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Submit {
+                text: prompt.into(),
+                attachments: Vec::new(),
+            })
+        );
+    }
+
+    type_text(&mut app, "line one");
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    type_text(&mut app, "line two");
+    assert_eq!(app.input(), "line one\nline two");
+    assert_eq!(app.cursor(), "line one\nline two".len());
+
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.input(), "line one\nline two");
+    assert_eq!(app.cursor(), "line one".len());
+
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.input(), "line one\nline two");
+    assert_eq!(app.cursor(), "line one\nline two".len());
+
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.cursor(), "line one".len());
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.input(), "recent prompt");
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.input(), "older prompt");
+
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.input(), "recent prompt");
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.input(), "line one\nline two");
+
+    assert_eq!(app.scroll(), 0);
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    assert_eq!(app.scroll(), 1);
+    assert_eq!(app.input(), "line one\nline two");
+}
+
+#[test]
+fn undo_and_redo_chords_restore_and_reapply_input_edits() {
+    let mut app = App::new("gemini-4-hydrogen");
+    type_text(&mut app, "hello world");
+    assert_eq!(app.input(), "hello world");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    assert_eq!(app.input(), "hello ");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SUPER));
+    assert_eq!(app.input(), "hello");
+
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char('Z'),
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    ));
+    assert_eq!(app.input(), "hello ");
+
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char('_'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ));
+    assert_eq!(app.input(), "hello world");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    assert_eq!(app.input(), "hello ");
+    app.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    assert_eq!(app.input(), "hello world");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SUPER));
+    assert_eq!(app.input(), "hello ");
+    app.handle_key(key(KeyCode::Char('!')));
+    assert_eq!(app.input(), "hello !");
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char('z'),
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    ));
+    assert_eq!(app.input(), "hello !");
 }
 
 #[test]

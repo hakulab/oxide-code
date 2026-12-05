@@ -118,24 +118,38 @@ fn fullscreen_rewind_navigation_scroll_expand_and_fork() {
     };
     assert_eq!(selected(&app), (2, 0));
 
-    // Left / h / Right / l navigate turns and clamp at bounds.
-    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(selected(&app).0, 1);
-    assert_eq!(app.handle_key(key(KeyCode::Char('h'))), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
     assert_eq!(selected(&app).0, 0);
-    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(selected(&app).0, 0);
-    assert_eq!(app.handle_key(key(KeyCode::Right)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
     assert_eq!(selected(&app).0, 1);
-    assert_eq!(app.handle_key(key(KeyCode::Char('l'))), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('j'))), None);
+    assert_eq!(selected(&app).0, 2);
+    assert_eq!(app.handle_key(key(KeyCode::BackTab)), None);
+    assert_eq!(selected(&app).0, 1);
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
     assert_eq!(selected(&app).0, 2);
 
-    // Up / k / Down / j scroll the fullscreen transcript.
-    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
+        None
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
+        None
+    );
     assert_eq!(selected(&app).1, 2);
-    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
-    assert_eq!(app.handle_key(key(KeyCode::Char('j'))), None);
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+        None
+    );
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+        None
+    );
     assert_eq!(selected(&app).1, 0);
 
     // Ctrl+O toggles expanded; Esc restores saved_expanded.
@@ -151,7 +165,7 @@ fn fullscreen_rewind_navigation_scroll_expand_and_fork() {
     // Open /rewind, select turn #2 (index 1), press 'f' -> forks and prefills composer.
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Char('f'))),
         Some(AppAction::Fork(Some(1)))
