@@ -70,60 +70,74 @@ export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
   return {
     name: 'repo-docs-loader',
     async load(context: LoaderContext) {
-      const localStore: LoaderContext['store'] = {
-        ...context.store,
-        clear: () => undefined,
-        delete: (key: string) => {
-          if (isLocalEntry(context, key)) {
-            context.store.delete(key);
-          }
-        },
-      };
-
+      const localStore = createScopedStore(context.store, (key) => isLocalEntry(context, key));
       await localLoader.load({
         ...context,
         store: localStore,
       });
 
-      const repoStore: LoaderContext['store'] = {
-        ...context.store,
-        clear: () => undefined,
-        delete: (key: string) => {
-          if (!isLocalEntry(context, key)) {
-            context.store.delete(key);
-          }
-        },
-      };
-
-      const wrappedContext: LoaderContext = {
+      const repoStore = createScopedStore(context.store, (key) => !isLocalEntry(context, key));
+      await repoLoader.load({
         ...context,
         store: repoStore,
         parseData: async (props) => {
-          const data: Record<string, unknown> = { ...props.data };
-          if (props.filePath) {
-            const absPath = path.isAbsolute(props.filePath)
-              ? props.filePath
-              : path.resolve(websiteDir, props.filePath);
-            const rel = toPosixPath(path.relative(absDocsDir, absPath));
-            data.editUrl ??= `${editBase}${rel}`;
-
-            if (!data.title || !data.description) {
-              const raw = await fs.readFile(absPath, 'utf-8');
-              const { title, description } = extractMetadata(raw, path.basename(props.id));
-              data.title ??= title;
-              if (description) {
-                data.description ??= description;
-              }
-            }
-          }
-
+          const data = await enrichRepoDocData(
+            props.data,
+            props.id,
+            props.filePath,
+            websiteDir,
+            absDocsDir,
+            editBase,
+          );
           return context.parseData({ ...props, data } as typeof props);
         },
-      };
-
-      await repoLoader.load(wrappedContext);
+      });
     },
   };
+}
+
+function createScopedStore(
+  store: LoaderContext['store'],
+  canDelete: (key: string) => boolean,
+): LoaderContext['store'] {
+  return {
+    ...store,
+    clear: () => undefined,
+    delete: (key: string) => {
+      if (canDelete(key)) {
+        store.delete(key);
+      }
+    },
+  };
+}
+
+async function enrichRepoDocData(
+  data: Record<string, unknown>,
+  id: string,
+  filePath: string | undefined,
+  websiteDir: string,
+  absDocsDir: string,
+  editBase: string,
+): Promise<Record<string, unknown>> {
+  const enriched: Record<string, unknown> = { ...data };
+  if (!filePath) {
+    return enriched;
+  }
+
+  const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(websiteDir, filePath);
+  const rel = toPosixPath(path.relative(absDocsDir, absPath));
+  enriched.editUrl ??= `${editBase}${rel}`;
+
+  if (!enriched.title || !enriched.description) {
+    const raw = await fs.readFile(absPath, 'utf-8');
+    const { title, description } = extractMetadata(raw, path.basename(id));
+    enriched.title ??= title;
+    if (description) {
+      enriched.description ??= description;
+    }
+  }
+
+  return enriched;
 }
 
 function extractMetadata(
