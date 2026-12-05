@@ -231,7 +231,7 @@ mod tests {
         assert!(!spans.iter().any(|s| s.style == theme.code.string));
 
         let char_spans = highlight_code_line(
-            "let c = 'x'; let s = \"hi\"; let n = 42;",
+            r#"let c = 'x'; let s = "hi"; let n = 42;"#,
             "rs",
             &mut state,
             &theme,
@@ -244,7 +244,7 @@ mod tests {
         assert!(
             char_spans
                 .iter()
-                .any(|s| s.content == "\"hi\"" && s.style == theme.code.string)
+                .any(|s| s.content == r#""hi""# && s.style == theme.code.string)
         );
         assert!(
             char_spans
@@ -292,7 +292,7 @@ mod tests {
     fn bypasses_highlighting_for_lines_exceeding_max_bytes() {
         let theme = Theme::default();
         let mut state = HighlightState::default();
-        let long_line = format!("let x = \"{}\";", "a".repeat(MAX_HIGHLIGHT_LINE_BYTES));
+        let long_line = format!(r#"let x = "{}";"#, "a".repeat(MAX_HIGHLIGHT_LINE_BYTES));
 
         let spans = highlight_code_line(&long_line, "rust", &mut state, &theme);
         assert_eq!(spans.len(), 1);
@@ -313,10 +313,10 @@ mod tests {
             ),
             (
                 "bash",
-                "if [ -f \"a\" ]; then export X=1; fi # done",
+                r#"if [ -f "a" ]; then export X=1; fi # done"#,
                 Some("if"),
                 Some("# done"),
-                Some("\"a\""),
+                Some(r#""a""#),
             ),
             (
                 "typescript",
@@ -327,24 +327,24 @@ mod tests {
             ),
             (
                 "toml",
-                "name = \"ox\" # pkg",
+                r#"name = "ox" # pkg"#,
                 None,
                 Some("# pkg"),
-                Some("\"ox\""),
+                Some(r#""ox""#),
             ),
             (
                 "json",
-                "{\"enabled\": true, \"count\": 42}",
+                r#"{"enabled": true, "count": 42}"#,
                 None,
                 None,
-                Some("\"enabled\""),
+                Some(r#""enabled""#),
             ),
             (
                 "nix",
-                "let x = \"hello\"; in x # nix",
+                r#"let x = "hello"; in x # nix"#,
                 Some("let"),
                 Some("# nix"),
-                Some("\"hello\""),
+                Some(r#""hello""#),
             ),
             ("dockerfile", "FROM alpine:3.20", Some("FROM"), None, None),
             (
@@ -393,7 +393,7 @@ mod tests {
         let mut state = HighlightState::default();
 
         let spans = highlight_code_line(
-            "fn greet() { let s = \"你好\"; // 注释",
+            r#"fn greet() { let s = "你好"; // 注释"#,
             "rust,no_run",
             &mut state,
             &theme,
@@ -406,7 +406,7 @@ mod tests {
         assert!(
             spans
                 .iter()
-                .any(|s| s.content == "\"你好\"" && s.style == theme.code.string)
+                .any(|s| s.content == r#""你好""# && s.style == theme.code.string)
         );
         assert!(
             spans

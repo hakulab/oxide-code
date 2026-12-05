@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(untouched, "echo $HOME and $PATH");
 
         let expanded = expand_inline_skills("please $review this and $review $HOME", '$', &skills);
-        assert_eq!(expanded.matches("<skill name=\"review\">").count(), 1);
+        assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
         assert!(expanded.contains("Inspect all modified files carefully."));
         assert!(expanded.ends_with("please $review this and $review $HOME"));
     }

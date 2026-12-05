@@ -407,7 +407,9 @@ fn format_active_skills_block_with_budget(
 
     let wrapper_overhead: usize = loaded
         .iter()
-        .map(|(name, _)| "<skill name=\"\">\n\n</skill>\n".len() + name.chars().count())
+        .map(|(name, _)| {
+            concat!(r#"<skill name="">"#, "\n\n</skill>\n").len() + name.chars().count()
+        })
         .sum();
     let body_budget = max_chars.saturating_sub(wrapper_overhead);
     let body_lengths: Vec<usize> = loaded

@@ -687,6 +687,6 @@ mod tests {
         assert_eq!(result.text, "done");
 
         let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
-        assert!(recorded.contains("\"SubagentStop\""));
+        assert!(recorded.contains(r#""SubagentStop""#));
     }
 }

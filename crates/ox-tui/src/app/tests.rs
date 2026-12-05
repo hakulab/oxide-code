@@ -1576,7 +1576,7 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 
 #[test]
 fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
-    let toml_src = format!("\"{}\" = []", CommandId::ToggleExpand.name());
+    let toml_src = format!(r#""{}" = []"#, CommandId::ToggleExpand.name());
     let cfg: ox_core::config::KeybindingsConfig =
         toml::from_str(&toml_src).expect("parse unbound keybinding");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap with unbound action");

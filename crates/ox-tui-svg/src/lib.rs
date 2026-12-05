@@ -676,13 +676,13 @@ mod tests {
     #[test]
     fn escapes_xml_and_handles_wide_characters() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 9, 1));
-        buf.set_string(0, 0, "<&>\"'界a", Style::default());
+        buf.set_string(0, 0, r#"<&>"'界a"#, Style::default());
         buf[(8, 0)].set_symbol("");
 
         let svg = render_buffer_to_svg(
             &buf,
             &SvgOptions {
-                title: "A & B <C> \"D\" 'E'".to_owned(),
+                title: r#"A & B <C> "D" 'E'"#.to_owned(),
                 canvas: TEST_CANVAS,
             },
         );
