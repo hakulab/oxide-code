@@ -46,26 +46,12 @@ import Default from '@astrojs/starlight/components/Head.astro';
   };
 
   const mermaidSources = new WeakMap<HTMLElement, string>();
-  let renderInFlight = false;
-  let renderPending = false;
+  let pending = Promise.resolve();
 
-  async function renderMermaidDiagrams() {
-    if (renderInFlight) {
-      renderPending = true;
-      return;
-    }
-
-    renderInFlight = true;
-    try {
-      do {
-        renderPending = false;
-        await runMermaidRender();
-      } while (renderPending);
-    } catch (error) {
+  function scheduleMermaidRender() {
+    pending = pending.then(runMermaidRender).catch((error: unknown) => {
       console.error('Failed to render Mermaid diagrams:', error);
-    } finally {
-      renderInFlight = false;
-    }
+    });
   }
 
   async function runMermaidRender() {
@@ -101,15 +87,20 @@ import Default from '@astrojs/starlight/components/Head.astro';
     await mermaid.run({ nodes: blocks });
 
     for (const block of blocks) {
+      const svg = block.querySelector('svg');
+      if (svg && svg.viewBox.baseVal.width > 0) {
+        svg.style.minWidth = `${svg.viewBox.baseVal.width * 0.75}px`;
+      }
+
       block.dataset.mermaidTheme = theme;
     }
   }
 
-  void renderMermaidDiagrams();
+  scheduleMermaidRender();
 
   if (document.querySelector('pre.mermaid')) {
     const observer = new MutationObserver(() => {
-      void renderMermaidDiagrams();
+      scheduleMermaidRender();
     });
 
     observer.observe(document.documentElement, {
