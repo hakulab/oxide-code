@@ -57,8 +57,8 @@ impl Agent {
         self.rewind_user_message_inner(user_turn_index, false)
     }
 
-    /// Rewinds the conversation to before the zero-based `user_turn_index`, deleting that user
-    /// turn and all subsequent messages. When a [`SessionStore`](crate::session::SessionStore) is
+    /// Rewinds the conversation to before the zero-based `user_turn_index`, deleting that user turn
+    /// and all subsequent messages. When a [`SessionStore`](crate::session::SessionStore) is
     /// attached, SQLite is rewound and [`Agent::history`] is reloaded from the active session view
     /// so post-compaction rewinds stay in sync and a storage failure leaves [`Agent::history`]
     /// unchanged. Returns the number of removed messages.

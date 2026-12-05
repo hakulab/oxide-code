@@ -18,8 +18,8 @@ pub struct Hyperlink {
 
 /// Wraps `label` in an OSC 8 terminal hyperlink escape sequence pointing to `url`.
 ///
-/// Intended for non-Ratatui stdout renderers. Do not pass the returned string into Ratatui
-/// [`Span`] buffers, which measure raw escape bytes as visible columns.
+/// Intended for non-Ratatui stdout renderers. Do not pass the returned string into Ratatui [`Span`]
+/// buffers, which measure raw escape bytes as visible columns.
 pub fn format_osc8(url: &str, label: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
 }

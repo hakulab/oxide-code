@@ -3,8 +3,8 @@
 /// Allocates `total_budget` across items with the given `lengths` using fair water-filling.
 ///
 /// Items whose length is at most the current fair share receive their full length, and any unused
-/// budget is redistributed equally among the remaining oversized items. Remainder units from integer
-/// division are assigned one per item in original index order.
+/// budget is redistributed equally among the remaining oversized items. Remainder units from
+/// integer division are assigned one per item in original index order.
 pub fn allocate_fair_budgets(lengths: &[usize], total_budget: usize) -> Vec<usize> {
     if lengths.is_empty() {
         return Vec::new();
@@ -47,8 +47,8 @@ pub fn allocate_fair_budgets(lengths: &[usize], total_budget: usize) -> Vec<usiz
 /// truncation occurs.
 ///
 /// If `text` already fits within `max_chars`, it is returned unchanged. If `max_chars` is smaller
-/// than or equal to `marker`'s character length, the returned string contains the first
-/// `max_chars` characters of `marker`.
+/// than or equal to `marker`'s character length, the returned string contains the first `max_chars`
+/// characters of `marker`.
 pub fn truncate_chars_with_marker(text: &str, max_chars: usize, marker: &str) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();

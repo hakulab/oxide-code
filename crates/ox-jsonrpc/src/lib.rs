@@ -181,8 +181,8 @@ impl Response {
     }
 }
 
-/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON or
-/// a non-`"2.0"` `jsonrpc` version.
+/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON or a
+/// non-`"2.0"` `jsonrpc` version.
 #[expect(
     clippy::result_large_err,
     reason = "Response is serialized directly to the wire and is comparable in size to Request"

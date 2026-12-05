@@ -15,8 +15,8 @@ use ox_core::agent::Agent;
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
-/// The `factory` closure builds an [`Agent`] for each prompt turn, receiving the session's
-/// optional working directory override.
+/// The `factory` closure builds an [`Agent`] for each prompt turn, receiving the session's optional
+/// working directory override.
 pub async fn run_stdio<F>(factory: F) -> Result<()>
 where
     F: FnMut(Option<PathBuf>) -> Result<Agent>,

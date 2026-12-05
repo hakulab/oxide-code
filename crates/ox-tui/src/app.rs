@@ -212,8 +212,7 @@ impl App {
         self
     }
 
-    /// Attaches a shared [`SessionStore`] for fullscreen `/resume` browsing, previews, rename,
-    /// and delete.
+    /// Attaches a [`SessionStore`] for fullscreen `/resume` browsing, previews, rename, and delete.
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session.session_store = Some(store);

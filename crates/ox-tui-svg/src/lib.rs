@@ -1,8 +1,7 @@
 //! Deterministic [`ratatui::buffer::Buffer`] to SVG terminal window renderer.
 //!
-//! Renders terminal cells onto a fixed monospace grid with crisp vector primitives for
-//! box-drawing and vertical-bar glyphs so tables, borders, and gutters align cleanly across
-//! every SVG viewer.
+//! Renders terminal cells onto a fixed monospace grid with crisp vector primitives for box-drawing
+//! and vertical-bar glyphs so tables, borders, and gutters align cleanly across every SVG viewer.
 
 use std::fmt::Write as _;
 

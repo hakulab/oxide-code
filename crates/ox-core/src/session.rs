@@ -578,8 +578,8 @@ impl SessionStore {
         Ok(messages)
     }
 
-    /// Rewinds `session_id` to `message_id`, deleting all messages with a greater `seq` and
-    /// bumping the session's `updated_at` timestamp. Returns the number of deleted rows.
+    /// Rewinds `session_id` to `message_id`, deleting all messages with a greater `seq` and bumping
+    /// the session's `updated_at` timestamp. Returns the number of deleted rows.
     pub fn rewind_to_message(
         &self,
         session_id: &str,
@@ -628,9 +628,9 @@ impl SessionStore {
         self.rewind_user_turn_inner(session_id, user_turn_index, false)
     }
 
-    /// Rewinds `session_id` to before the zero-based `user_turn_index`, deleting that user turn
-    /// and all subsequent messages and bumping the session's `updated_at` timestamp. Tool-result-
-    /// only user messages are excluded from the turn count. Returns the number of deleted rows.
+    /// Rewinds `session_id` to before the zero-based `user_turn_index`, deleting that user turn and
+    /// all subsequent messages and bumping the session's `updated_at` timestamp. Tool-result-only
+    /// user messages are excluded from the turn count. Returns the number of deleted rows.
     pub fn rewind_before_user_turn(
         &self,
         session_id: &str,
@@ -670,8 +670,8 @@ impl SessionStore {
     /// Creates a new session forked from `source_id`, copying metadata and all messages up to and
     /// including `up_to_seq` (or all messages when `up_to_seq` is `None`).
     ///
-    /// Content-addressed blob references are preserved without duplicating rows in `blobs`.
-    /// Returns the newly created session identifier.
+    /// Content-addressed blob references are preserved without duplicating rows in `blobs`. Returns
+    /// the newly created session identifier.
     pub fn fork_session(
         &self,
         source_id: &str,

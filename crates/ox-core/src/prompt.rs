@@ -240,10 +240,10 @@ impl SystemPromptBuilder {
 
 /// Renders `{{name}}` placeholders in `template` using a single-pass scanner.
 ///
-/// Valid placeholder names match `[a-z0-9_]+` with optional ASCII spaces inside the braces.
-/// Escaped placeholders (`\{{name}}`) emit literal `{{name}}` without the leading backslash.
-/// Matching variables from `vars` are substituted directly without re-scanning their values, while
-/// unknown or invalid placeholders are preserved verbatim.
+/// Valid placeholder names match `[a-z0-9_]+` with optional ASCII spaces inside the braces. Escaped
+/// placeholders (`\{{name}}`) emit literal `{{name}}` without the leading backslash. Matching
+/// variables from `vars` are substituted directly without re-scanning their values, while unknown
+/// or invalid placeholders are preserved verbatim.
 pub fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut i = 0;
