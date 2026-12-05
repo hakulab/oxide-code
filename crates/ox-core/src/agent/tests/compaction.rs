@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt as _;
 use indoc::indoc;
 use serde_json::json;
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 
 use super::super::{Agent, AgentConfig, AgentEvent};
-use crate::client::{ResponseEvent, StopReason, Usage, Wire};
+use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
@@ -17,27 +17,13 @@ use crate::tools::{ToolContext, ToolRegistry};
 #[tokio::test]
 async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_plugin() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("session-compact", "Compact", "mock-model", "/work")
-            .unwrap();
-        guard
-            .append_message("session-compact", &Message::user("first"))
-            .unwrap();
-        guard
-            .append_message("session-compact", &Message::assistant("reply"))
-            .unwrap();
-        guard
-            .append_message("session-compact", &Message::user("second"))
-            .unwrap();
-    }
-
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("## Goal\nFallback summary".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
+    let history = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let store = seeded_session_store("session-compact", "Compact", &history, None);
+    let wire = scripted_wire(vec![text_turn("## Goal\nFallback summary")]);
 
     let failing_plugin = Arc::new(
         ScriptedPlugin::new(PluginManifest {
@@ -71,16 +57,13 @@ async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_pl
     .with_session(Arc::clone(&store), "session-compact")
     .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
     .with_system_refresher(Arc::new(|| Some("refreshed system".into())))
-    .with_history(vec![
-        Message::user("first"),
-        Message::assistant("reply"),
-        Message::user("second"),
-    ]);
+    .with_history(history);
 
     let outcome = agent
         .compact(CompactionTrigger::Manual, Some("focus on goal"))
         .await
         .expect("manual compact");
+
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
     assert!(outcome.summary.contains(SUMMARY_OPEN_TAG));
@@ -100,47 +83,16 @@ async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_pl
 #[tokio::test]
 async fn auto_compact_triggers_in_run_loop_when_context_fill_reaches_threshold() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        // Turn 1: tool call + high usage exceeding threshold triggers auto-compact before turn 2.
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "c1".into(),
-                name: "write".into(),
-                arguments: json!({ "path": "out.txt", "content": "hi\n" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Usage(Usage {
-                input_tokens: 9_000,
-                output_tokens: 500,
-                reasoning_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-            })),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        // Compaction call: returns summary.
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("## Goal\nAuto summary".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-        // Turn 2: final answer.
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("All done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let mut cfg = AgentConfig::new("mock-model");
-    cfg.context_window = Some(10_000);
-    cfg.compaction.auto_compact_pct = 80;
-    cfg.compaction.reserve_tokens = 1_000;
-    cfg.compaction.keep_recent_tokens = 0;
-
+    let wire = scripted_wire(vec![
+        high_usage_write_turn("out.txt"),
+        text_turn("## Goal\nAuto summary"),
+        text_turn("All done."),
+    ]);
     let agent = Agent::new(
         Arc::clone(&wire) as Arc<dyn Wire>,
         Arc::new(ToolRegistry::with_defaults()),
         ToolContext::new(dir.path()),
-        cfg,
+        auto_compact_config(true, 80),
     )
     .with_system_refresher(Arc::new(|| Some("fresh-sys".into())));
 
@@ -166,47 +118,20 @@ async fn auto_compact_triggers_in_run_loop_when_context_fill_reaches_threshold()
 }
 
 #[tokio::test]
-async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usage() {
+async fn auto_compact_disabled_skips_compaction_even_above_threshold() {
     let dir = tempdir().expect("create tempdir");
-
-    // compaction.enabled = false skips auto-compaction even when context fill exceeds threshold.
-    let disabled_wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "c1".into(),
-                name: "write".into(),
-                arguments: json!({ "path": "disabled.txt", "content": "hi\n" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Usage(Usage {
-                input_tokens: 9_000,
-                output_tokens: 500,
-                reasoning_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-            })),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("All done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let mut disabled_cfg = AgentConfig::new("mock-model");
-    disabled_cfg.context_window = Some(10_000);
-    disabled_cfg.compaction.enabled = false;
-    disabled_cfg.compaction.auto_compact_pct = 80;
-    disabled_cfg.compaction.reserve_tokens = 1_000;
-    disabled_cfg.compaction.keep_recent_tokens = 0;
-
-    let disabled_agent = Agent::new(
-        Arc::clone(&disabled_wire) as Arc<dyn Wire>,
+    let wire = scripted_wire(vec![
+        high_usage_write_turn("disabled.txt"),
+        text_turn("All done."),
+    ]);
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
         Arc::new(ToolRegistry::with_defaults()),
         ToolContext::new(dir.path()),
-        disabled_cfg,
+        auto_compact_config(false, 80),
     );
-    let disabled_events: Vec<AgentEvent> = disabled_agent
+
+    let events: Vec<AgentEvent> = agent
         .run(vec![
             Message::user("earlier turn"),
             Message::assistant("earlier reply"),
@@ -216,39 +141,29 @@ async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usa
         .await;
 
     assert!(
-        !disabled_events
+        !events
             .iter()
             .any(|ev| matches!(ev, AgentEvent::Compacted { .. })),
         "disabled compaction must not emit AgentEvent::Compacted"
     );
-    assert_eq!(disabled_wire.recorded_requests().len(), 2);
+    assert_eq!(wire.recorded_requests().len(), 2);
+}
 
-    // auto_compact_pct = 0 sets effective_threshold to 0, so compaction triggers immediately before
-    // turn 1 (even when last_context_fill is 0).
-    let zero_pct_wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("## Goal\nZero pct summary".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("All done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let mut zero_pct_cfg = AgentConfig::new("mock-model");
-    zero_pct_cfg.context_window = Some(10_000);
-    zero_pct_cfg.compaction.enabled = true;
-    zero_pct_cfg.compaction.auto_compact_pct = 0;
-    zero_pct_cfg.compaction.keep_recent_tokens = 0;
-
-    let zero_pct_agent = Agent::new(
-        Arc::clone(&zero_pct_wire) as Arc<dyn Wire>,
+#[tokio::test]
+async fn auto_compact_zero_pct_triggers_immediately() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = scripted_wire(vec![
+        text_turn("## Goal\nZero pct summary"),
+        text_turn("All done."),
+    ]);
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
         Arc::new(ToolRegistry::with_defaults()),
         ToolContext::new(dir.path()),
-        zero_pct_cfg,
+        auto_compact_config(true, 0),
     );
-    let zero_pct_events: Vec<AgentEvent> = zero_pct_agent
+
+    let events: Vec<AgentEvent> = agent
         .run(vec![
             Message::user("earlier turn"),
             Message::assistant("earlier reply"),
@@ -257,53 +172,37 @@ async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usa
         .collect()
         .await;
 
-    assert!(zero_pct_events.iter().any(|ev| matches!(
+    assert!(events.iter().any(|ev| matches!(
         ev,
         AgentEvent::Compacted {
             trigger: CompactionTrigger::Auto,
             ..
         }
     )));
-    assert_eq!(zero_pct_wire.recorded_requests().len(), 2);
+    assert_eq!(wire.recorded_requests().len(), 2);
 }
 
 #[tokio::test]
 async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("session-inc", "Incremental", "mock-model", "/work")
-            .unwrap();
-        guard
-            .append_message("session-inc", &Message::user("u0"))
-            .unwrap();
-        guard
-            .append_message("session-inc", &Message::assistant("a0"))
-            .unwrap();
-        guard
-            .append_message("session-inc", &Message::user("u1"))
-            .unwrap();
-        guard
-            .record_compaction(
-                "session-inc",
-                1,
-                indoc! {"
-                    <compaction-summary>
-                    First summary
-                    </compaction-summary>"
-                },
-                "manual",
-            )
-            .unwrap();
-    }
-
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("Updated summary".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
-
+    let store = seeded_session_store(
+        "session-inc",
+        "Incremental",
+        &[
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+        ],
+        Some((
+            1,
+            indoc! {"
+                <compaction-summary>
+                First summary
+                </compaction-summary>"
+            },
+        )),
+    );
+    let wire = scripted_wire(vec![text_turn("Updated summary")]);
     let mut cfg = AgentConfig::new("mock-model");
     cfg.compaction.keep_recent_tokens = 0;
 
@@ -328,8 +227,8 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
         .compact(CompactionTrigger::Manual, None)
         .await
         .expect("incremental compact");
-    assert_eq!(outcome.compacted_prefix_len, 1);
 
+    assert_eq!(outcome.compacted_prefix_len, 1);
     let reloaded = store
         .lock()
         .unwrap()
@@ -340,67 +239,14 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "end-to-end test covering compaction, rewind, and fork"
-)]
-fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
-    let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
-    let messages = [
-        Message::user("u0"),
-        Message::assistant("a0"),
-        Message::user("u1"),
-        Message::assistant("a1"),
-        Message::user("u2"),
-        Message::assistant("a2"),
-    ];
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("session-post-compact", "PostCompact", "mock-model", "/work")
-            .unwrap();
-        for message in &messages {
-            guard
-                .append_message("session-post-compact", message)
-                .unwrap();
-        }
-        guard
-            .record_compaction(
-                "session-post-compact",
-                3,
-                indoc! {"
-                    <compaction-summary>
-                    Compacted u0..a1
-                    </compaction-summary>"
-                },
-                "manual",
-            )
-            .unwrap();
-    }
+fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlite() {
+    let (_dir, store, mut agent) = compacted_session_fixture();
 
-    let wire = Arc::new(ScriptedWire::new(Vec::new()));
-    let initial_active = store
-        .lock()
-        .unwrap()
-        .load_active_messages("session-post-compact")
-        .unwrap();
-    assert_eq!(initial_active.len(), 3);
-
-    let mut agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    )
-    .with_session(Arc::clone(&store), "session-post-compact")
-    .with_history(initial_active);
-
-    // Fork at user turn 1 (u1), which predates the compaction boundary.
     let fork_id = agent
         .fork_session(Some(1))
         .expect("fork after compaction")
         .expect("fork id");
+
     let expected_fork = store
         .lock()
         .unwrap()
@@ -416,10 +262,10 @@ fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
         ]
     );
 
-    // Rewind the forked session before user turn 1 -> leaves [u0, a0].
     agent
         .rewind_before_user_message(1)
         .expect("rewind before u1");
+
     let expected_before = store
         .lock()
         .unwrap()
@@ -430,30 +276,128 @@ fn post_compaction_rewind_and_fork_reload_history_from_sqlite() {
         agent.history,
         vec![Message::user("u0"), Message::assistant("a0")]
     );
+}
 
-    // Rewind the original compacted session to user turn 0 (u0), invalidating the compaction.
-    let orig_active = store
+#[test]
+fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_from_sqlite() {
+    let (_dir, store, mut agent) = compacted_session_fixture();
+
+    agent
+        .rewind_to_user_message(0)
+        .expect("rewind to u0 after compaction");
+
+    let expected = store
         .lock()
         .unwrap()
         .load_active_messages("session-post-compact")
         .unwrap();
-    let mut orig_agent = Agent::new(
+    assert_eq!(agent.history, expected);
+    assert_eq!(agent.history, vec![Message::user("u0")]);
+}
+
+fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
+    Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))
+}
+
+fn text_turn(text: &str) -> Vec<Result<ResponseEvent, ClientError>> {
+    vec![
+        Ok(ResponseEvent::TextDelta(text.into())),
+        Ok(ResponseEvent::Done(StopReason::EndTurn)),
+    ]
+}
+
+fn high_usage_write_turn(path: &str) -> Vec<Result<ResponseEvent, ClientError>> {
+    vec![
+        Ok(ResponseEvent::ToolCall {
+            id: "c1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": "hi\n" }),
+            thought_signature: None,
+        }),
+        Ok(ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        })),
+        Ok(ResponseEvent::Done(StopReason::ToolUse)),
+    ]
+}
+
+fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
+    let mut cfg = AgentConfig::new("mock-model");
+    cfg.context_window = Some(10_000);
+    cfg.compaction.enabled = enabled;
+    cfg.compaction.auto_compact_pct = auto_compact_pct;
+    cfg.compaction.reserve_tokens = 1_000;
+    cfg.compaction.keep_recent_tokens = 0;
+    cfg
+}
+
+fn seeded_session_store(
+    session_id: &str,
+    title: &str,
+    messages: &[Message],
+    compaction: Option<(i64, &str)>,
+) -> Arc<Mutex<SessionStore>> {
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session(session_id, title, "mock-model", "/work")
+            .unwrap();
+        for message in messages {
+            guard.append_message(session_id, message).unwrap();
+        }
+        if let Some((up_to_seq, summary)) = compaction {
+            guard
+                .record_compaction(session_id, up_to_seq, summary, "manual")
+                .unwrap();
+        }
+    }
+    store
+}
+
+fn compacted_session_fixture() -> (TempDir, Arc<Mutex<SessionStore>>, Agent) {
+    let dir = tempdir().expect("create tempdir");
+    let store = seeded_session_store(
+        "session-post-compact",
+        "PostCompact",
+        &[
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+            Message::user("u2"),
+            Message::assistant("a2"),
+        ],
+        Some((
+            3,
+            indoc! {"
+                <compaction-summary>
+                Compacted u0..a1
+                </compaction-summary>"
+            },
+        )),
+    );
+
+    let wire = Arc::new(ScriptedWire::new(Vec::new()));
+    let initial_active = store
+        .lock()
+        .unwrap()
+        .load_active_messages("session-post-compact")
+        .unwrap();
+    assert_eq!(initial_active.len(), 3);
+
+    let agent = Agent::new(
         wire as Arc<dyn Wire>,
         Arc::new(ToolRegistry::new()),
         ToolContext::new(dir.path()),
         AgentConfig::new("mock-model"),
     )
     .with_session(Arc::clone(&store), "session-post-compact")
-    .with_history(orig_active);
+    .with_history(initial_active);
 
-    orig_agent
-        .rewind_to_user_message(0)
-        .expect("rewind to u0 after compaction");
-    let expected_orig = store
-        .lock()
-        .unwrap()
-        .load_active_messages("session-post-compact")
-        .unwrap();
-    assert_eq!(orig_agent.history, expected_orig);
-    assert_eq!(orig_agent.history, vec![Message::user("u0")]);
+    (dir, store, agent)
 }
