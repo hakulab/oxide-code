@@ -2,6 +2,7 @@
 
 mod headless;
 mod interactive;
+mod logging;
 mod mcp;
 mod runtime;
 mod sessions;
@@ -237,6 +238,17 @@ enum McpCommand {
 /// Parses CLI arguments from the process environment and dispatches the selected command.
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
+    let log_mode = match cli.command {
+        None | Some(Command::Chat(_)) => logging::LogMode::Tui,
+        Some(
+            Command::Acp(_)
+            | Command::Complete { .. }
+            | Command::Run(_)
+            | Command::Sessions { .. }
+            | Command::Mcp { .. },
+        ) => logging::LogMode::Headless,
+    };
+    logging::init(log_mode);
     dispatch(cli).await
 }
 

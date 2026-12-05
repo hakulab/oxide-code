@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a bug or unexpected behavior in ox
+labels:
+  - bug
+body:
+  - type: input
+    id: version
+    attributes:
+      label: ox version
+      description: Output of `ox --version`.
+      placeholder: ox 0.2.0-alpha.1
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and terminal
+      description: Operating system, architecture, and terminal emulator (include tmux/zellij if used).
+      placeholder: macOS 15.4 (arm64), Ghostty 1.1
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. Run `ox ...`
+        2. ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log excerpt
+      description: >-
+        Relevant lines from `$XDG_STATE_HOME/ox/logs/ox.log` (or `~/.local/state/ox/logs/ox.log`).
+        Re-run with `OX_LOG=debug` if needed, and verify that no API keys, tokens, or private
+        paths remain before pasting.
+      render: text
+    validations:
+      required: false
