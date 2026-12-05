@@ -543,7 +543,7 @@ mod tests {
             r#"default_model = "bad""#,
         )
         .unwrap();
-        fs::write(root.join("config.d/README.md"), "not toml\n").unwrap();
+        fs::write(root.join("config.d/README.md"), "not toml").unwrap();
 
         fs::create_dir_all(root.join("providers")).unwrap();
         fs::write(
@@ -592,7 +592,7 @@ mod tests {
         .unwrap();
 
         fs::create_dir_all(root.join("themes")).unwrap();
-        fs::write(root.join("themes/solarized.toml"), "# theme\n").unwrap();
+        fs::write(root.join("themes/solarized.toml"), "# theme").unwrap();
 
         let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
         assert_eq!(loaded.config.default_model.as_deref(), Some("fast"));
@@ -648,8 +648,8 @@ mod tests {
             "#},
         )
         .unwrap();
-        fs::write(pkg_a.join("AGENTS.md"), "# Alpha instructions\n").unwrap();
-        fs::write(pkg_a.join("themes/custom.toml"), "# alpha theme\n").unwrap();
+        fs::write(pkg_a.join("AGENTS.md"), "# Alpha instructions").unwrap();
+        fs::write(pkg_a.join("themes/custom.toml"), "# alpha theme").unwrap();
 
         fs::create_dir_all(pkg_b.join("providers")).unwrap();
         fs::create_dir_all(pkg_b.join("themes")).unwrap();
@@ -661,7 +661,7 @@ mod tests {
             "#},
         )
         .unwrap();
-        fs::write(pkg_b.join("themes/custom.toml"), "# beta theme\n").unwrap();
+        fs::write(pkg_b.join("themes/custom.toml"), "# beta theme").unwrap();
 
         #[cfg(unix)]
         let pkg_a_link = {
@@ -720,7 +720,7 @@ mod tests {
         fs::write(pkg.join("config.toml"), r#"default_model = "hijack""#).unwrap();
         fs::write(
             user_root.join("config.toml"),
-            format!("package_roots = [\"{}\"]\n", pkg.display()),
+            format!(r#"package_roots = ["{}"]"#, pkg.display()),
         )
         .unwrap();
 
@@ -808,7 +808,7 @@ mod tests {
         assert!(err.to_string().contains(&missing.display().to_string()));
 
         let bad = dir.path().join("bad.toml");
-        fs::write(&bad, "default_model = [unclosed\n").unwrap();
+        fs::write(&bad, "default_model = [unclosed").unwrap();
         let err = Config::load_from_file(&bad).unwrap_err();
         assert!(matches!(err, ConfigError::ParseFile { .. }));
         assert!(err.to_string().contains(&bad.display().to_string()));
@@ -874,7 +874,7 @@ mod tests {
         }
 
         // Non-directory fragment path returns ConfigError::ReadDir.
-        fs::write(root.join("providers"), "not a dir\n").unwrap();
+        fs::write(root.join("providers"), "not a dir").unwrap();
         let err = Config::load_from_dir(root).unwrap_err();
         assert!(matches!(err, ConfigError::ReadDir { .. }));
         assert!(err.to_string().contains("providers"));
@@ -969,7 +969,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("missing-target"), &broken).unwrap();
         fs::write(
             user_root.join("config.toml"),
-            format!("package_roots = [\"{}\"]\n", broken.display()),
+            format!(r#"package_roots = ["{}"]"#, broken.display()),
         )
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
@@ -982,7 +982,7 @@ mod tests {
         std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
         fs::write(
             user_root.join("config.toml"),
-            format!("package_roots = [\"{}\"]\n", loop_a.display()),
+            format!(r#"package_roots = ["{}"]"#, loop_a.display()),
         )
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
@@ -1000,20 +1000,18 @@ mod tests {
         fs::create_dir_all(pkg_b.join("tui")).unwrap();
         fs::create_dir_all(user_root.join("tui")).unwrap();
 
-        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset\n").unwrap();
-        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared\n").unwrap();
-        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared\n").unwrap();
-        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override\n").unwrap();
-        fs::write(user_root.join("tui/override-me.toml"), "# user override\n").unwrap();
-        fs::write(user_root.join("tui/user-only.toml"), "# user only\n").unwrap();
+        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset").unwrap();
+        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared").unwrap();
+        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared").unwrap();
+        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override").unwrap();
+        fs::write(user_root.join("tui/override-me.toml"), "# user override").unwrap();
+        fs::write(user_root.join("tui/user-only.toml"), "# user only").unwrap();
 
         let first_pkg = pkg_a.display();
         let second_pkg = pkg_b.display();
         fs::write(
             user_root.join("config.toml"),
-            formatdoc! {r#"
-                package_roots = ["{first_pkg}", "{second_pkg}"]
-            "#},
+            format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
         )
         .unwrap();
 
