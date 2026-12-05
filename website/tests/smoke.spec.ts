@@ -101,26 +101,27 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/architecture/overview/');
     await expect(page.locator('h1')).toContainText('Architecture Overview');
 
-    const mermaidSvg = page.locator('pre.mermaid svg').first();
-    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
-    const darkBox = await mermaidSvg.boundingBox();
-    expect(darkBox?.width ?? 0).toBeGreaterThan(0);
-    expect(darkBox?.height ?? 0).toBeGreaterThan(0);
+    const expectRenderedMermaid = async (theme: 'dark' | 'light') => {
+      const svg = page.locator(`pre.mermaid[data-mermaid-theme="${theme}"] svg`).first();
+      await expect(svg).toBeVisible({ timeout: 15_000 });
+      await expect
+        .poll(async () => {
+          const box = await svg.boundingBox();
+          return box ? Math.min(box.width, box.height) : 0;
+        })
+        .toBeGreaterThan(0);
+    };
+
+    const initialTheme =
+      (await page.locator('html').getAttribute('data-theme')) === 'light' ? 'light' : 'dark';
+    await expectRenderedMermaid(initialTheme);
 
     const themeSelect = page.locator('starlight-theme-select select').first();
-    await themeSelect.selectOption('light');
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
-    const lightBox = await mermaidSvg.boundingBox();
-    expect(lightBox?.width ?? 0).toBeGreaterThan(0);
-    expect(lightBox?.height ?? 0).toBeGreaterThan(0);
-
-    await themeSelect.selectOption('dark');
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
-    const darkBoxAfter = await mermaidSvg.boundingBox();
-    expect(darkBoxAfter?.width ?? 0).toBeGreaterThan(0);
-    expect(darkBoxAfter?.height ?? 0).toBeGreaterThan(0);
+    for (const nextTheme of ['dark', 'light', 'dark'] as const) {
+      await themeSelect.selectOption(nextTheme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', nextTheme);
+      await expectRenderedMermaid(nextTheme);
+    }
 
     await expect(
       page.locator(

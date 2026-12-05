@@ -56,12 +56,12 @@ import Default from '@astrojs/starlight/components/Head.astro';
     }
 
     const { default: mermaid } = await import('mermaid');
-    const isLight = document.documentElement.dataset.theme === 'light';
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
       theme: 'base',
-      themeVariables: isLight ? CATPPUCCIN_LATTE_THEME : CATPPUCCIN_MOCHA_THEME,
+      themeVariables: theme === 'light' ? CATPPUCCIN_LATTE_THEME : CATPPUCCIN_MOCHA_THEME,
       flowchart: {
         wrappingWidth: 360,
       },
@@ -74,10 +74,15 @@ import Default from '@astrojs/starlight/components/Head.astro';
         mermaidSources.set(block, source);
       }
       block.removeAttribute('data-processed');
+      block.removeAttribute('data-mermaid-theme');
       block.textContent = source;
     }
 
     await mermaid.run({ nodes: blocks });
+
+    for (const block of blocks) {
+      block.dataset.mermaidTheme = theme;
+    }
   }
 
   async function renderMermaidDiagrams() {
