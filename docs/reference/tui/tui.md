@@ -106,10 +106,11 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 | `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
 | `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
 | `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
+| `attachment`       | `string` | `"◫"`   | Icon prefix rendered before pending attachment chips    |
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (or a transient bottom row when `hints` is omitted from `layout.slots`). Press `Esc` while idle with no overlay or completion popup active to dismiss the current tip permanently. Display counts and dismissals are persisted in the local state store under `tui.hints`.
+Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`). Press `Esc` while idle with no overlay or completion popup active to dismiss the current tip permanently. Display counts and dismissals are persisted in the local state store under `tui.hints`.
 
 | Field                | Type      | Default | Description                                                |
 | -------------------- | --------- | ------- | ---------------------------------------------------------- |

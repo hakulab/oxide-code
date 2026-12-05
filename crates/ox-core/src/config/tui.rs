@@ -211,6 +211,9 @@ pub struct TuiGlyphsPatch {
     /// Override for statusline and header segment separator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_separator: Option<String>,
+    /// Override for pending attachment chip icon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
 }
 
 /// Partial override for TUI contextual hint settings (`[tui.hints]`).
@@ -309,6 +312,7 @@ impl TuiConfigPatch {
                 &mut target.status_separator,
                 overlay_glyphs.status_separator,
             );
+            merge_opt(&mut target.attachment, overlay_glyphs.attachment);
         }
 
         if let Some(overlay_hints) = overlay.hints {
