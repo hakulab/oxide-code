@@ -9,8 +9,8 @@ use crate::style::theme::Theme;
 /// Incremental Markdown block cache for streaming assistant responses.
 ///
 /// Caches rendered lines for closed top-level blocks (blank-line boundaries outside open fenced
-/// code blocks and plain paragraph lines without inline syntax delimiters) so each streaming
-/// update only re-parses the trailing unclosed block.
+/// code blocks and plain paragraph lines without inline syntax delimiters) so each streaming update
+/// only re-parses the trailing unclosed block.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
     cached_prefix: String,

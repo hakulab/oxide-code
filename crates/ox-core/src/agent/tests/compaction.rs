@@ -223,8 +223,8 @@ async fn auto_compact_disabled_skips_compaction_and_zero_pct_triggers_on_any_usa
     );
     assert_eq!(disabled_wire.recorded_requests().len(), 2);
 
-    // auto_compact_pct = 0 sets effective_threshold to 0, so compaction triggers immediately
-    // before turn 1 (even when last_context_fill is 0).
+    // auto_compact_pct = 0 sets effective_threshold to 0, so compaction triggers immediately before
+    // turn 1 (even when last_context_fill is 0).
     let zero_pct_wire = Arc::new(ScriptedWire::new(vec![
         Ok(vec![
             Ok(ResponseEvent::TextDelta("## Goal\nZero pct summary".into())),

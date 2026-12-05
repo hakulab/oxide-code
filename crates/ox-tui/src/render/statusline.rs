@@ -429,8 +429,8 @@ fn format_tokens_k(tokens: u64) -> String {
 
 /// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
 ///
-/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard
-/// SGR modifiers and resets. Falls back to raw text if ANSI parsing fails.
+/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard SGR
+/// modifiers and resets. Falls back to raw text if ANSI parsing fails.
 #[must_use]
 pub fn parse_ansi_line(input: &str) -> Line<'static> {
     let first_line = input.lines().next().unwrap_or_default();

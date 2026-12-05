@@ -122,10 +122,10 @@ impl TriggerRouter {
 
     /// Detects an active trigger token ending at `cursor` in `text`.
     ///
-    /// Scans backward from `cursor` to the start of the input or the previous whitespace
-    /// character, collects every built-in trigger matching the token's leading character and
-    /// scope, and merges their candidates while deduplicating exact `label` collisions in
-    /// priority order (command, skill, file).
+    /// Scans backward from `cursor` to the start of the input or the previous whitespace character,
+    /// collects every built-in trigger matching the token's leading character and scope, and merges
+    /// their candidates while deduplicating exact `label` collisions in priority order (command,
+    /// skill, file).
     #[must_use]
     pub fn detect(
         &self,

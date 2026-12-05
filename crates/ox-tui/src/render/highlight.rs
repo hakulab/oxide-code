@@ -85,8 +85,8 @@ pub(crate) struct HighlightState {
 
 /// Highlights a single line of a fenced code block using `lang` and cross-line `state`.
 ///
-/// Falls back to a single `theme.markdown.code_block` span when `lang` is empty, unrecognized, or the
-/// line exceeds `MAX_HIGHLIGHT_LINE_BYTES`.
+/// Falls back to a single `theme.markdown.code_block` span when `lang` is empty, unrecognized, or
+/// the line exceeds `MAX_HIGHLIGHT_LINE_BYTES`.
 pub(crate) fn highlight_code_line(
     line: &str,
     lang: &str,

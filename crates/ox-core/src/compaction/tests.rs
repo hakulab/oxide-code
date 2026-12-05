@@ -71,8 +71,8 @@ fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
     // With keep_recent_tokens = 0, snaps to the last human user turn (index 4).
     assert_eq!(find_cut_point(&messages, 0), Some(4));
 
-    // With keep_recent_tokens = 200, index 4 has < 200 tokens, index 2 is ToolResult (not a
-    // user turn), and index 0 is excluded (`i > 0`), so no cut point exists.
+    // With keep_recent_tokens = 200, index 4 has < 200 tokens, index 2 is ToolResult (not a user
+    // turn), and index 0 is excluded (`i > 0`), so no cut point exists.
     assert_eq!(find_cut_point(&messages, 200), None);
 }
 

@@ -26,8 +26,8 @@ async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates
     assert_eq!(code, Some(7));
     assert_eq!(output, "out\nerr");
 
-    // Multi-byte UTF-8 char ('é' = 2 bytes) straddling the 64 KiB boundary must not emit
-    // Unicode replacement characters.
+    // Multi-byte UTF-8 char ('é' = 2 bytes) straddling the 64 KiB boundary must not emit Unicode
+    // replacement characters.
     let mut payload = vec![b'a'; MAX_SHELL_OUTPUT_BYTES - 1];
     payload.extend_from_slice("é tail".as_bytes());
     let formatted = format_shell_output(&payload, b"");
