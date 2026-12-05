@@ -1853,3 +1853,210 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.fullscreen().is_none());
 }
+
+#[test]
+fn resume_picker_guards_missing_store_and_busy_state() {
+    // Without a session store, /resume reports unavailable.
+    let mut no_store_app = App::new("claude-sonnet");
+    type_text(&mut no_store_app, "/resume");
+    assert_eq!(no_store_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(no_store_app.fullscreen().is_none());
+    assert!(matches!(
+        no_store_app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("no session store configured")
+    ));
+
+    // While busy, both /resume and open_resume_picker are blocked.
+    let mut busy_app = App::new("claude-sonnet");
+    busy_app.submit_user_message("working".into(), Vec::new());
+    busy_app.open_resume_picker(Vec::new());
+    assert!(busy_app.fullscreen().is_none());
+    assert!(matches!(
+        busy_app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("busy")
+    ));
+    busy_app.open_resume_from_store();
+    assert!(busy_app.fullscreen().is_none());
+}
+
+#[test]
+fn resume_picker_paging_preview_fork_and_cancel_paths() {
+    // Populate 7 sessions in-memory, including multi-line messages for preview formatting.
+    let store = Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        for idx in 1..=7 {
+            let id = format!("s-{idx}");
+            let title = format!("Session {idx}");
+            guard
+                .create_session(&id, &title, "claude-sonnet", "/repo/ox")
+                .unwrap();
+        }
+        guard
+            .append_message(
+                "s-7",
+                &ox_core::message::Message::user("line one\nline two"),
+            )
+            .unwrap();
+        guard
+            .append_message(
+                "s-7",
+                &ox_core::message::Message::assistant("reply one\nreply two"),
+            )
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/repo/ox")
+        .with_session_id("s-1")
+        .with_session_store(Arc::clone(&store));
+
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    // Filter to s-7 so preview deterministically loads its multi-line messages.
+    type_text(&mut app, "s-7");
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(state.preview_lines.iter().any(|l| l == "You: line one"));
+    assert!(state.preview_lines.iter().any(|l| l == "  line two"));
+    assert!(
+        state
+            .preview_lines
+            .iter()
+            .any(|l| l == "Assistant: reply one")
+    );
+    assert!(state.preview_lines.iter().any(|l| l == "  reply two"));
+
+    // Clear query to restore all 7 sessions before paging.
+    app.handle_key(key(KeyCode::Esc));
+
+    // PageDown / PageUp / Down / Up navigation.
+    app.handle_key(key(KeyCode::PageDown));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 5);
+
+    app.handle_key(key(KeyCode::Down));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 6);
+
+    app.handle_key(key(KeyCode::Up));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 5);
+
+    app.handle_key(key(KeyCode::PageUp));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 0);
+
+    // Ctrl+E toggles show_preview on and off.
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(state.show_preview);
+    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(!state.show_preview);
+}
+
+#[test]
+fn resume_picker_rename_delete_cancel_and_fork() {
+    let store = Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s-1", "Session 1", "claude-sonnet", "/repo/ox")
+            .unwrap();
+        guard
+            .create_session("s-7", "Session 7", "claude-sonnet", "/repo/ox")
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/repo/ox")
+        .with_session_id("s-1")
+        .with_session_store(Arc::clone(&store));
+
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "s-7");
+
+    // Ctrl+R rename cancel (Esc) and empty-title no-op (Backspace all + Enter).
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Backspace));
+    app.handle_key(key(KeyCode::Esc));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(state.renaming.is_none());
+
+    let orig_title = state
+        .selected_session(app.cwd())
+        .expect("selected session")
+        .title
+        .clone();
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    for _ in 0..orig_title.len() {
+        app.handle_key(key(KeyCode::Backspace));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(
+        state
+            .selected_session(app.cwd())
+            .expect("selected session")
+            .title,
+        orig_title
+    );
+
+    // Ctrl+D delete cancel via 'n' and via Esc.
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Char('n')));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(state.confirm_delete.is_none());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Esc));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert!(state.confirm_delete.is_none());
+
+    // Backspace removes the last character of the active query ("s-7" -> "s-").
+    app.handle_key(key(KeyCode::Backspace));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.query, "s-");
+
+    // Ctrl+F emits ForkSession and exits fullscreen.
+    let expected_id = state
+        .selected_session(app.cwd())
+        .expect("selected session")
+        .id
+        .clone();
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)),
+        Some(AppAction::ForkSession(expected_id))
+    );
+    assert!(app.fullscreen().is_none());
+}
