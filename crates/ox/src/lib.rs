@@ -183,7 +183,7 @@ enum Command {
     Chat(ChatArgs),
     /// Serve the local OS clipboard over a Unix domain socket for SSH forwarding.
     ClipServe {
-        /// Path to the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock` or `/tmp/ox-clip.sock`).
+        /// Path to the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock` or `$XDG_CACHE_HOME/ox/clip.sock`).
         #[arg(long, value_name = "PATH")]
         socket: Option<PathBuf>,
     },

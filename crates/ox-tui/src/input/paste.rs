@@ -282,12 +282,23 @@ pub(crate) struct PastedImageData {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// Parses a pasted `data:image/(png|jpeg|webp|gif);base64,<payload>` URI, decoding base64 and
-/// validating magic bytes against the declared image type.
+/// Parses a pasted `data:image/(png|jpeg|webp|gif);base64,<payload>` URI, checking `max_bytes`
+/// before allocating/decoding base64 and validating magic bytes against the declared image type.
+///
+/// Returns `None` when `text` is not a recognized image data URI (so ordinary text or snippet
+/// examples fall through to normal text paste), `Some(Err(reason))` when the payload exceeds
+/// `max_bytes`, and `Some(Ok(data))` when decoded and validated.
 #[must_use]
-pub(crate) fn parse_pasted_data_uri(text: &str) -> Option<PastedImageData> {
+pub(crate) fn parse_pasted_data_uri(
+    text: &str,
+    max_bytes: usize,
+) -> Option<Result<PastedImageData, String>> {
     let trimmed = text.trim();
-    if trimmed.len() < "data:".len() || !trimmed[..5].eq_ignore_ascii_case("data:") {
+    if !trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data:"))
+    {
         return None;
     }
     let (header, payload) = trimmed[5..].split_once(',')?;
@@ -304,25 +315,44 @@ pub(crate) fn parse_pasted_data_uri(text: &str) -> Option<PastedImageData> {
         _ => return None,
     };
 
-    let compact: String = payload
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect();
-    if compact.is_empty() {
+    let encoded_len = payload
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .count();
+    if encoded_len == 0 {
         return None;
+    }
+    let max_encoded_len = max_bytes.div_ceil(3).saturating_mul(4);
+    if encoded_len > max_encoded_len {
+        return Some(Err(format!(
+            "pasted image data URI exceeds max attachment size ({max_bytes} bytes)"
+        )));
+    }
+
+    let mut compact = String::with_capacity(encoded_len);
+    for ch in payload.chars() {
+        if !ch.is_ascii_whitespace() {
+            compact.push(ch);
+        }
     }
 
     let bytes = BASE64_STANDARD.decode(&compact).ok()?;
+    if bytes.len() > max_bytes {
+        return Some(Err(format!(
+            "pasted image ({} bytes) exceeds max attachment size ({max_bytes} bytes)",
+            bytes.len()
+        )));
+    }
     let sniffed = infer_media_type(None, &bytes);
     if sniffed != media_type {
         return None;
     }
 
-    Some(PastedImageData {
+    Some(Ok(PastedImageData {
         media_type,
         filename,
         bytes,
-    })
+    }))
 }
 
 /// Parses pasted text that looks like one or more local media file paths (for example from
@@ -601,62 +631,74 @@ mod tests {
 
     #[test]
     fn parse_pasted_data_uri_decodes_valid_images_and_rejects_mismatches() {
+        const LIMIT: usize = 1024;
         let png = b"\x89PNG\r\n\x1a\nfake-png";
         let png_uri = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png));
         assert_eq!(
-            parse_pasted_data_uri(&png_uri),
-            Some(PastedImageData {
+            parse_pasted_data_uri(&png_uri, LIMIT),
+            Some(Ok(PastedImageData {
                 media_type: "image/png",
                 filename: "pasted-image.png",
                 bytes: png.to_vec(),
-            })
+            }))
         );
 
         let jpeg = b"\xFF\xD8\xFF\xE0fake-jpg";
         let jpeg_b64 = BASE64_STANDARD.encode(jpeg);
         let wrapped = format!("  DATA:IMAGE/JPEG;BASE64,{jpeg_b64}\n");
         assert_eq!(
-            parse_pasted_data_uri(&wrapped),
-            Some(PastedImageData {
+            parse_pasted_data_uri(&wrapped, LIMIT),
+            Some(Ok(PastedImageData {
                 media_type: "image/jpeg",
                 filename: "pasted-image.jpg",
                 bytes: jpeg.to_vec(),
-            })
+            }))
         );
 
         let webp = b"RIFF\x00\x00\x00\x00WEBPfake";
         let webp_uri = format!("data:image/webp;base64,{}", BASE64_STANDARD.encode(webp));
         assert_eq!(
-            parse_pasted_data_uri(&webp_uri),
-            Some(PastedImageData {
+            parse_pasted_data_uri(&webp_uri, LIMIT),
+            Some(Ok(PastedImageData {
                 media_type: "image/webp",
                 filename: "pasted-image.webp",
                 bytes: webp.to_vec(),
-            })
+            }))
         );
 
         let gif = b"GIF89a-fake";
         let gif_uri = format!("data:image/gif;base64,{}", BASE64_STANDARD.encode(gif));
         assert_eq!(
-            parse_pasted_data_uri(&gif_uri),
-            Some(PastedImageData {
+            parse_pasted_data_uri(&gif_uri, LIMIT),
+            Some(Ok(PastedImageData {
                 media_type: "image/gif",
                 filename: "pasted-image.gif",
                 bytes: gif.to_vec(),
-            })
+            }))
         );
 
-        // Magic bytes do not match declared MIME
-        let bad_magic = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(b"hello"));
-        assert_eq!(parse_pasted_data_uri(&bad_magic), None);
+        assert_eq!(parse_pasted_data_uri("你好", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("🎉🚀✨", LIMIT), None);
+        assert_eq!(parse_pasted_data_uri("日本語テスト", LIMIT), None);
 
-        // Invalid base64 or unsupported MIME
-        assert_eq!(parse_pasted_data_uri("data:image/png;base64,!!!"), None);
+        let oversized_invalid_b64 = format!("data:image/png;base64,{}", "!".repeat(40));
+        let err = parse_pasted_data_uri(&oversized_invalid_b64, 12)
+            .expect("oversized data URI should return Err")
+            .expect_err("expected size error");
+        assert!(err.contains("exceeds max attachment size"));
+
+        let bad_magic = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(b"hello"));
+        assert_eq!(parse_pasted_data_uri(&bad_magic, LIMIT), None);
+
         assert_eq!(
-            parse_pasted_data_uri(&format!(
-                "data:text/plain;base64,{}",
-                BASE64_STANDARD.encode(b"hi")
-            )),
+            parse_pasted_data_uri("data:image/png;base64,!!!", LIMIT),
+            None
+        );
+        assert_eq!(
+            parse_pasted_data_uri(
+                &format!("data:text/plain;base64,{}", BASE64_STANDARD.encode(b"hi")),
+                LIMIT,
+            ),
             None
         );
     }

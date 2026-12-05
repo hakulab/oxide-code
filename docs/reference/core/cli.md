@@ -87,11 +87,11 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 
 Serves the local workstation OS clipboard (images and plain text) over a `0600` Unix domain socket so remote SSH sessions can paste images and text with `Ctrl+V` / `Alt+V` when `OX_CLIPBOARD_SOCK` points to the forwarded socket.
 
-| Flag              | Description                                                                                              |
-| ----------------- | -------------------------------------------------------------------------------------------------------- |
-| `--socket <path>` | Path to bind the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock` or `/tmp/ox-clip.sock`) |
+| Flag              | Description                                                                                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--socket <path>` | Path to bind the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock`, `$XDG_CACHE_HOME/ox/clip.sock`, or `~/.cache/ox/clip.sock`) |
 
-Forward the socket over SSH with `ssh -R ~/.cache/ox/clip.sock:/tmp/ox-clip.sock <host>` and export `OX_CLIPBOARD_SOCK=~/.cache/ox/clip.sock` on the remote host.
+Forward the socket over SSH using an explicit remote path (OpenSSH `-R` does not expand `~`): `ssh -R /run/user/<uid>/ox-clip.sock:/path/to/local/clip.sock <host>` (or `/home/<user>/.cache/ox/clip.sock:...`), then export `OX_CLIPBOARD_SOCK=/run/user/<uid>/ox-clip.sock` on the remote host.
 
 ## Session Database Path
 

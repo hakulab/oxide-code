@@ -892,6 +892,20 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
             source: AttachmentSource::Base64 { data: b64 },
         }
     );
+
+    let mut small_app = App::new("test-model").with_attachment_max_bytes(8);
+    let big_uri = format!("data:image/png;base64,{}", "!".repeat(64));
+    small_app.handle_paste_with_remote(big_uri, false);
+    assert_eq!(small_app.input(), "");
+    assert_eq!(small_app.pending_attachments(), []);
+    let Some(TranscriptEntry::System(msg)) = small_app.entries().last() else {
+        panic!("expected system notice for oversized data URI");
+    };
+    assert!(msg.contains("exceeds max attachment size"));
+
+    let mut utf8_app = App::new("test-model");
+    utf8_app.handle_paste_with_remote("你好 🎉".into(), false);
+    assert_eq!(utf8_app.input(), "你好 🎉");
 }
 
 #[test]

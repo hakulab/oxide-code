@@ -50,8 +50,15 @@ impl App {
         if self.fullscreen.is_some() || self.overlay.is_some() {
             return;
         }
-        if let Some(img) = parse_pasted_data_uri(&text) {
-            self.attach_bytes(&img.bytes, img.media_type, Some(img.filename.to_owned()));
+        if let Some(parsed) = parse_pasted_data_uri(&text, self.composer.attachment_max_bytes) {
+            match parsed {
+                Ok(img) => {
+                    self.attach_bytes(&img.bytes, img.media_type, Some(img.filename.to_owned()));
+                }
+                Err(err) => {
+                    self.push_system_message(format!("failed to attach pasted image: {err}"));
+                }
+            }
             return;
         }
         let media_paths = parse_pasted_file_paths(&text);

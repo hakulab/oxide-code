@@ -245,6 +245,8 @@ pub fn read_clipboard_from_socket(path: &Path, max_bytes: usize) -> Result<Clipb
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
+    const MAX_HEADER_LINE_BYTES: u64 = 4096;
+
     let mut stream = UnixStream::connect(path)
         .with_context(|| format!("failed to connect to clipboard socket {}", path.display()))?;
     let timeout = Duration::from_secs(5);
@@ -261,10 +263,15 @@ pub fn read_clipboard_from_socket(path: &Path, max_bytes: usize) -> Result<Clipb
     let mut reader = BufReader::new(stream);
     let mut header_line = String::new();
     let read = reader
+        .by_ref()
+        .take(MAX_HEADER_LINE_BYTES)
         .read_line(&mut header_line)
         .context("failed to read clipboard socket header")?;
     if read == 0 {
         bail!("clipboard socket closed before sending a response");
+    }
+    if !header_line.ends_with('\n') {
+        bail!("clipboard socket header exceeded {MAX_HEADER_LINE_BYTES} bytes or was truncated");
     }
 
     let header: ClipboardSocketHeader = serde_json::from_str(header_line.trim())
@@ -778,6 +785,45 @@ mod tests {
 
         let err = read_clipboard_from_socket(&sock, 1024 * 1024).expect_err("server error");
         assert!(err.to_string().contains("clipboard is empty"));
+
+        server.join().expect("server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_socket_rejects_oversized_mismatched_magic_and_unsupported_mime() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("ox-clip-edge.sock");
+        let listener = UnixListener::bind(&sock).expect("bind unix socket");
+
+        let server = std::thread::spawn(move || {
+            let raw_responses: [&[u8]; 3] = [
+                b"{\"mime\":\"image/png\",\"len\":99999}\n",
+                b"{\"mime\":\"image/png\",\"len\":5}\nhello",
+                b"{\"mime\":\"application/octet-stream\",\"len\":3}\nabc",
+            ];
+
+            for raw in raw_responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read GET");
+                stream.write_all(raw).expect("write raw response");
+                stream.flush().expect("flush raw response");
+            }
+        });
+
+        let err = read_clipboard_from_socket(&sock, 64).expect_err("oversized len");
+        assert!(err.to_string().contains("exceeds max size"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("mismatched magic");
+        assert!(err.to_string().contains("unrecognized magic bytes"));
+
+        let err = read_clipboard_from_socket(&sock, 1024).expect_err("unsupported mime");
+        assert!(err.to_string().contains("unsupported clipboard MIME type"));
 
         server.join().expect("server thread");
     }
