@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Loader, LoaderContext } from 'astro/loaders';
 import { glob } from 'astro/loaders';
 
+import { isSubPath, toPosixPath } from './paths';
+
 export interface RepoDocsLoaderOptions {
   /** Directory containing repository Markdown docs (relative to website root or absolute). */
   docsDir: string;
@@ -16,13 +18,33 @@ export interface RepoDocsLoaderOptions {
   /** Default branch name for editUrl links. Defaults to 'main'. */
   branch?: string;
   /** Glob patterns (without leading '!') to exclude from docsDir. Defaults to ['README.md']. */
-  exclude?: string[];
+  exclude?: readonly string[];
   /** Website root directory used to resolve relative paths. Defaults to process.cwd(). */
   websiteDir?: string;
 }
 
-function toPosixPath(p: string): string {
-  return p.split(path.sep).join('/');
+type FenceMarker = '`' | '~';
+
+function updateFenceMarker(
+  trimmedLine: string,
+  activeFence: FenceMarker | undefined,
+): { activeFence: FenceMarker | undefined; isFenceLine: boolean } {
+  const fenceChar: FenceMarker | undefined = trimmedLine.startsWith('```')
+    ? '`'
+    : trimmedLine.startsWith('~~~')
+      ? '~'
+      : undefined;
+
+  if (!fenceChar) {
+    return { activeFence, isFenceLine: false };
+  }
+  if (!activeFence) {
+    return { activeFence: fenceChar, isFenceLine: true };
+  }
+  if (activeFence === fenceChar) {
+    return { activeFence: undefined, isFenceLine: true };
+  }
+  return { activeFence, isFenceLine: false };
 }
 
 function stripInlineMarkdown(text: string): string {
@@ -61,15 +83,13 @@ function extractMetadata(
 
   let title = fallbackTitle;
   let h1Index = -1;
-  let inHeadingFence = false;
+  let headingFence: FenceMarker | undefined;
 
   for (let i = 0; i < lines.length; i++) {
     const trimmed = (lines[i] ?? '').trim();
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inHeadingFence = !inHeadingFence;
-      continue;
-    }
-    if (inHeadingFence) {
+    const fence = updateFenceMarker(trimmed, headingFence);
+    headingFence = fence.activeFence;
+    if (fence.isFenceLine || headingFence) {
       continue;
     }
     const match = /^#\s+(.+?)\s*$/.exec(lines[i] ?? '');
@@ -83,18 +103,19 @@ function extractMetadata(
   const bodyLines =
     h1Index >= 0 ? [...lines.slice(0, h1Index), ...lines.slice(h1Index + 1)] : lines;
   const paragraphLines: string[] = [];
-  let inCodeFence = false;
+  let bodyFence: FenceMarker | undefined;
 
   for (const line of bodyLines) {
     const trimmed = line.trim();
-    if (trimmed.startsWith('```')) {
-      inCodeFence = !inCodeFence;
+    const fence = updateFenceMarker(trimmed, bodyFence);
+    bodyFence = fence.activeFence;
+    if (fence.isFenceLine) {
       if (paragraphLines.length > 0) {
         break;
       }
       continue;
     }
-    if (inCodeFence) {
+    if (bodyFence) {
       continue;
     }
     if (trimmed === '') {
@@ -132,10 +153,11 @@ export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
     ? path.resolve(websiteDir, options.repoRoot)
     : path.dirname(absDocsDir);
   const localDocsDir = options.localDocsDir ?? './src/content/docs';
+  const absLocalDocsDir = path.resolve(websiteDir, localDocsDir);
   const branch = options.branch ?? 'main';
   const repoUrl = options.repoUrl.replace(/\/+$/, '');
   const docsRelFromRepo = toPosixPath(path.relative(repoRoot, absDocsDir));
-  const editBase = `${repoUrl}/edit/${branch}/${docsRelFromRepo}/`;
+  const editBase = `${[repoUrl, 'edit', branch, docsRelFromRepo].filter(Boolean).join('/')}/`;
   const excludePatterns = (options.exclude ?? ['README.md']).map((pattern) =>
     pattern.startsWith('!') ? pattern : `!${pattern}`,
   );
@@ -150,27 +172,46 @@ export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
     base: options.docsDir,
   });
 
+  const isLocalEntry = (context: LoaderContext, key: string): boolean => {
+    const filePath = context.store.get(key)?.filePath;
+    if (!filePath) {
+      return false;
+    }
+    const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(websiteDir, filePath);
+    return isSubPath(absLocalDocsDir, absPath);
+  };
+
   return {
     name: 'repo-docs-loader',
     async load(context: LoaderContext) {
-      await localLoader.load(context);
-
-      const localKeys = new Set(context.store.keys());
-
-      const wrappedStore: LoaderContext['store'] = {
+      const localStore: LoaderContext['store'] = {
         ...context.store,
         clear: () => undefined,
         delete: (key: string) => {
-          if (localKeys.has(key)) {
-            return;
+          if (isLocalEntry(context, key)) {
+            context.store.delete(key);
           }
-          context.store.delete(key);
+        },
+      };
+
+      await localLoader.load({
+        ...context,
+        store: localStore,
+      });
+
+      const repoStore: LoaderContext['store'] = {
+        ...context.store,
+        clear: () => undefined,
+        delete: (key: string) => {
+          if (!isLocalEntry(context, key)) {
+            context.store.delete(key);
+          }
         },
       };
 
       const wrappedContext: LoaderContext = {
         ...context,
-        store: wrappedStore,
+        store: repoStore,
         parseData: async (props) => {
           const data: Record<string, unknown> = { ...props.data };
           if (props.filePath) {
@@ -180,10 +221,10 @@ export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
             const rel = toPosixPath(path.relative(absDocsDir, absPath));
             data.editUrl ??= `${editBase}${rel}`;
 
-            if (!data.title) {
+            if (!data.title || !data.description) {
               const raw = await fs.readFile(absPath, 'utf-8');
               const { title, description } = extractMetadata(raw, path.basename(props.id));
-              data.title = title;
+              data.title ??= title;
               if (description) {
                 data.description ??= description;
               }

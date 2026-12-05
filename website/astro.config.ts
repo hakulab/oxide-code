@@ -10,6 +10,7 @@ import starlightLinksValidator from 'starlight-links-validator';
 import { docsAssetsIntegration } from './src/lib/docs-assets-integration';
 import { remarkMermaid } from './src/lib/remark-mermaid';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
+import { SITE_CONFIG } from './src/site.config';
 
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
@@ -22,10 +23,10 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/hakulab/oxide-code',
+          href: SITE_CONFIG.repoUrl,
         },
       ],
-      customCss: ['./src/styles/catppuccin.css'],
+      customCss: ['./src/styles/global.css'],
       components: {
         Head: './src/components/Head.astro',
       },
@@ -95,7 +96,7 @@ export default defineConfig({
       ],
     }),
     docsAssetsIntegration({
-      assetsDir: '../docs/assets',
+      assetsDir: SITE_CONFIG.assetsDir,
     }),
   ],
   markdown: {
@@ -104,10 +105,10 @@ export default defineConfig({
         [
           remarkRepoLinks,
           {
-            docsDir: '../docs',
-            repoRoot: '..',
-            repoUrl: 'https://github.com/hakulab/oxide-code',
-            branch: 'main',
+            docsDir: SITE_CONFIG.docsDir,
+            repoRoot: SITE_CONFIG.repoRoot,
+            repoUrl: SITE_CONFIG.repoUrl,
+            branch: SITE_CONFIG.branch,
           },
         ],
         remarkMermaid,
@@ -118,7 +119,7 @@ export default defineConfig({
     plugins: [tailwindcss()],
     server: {
       fs: {
-        allow: [path.resolve('..')],
+        allow: [path.resolve(SITE_CONFIG.repoRoot)],
       },
     },
   },

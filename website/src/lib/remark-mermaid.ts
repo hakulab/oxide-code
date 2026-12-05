@@ -1,9 +1,5 @@
-import type { Code, Html, Root } from 'mdast';
+import type { Code, Paragraph, Root } from 'mdast';
 import { visit } from 'unist-util-visit';
-
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 
 export function remarkMermaid() {
   return (tree: Root): void => {
@@ -12,11 +8,15 @@ export function remarkMermaid() {
         return;
       }
 
-      const htmlNode: Html = {
-        type: 'html',
-        value: `<pre class="mermaid">${escapeHtml(node.value)}</pre>`,
+      const mermaidNode: Paragraph = {
+        type: 'paragraph',
+        data: {
+          hName: 'pre',
+          hProperties: { className: ['mermaid'] },
+        },
+        children: [{ type: 'text', value: node.value }],
       };
-      parent.children.splice(index, 1, htmlNode);
+      parent.children.splice(index, 1, mermaidNode);
     });
   };
 }

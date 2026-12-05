@@ -8,12 +8,17 @@ import Default from '@astrojs/starlight/components/Head.astro';
 
 <script>
   const CATPPUCCIN_MOCHA_THEME = {
+    darkMode: true,
+    fontFamily: 'var(--sl-font)',
+    textColor: '#cdd6f4',
     primaryColor: '#313244',
     primaryTextColor: '#cdd6f4',
     primaryBorderColor: '#89b4fa',
     lineColor: '#a6adc8',
     secondaryColor: '#181825',
+    secondaryTextColor: '#bac2de',
     tertiaryColor: '#1e1e2e',
+    tertiaryTextColor: '#a6adc8',
     background: '#1e1e2e',
     mainBkg: '#313244',
     clusterBkg: '#181825',
@@ -22,12 +27,17 @@ import Default from '@astrojs/starlight/components/Head.astro';
   };
 
   const CATPPUCCIN_LATTE_THEME = {
+    darkMode: false,
+    fontFamily: 'var(--sl-font)',
+    textColor: '#4c4f69',
     primaryColor: '#e6e9ef',
     primaryTextColor: '#4c4f69',
     primaryBorderColor: '#1e66f5',
     lineColor: '#5c5f77',
     secondaryColor: '#dce0e8',
+    secondaryTextColor: '#5c5f77',
     tertiaryColor: '#eff1f5',
+    tertiaryTextColor: '#6c6f85',
     background: '#eff1f5',
     mainBkg: '#e6e9ef',
     clusterBkg: '#dce0e8',
@@ -35,6 +45,7 @@ import Default from '@astrojs/starlight/components/Head.astro';
     edgeLabelBackground: '#eff1f5',
   };
 
+  const mermaidSources = new WeakMap<HTMLElement, string>();
   let renderInFlight = false;
   let renderPending = false;
 
@@ -57,11 +68,13 @@ import Default from '@astrojs/starlight/components/Head.astro';
     });
 
     for (const block of blocks) {
-      if (!block.dataset.mermaidSource) {
-        block.dataset.mermaidSource = block.textContent ?? '';
+      let source = mermaidSources.get(block);
+      if (source === undefined) {
+        source = block.textContent ?? '';
+        mermaidSources.set(block, source);
       }
       block.removeAttribute('data-processed');
-      block.textContent = block.dataset.mermaidSource;
+      block.textContent = source;
     }
 
     await mermaid.run({ nodes: blocks });
@@ -78,6 +91,8 @@ import Default from '@astrojs/starlight/components/Head.astro';
         renderPending = false;
         await runMermaidRender();
       } while (renderPending);
+    } catch (error) {
+      console.error('Failed to render Mermaid diagrams:', error);
     } finally {
       renderInFlight = false;
     }
@@ -86,14 +101,12 @@ import Default from '@astrojs/starlight/components/Head.astro';
   void renderMermaidDiagrams();
 
   if (document.querySelector('pre.mermaid')) {
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.attributeName === 'data-theme') {
-          void renderMermaidDiagrams();
-          break;
-        }
-      }
+    const observer = new MutationObserver(() => {
+      void renderMermaidDiagrams();
     });
-    observer.observe(document.documentElement, { attributes: true });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
   }
 </script>

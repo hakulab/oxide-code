@@ -1,7 +1,9 @@
 import path from 'node:path';
 
-import type { Image, Link, Root } from 'mdast';
+import type { Definition, Image, Link, Root } from 'mdast';
 import { visit } from 'unist-util-visit';
+
+import { isSubPath, toPosixPath } from './paths';
 
 export interface RemarkRepoLinksOptions {
   /** Directory containing repository Markdown docs (relative to websiteDir or absolute). */
@@ -20,10 +22,6 @@ export interface RemarkRepoLinksOptions {
   websiteDir?: string;
 }
 
-function toPosixPath(p: string): string {
-  return p.split(path.sep).join('/');
-}
-
 function isRelativeUrl(url: string): boolean {
   return (
     url.length > 0 &&
@@ -31,11 +29,6 @@ function isRelativeUrl(url: string): boolean {
     !url.startsWith('/') &&
     !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
   );
-}
-
-function isSubPath(parent: string, child: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 interface VFileLike {
@@ -77,14 +70,14 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
       tree.children.splice(firstH1Index, 1);
     }
 
-    visit(tree, 'link', (node: Link) => {
-      if (!isRelativeUrl(node.url)) {
-        return;
+    const rewriteLinkUrl = (url: string): string => {
+      if (!isRelativeUrl(url)) {
+        return url;
       }
 
-      const hashIndex = node.url.indexOf('#');
-      const beforeHash = hashIndex >= 0 ? node.url.slice(0, hashIndex) : node.url;
-      const hash = hashIndex >= 0 ? node.url.slice(hashIndex) : '';
+      const hashIndex = url.indexOf('#');
+      const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+      const hash = hashIndex >= 0 ? url.slice(hashIndex) : '';
 
       const queryIndex = beforeHash.indexOf('?');
       const targetPath = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
@@ -92,40 +85,53 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
       const suffix = `${query}${hash}`;
 
       if (!targetPath) {
-        return;
+        return url;
       }
 
       const absTarget = path.resolve(fileDir, targetPath);
 
+      if (absTarget === docsRoot) {
+        return `/${suffix}`;
+      }
+
       if (isSubPath(docsRoot, absTarget)) {
         const relFromDocs = toPosixPath(path.relative(docsRoot, absTarget));
         if (relFromDocs === 'README.md' || relFromDocs === 'index.md') {
-          node.url = `/${suffix}`;
-          return;
+          return `/${suffix}`;
         }
         if (relFromDocs.endsWith('/index.md')) {
-          node.url = `/${relFromDocs.slice(0, -'index.md'.length)}${suffix}`;
-          return;
+          return `/${relFromDocs.slice(0, -'index.md'.length)}${suffix}`;
         }
         if (relFromDocs.endsWith('.md')) {
-          node.url = `/${relFromDocs.slice(0, -3)}/${suffix}`;
-          return;
+          return `/${relFromDocs.slice(0, -3)}/${suffix}`;
         }
         if (relFromDocs.startsWith(`${assetsSubdir}/`)) {
-          node.url = `/${relFromDocs}${suffix}`;
-          return;
+          return `/${relFromDocs}${suffix}`;
         }
-        node.url = `${repoUrl}/blob/${branch}/${docsRelFromRepo}/${relFromDocs}${suffix}`;
-        return;
+        const kind = targetPath.endsWith('/') ? 'tree' : 'blob';
+        const repoPath = [docsRelFromRepo, relFromDocs].filter(Boolean).join('/');
+        return `${repoUrl}/${kind}/${branch}/${repoPath}${suffix}`;
+      }
+
+      if (absTarget === repoRoot) {
+        return `${repoUrl}/tree/${branch}${suffix}`;
       }
 
       if (!isSubPath(repoRoot, absTarget)) {
-        return;
+        return url;
       }
 
       const relFromRepo = toPosixPath(path.relative(repoRoot, absTarget));
       const kind = targetPath.endsWith('/') ? 'tree' : 'blob';
-      node.url = `${repoUrl}/${kind}/${branch}/${relFromRepo}${suffix}`;
+      return `${repoUrl}/${kind}/${branch}/${relFromRepo}${suffix}`;
+    };
+
+    visit(tree, 'link', (node: Link) => {
+      node.url = rewriteLinkUrl(node.url);
+    });
+
+    visit(tree, 'definition', (node: Definition) => {
+      node.url = rewriteLinkUrl(node.url);
     });
 
     visit(tree, 'image', (node: Image) => {

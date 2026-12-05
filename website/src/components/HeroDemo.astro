@@ -2,14 +2,27 @@
 export interface Props {
   src?: string;
   alt?: string;
+  width?: number;
+  height?: number;
 }
 
 const {
   src = '/assets/demo/ox-demo.webp',
   alt = 'oxide-code terminal UI demo running an agent session',
+  width = 3839,
+  height = 2940,
 } = Astro.props;
 ---
 
-<div class="mx-auto mt-8 mb-12 max-w-5xl overflow-hidden rounded-xl border border-(--sl-color-hairline) shadow-[0_20px_48px_rgba(0,0,0,0.28)]">
-  <img class="block h-auto w-full" src={src} alt={alt} loading="eager" decoding="async" />
+<div class="mx-auto mt-8 mb-12 max-w-5xl overflow-hidden rounded-xl border border-(--sl-color-hairline) shadow-[0_12px_32px_rgba(76,79,105,0.14)] dark:shadow-[0_20px_48px_rgba(0,0,0,0.35)]">
+  <img
+    class="block h-auto w-full"
+    src={src}
+    alt={alt}
+    width={width}
+    height={height}
+    loading="eager"
+    decoding="async"
+    fetchpriority="high"
+  />
 </div>

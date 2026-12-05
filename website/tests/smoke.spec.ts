@@ -44,7 +44,9 @@ test.describe('oxide-code docs smoke tests', () => {
     });
   });
 
-  test('getting-started and themes pages load with SVGs and zero errors', async ({ page }) => {
+  test('getting-started and themes pages load with SVGs, source links, and editUrl', async ({
+    page,
+  }) => {
     const errors: string[] = [];
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -67,6 +69,64 @@ test.describe('oxide-code docs smoke tests', () => {
         .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
         .toBe(true);
     }
+
+    await expect(
+      page
+        .locator(
+          'a[href="https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml"]',
+        )
+        .first(),
+    ).toBeVisible();
+
+    await expect(
+      page.locator(
+        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/reference/tui/themes.md"]',
+      ),
+    ).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('architecture overview renders Mermaid SVG across dark and light theme toggles', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        errors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/architecture/overview/');
+    await expect(page.locator('h1')).toContainText('Architecture Overview');
+
+    const mermaidSvg = page.locator('pre.mermaid svg').first();
+    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
+    const darkBox = await mermaidSvg.boundingBox();
+    expect(darkBox?.width ?? 0).toBeGreaterThan(0);
+    expect(darkBox?.height ?? 0).toBeGreaterThan(0);
+
+    const themeSelect = page.locator('starlight-theme-select select').first();
+    await themeSelect.selectOption('light');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
+    const lightBox = await mermaidSvg.boundingBox();
+    expect(lightBox?.width ?? 0).toBeGreaterThan(0);
+    expect(lightBox?.height ?? 0).toBeGreaterThan(0);
+
+    await themeSelect.selectOption('dark');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(mermaidSvg).toBeVisible({ timeout: 15_000 });
+    const darkBoxAfter = await mermaidSvg.boundingBox();
+    expect(darkBoxAfter?.width ?? 0).toBeGreaterThan(0);
+    expect(darkBoxAfter?.height ?? 0).toBeGreaterThan(0);
+
+    await expect(
+      page.locator(
+        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/architecture/overview.md"]',
+      ),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });
