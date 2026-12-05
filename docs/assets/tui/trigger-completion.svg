@@ -13,16 +13,16 @@
     <g>
       <rect x="281.2" y="82" width="296.4" height="18" fill="#313244"/>
       <rect x="23.8" y="262" width="639.6" height="18" fill="#b4befe"/>
-      <rect x="23.8" y="388" width="117.0" height="18" fill="#b4befe"/>
-      <rect x="164.2" y="388" width="31.2" height="18" fill="#89b4fa"/>
+      <rect x="31.6" y="388" width="117.0" height="18" fill="#b4befe"/>
+      <rect x="172.0" y="388" width="31.2" height="18" fill="#89b4fa"/>
     </g>
     <g>
       <rect x="16.00" y="342.40" width="686.40" height="1.20" fill="#b4befe"/>
       <rect x="16.00" y="378.40" width="686.40" height="1.20" fill="#b4befe"/>
-      <path d="M 24.30 388.00 L 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 L 24.30 406.00 Z" fill="#b4befe"/>
-      <path d="M 140.30 388.00 L 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 L 140.30 406.00 Z" fill="#b4befe"/>
-      <path d="M 164.70 388.00 L 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 L 164.70 406.00 Z" fill="#89b4fa"/>
-      <path d="M 194.90 388.00 L 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 L 194.90 406.00 Z" fill="#89b4fa"/>
+      <path d="M 32.10 388.00 L 31.60 388.00 A 7.80 9.00 0 0 0 31.60 406.00 L 32.10 406.00 Z" fill="#b4befe"/>
+      <path d="M 148.10 388.00 L 148.60 388.00 A 7.80 9.00 0 0 1 148.60 406.00 L 148.10 406.00 Z" fill="#b4befe"/>
+      <path d="M 172.50 388.00 L 172.00 388.00 A 7.80 9.00 0 0 0 172.00 406.00 L 172.50 406.00 Z" fill="#89b4fa"/>
+      <path d="M 202.70 388.00 L 203.20 388.00 A 7.80 9.00 0 0 1 203.20 406.00 L 202.70 406.00 Z" fill="#89b4fa"/>
     </g>
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
       <text y="59" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Where is the TUI statusline rendered?                                                </tspan></text>
@@ -32,8 +32,8 @@
       <text y="293" xml:space="preserve"><tspan x="23.8" textLength="600.6" lengthAdjust="spacing" fill="#6c7086">  [file] @crates/ox-tui/src/render/markdown.rs    Streaming Markdown renderer</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="23.8" textLength="600.6" lengthAdjust="spacing" fill="#6c7086">  [file] @crates/ox-tui/src/render/composer.rs    Input box, chips, and hints</tspan></text>
       <text y="329" xml:space="preserve"><tspan x="23.8" textLength="600.6" lengthAdjust="spacing" fill="#6c7086">  [file] @crates/ox-tui/src/render/overlay.rs     Palette and picker overlays</tspan></text>
-      <text y="365" xml:space="preserve"><tspan x="16.0" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="31.6" textLength="670.8" lengthAdjust="spacing" fill="#cdd6f4">Compare @crates/ox-tui/src/render/                                                    </tspan></text>
-      <text y="401" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 4%</tspan></text>
+      <text y="365" xml:space="preserve"><tspan x="23.8" textLength="15.6" lengthAdjust="spacing" fill="#74c7ec" font-weight="bold">❯ </tspan><tspan x="39.4" textLength="663.0" lengthAdjust="spacing" fill="#cdd6f4">Compare @crates/ox-tui/src/render/                                                   </tspan></text>
+      <text y="401" xml:space="preserve"><tspan x="31.6" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="172.0" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 4%</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="417" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>

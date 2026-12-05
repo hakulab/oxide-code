@@ -317,15 +317,22 @@ fn render_plain_bar(
         theme,
         separator: ctx.separator,
     };
-    let mut spans = render_segments(&config.left, &seg_ctx);
+    let left_spans = render_segments(&config.left, &seg_ctx);
     let right_spans = render_segments(&config.right, &seg_ctx);
+    if left_spans.is_empty() && right_spans.is_empty() {
+        return Line::default();
+    }
+
+    let mut spans = Vec::with_capacity(left_spans.len() + 1);
+    spans.push(Span::raw(" "));
+    spans.extend(left_spans);
 
     append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
             width: ctx.width,
-            trailing_pad: 0,
+            trailing_pad: 1,
             min_gap: 2,
             gap_style: None,
         },

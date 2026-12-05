@@ -331,7 +331,7 @@ fn parse_ansi_line_handles_sgr_colors_modifiers_and_incomplete_sequences() {
 fn build_statusline_supports_plain_and_powerline_styles() {
     let theme = Theme::default();
 
-    // Plain style: flush-left (no leading space), bold accent model fg with no bg fill.
+    // Plain style: 1-cell left+right margin, bold accent model fg with no bg fill.
     let mut plain_app = App::new("gemini-4")
         .with_context_window(100_000)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
@@ -344,13 +344,15 @@ fn build_statusline_supports_plain_and_powerline_styles() {
 
     let plain_line = build_statusline(&plain_app, render_ctx(&theme, false), 40);
     let plain_text = line_text(&plain_line);
-    assert!(plain_text.starts_with("gemini-4"));
+    assert!(plain_text.starts_with(" gemini-4"));
     assert!(plain_text.contains("Ctx: 25%"));
     assert!(plain_text.ends_with("thinking"));
-    assert_eq!(plain_line.spans[0].style.fg, theme.chrome.border_focused.fg);
-    assert_eq!(plain_line.spans[0].style.bg, None);
+    assert_eq!(plain_line.width(), 39);
+    assert_eq!(plain_line.spans[0].content.as_ref(), " ");
+    assert_eq!(plain_line.spans[1].style.fg, theme.chrome.border_focused.fg);
+    assert_eq!(plain_line.spans[1].style.bg, None);
     assert!(
-        plain_line.spans[0]
+        plain_line.spans[1]
             .style
             .add_modifier
             .contains(Modifier::BOLD)
@@ -409,8 +411,8 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         assert_eq!(parsed.style, expected, "input: {raw:?}");
     }
 
-    // Narrow widths (width = 5 and width = 0) never panic and keep at least 1-space gap.
-    for width in [5_u16, 0_u16] {
+    // Narrow widths (5, 1, and 0) never panic and keep at least 1-space gap.
+    for width in [5_u16, 1_u16, 0_u16] {
         for app in [&plain_app, &pl_app] {
             let narrow_text = line_text(&build_statusline(app, render_ctx(&theme, false), width));
             assert!(narrow_text.contains("gemini-4"));
@@ -433,13 +435,14 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     }));
     app.submit_user_message("hi".into(), Vec::new());
 
-    // Unicode mode: flush-left opening cap, rounded pill caps, and 1-cell Unicode icons.
+    // Unicode mode: 1-cell left+right margin, rounded pill caps, and 1-cell Unicode icons.
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
     let text = line_text(&line);
-    assert!(text.starts_with("\u{e0b6}gemini-4\u{e0b4}"));
+    assert!(text.starts_with(" \u{e0b6}gemini-4\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◕ 62%\u{e0b4}"));
     assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
+    assert_eq!(line.width(), 79);
 
     // Model pill uses overlay.selected bg + fg + BOLD.
     let model_span = line
@@ -483,7 +486,7 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     assert!(!ascii_text.contains('\u{e0b4}'));
 
     // Narrow widths never panic and preserve segments.
-    for width in [5_u16, 0_u16] {
+    for width in [5_u16, 1_u16, 0_u16] {
         let narrow_text = line_text(&build_statusline(&app, render_ctx(&theme, true), width));
         assert!(narrow_text.contains("gemini-4"));
         assert!(narrow_text.contains("◌ thinking"));
@@ -523,8 +526,10 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
         })
         .expect("draw pill statusline");
     let pill_buf = pill_term.backend().buffer();
-    assert_eq!(pill_buf[(0, 0)].symbol(), "\u{e0b6}");
+    assert_eq!(pill_buf[(0, 0)].symbol(), " ");
     assert_eq!(pill_buf[(0, 0)].bg, Color::Reset);
+    assert_eq!(pill_buf[(1, 0)].symbol(), "\u{e0b6}");
+    assert_eq!(pill_buf[(1, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].fg, expected_fg);
 
