@@ -163,51 +163,6 @@ impl AnthropicSseParser {
         }
     }
 
-    fn handle_message_delta(
-        &mut self,
-        delta: Option<AnthropicMessageDelta>,
-        usage: Option<AnthropicUsage>,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        if let Some(reason) = delta.and_then(|d| d.stop_reason) {
-            self.stop_reason = Some(match reason.as_str() {
-                "end_turn" => StopReason::EndTurn,
-                "tool_use" => StopReason::ToolUse,
-                "max_tokens" => StopReason::MaxTokens,
-                "stop_sequence" => StopReason::StopSequence,
-                other => StopReason::Other(other.to_owned()),
-            });
-        }
-        if let Some(usage) = usage {
-            pending.push_back(Ok(ResponseEvent::Usage(Usage {
-                input_tokens: usage.input.unwrap_or(self.input_tokens),
-                output_tokens: usage.output.unwrap_or(0),
-                reasoning_tokens: usage
-                    .output_tokens_details
-                    .and_then(|d| d.thinking_tokens)
-                    .unwrap_or(0),
-                cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
-                cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
-            })));
-        }
-    }
-
-    fn handle_message_stop(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
-        let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
-        pending.push_back(Ok(ResponseEvent::Done(reason)));
-    }
-
-    fn handle_error(
-        error: &AnthropicStreamError,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        let kind = error.error_type.as_deref().unwrap_or("unknown_error");
-        let message = error.message.as_deref().unwrap_or("no error message");
-        pending.push_back(Err(ClientError::StreamParse(format!(
-            "Anthropic stream error ({kind}): {message}"
-        ))));
-    }
-
     fn handle_content_block_start(
         &mut self,
         content_block: AnthropicStartBlock,
@@ -328,6 +283,51 @@ impl AnthropicSseParser {
                 Err(err) => pending.push_back(Err(err)),
             }
         }
+    }
+
+    fn handle_message_delta(
+        &mut self,
+        delta: Option<AnthropicMessageDelta>,
+        usage: Option<AnthropicUsage>,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(reason) = delta.and_then(|d| d.stop_reason) {
+            self.stop_reason = Some(match reason.as_str() {
+                "end_turn" => StopReason::EndTurn,
+                "tool_use" => StopReason::ToolUse,
+                "max_tokens" => StopReason::MaxTokens,
+                "stop_sequence" => StopReason::StopSequence,
+                other => StopReason::Other(other.to_owned()),
+            });
+        }
+        if let Some(usage) = usage {
+            pending.push_back(Ok(ResponseEvent::Usage(Usage {
+                input_tokens: usage.input.unwrap_or(self.input_tokens),
+                output_tokens: usage.output.unwrap_or(0),
+                reasoning_tokens: usage
+                    .output_tokens_details
+                    .and_then(|d| d.thinking_tokens)
+                    .unwrap_or(0),
+                cache_read_tokens: usage.cache_read.unwrap_or(self.cache_read_tokens),
+                cache_write_tokens: usage.cache_creation.unwrap_or(self.cache_write_tokens),
+            })));
+        }
+    }
+
+    fn handle_message_stop(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        let reason = self.stop_reason.take().unwrap_or(StopReason::EndTurn);
+        pending.push_back(Ok(ResponseEvent::Done(reason)));
+    }
+
+    fn handle_error(
+        error: &AnthropicStreamError,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        let kind = error.error_type.as_deref().unwrap_or("unknown_error");
+        let message = error.message.as_deref().unwrap_or("no error message");
+        pending.push_back(Err(ClientError::StreamParse(format!(
+            "Anthropic stream error ({kind}): {message}"
+        ))));
     }
 }
 
@@ -809,124 +809,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn serializes_tool_result_and_thinking_replay_request() {
-        let req = Request {
-            model: "claude-sonnet-5-5".into(),
-            system: Some("You are helpful.".into()),
-            messages: vec![
-                Message::user("Read Cargo.toml"),
-                Message {
-                    role: Role::Assistant,
-                    content: vec![
-                        ContentBlock::Reasoning {
-                            text: "Need to inspect Cargo.toml".into(),
-                            signature: Some("sig-replay".into()),
-                        },
-                        ContentBlock::RedactedReasoning {
-                            data: "redacted-replay-blob".into(),
-                        },
-                        ContentBlock::ToolCall {
-                            id: "tool_use_99".into(),
-                            name: "read_file".into(),
-                            arguments: serde_json::json!({"path": "Cargo.toml"}),
-                            thought_signature: None,
-                        },
-                    ],
-                },
-                Message {
-                    role: Role::User,
-                    content: vec![ContentBlock::ToolResult {
-                        call_id: "tool_use_99".into(),
-                        content: "[workspace]".into(),
-                        is_error: true,
-                    }],
-                },
-            ],
-            tools: vec![ToolSpec {
-                name: "read_file".into(),
-                description: "Read a file.".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                deferred: false,
-            }],
-            max_output_tokens: None,
-            reasoning_effort: Some(ReasoningEffort::Max),
-        };
-
-        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
-        assert_eq!(encoded["model"], "claude-sonnet-5-5");
-        assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
-        assert_eq!(encoded["system"], "You are helpful.");
-        assert_eq!(encoded["thinking"]["type"], "adaptive");
-        assert_eq!(encoded["thinking"]["display"], "summarized");
-        assert_eq!(encoded["output_config"]["effort"], "max");
-        assert_eq!(encoded["cache_control"]["type"], "ephemeral");
-        assert_eq!(encoded["stream"], true);
-
-        let thinking = &encoded["messages"][1]["content"][0];
-        assert_eq!(thinking["type"], "thinking");
-        assert_eq!(thinking["thinking"], "Need to inspect Cargo.toml");
-        assert_eq!(thinking["signature"], "sig-replay");
-
-        let redacted = &encoded["messages"][1]["content"][1];
-        assert_eq!(redacted["type"], "redacted_thinking");
-        assert_eq!(redacted["data"], "redacted-replay-blob");
-
-        let tool_use = &encoded["messages"][1]["content"][2];
-        assert_eq!(tool_use["type"], "tool_use");
-        assert_eq!(tool_use["id"], "tool_use_99");
-        assert_eq!(tool_use["name"], "read_file");
-        assert_eq!(tool_use["input"]["path"], "Cargo.toml");
-
-        let tool_result = &encoded["messages"][2]["content"][0];
-        assert_eq!(tool_result["type"], "tool_result");
-        assert_eq!(tool_result["tool_use_id"], "tool_use_99");
-        assert_eq!(tool_result["content"], "[workspace]");
-        assert_eq!(tool_result["is_error"], true);
-
-        assert_eq!(encoded["tools"][0]["name"], "read_file");
-        assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
-
-        let mut xhigh_req = req.clone();
-        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
-        let xhigh_encoded =
-            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req).unwrap()).unwrap();
-        assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
-
-        let mut off_req = req;
-        off_req.reasoning_effort = Some(ReasoningEffort::Off);
-        let off_encoded =
-            serde_json::to_value(AnthropicRequest::from_request(&off_req).unwrap()).unwrap();
-        assert_eq!(off_encoded["thinking"]["type"], "disabled");
-        assert!(off_encoded["thinking"].get("display").is_none());
-        assert!(off_encoded.get("output_config").is_none());
-    }
-
-    #[tokio::test]
-    async fn sse_buffer_handles_split_utf8_across_chunks() {
-        let line = indoc! {r#"
-            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}
-
-        "#};
-        let bytes = line.as_bytes();
-        // Split right in the middle of the multi-byte UTF-8 character '你'.
-        let split_at = line.find('你').unwrap() + 1;
-
-        let events = crate::client::collect_sse_chunks(
-            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
-            AnthropicSseParser {
-                active_block: Some(ActiveBlock::Text),
-                ..AnthropicSseParser::default()
-            },
-        )
-        .await;
-
-        assert_eq!(
-            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![ResponseEvent::TextDelta("你好".into())]
-        );
-    }
-
     #[tokio::test]
     async fn handles_max_tokens_stop_reason_and_v1_base_url() {
         let server = MockServer::start().await;
@@ -1035,6 +917,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sse_buffer_handles_split_utf8_across_chunks() {
+        let line = indoc! {r#"
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}
+
+        "#};
+        let bytes = line.as_bytes();
+        // Split right in the middle of the multi-byte UTF-8 character '你'.
+        let split_at = line.find('你').unwrap() + 1;
+
+        let events = crate::client::collect_sse_chunks(
+            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
+            AnthropicSseParser {
+                active_block: Some(ActiveBlock::Text),
+                ..AnthropicSseParser::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            vec![ResponseEvent::TextDelta("你好".into())]
+        );
+    }
+
+    #[tokio::test]
     async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
         let chunk = indoc! {r#"
             data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"get_weather","input":{"city":"Tokyo"}}}
@@ -1078,6 +985,99 @@ mod tests {
         .await;
         let err = events.remove(0).unwrap_err();
         assert!(matches!(err, ClientError::StreamParse(ref msg) if msg.contains("read_file")));
+    }
+
+    #[test]
+    fn serializes_tool_result_and_thinking_replay_request() {
+        let req = Request {
+            model: "claude-sonnet-5-5".into(),
+            system: Some("You are helpful.".into()),
+            messages: vec![
+                Message::user("Read Cargo.toml"),
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Reasoning {
+                            text: "Need to inspect Cargo.toml".into(),
+                            signature: Some("sig-replay".into()),
+                        },
+                        ContentBlock::RedactedReasoning {
+                            data: "redacted-replay-blob".into(),
+                        },
+                        ContentBlock::ToolCall {
+                            id: "tool_use_99".into(),
+                            name: "read_file".into(),
+                            arguments: serde_json::json!({"path": "Cargo.toml"}),
+                            thought_signature: None,
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        call_id: "tool_use_99".into(),
+                        content: "[workspace]".into(),
+                        is_error: true,
+                    }],
+                },
+            ],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "Read a file.".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                deferred: false,
+            }],
+            max_output_tokens: None,
+            reasoning_effort: Some(ReasoningEffort::Max),
+        };
+
+        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(encoded["model"], "claude-sonnet-5-5");
+        assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert_eq!(encoded["system"], "You are helpful.");
+        assert_eq!(encoded["thinking"]["type"], "adaptive");
+        assert_eq!(encoded["thinking"]["display"], "summarized");
+        assert_eq!(encoded["output_config"]["effort"], "max");
+        assert_eq!(encoded["cache_control"]["type"], "ephemeral");
+        assert_eq!(encoded["stream"], true);
+
+        let thinking = &encoded["messages"][1]["content"][0];
+        assert_eq!(thinking["type"], "thinking");
+        assert_eq!(thinking["thinking"], "Need to inspect Cargo.toml");
+        assert_eq!(thinking["signature"], "sig-replay");
+
+        let redacted = &encoded["messages"][1]["content"][1];
+        assert_eq!(redacted["type"], "redacted_thinking");
+        assert_eq!(redacted["data"], "redacted-replay-blob");
+
+        let tool_use = &encoded["messages"][1]["content"][2];
+        assert_eq!(tool_use["type"], "tool_use");
+        assert_eq!(tool_use["id"], "tool_use_99");
+        assert_eq!(tool_use["name"], "read_file");
+        assert_eq!(tool_use["input"]["path"], "Cargo.toml");
+
+        let tool_result = &encoded["messages"][2]["content"][0];
+        assert_eq!(tool_result["type"], "tool_result");
+        assert_eq!(tool_result["tool_use_id"], "tool_use_99");
+        assert_eq!(tool_result["content"], "[workspace]");
+        assert_eq!(tool_result["is_error"], true);
+
+        assert_eq!(encoded["tools"][0]["name"], "read_file");
+        assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
+
+        let mut xhigh_req = req.clone();
+        xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
+        let xhigh_encoded =
+            serde_json::to_value(AnthropicRequest::from_request(&xhigh_req).unwrap()).unwrap();
+        assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
+
+        let mut off_req = req;
+        off_req.reasoning_effort = Some(ReasoningEffort::Off);
+        let off_encoded =
+            serde_json::to_value(AnthropicRequest::from_request(&off_req).unwrap()).unwrap();
+        assert_eq!(off_encoded["thinking"]["type"], "disabled");
+        assert!(off_encoded["thinking"].get("display").is_none());
+        assert!(off_encoded.get("output_config").is_none());
     }
 
     #[test]

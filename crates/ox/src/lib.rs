@@ -207,6 +207,17 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum SessionsCommand {
+    /// List persisted sessions ordered by last update time.
+    List,
+    /// Delete a persisted session and its messages.
+    Delete {
+        /// Identifier of the session to delete.
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum McpCommand {
     /// List available MCP tools.
     List {
@@ -220,17 +231,6 @@ enum McpCommand {
         tool: String,
         /// JSON arguments object (reads from stdin when omitted or `-`).
         arguments: Option<String>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-enum SessionsCommand {
-    /// List persisted sessions ordered by last update time.
-    List,
-    /// Delete a persisted session and its messages.
-    Delete {
-        /// Identifier of the session to delete.
-        id: String,
     },
 }
 
@@ -272,6 +272,18 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     run_complete(&*wire, req).await
 }
 
+fn run_sessions_command(
+    action: SessionsCommand,
+    session_db: Option<PathBuf>,
+    stdout: impl std::io::Write,
+) -> Result<()> {
+    let store = open_session_store(session_db)?;
+    match action {
+        SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
+    }
+}
+
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
     let socket_path = resolve_socket_path(socket)?;
     match action {
@@ -287,18 +299,6 @@ async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<
             )
             .await
         }
-    }
-}
-
-fn run_sessions_command(
-    action: SessionsCommand,
-    session_db: Option<PathBuf>,
-    stdout: impl std::io::Write,
-) -> Result<()> {
-    let store = open_session_store(session_db)?;
-    match action {
-        SessionsCommand::List => run_sessions_list(&store, stdout),
-        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
 }
 

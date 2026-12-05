@@ -62,17 +62,6 @@ where
         Ok(())
     }
 
-    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
-        match ox_jsonrpc::parse_request(line) {
-            Ok(req) => Ok(Some(req)),
-
-            Err(err_resp) => {
-                ox_jsonrpc::write_message(&mut self.writer, &err_resp).await?;
-                Ok(None)
-            }
-        }
-    }
-
     async fn handle_line(&mut self, line: &str) -> Result<bool> {
         let Some(req) = self.parse_request(line).await? else {
             return Ok(false);
@@ -206,6 +195,40 @@ where
         Ok(outcome.should_exit)
     }
 
+    async fn handle_session_cancel(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        if !self.sessions.contains_key(&parsed.session_id) {
+            self.write_error(
+                id,
+                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if let Some(id) = id {
+            self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_shutdown(&mut self, id: Option<Value>) -> Result<()> {
+        if let Some(id) = id {
+            self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
     async fn prepare_prompt_turn(
         &mut self,
         id: Option<&Value>,
@@ -330,72 +353,6 @@ where
         }))
     }
 
-    async fn handle_in_flight_line(
-        &mut self,
-        line: &str,
-        session_id: &str,
-    ) -> Result<InFlightAction> {
-        let Some(req) = self.parse_request(line).await? else {
-            return Ok(InFlightAction::Continue);
-        };
-
-        if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
-            if let Some(cancel_id) = req.id {
-                self.write_result(cancel_id, json!({})).await?;
-            }
-            return Ok(InFlightAction::Cancel);
-        }
-
-        if req.method == "shutdown" {
-            return Ok(InFlightAction::Shutdown(req.id));
-        }
-
-        self.write_error(
-            req.id,
-            RpcError::invalid_request(format!(
-                "cannot handle `{}` while a prompt is in flight",
-                req.method
-            )),
-        )
-        .await?;
-
-        Ok(InFlightAction::Continue)
-    }
-
-    async fn handle_session_cancel(
-        &mut self,
-        id: Option<Value>,
-        params: Option<Value>,
-    ) -> Result<()> {
-        let Some(parsed) = self
-            .parse_params::<SessionCancelParams>(id.as_ref(), params)
-            .await?
-        else {
-            return Ok(());
-        };
-
-        if !self.sessions.contains_key(&parsed.session_id) {
-            self.write_error(
-                id,
-                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-            )
-            .await?;
-            return Ok(());
-        }
-
-        if let Some(id) = id {
-            self.write_result(id, json!({})).await?;
-        }
-        Ok(())
-    }
-
-    async fn handle_shutdown(&mut self, id: Option<Value>) -> Result<()> {
-        if let Some(id) = id {
-            self.write_result(id, json!({})).await?;
-        }
-        Ok(())
-    }
-
     async fn handle_agent_event(
         &mut self,
         session_id: &str,
@@ -450,46 +407,47 @@ where
         }
     }
 
-    async fn write_tool_call_start(
+    async fn handle_in_flight_line(
         &mut self,
+        line: &str,
         session_id: &str,
-        call_id: &str,
-        name: &str,
-        arguments: Value,
-    ) -> Result<()> {
-        self.write_session_update(
-            session_id,
-            json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": call_id,
-                "title": name,
-                "status": "in_progress",
-                "rawInput": arguments,
-            }),
+    ) -> Result<InFlightAction> {
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(InFlightAction::Continue);
+        };
+
+        if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
+            if let Some(cancel_id) = req.id {
+                self.write_result(cancel_id, json!({})).await?;
+            }
+            return Ok(InFlightAction::Cancel);
+        }
+
+        if req.method == "shutdown" {
+            return Ok(InFlightAction::Shutdown(req.id));
+        }
+
+        self.write_error(
+            req.id,
+            RpcError::invalid_request(format!(
+                "cannot handle `{}` while a prompt is in flight",
+                req.method
+            )),
         )
-        .await
+        .await?;
+
+        Ok(InFlightAction::Continue)
     }
 
-    async fn write_tool_call_result(
-        &mut self,
-        session_id: &str,
-        call_id: &str,
-        name: &str,
-        content: &str,
-        is_error: bool,
-    ) -> Result<()> {
-        let status = if is_error { "failed" } else { "completed" };
-        self.write_session_update(
-            session_id,
-            json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": call_id,
-                "title": name,
-                "status": status,
-                "rawOutput": content,
-            }),
-        )
-        .await
+    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
+        match ox_jsonrpc::parse_request(line) {
+            Ok(req) => Ok(Some(req)),
+
+            Err(err_resp) => {
+                ox_jsonrpc::write_message(&mut self.writer, &err_resp).await?;
+                Ok(None)
+            }
+        }
     }
 
     async fn parse_params<T: for<'de> Deserialize<'de>>(
@@ -531,6 +489,48 @@ where
             json!({
                 "sessionUpdate": session_update,
                 "content": { "type": "text", "text": text },
+            }),
+        )
+        .await
+    }
+
+    async fn write_tool_call_start(
+        &mut self,
+        session_id: &str,
+        call_id: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<()> {
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": name,
+                "status": "in_progress",
+                "rawInput": arguments,
+            }),
+        )
+        .await
+    }
+
+    async fn write_tool_call_result(
+        &mut self,
+        session_id: &str,
+        call_id: &str,
+        name: &str,
+        content: &str,
+        is_error: bool,
+    ) -> Result<()> {
+        let status = if is_error { "failed" } else { "completed" };
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "title": name,
+                "status": status,
+                "rawOutput": content,
             }),
         )
         .await

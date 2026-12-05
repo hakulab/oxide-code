@@ -224,17 +224,6 @@ impl OpenAiSseParser {
         pending.push_back(Err(ClientError::StreamParse(msg)));
     }
 
-    fn emit_reasoning(
-        item: ResponsesOutputItem,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        if let Some(data) = item.encrypted_content
-            && !data.is_empty()
-        {
-            pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
-        }
-    }
-
     fn emit_function_call(
         &mut self,
         item: ResponsesOutputItem,
@@ -274,6 +263,17 @@ impl OpenAiSseParser {
             arguments,
             thought_signature: None,
         }));
+    }
+
+    fn emit_reasoning(
+        item: ResponsesOutputItem,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(data) = item.encrypted_content
+            && !data.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
+        }
     }
 
     fn emit_usage(
@@ -727,6 +727,202 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn extra_headers_authorization_takes_precedence_over_api_key() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            event: response.completed
+            data: {"type":"response.completed","response":{}}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .and(header("authorization", "Bearer custom-extra-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let mut cfg = test_config(format!("{}/v1", server.uri()));
+        cfg.extra_headers
+            .insert("Authorization".into(), "Bearer custom-extra-token".into());
+
+        let wire = OpenAiWire::new(cfg).unwrap();
+        let req = Request {
+            model: "gpt-6.2".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn http_error_status_returns_client_error() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
+            .mount(&server)
+            .await;
+
+        let wire = OpenAiWire::new(test_config(format!("{}/v1", server.uri()))).unwrap();
+        let req = Request {
+            model: "gpt-6.2".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let Err(err) = wire.stream(req).await else {
+            panic!("401 response must fail");
+        };
+        assert!(matches!(
+            err,
+            ClientError::HttpStatus { status: 401, ref body } if body == "unauthorized"
+        ));
+    }
+
+    #[tokio::test]
+    async fn sse_buffer_handles_split_utf8_across_chunks() {
+        let line = indoc! {r#"
+            data: {"type":"response.output_text.delta","delta":"你好"}
+
+        "#};
+        let bytes = line.as_bytes();
+        // Split right in the middle of the multi-byte UTF-8 character '你'.
+        let split_at = line.find('你').unwrap() + 1;
+
+        let events = crate::client::collect_sse_chunks(
+            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
+
+        assert_eq!(
+            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            vec![ResponseEvent::TextDelta("你好".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
+        let chunk = indoc! {r#"
+            data: {"type":"response.output_item.done","item":{"type":"function_call","name":"read_file","arguments":"{}"}}
+
+            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"","name":"read_file","arguments":"{}"}}
+
+            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
+
+        "#};
+
+        let events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
+
+        assert_eq!(events.len(), 3);
+        for item in events {
+            assert!(matches!(item, Err(ClientError::StreamParse(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn max_output_tokens_stop_reason() {
+        let chunk = indoc! {r#"
+            data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+        "#};
+
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+        assert_eq!(events, vec![ResponseEvent::Done(StopReason::MaxTokens)]);
+    }
+
+    #[tokio::test]
+    async fn response_incomplete_maps_stop_reasons_unconditionally() {
+        let cases = [
+            (
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+                "#},
+                StopReason::MaxTokens,
+            ),
+            (
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}
+
+                "#},
+                StopReason::Other("content_filter".into()),
+            ),
+            (
+                indoc! {r#"
+                    data: {"type":"response.incomplete","response":{}}
+
+                "#},
+                StopReason::Other("incomplete".into()),
+            ),
+        ];
+
+        for (chunk, expected) in cases {
+            let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+                vec![chunk.as_bytes().to_vec()],
+                OpenAiSseParser {
+                    saw_tool_call: true,
+                },
+            )
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+            assert_eq!(events, vec![ResponseEvent::Done(expected)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn response_failed_and_error_events_return_stream_parse_error() {
+        let chunk = indoc! {r#"
+            data: {"type":"response.failed","response":{"error":{"message":"rate limit exceeded"}}}
+
+            data: {"type":"error","error":{"message":"internal error"}}
+
+        "#};
+
+        let mut events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
+
+        let err1 = events.remove(0).unwrap_err();
+        assert!(matches!(err1, ClientError::StreamParse(ref msg) if msg == "rate limit exceeded"));
+
+        let err2 = events.remove(0).unwrap_err();
+        assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
+    }
+
     #[test]
     fn tool_result_round_trip_request_serialization() {
         let req = Request {
@@ -808,202 +1004,6 @@ mod tests {
         assert_eq!(off_encoded["reasoning"]["effort"], "none");
         assert!(off_encoded["reasoning"].get("summary").is_none());
         assert!(off_encoded.get("include").is_none());
-    }
-
-    #[tokio::test]
-    async fn sse_buffer_handles_split_utf8_across_chunks() {
-        let line = indoc! {r#"
-            data: {"type":"response.output_text.delta","delta":"你好"}
-
-        "#};
-        let bytes = line.as_bytes();
-        // Split right in the middle of the multi-byte UTF-8 character '你'.
-        let split_at = line.find('你').unwrap() + 1;
-
-        let events = crate::client::collect_sse_chunks(
-            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await;
-
-        assert_eq!(
-            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![ResponseEvent::TextDelta("你好".into())]
-        );
-    }
-
-    #[tokio::test]
-    async fn max_output_tokens_stop_reason() {
-        let chunk = indoc! {r#"
-            data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
-
-        "#};
-
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-        assert_eq!(events, vec![ResponseEvent::Done(StopReason::MaxTokens)]);
-    }
-
-    #[tokio::test]
-    async fn http_error_status_returns_client_error() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/v1/responses"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
-            .mount(&server)
-            .await;
-
-        let wire = OpenAiWire::new(test_config(format!("{}/v1", server.uri()))).unwrap();
-        let req = Request {
-            model: "gpt-6.2".into(),
-            system: None,
-            messages: vec![Message::user("ping")],
-            tools: Vec::new(),
-            max_output_tokens: None,
-            reasoning_effort: None,
-        };
-
-        let Err(err) = wire.stream(req).await else {
-            panic!("401 response must fail");
-        };
-        assert!(matches!(
-            err,
-            ClientError::HttpStatus { status: 401, ref body } if body == "unauthorized"
-        ));
-    }
-
-    #[tokio::test]
-    async fn response_failed_and_error_events_return_stream_parse_error() {
-        let chunk = indoc! {r#"
-            data: {"type":"response.failed","response":{"error":{"message":"rate limit exceeded"}}}
-
-            data: {"type":"error","error":{"message":"internal error"}}
-
-        "#};
-
-        let mut events = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await;
-
-        let err1 = events.remove(0).unwrap_err();
-        assert!(matches!(err1, ClientError::StreamParse(ref msg) if msg == "rate limit exceeded"));
-
-        let err2 = events.remove(0).unwrap_err();
-        assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
-    }
-
-    #[tokio::test]
-    async fn response_incomplete_maps_stop_reasons_unconditionally() {
-        let cases = [
-            (
-                indoc! {r#"
-                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
-
-                "#},
-                StopReason::MaxTokens,
-            ),
-            (
-                indoc! {r#"
-                    data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}
-
-                "#},
-                StopReason::Other("content_filter".into()),
-            ),
-            (
-                indoc! {r#"
-                    data: {"type":"response.incomplete","response":{}}
-
-                "#},
-                StopReason::Other("incomplete".into()),
-            ),
-        ];
-
-        for (chunk, expected) in cases {
-            let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-                vec![chunk.as_bytes().to_vec()],
-                OpenAiSseParser {
-                    saw_tool_call: true,
-                },
-            )
-            .await
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
-            assert_eq!(events, vec![ResponseEvent::Done(expected)]);
-        }
-    }
-
-    #[tokio::test]
-    async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
-        let chunk = indoc! {r#"
-            data: {"type":"response.output_item.done","item":{"type":"function_call","name":"read_file","arguments":"{}"}}
-
-            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"","name":"read_file","arguments":"{}"}}
-
-            data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"","arguments":"{}"}}
-
-        "#};
-
-        let events = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await;
-
-        assert_eq!(events.len(), 3);
-        for item in events {
-            assert!(matches!(item, Err(ClientError::StreamParse(_))));
-        }
-    }
-
-    #[tokio::test]
-    async fn extra_headers_authorization_takes_precedence_over_api_key() {
-        let server = MockServer::start().await;
-
-        let sse_body = indoc! {r#"
-            event: response.completed
-            data: {"type":"response.completed","response":{}}
-
-        "#};
-
-        Mock::given(method("POST"))
-            .and(path("/v1/responses"))
-            .and(header("authorization", "Bearer custom-extra-token"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(sse_body),
-            )
-            .mount(&server)
-            .await;
-
-        let mut cfg = test_config(format!("{}/v1", server.uri()));
-        cfg.extra_headers
-            .insert("Authorization".into(), "Bearer custom-extra-token".into());
-
-        let wire = OpenAiWire::new(cfg).unwrap();
-        let req = Request {
-            model: "gpt-6.2".into(),
-            system: None,
-            messages: vec![Message::user("ping")],
-            tools: Vec::new(),
-            max_output_tokens: None,
-            reasoning_effort: None,
-        };
-
-        let mut stream = wire.stream(req).await.unwrap();
-        while let Some(item) = stream.next().await {
-            item.unwrap();
-        }
     }
 
     #[test]

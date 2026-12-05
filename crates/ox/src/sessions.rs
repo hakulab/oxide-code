@@ -44,6 +44,13 @@ pub(crate) struct ActiveSession {
     pub(crate) prior_messages: Vec<Message>,
 }
 
+/// Opens the SQLite session store at `override_path` or the default XDG data location.
+pub(crate) fn open_session_store(override_path: Option<PathBuf>) -> Result<SessionStore> {
+    let db_path = resolve_session_db_path(override_path)?;
+    SessionStore::open(&db_path)
+        .with_context(|| format!("failed to open session database {}", db_path.display()))
+}
+
 /// Resolves the SQLite session database path, honoring an explicit override or XDG defaults.
 pub(crate) fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = override_path {
@@ -56,13 +63,6 @@ pub(crate) fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<
     )
 }
 
-/// Opens the SQLite session store at `override_path` or the default XDG data location.
-pub(crate) fn open_session_store(override_path: Option<PathBuf>) -> Result<SessionStore> {
-    let db_path = resolve_session_db_path(override_path)?;
-    SessionStore::open(&db_path)
-        .with_context(|| format!("failed to open session database {}", db_path.display()))
-}
-
 fn default_session_db_path_from(
     xdg_data_home: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -72,51 +72,6 @@ fn default_session_db_path_from(
     };
 
     Ok(dir.join(SESSION_DIR_NAME).join(SESSION_DB_FILENAME))
-}
-
-/// Derives a compact single-line session title from the initial user prompt.
-fn derive_session_title(prompt: &str) -> String {
-    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "Untitled".to_owned();
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
-}
-
-/// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
-fn format_timestamp_millis(millis: i64) -> String {
-    let secs = millis.div_euclid(1_000);
-    let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-
-    let (year, month, day) = civil_from_days(days);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}Z")
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
-    // Howard Hinnant's civil-from-days algorithm for the proleptic Gregorian calendar.
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
 }
 
 /// Opens or creates the session selected by `mode` and prints its status to `stderr`.
@@ -165,6 +120,32 @@ fn create_session(
     })
 }
 
+/// Derives a compact single-line session title from the initial user prompt.
+fn derive_session_title(prompt: &str) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Untitled".to_owned();
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn resume_session(
+    store: &SessionStore,
+    id: String,
+    stderr: &mut dyn Write,
+) -> Result<ActiveSession> {
+    let prior_messages = load_active_hydrated_messages(store, &id)?;
+    writeln!(stderr, "[session] resumed {id}")?;
+    Ok(ActiveSession { id, prior_messages })
+}
+
 fn latest_session_id(store: &SessionStore, empty_error: &str) -> Result<String> {
     store
         .list_sessions()
@@ -204,16 +185,6 @@ fn load_active_hydrated_messages(store: &SessionStore, session_id: &str) -> Resu
         .collect()
 }
 
-fn resume_session(
-    store: &SessionStore,
-    id: String,
-    stderr: &mut dyn Write,
-) -> Result<ActiveSession> {
-    let prior_messages = load_active_hydrated_messages(store, &id)?;
-    writeln!(stderr, "[session] resumed {id}")?;
-    Ok(ActiveSession { id, prior_messages })
-}
-
 /// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.
 pub(crate) fn persist_new_messages(
     store: &SessionStore,
@@ -250,6 +221,35 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
         )?;
     }
     Ok(())
+}
+
+/// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
+fn format_timestamp_millis(millis: i64) -> String {
+    let secs = millis.div_euclid(1_000);
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
+    // Howard Hinnant's civil-from-days algorithm for the proleptic Gregorian calendar.
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d)
 }
 
 /// Deletes a persisted session and its messages by identifier.
@@ -349,16 +349,6 @@ mod tests {
         let title = derive_session_title(&long_prompt);
         assert_eq!(title.len(), 63);
         assert!(title.ends_with("..."));
-    }
-
-    #[test]
-    fn format_timestamp_millis_formats_utc() {
-        assert_eq!(format_timestamp_millis(0), "1970-01-01 00:00:00Z");
-        // 2026-03-15 12:34:56 UTC
-        assert_eq!(
-            format_timestamp_millis(1_773_578_096_500),
-            "2026-03-15 12:34:56Z"
-        );
     }
 
     #[test]
@@ -502,54 +492,6 @@ mod tests {
         )
         .expect_err("fork latest on empty store must fail");
         assert!(err.to_string().contains("no sessions found"));
-    }
-
-    #[test]
-    fn run_sessions_list_and_delete_manage_sessions() {
-        let store = SessionStore::open_in_memory().expect("open in-memory store");
-
-        let mut stdout = Vec::new();
-        run_sessions_list(&store, &mut stdout).expect("list empty store");
-        assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
-            "No sessions found.\n"
-        );
-
-        store
-            .create_session("session-1", "First task", "claude-sonnet-5-5", "/tmp")
-            .expect("create session-1");
-        store
-            .create_session("session-2", "Second task", "gpt-6.2", "/tmp")
-            .expect("create session-2");
-
-        let mut stdout = Vec::new();
-        run_sessions_list(&store, &mut stdout).expect("list sessions");
-        let output = String::from_utf8(stdout).expect("utf8");
-        assert!(output.contains("ID"));
-        assert!(output.contains("session-1"));
-        assert!(output.contains("claude-sonnet-5-5"));
-        assert!(output.contains("First task"));
-        assert!(output.contains("session-2"));
-        assert!(output.contains("gpt-6.2"));
-        assert!(output.contains("Second task"));
-
-        let mut stdout = Vec::new();
-        run_sessions_delete(&store, "session-1", &mut stdout).expect("delete session-1");
-        assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
-            "Deleted session session-1\n"
-        );
-        assert!(
-            store
-                .get_session("session-1")
-                .expect("get session-1")
-                .is_none()
-        );
-
-        let mut stdout = Vec::new();
-        let err = run_sessions_delete(&store, "session-1", &mut stdout)
-            .expect_err("deleting missing session must fail");
-        assert!(err.to_string().contains("session not found: session-1"));
     }
 
     #[test]
@@ -727,6 +669,64 @@ mod tests {
                 Message::user("turn 2"),
                 Message::assistant("reply 2"),
             ]
+        );
+    }
+
+    #[test]
+    fn run_sessions_list_and_delete_manage_sessions() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, &mut stdout).expect("list empty store");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "No sessions found.\n"
+        );
+
+        store
+            .create_session("session-1", "First task", "claude-sonnet-5-5", "/tmp")
+            .expect("create session-1");
+        store
+            .create_session("session-2", "Second task", "gpt-6.2", "/tmp")
+            .expect("create session-2");
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, &mut stdout).expect("list sessions");
+        let output = String::from_utf8(stdout).expect("utf8");
+        assert!(output.contains("ID"));
+        assert!(output.contains("session-1"));
+        assert!(output.contains("claude-sonnet-5-5"));
+        assert!(output.contains("First task"));
+        assert!(output.contains("session-2"));
+        assert!(output.contains("gpt-6.2"));
+        assert!(output.contains("Second task"));
+
+        let mut stdout = Vec::new();
+        run_sessions_delete(&store, "session-1", &mut stdout).expect("delete session-1");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "Deleted session session-1\n"
+        );
+        assert!(
+            store
+                .get_session("session-1")
+                .expect("get session-1")
+                .is_none()
+        );
+
+        let mut stdout = Vec::new();
+        let err = run_sessions_delete(&store, "session-1", &mut stdout)
+            .expect_err("deleting missing session must fail");
+        assert!(err.to_string().contains("session not found: session-1"));
+    }
+
+    #[test]
+    fn format_timestamp_millis_formats_utc() {
+        assert_eq!(format_timestamp_millis(0), "1970-01-01 00:00:00Z");
+        // 2026-03-15 12:34:56 UTC
+        assert_eq!(
+            format_timestamp_millis(1_773_578_096_500),
+            "2026-03-15 12:34:56Z"
         );
     }
 }

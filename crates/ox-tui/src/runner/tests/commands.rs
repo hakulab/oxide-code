@@ -19,6 +19,55 @@ use super::super::{
 use crate::app::{App, TranscriptEntry};
 use crate::input::command::StatsRange;
 
+#[test]
+fn apply_compact_result_replaces_messages_and_handles_errors() {
+    let mut app = App::new("test-model").with_messages(vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ]);
+    app.apply_agent_event(ox_core::agent::AgentEvent::TurnUsage(Usage {
+        input_tokens: 9_000,
+        ..Usage::default()
+    }));
+    assert_eq!(app.latest_context_tokens(), 9_000);
+
+    let summary = indoc! {"
+        <compaction-summary>
+        Summary body
+        </compaction-summary>"
+    };
+    let compacted_messages = vec![Message::user(summary), Message::user("second")];
+    let outcome = CompactionOutcome {
+        before_messages: 3,
+        after_messages: 2,
+        summary: summary.into(),
+        trigger: CompactionTrigger::Manual,
+        compacted_prefix_len: 2,
+    };
+    super::super::apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
+    assert_eq!(app.messages(), compacted_messages.as_slice());
+    assert_eq!(app.latest_context_tokens(), 0);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Compacted context (manual): 3 -> 2 messages (55 chars summary)".into()
+        ))
+    );
+
+    super::super::apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Nothing to compact yet.".into()))
+    );
+
+    super::super::apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
+    ));
+}
+
 #[tokio::test]
 async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates_utf8() {
     let (output, code) =
@@ -249,53 +298,4 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
     );
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
-}
-
-#[test]
-fn apply_compact_result_replaces_messages_and_handles_errors() {
-    let mut app = App::new("test-model").with_messages(vec![
-        Message::user("first"),
-        Message::assistant("reply"),
-        Message::user("second"),
-    ]);
-    app.apply_agent_event(ox_core::agent::AgentEvent::TurnUsage(Usage {
-        input_tokens: 9_000,
-        ..Usage::default()
-    }));
-    assert_eq!(app.latest_context_tokens(), 9_000);
-
-    let summary = indoc! {"
-        <compaction-summary>
-        Summary body
-        </compaction-summary>"
-    };
-    let compacted_messages = vec![Message::user(summary), Message::user("second")];
-    let outcome = CompactionOutcome {
-        before_messages: 3,
-        after_messages: 2,
-        summary: summary.into(),
-        trigger: CompactionTrigger::Manual,
-        compacted_prefix_len: 2,
-    };
-    super::super::apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
-    assert_eq!(app.messages(), compacted_messages.as_slice());
-    assert_eq!(app.latest_context_tokens(), 0);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Compacted context (manual): 3 -> 2 messages (55 chars summary)".into()
-        ))
-    );
-
-    super::super::apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System("Nothing to compact yet.".into()))
-    );
-
-    super::super::apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
-    ));
 }

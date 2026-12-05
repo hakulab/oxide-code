@@ -177,52 +177,110 @@ impl App {
         }
     }
 
-    fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
-        let chord = KeyChord::from(&key);
-        let had_pending = self.pending_chord.is_some();
-        let mut candidate = self
-            .pending_chord
-            .take()
-            .map_or_else(Vec::new, |pending| pending.chords);
-        candidate.push(chord);
-
-        match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(command) => {
-                let action = self.execute_command_id(command);
-                self.refresh_trigger();
-                ChordDispatch::Handled(action)
-            }
-            KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
-                if !self.is_busy() && self.active_hint().is_some() {
-                    self.dismiss_active_hint();
-                }
-                self.pending_chord = Some(PendingChord {
-                    chords: candidate,
-                    started_at: now,
-                });
-                ChordDispatch::Handled(None)
-            }
-            KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
-                self.pending_chord = Some(PendingChord {
-                    chords: candidate,
-                    started_at: now,
-                });
-                ChordDispatch::Handled(None)
-            }
-            KeyMatch::None if had_pending => ChordDispatch::Handled(self.handle_key_at(key, now)),
-            KeyMatch::None => ChordDispatch::Unmatched,
+    fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
+            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
+            None => None,
         }
     }
 
-    fn insert_plain_char(&mut self, key: KeyEvent) {
-        if let KeyCode::Char(ch) = key.code
-            && !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-        {
-            self.composer.input.insert_char(ch);
-            self.reset_history_browsing();
-            self.refresh_trigger();
+    fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
+            self.transcript.expanded = !self.transcript.expanded;
+            return None;
+        }
+
+        match (key.code, key.modifiers) {
+            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
+                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
+                    state.selected_turn = state.selected_turn.saturating_sub(1);
+                    state.needs_scroll_to_selected.set(true);
+                }
+                None
+            }
+
+            (KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab, KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
+                    let max_turn = state.turn_count.saturating_sub(1);
+                    state.selected_turn = (state.selected_turn + 1).min(max_turn);
+                    state.needs_scroll_to_selected.set(true);
+                }
+                None
+            }
+
+            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_add(1));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_sub(1));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::PageUp, KeyModifiers::NONE) => {
+                let step = self.page_scroll_step();
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_add(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::PageDown, KeyModifiers::NONE) => {
+                let step = self.page_scroll_step();
+                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+                    state.scroll.set(state.scroll.get().saturating_sub(step));
+                    state.needs_scroll_to_selected.set(false);
+                }
+                None
+            }
+
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+                    return None;
+                };
+                self.transcript.expanded = state.saved_expanded;
+                self.apply_rewind(state.selected_turn, state.prefill);
+                Some(AppAction::Rewind {
+                    turn_index: state.selected_turn,
+                    prefill: state.prefill,
+                })
+            }
+
+            (KeyCode::Char('f'), KeyModifiers::NONE) => {
+                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
+                    return None;
+                };
+                self.transcript.expanded = state.saved_expanded;
+                if state.prefill
+                    && let Some(msg) = self
+                        .transcript
+                        .messages
+                        .iter()
+                        .filter(|message| is_user_turn(message))
+                        .nth(state.selected_turn)
+                {
+                    self.set_input(message_text(msg));
+                }
+                Some(AppAction::Fork(Some(state.selected_turn)))
+            }
+
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() {
+                    self.transcript.expanded = state.saved_expanded;
+                }
+                None
+            }
+
+            _ => None,
         }
     }
 
@@ -253,6 +311,19 @@ impl App {
             return self.execute_palette_target(target);
         }
         None
+    }
+
+    fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
+        match target {
+            PaletteTarget::SlashCommand(name) => {
+                let ctx = self.command_context();
+                self.commands
+                    .dispatch_by_name(&name, "", &ctx)
+                    .and_then(|effect| self.apply_command_effect(effect))
+            }
+
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action),
+        }
     }
 
     fn handle_trigger_key(&mut self, key: KeyEvent) -> bool {
@@ -340,6 +411,55 @@ impl App {
         self.composer.active_trigger = next;
     }
 
+    fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
+        let chord = KeyChord::from(&key);
+        let had_pending = self.pending_chord.is_some();
+        let mut candidate = self
+            .pending_chord
+            .take()
+            .map_or_else(Vec::new, |pending| pending.chords);
+        candidate.push(chord);
+
+        match self.keymap.resolve_sequence(&candidate) {
+            KeyMatch::Exact(command) => {
+                let action = self.execute_command_id(command);
+                self.refresh_trigger();
+                ChordDispatch::Handled(action)
+            }
+            KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
+                if !self.is_busy() && self.active_hint().is_some() {
+                    self.dismiss_active_hint();
+                }
+                self.pending_chord = Some(PendingChord {
+                    chords: candidate,
+                    started_at: now,
+                });
+                ChordDispatch::Handled(None)
+            }
+            KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
+                self.pending_chord = Some(PendingChord {
+                    chords: candidate,
+                    started_at: now,
+                });
+                ChordDispatch::Handled(None)
+            }
+            KeyMatch::None if had_pending => ChordDispatch::Handled(self.handle_key_at(key, now)),
+            KeyMatch::None => ChordDispatch::Unmatched,
+        }
+    }
+
+    fn insert_plain_char(&mut self, key: KeyEvent) {
+        if let KeyCode::Char(ch) = key.code
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            self.composer.input.insert_char(ch);
+            self.reset_history_browsing();
+            self.refresh_trigger();
+        }
+    }
+
     fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
         match command {
             CommandId::Quit => {
@@ -404,103 +524,6 @@ impl App {
                 None
             }
         }
-    }
-
-    fn execute_input_command(&mut self, command: CommandId) {
-        match command {
-            CommandId::InsertNewline => {
-                self.composer.input.insert_char('\n');
-                self.reset_history_browsing();
-            }
-            CommandId::Backspace => {
-                self.backspace_at_cursor();
-                self.reset_history_browsing();
-            }
-            CommandId::Delete => {
-                self.delete_at_cursor();
-                self.reset_history_browsing();
-            }
-            CommandId::MoveCursorLeft => self.composer.input.move_left(),
-            CommandId::MoveCursorRight => self.composer.input.move_right(),
-            CommandId::MoveCursorHome => self.composer.input.move_home(),
-            CommandId::MoveCursorEnd => self.composer.input.move_end(),
-            CommandId::MoveLineStart => self.composer.input.move_line_start(),
-            CommandId::MoveLineEnd => self.composer.input.move_line_end(),
-            CommandId::MoveWordLeft => self.composer.input.move_word_left(),
-            CommandId::MoveWordRight => self.composer.input.move_word_right(),
-            CommandId::KillToLineStart => {
-                self.composer.input.kill_to_line_start();
-                self.reset_history_browsing();
-            }
-            CommandId::KillToLineEnd => {
-                self.composer.input.kill_to_line_end();
-                self.reset_history_browsing();
-            }
-            CommandId::KillWordLeft => {
-                self.composer.input.kill_word_left();
-                self.reset_history_browsing();
-            }
-            CommandId::KillWordRight => {
-                self.composer.input.kill_word_right();
-                self.reset_history_browsing();
-            }
-            CommandId::Yank => {
-                self.composer.input.yank();
-                self.reset_history_browsing();
-            }
-            CommandId::HistoryPrev => self.history_prev(),
-            CommandId::HistoryNext => self.history_next(),
-            CommandId::ReverseSearch => self.open_reverse_search(),
-            _ => {}
-        }
-    }
-
-    fn backspace_at_cursor(&mut self) {
-        if self.composer.input.cursor() == 0 && !self.composer.pending_attachments.is_empty() {
-            self.composer.pending_attachments.pop();
-            return;
-        }
-        if let Some((start, end)) = self
-            .composer
-            .paste_store
-            .span_ending_at(self.composer.input.as_str(), self.composer.input.cursor())
-        {
-            self.composer.input.replace_range(start, end, "");
-        } else {
-            self.composer.input.backspace();
-        }
-    }
-
-    fn delete_at_cursor(&mut self) {
-        if let Some((start, end)) = self
-            .composer
-            .paste_store
-            .span_starting_at(self.composer.input.as_str(), self.composer.input.cursor())
-        {
-            self.composer.input.replace_range(start, end, "");
-        } else {
-            self.composer.input.delete();
-        }
-    }
-
-    fn take_expanded_input(&mut self) -> String {
-        let raw = self.composer.input.take_text();
-        let expanded = self.composer.paste_store.expand_all(&raw);
-        self.composer.paste_store.clear();
-        expanded
-    }
-
-    fn reset_history_browsing(&mut self) {
-        self.composer.history_index = None;
-        self.composer.history_draft = None;
-    }
-
-    fn expand_skills_if_present(&self, text: String) -> String {
-        let Some(skills) = self.session.skills.as_deref() else {
-            return text;
-        };
-        let trigger = self.tui_config.input.triggers.skill;
-        expand_inline_skills(&text, trigger, skills)
     }
 
     fn handle_submit(&mut self) -> Option<AppAction> {
@@ -635,119 +658,81 @@ impl App {
         }));
     }
 
-    fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        match self.fullscreen {
-            Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
-            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
-            None => None,
+    fn execute_input_command(&mut self, command: CommandId) {
+        match command {
+            CommandId::InsertNewline => {
+                self.composer.input.insert_char('\n');
+                self.reset_history_browsing();
+            }
+            CommandId::Backspace => {
+                self.backspace_at_cursor();
+                self.reset_history_browsing();
+            }
+            CommandId::Delete => {
+                self.delete_at_cursor();
+                self.reset_history_browsing();
+            }
+            CommandId::MoveCursorLeft => self.composer.input.move_left(),
+            CommandId::MoveCursorRight => self.composer.input.move_right(),
+            CommandId::MoveCursorHome => self.composer.input.move_home(),
+            CommandId::MoveCursorEnd => self.composer.input.move_end(),
+            CommandId::MoveLineStart => self.composer.input.move_line_start(),
+            CommandId::MoveLineEnd => self.composer.input.move_line_end(),
+            CommandId::MoveWordLeft => self.composer.input.move_word_left(),
+            CommandId::MoveWordRight => self.composer.input.move_word_right(),
+            CommandId::KillToLineStart => {
+                self.composer.input.kill_to_line_start();
+                self.reset_history_browsing();
+            }
+            CommandId::KillToLineEnd => {
+                self.composer.input.kill_to_line_end();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordLeft => {
+                self.composer.input.kill_word_left();
+                self.reset_history_browsing();
+            }
+            CommandId::KillWordRight => {
+                self.composer.input.kill_word_right();
+                self.reset_history_browsing();
+            }
+            CommandId::Yank => {
+                self.composer.input.yank();
+                self.reset_history_browsing();
+            }
+            CommandId::HistoryPrev => self.history_prev(),
+            CommandId::HistoryNext => self.history_next(),
+            CommandId::ReverseSearch => self.open_reverse_search(),
+            _ => {}
         }
     }
 
-    fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
-            self.transcript.expanded = !self.transcript.expanded;
-            return None;
+    fn backspace_at_cursor(&mut self) {
+        if self.composer.input.cursor() == 0 && !self.composer.pending_attachments.is_empty() {
+            self.composer.pending_attachments.pop();
+            return;
         }
-
-        match (key.code, key.modifiers) {
-            (KeyCode::Left | KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::BackTab, _) => {
-                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
-                    state.selected_turn = state.selected_turn.saturating_sub(1);
-                    state.needs_scroll_to_selected.set(true);
-                }
-                None
-            }
-
-            (KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::Rewind(state)) = &mut self.fullscreen {
-                    let max_turn = state.turn_count.saturating_sub(1);
-                    state.selected_turn = (state.selected_turn + 1).min(max_turn);
-                    state.needs_scroll_to_selected.set(true);
-                }
-                None
-            }
-
-            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_add(1));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_sub(1));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::PageUp, KeyModifiers::NONE) => {
-                let step = self.page_scroll_step();
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_add(step));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::PageDown, KeyModifiers::NONE) => {
-                let step = self.page_scroll_step();
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_sub(step));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
-                    return None;
-                };
-                self.transcript.expanded = state.saved_expanded;
-                self.apply_rewind(state.selected_turn, state.prefill);
-                Some(AppAction::Rewind {
-                    turn_index: state.selected_turn,
-                    prefill: state.prefill,
-                })
-            }
-
-            (KeyCode::Char('f'), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() else {
-                    return None;
-                };
-                self.transcript.expanded = state.saved_expanded;
-                if state.prefill
-                    && let Some(msg) = self
-                        .transcript
-                        .messages
-                        .iter()
-                        .filter(|message| is_user_turn(message))
-                        .nth(state.selected_turn)
-                {
-                    self.set_input(message_text(msg));
-                }
-                Some(AppAction::Fork(Some(state.selected_turn)))
-            }
-
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.take() {
-                    self.transcript.expanded = state.saved_expanded;
-                }
-                None
-            }
-
-            _ => None,
+        if let Some((start, end)) = self
+            .composer
+            .paste_store
+            .span_ending_at(self.composer.input.as_str(), self.composer.input.cursor())
+        {
+            self.composer.input.replace_range(start, end, "");
+        } else {
+            self.composer.input.backspace();
         }
     }
 
-    fn record_history(&mut self, text: &str) {
-        if self.composer.history.last().map(String::as_str) != Some(text) {
-            self.composer.history.push(text.to_owned());
+    fn delete_at_cursor(&mut self) {
+        if let Some((start, end)) = self
+            .composer
+            .paste_store
+            .span_starting_at(self.composer.input.as_str(), self.composer.input.cursor())
+        {
+            self.composer.input.replace_range(start, end, "");
+        } else {
+            self.composer.input.delete();
         }
-        self.composer.history_index = None;
-        self.composer.history_draft = None;
     }
 
     fn history_prev(&mut self) {
@@ -804,6 +789,11 @@ impl App {
         );
     }
 
+    fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+        let ctx = self.command_context();
+        self.commands.dispatch_with_prefix(input, prefix, &ctx)
+    }
+
     fn command_context(&self) -> CommandContext<'_> {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -817,24 +807,6 @@ impl App {
             keymap: &self.keymap,
             registry: &self.commands,
             now_secs,
-        }
-    }
-
-    fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
-        let ctx = self.command_context();
-        self.commands.dispatch_with_prefix(input, prefix, &ctx)
-    }
-
-    fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
-        match target {
-            PaletteTarget::SlashCommand(name) => {
-                let ctx = self.command_context();
-                self.commands
-                    .dispatch_by_name(&name, "", &ctx)
-                    .and_then(|effect| self.apply_command_effect(effect))
-            }
-
-            PaletteTarget::KeyAction(action) => self.execute_command_id(action),
         }
     }
 
@@ -966,6 +938,39 @@ impl App {
             OverlayKind::CopyCodeBlock { blocks },
         );
     }
+
+    fn take_expanded_input(&mut self) -> String {
+        let raw = self.composer.input.take_text();
+        let expanded = self.composer.paste_store.expand_all(&raw);
+        self.composer.paste_store.clear();
+        expanded
+    }
+
+    fn expand_skills_if_present(&self, text: String) -> String {
+        let Some(skills) = self.session.skills.as_deref() else {
+            return text;
+        };
+        let trigger = self.tui_config.input.triggers.skill;
+        expand_inline_skills(&text, trigger, skills)
+    }
+
+    fn record_history(&mut self, text: &str) {
+        if self.composer.history.last().map(String::as_str) != Some(text) {
+            self.composer.history.push(text.to_owned());
+        }
+        self.composer.history_index = None;
+        self.composer.history_draft = None;
+    }
+
+    fn reset_history_browsing(&mut self) {
+        self.composer.history_index = None;
+        self.composer.history_draft = None;
+    }
+}
+
+fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
+    let (start, end) = current_token_range(text, cursor);
+    text[start..end].chars().next()
 }
 
 fn format_code_block_picker_item(one_based: usize, block: &CodeBlockSnippet) -> String {
@@ -1001,9 +1006,4 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
-}
-
-fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
-    let (start, end) = current_token_range(text, cursor);
-    text[start..end].chars().next()
 }
