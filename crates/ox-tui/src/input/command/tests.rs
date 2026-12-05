@@ -117,7 +117,11 @@ fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
     assert!(help.contains("| `/quit` (`/exit`, `/q`) | Exit the TUI |"));
     assert!(help.contains("## Keybindings"));
     assert!(help.contains("| `quit` | `Ctrl+Q` | Quit |"));
-    assert!(help.contains("| `toggle-expand` | *(unbound)* | Toggle tool output |"));
+    assert!(
+        help.contains(
+            "| `toggle-expand` | *(unbound)* | Toggle expanded thinking and tool output |"
+        )
+    );
 }
 
 #[test]

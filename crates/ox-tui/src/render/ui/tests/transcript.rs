@@ -422,3 +422,62 @@ fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
         );
     }
 }
+
+#[test]
+fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.submit_user_message("inspect workspace".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "step one\nstep two\nstep three".into(),
+    ));
+    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+
+    let collapsed = render_to_string(&app, 80, 16);
+
+    assert!(
+        collapsed.contains("▎ ▸ step one (+2 lines)"),
+        "expected collapsed thinking preview:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("step two"),
+        "collapsed thinking should hide extra lines:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("step three"),
+        "collapsed thinking should hide extra lines:\n{collapsed}"
+    );
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    let expanded = render_to_string(&app, 80, 18);
+
+    assert!(
+        !expanded.contains("(+2 lines)"),
+        "expanded thinking should not show collapsed summary:\n{expanded}"
+    );
+    assert!(expanded.contains("▎ step one"), "{expanded}");
+    assert!(expanded.contains("▎ step two"), "{expanded}");
+    assert!(expanded.contains("▎ step three"), "{expanded}");
+}
+
+#[test]
+fn render_collapsed_thinking_handles_singular_line_and_prefix_style() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.message_style = MessageStyle::Prefix;
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    app.submit_user_message("hi".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("first line\nsecond line".into()));
+
+    let collapsed = render_to_string(&app, 80, 14);
+
+    assert!(
+        collapsed.contains("thinking> ▸ first line (+1 line)"),
+        "expected singular collapsed preview in prefix style:\n{collapsed}"
+    );
+    assert!(!collapsed.contains("second line"), "{collapsed}");
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    let expanded = render_to_string(&app, 80, 14);
+
+    assert!(expanded.contains("thinking> first line"), "{expanded}");
+    assert!(expanded.contains("second line"), "{expanded}");
+}
