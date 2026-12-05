@@ -4,8 +4,6 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 ## Shared Flags
 
-Flags within each table are ordered with required flags first, then optional flags alphabetically by long flag name.
-
 ### Provider Flags
 
 Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
