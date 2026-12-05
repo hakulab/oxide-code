@@ -311,6 +311,7 @@ mod tests {
     use ox_core::config::AttachmentsConfig;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::memory::MemoryConfig;
+    use ox_core::message::{ContentBlock, Message};
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
@@ -321,113 +322,27 @@ mod tests {
     use crate::sessions::SessionMode;
     use crate::workspace::AssembleAgentParams;
 
-    struct ScriptedWire {
-        requests: Mutex<Vec<Request>>,
-        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
-    }
-
-    impl ScriptedWire {
-        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
-            Self {
-                requests: Mutex::new(Vec::new()),
-                responses: Mutex::new(responses.into()),
-            }
-        }
-
-        fn recorded_requests(&self) -> Vec<Request> {
-            self.requests.lock().expect("lock requests").clone()
-        }
-    }
-
-    #[async_trait]
-    impl Wire for ScriptedWire {
-        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-            self.requests.lock().expect("lock requests").push(req);
-            let events = self
-                .responses
-                .lock()
-                .expect("lock responses")
-                .pop_front()
-                .expect("scripted response available");
-            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
-        }
-    }
-
-    fn test_run_params<'a>(
-        wire: &Arc<ScriptedWire>,
-        workdir: &std::path::Path,
-        agent_cfg: AgentConfig,
-        prompt: &str,
-        store: Option<Arc<Mutex<SessionStore>>>,
-        session_mode: Option<&'a SessionMode>,
-    ) -> AgentRunParams<'a> {
-        AgentRunParams {
-            agent: AssembleAgentParams {
-                wire: Arc::clone(wire) as Arc<dyn Wire>,
-                workdir: workdir.to_path_buf(),
-                agent_cfg,
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-                memory_cfg: MemoryConfig::default(),
-                trust: TrustDecision::Untrusted,
-                attachments_cfg: AttachmentsConfig::default(),
-                catalog_model: None,
-                state_db_path: None,
-                hint_tx: None,
-            },
-            prompt: prompt.into(),
-            attachments: Vec::new(),
-            store,
-            session_mode,
-        }
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "end-to-end test covering new, resumed, and ephemeral session flows sequentially"
-    )]
     #[tokio::test]
-    async fn run_agent_with_io_persists_resumes_and_respects_ephemeral_mode() {
+    async fn run_agent_with_io_persists_and_resumes_session() {
         let dir = TempDir::new().expect("create temp dir");
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
         let wire = Arc::new(ScriptedWire::new(vec![
-            vec![
-                ResponseEvent::TextDelta("First answer".into()),
-                ResponseEvent::Done(StopReason::EndTurn),
-            ],
-            vec![
-                ResponseEvent::TextDelta("Second answer".into()),
-                ResponseEvent::Done(StopReason::EndTurn),
-            ],
-            vec![
-                ResponseEvent::TextDelta("Ephemeral answer".into()),
-                ResponseEvent::Done(StopReason::EndTurn),
-            ],
+            text_turn_response("First answer"),
+            text_turn_response("Second answer"),
         ]));
-        let cfg = AgentConfig::new("gemini-4-hydrogen");
 
-        // Turn 1: create a new session and persist user + assistant messages
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        run_agent_with_io(
-            test_run_params(
-                &wire,
-                dir.path(),
-                cfg.clone(),
-                "hello",
-                Some(Arc::clone(&store)),
-                Some(&SessionMode::New),
-            ),
-            &mut stdout,
-            &mut stderr,
+        let (stdout, stderr) = run_text_turn(
+            &wire,
+            dir.path(),
+            "hello",
+            Some(Arc::clone(&store)),
+            Some(&SessionMode::New),
         )
-        .await
-        .expect("first run should succeed");
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "First answer\n");
+        .await;
 
+        assert_eq!(stdout, "First answer\n");
         let sessions = store
             .lock()
             .expect("lock store")
@@ -435,75 +350,54 @@ mod tests {
             .expect("list sessions");
         assert_eq!(sessions.len(), 1);
         let session_id = sessions[0].id.clone();
-        assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
-            format!("[session] created {session_id}\n")
-        );
-        let stored = store
-            .lock()
-            .expect("lock store")
-            .load_messages(&session_id)
-            .expect("load messages");
-        assert_eq!(stored.len(), 2);
-
-        // Turn 2: resume the session and verify prior history is sent and only new messages append
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let resume_mode = SessionMode::Resume(session_id.clone());
-        run_agent_with_io(
-            test_run_params(
-                &wire,
-                dir.path(),
-                cfg.clone(),
-                "follow up",
-                Some(Arc::clone(&store)),
-                Some(&resume_mode),
-            ),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect("resumed run should succeed");
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Second answer\n");
-        assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
-            format!("[session] resumed {session_id}\n")
-        );
-
-        let recorded = wire.recorded_requests();
-        assert_eq!(recorded[0].messages.len(), 1);
-        assert_eq!(recorded[1].messages.len(), 3);
-        let stored = store
-            .lock()
-            .expect("lock store")
-            .load_messages(&session_id)
-            .expect("load messages");
-        assert_eq!(stored.len(), 4);
-
-        // Turn 3: ephemeral mode writes nothing to the store
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        run_agent_with_io(
-            test_run_params(&wire, dir.path(), cfg, "throwaway", None, None),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect("ephemeral run should succeed");
-        assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
-            "Ephemeral answer\n"
-        );
-        assert_eq!(stderr, b"");
+        assert_eq!(stderr, format!("[session] created {session_id}\n"));
         assert_eq!(
             store
                 .lock()
                 .expect("lock store")
-                .list_sessions()
-                .expect("list sessions")
+                .load_messages(&session_id)
+                .expect("load messages")
                 .len(),
-            1
+            2
         );
+
+        let resume_mode = SessionMode::Resume(session_id.clone());
+        let (stdout, stderr) = run_text_turn(
+            &wire,
+            dir.path(),
+            "follow up",
+            Some(Arc::clone(&store)),
+            Some(&resume_mode),
+        )
+        .await;
+
+        assert_eq!(stdout, "Second answer\n");
+        assert_eq!(stderr, format!("[session] resumed {session_id}\n"));
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[1].messages.len(), 3);
+        assert_eq!(
+            store
+                .lock()
+                .expect("lock store")
+                .load_messages(&session_id)
+                .expect("load messages")
+                .len(),
+            4
+        );
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_ephemeral_mode_omits_session_output() {
+        let dir = TempDir::new().expect("create temp dir");
+        let wire = Arc::new(ScriptedWire::new(vec![text_turn_response(
+            "Ephemeral answer",
+        )]));
+
+        let (stdout, stderr) = run_text_turn(&wire, dir.path(), "throwaway", None, None).await;
+
+        assert_eq!(stdout, "Ephemeral answer\n");
+        assert_eq!(stderr, "");
     }
 
     #[tokio::test]
@@ -563,46 +457,23 @@ mod tests {
                 },
                 ResponseEvent::Done(StopReason::ToolUse),
             ],
-            vec![
-                ResponseEvent::TextDelta("Plugin done".into()),
-                ResponseEvent::Done(StopReason::EndTurn),
-            ],
+            text_turn_response("Plugin done"),
         ]));
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        run_agent_with_io(
-            AgentRunParams {
-                agent: AssembleAgentParams {
-                    wire: Arc::clone(&wire) as Arc<dyn Wire>,
-                    workdir: dir.path().to_path_buf(),
-                    agent_cfg: AgentConfig::new("gemini-4-hydrogen"),
-                    hooks,
-                    plugins,
-                    skills: Arc::new(SkillRegistry::new()),
-                    memory_cfg: MemoryConfig::default(),
-                    trust: TrustDecision::Untrusted,
-                    attachments_cfg: AttachmentsConfig::default(),
-                    catalog_model: None,
-                    state_db_path: None,
-                    hint_tx: None,
-                },
-                prompt: "run plugin".into(),
-                attachments: Vec::new(),
-                store: None,
-                session_mode: None,
-            },
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect("agent run with hooks and plugins should succeed");
-
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "Plugin done\n");
-        assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
-            "[tool] echo_plugin\n"
+        let mut params = test_run_params(
+            &wire,
+            dir.path(),
+            AgentConfig::new("gemini-4-hydrogen"),
+            "run plugin",
+            None,
+            None,
         );
+        params.agent.hooks = hooks;
+        params.agent.plugins = plugins;
+        let (stdout, stderr) = run_with_captured_io(params).await;
+
+        assert_eq!(stdout, "Plugin done\n");
+        assert_eq!(stderr, "[tool] echo_plugin\n");
         assert!(hook_marker.exists(), "PreToolUse hook should have fired");
         assert!(
             shutdown_marker.exists(),
@@ -667,14 +538,9 @@ mod tests {
                 },
                 ResponseEvent::Done(StopReason::ToolUse),
             ],
-            vec![
-                ResponseEvent::TextDelta("All wired".into()),
-                ResponseEvent::Done(StopReason::EndTurn),
-            ],
+            text_turn_response("All wired"),
         ]));
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
         let mut params = test_run_params(
             &wire,
             dir.path(),
@@ -684,11 +550,9 @@ mod tests {
             None,
         );
         params.agent.plugins = plugins;
-        run_agent_with_io(params, &mut stdout, &mut stderr)
-            .await
-            .expect("end-to-end plugin run should succeed");
+        let (stdout, _stderr) = run_with_captured_io(params).await;
 
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "All wired\n");
+        assert_eq!(stdout, "All wired\n");
         let requests = wire.recorded_requests();
         assert_eq!(requests.len(), 2);
         let system = requests[0]
@@ -743,21 +607,18 @@ mod tests {
             },
         ];
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr)
-            .await
-            .expect("render should succeed");
+        let (result, stdout, stderr) = render_events(events).await;
+        result.expect("render should succeed");
 
         assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
+            stdout,
             indoc! {"
                 Working
                 Done
             "}
         );
         assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
+            stderr,
             indoc! {"
                 [tool] read
                 [tool] edit
@@ -769,51 +630,33 @@ mod tests {
 
     #[tokio::test]
     async fn render_agent_stream_handles_error_and_unexpected_close() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let err = render_agent_stream(
-            Box::pin(stream::iter(vec![
-                AgentEvent::TextDelta("partial".into()),
-                AgentEvent::Error("wire failed".into()),
-            ])),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect_err("error event must fail");
+        let (result, stdout, _stderr) = render_events(vec![
+            AgentEvent::TextDelta("partial".into()),
+            AgentEvent::Error("wire failed".into()),
+        ])
+        .await;
+        let err = result.expect_err("error event must fail");
         assert_eq!(err.to_string(), "wire failed");
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "partial\n");
+        assert_eq!(stdout, "partial\n");
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let err = render_agent_stream(
-            Box::pin(stream::iter(vec![AgentEvent::TextDelta("hi\n".into())])),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect_err("stream closing without Done must fail");
+        let (result, stdout, _stderr) =
+            render_events(vec![AgentEvent::TextDelta("hi\n".into())]).await;
+        let err = result.expect_err("stream closing without Done must fail");
         assert!(err.to_string().contains("ended unexpectedly"));
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "hi\n");
+        assert_eq!(stdout, "hi\n");
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        render_agent_stream(
-            Box::pin(stream::iter(vec![
-                AgentEvent::TextDelta("ok\n".into()),
-                AgentEvent::Done {
-                    reason: AgentStopReason::Completed(StopReason::EndTurn),
-                    turns: 1,
-                    messages: Vec::new(),
-                },
-            ])),
-            &mut stdout,
-            &mut stderr,
-        )
-        .await
-        .expect("completed stream should succeed");
-        assert_eq!(String::from_utf8(stdout).expect("utf8"), "ok\n");
-        assert_eq!(stderr, b"");
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("ok\n".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("completed stream should succeed");
+        assert_eq!(stdout, "ok\n");
+        assert_eq!(stderr, "");
     }
 
     #[tokio::test]
@@ -825,10 +668,9 @@ mod tests {
 
         let attachment =
             ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
-        let wire = Arc::new(ScriptedWire::new(vec![vec![
-            ResponseEvent::TextDelta("Looks like a PNG".into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]]));
+        let wire = Arc::new(ScriptedWire::new(vec![text_turn_response(
+            "Looks like a PNG",
+        )]));
 
         let mut params = test_run_params(
             &wire,
@@ -839,23 +681,15 @@ mod tests {
             None,
         );
         params.attachments = vec![attachment.clone()];
+        let (stdout, _stderr) = run_with_captured_io(params).await;
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        run_agent_with_io(params, &mut stdout, &mut stderr)
-            .await
-            .expect("headless run with attachment should succeed");
-
-        assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
-            "Looks like a PNG\n"
-        );
+        assert_eq!(stdout, "Looks like a PNG\n");
         let requests = wire.recorded_requests();
         assert_eq!(requests.len(), 1);
         assert_eq!(
             requests[0].messages[0].content,
             vec![
-                ox_core::message::ContentBlock::Text {
+                ContentBlock::Text {
                     text: "describe this image".into(),
                 },
                 attachment,
@@ -881,24 +715,133 @@ mod tests {
             },
         ];
 
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let (_messages, compacted) =
-            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr)
-                .await
-                .expect("render should succeed");
+        let (result, stdout, stderr) = render_events(events).await;
+        let (_messages, compacted) = result.expect("render should succeed");
 
         assert!(compacted);
         assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
+            stdout,
             indoc! {"
                 before
                 after
             "}
         );
         assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
+            stderr,
             "[compacted] (auto) 8 -> 3 messages (180 chars summary)\n"
         );
+    }
+
+    async fn run_text_turn(
+        wire: &Arc<ScriptedWire>,
+        workdir: &std::path::Path,
+        prompt: &str,
+        store: Option<Arc<Mutex<SessionStore>>>,
+        session_mode: Option<&SessionMode>,
+    ) -> (String, String) {
+        run_with_captured_io(test_run_params(
+            wire,
+            workdir,
+            AgentConfig::new("gemini-4-hydrogen"),
+            prompt,
+            store,
+            session_mode,
+        ))
+        .await
+    }
+
+    async fn run_with_captured_io(params: AgentRunParams<'_>) -> (String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_agent_with_io(params, &mut stdout, &mut stderr)
+            .await
+            .expect("agent run should succeed");
+        (
+            String::from_utf8(stdout).expect("utf8 stdout"),
+            String::from_utf8(stderr).expect("utf8 stderr"),
+        )
+    }
+
+    fn test_run_params<'a>(
+        wire: &Arc<ScriptedWire>,
+        workdir: &std::path::Path,
+        agent_cfg: AgentConfig,
+        prompt: &str,
+        store: Option<Arc<Mutex<SessionStore>>>,
+        session_mode: Option<&'a SessionMode>,
+    ) -> AgentRunParams<'a> {
+        AgentRunParams {
+            agent: AssembleAgentParams {
+                wire: Arc::clone(wire) as Arc<dyn Wire>,
+                workdir: workdir.to_path_buf(),
+                agent_cfg,
+                hooks: Vec::new(),
+                plugins: Vec::new(),
+                skills: Arc::new(SkillRegistry::new()),
+                memory_cfg: MemoryConfig::default(),
+                trust: TrustDecision::Untrusted,
+                attachments_cfg: AttachmentsConfig::default(),
+                catalog_model: None,
+                state_db_path: None,
+                hint_tx: None,
+            },
+            prompt: prompt.into(),
+            attachments: Vec::new(),
+            store,
+            session_mode,
+        }
+    }
+
+    fn text_turn_response(text: &str) -> Vec<ResponseEvent> {
+        vec![
+            ResponseEvent::TextDelta(text.into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    }
+
+    async fn render_events(
+        events: Vec<AgentEvent>,
+    ) -> (anyhow::Result<(Vec<Message>, bool)>, String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let result =
+            render_agent_stream(Box::pin(stream::iter(events)), &mut stdout, &mut stderr).await;
+        (
+            result,
+            String::from_utf8(stdout).expect("utf8 stdout"),
+            String::from_utf8(stderr).expect("utf8 stderr"),
+        )
+    }
+
+    struct ScriptedWire {
+        requests: Mutex<Vec<Request>>,
+        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
+    }
+
+    impl ScriptedWire {
+        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+            }
+        }
+
+        fn recorded_requests(&self) -> Vec<Request> {
+            self.requests.lock().expect("lock requests").clone()
+        }
+    }
+
+    #[async_trait]
+    impl Wire for ScriptedWire {
+        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+            self.requests.lock().expect("lock requests").push(req);
+            let events = self
+                .responses
+                .lock()
+                .expect("lock responses")
+                .pop_front()
+                .expect("scripted response available");
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
     }
 }
