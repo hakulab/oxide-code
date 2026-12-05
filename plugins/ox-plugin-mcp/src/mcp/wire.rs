@@ -195,9 +195,8 @@ mod tests {
             indoc! {"
                 hello
                 [image: image/png]
-                body
-            "}
-            .trim_end()
+                body"
+            }
         );
         assert!(mapped.is_error);
     }

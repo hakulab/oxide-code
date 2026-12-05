@@ -25,10 +25,8 @@ pub fn format_skill_block(name: &str, body: &str) -> String {
     formatdoc! {r#"
         <skill name="{name}">
         {body}
-        </skill>
-    "#}
-    .trim_end()
-    .to_owned()
+        </skill>"#
+    }
 }
 
 /// Errors produced while parsing or loading a skill.

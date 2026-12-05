@@ -44,9 +44,8 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
                 Check error handling.
                 </skill>
 
-                crates/ox-tui
-            "#}
-            .trim_end()
+                crates/ox-tui"#
+            }
             .into(),
             attachments: Vec::new(),
         })

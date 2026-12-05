@@ -251,9 +251,8 @@ mod tests {
             Ignore https:// and http://. and [empty]() and [bad](a b).
             Use https:// prefix, e.g. https://example.com/after-bare-scheme.
             Reject foo/bar#123abc foo/#123 /bar#123 bad!owner/repo#123 .owner/repo#123 owner/.repo#123.
-            Accept (owner/repo#42) at boundary.
-        "}
-        .trim_end();
+            Accept (owner/repo#42) at boundary."
+        };
 
         let extracted = extract_links(md);
         assert_eq!(

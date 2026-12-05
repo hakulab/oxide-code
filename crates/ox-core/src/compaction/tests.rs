@@ -180,9 +180,8 @@ fn extract_active_skills_skips_always_and_respects_budget() {
                 content: indoc! {r#"
                     <skill name="on-demand">
                     On-demand body.
-                    </skill>
-                "#}
-                .trim_end()
+                    </skill>"#
+                }
                 .into(),
                 is_error: false,
             }],
@@ -392,9 +391,8 @@ fn resolve_compaction_prompt_with_model_renders_placeholders() {
             indoc! {"
                 {{default}}
 
-                CWD={{cwd}} MODEL={{model}}
-            "}
-            .trim_end()
+                CWD={{cwd}} MODEL={{model}}"
+            }
             .to_owned(),
         ),
         ..CompactionConfig::default()

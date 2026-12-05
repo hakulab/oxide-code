@@ -24,9 +24,8 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
         - Run `cargo test` with **bold**
         ```rust
         fn main() {}
-        ```
-    "}
-    .trim_end();
+        ```"
+    };
 
     let lines = render_markdown(md, Some(("ox> ", theme.message.assistant_prefix)), &theme);
     assert_eq!(lines.len(), 4);
@@ -67,9 +66,8 @@ fn render_markdown_styles_blockquotes_and_thematic_breaks() {
 
         ---
         ***
-        ___
-    "}
-    .trim_end();
+        ___"
+    };
 
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 6);
@@ -103,9 +101,8 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
         2. Second
            - Nested bullet
         - [x] Done
-        - [ ] Pending
-    "}
-    .trim_end();
+        - [ ] Pending"
+    };
 
     let lines = render_markdown(md, None, &theme);
     let rendered = rendered_lines(&lines);
@@ -312,9 +309,8 @@ fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
         fn main() {}
         ```
 
-        tail
-    "}
-    .trim_end();
+        tail"
+    };
     assert_eq!(complete_blocks_len(closed_with_tail), closed_prefix.len());
 }
 
@@ -327,9 +323,8 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
             indoc! {"
                 ```rust
                 fn main() {}
-                ```
-            "}
-            .trim_end(),
+                ```"
+            },
             false,
             vec!["│ rust", "│ fn main() {}"],
         ),
@@ -338,9 +333,8 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
             indoc! {"
                 ```
                 plain
-                ```
-            "}
-            .trim_end(),
+                ```"
+            },
             false,
             vec!["│ plain"],
         ),
@@ -349,9 +343,8 @@ fn render_markdown_with_options_formats_code_blocks_with_left_bar() {
             indoc! {"
                 ```rust
                 fn main() {}
-                ```
-            "}
-            .trim_end(),
+                ```"
+            },
             true,
             vec!["| rust", "| fn main() {}"],
         ),
@@ -369,9 +362,8 @@ fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
     let md = indoc! {"
         | Left | Center | Right |
         | :--- | :---: | ---: |
-        | `ox` | **hi** | 7 |
-    "}
-    .trim_end();
+        | `ox` | **hi** | 7 |"
+    };
 
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 5);
@@ -415,9 +407,8 @@ fn render_markdown_aligns_cjk_and_emoji_table_cells_by_display_width() {
         | Lang | Tag |
         | :--- | ---: |
         | 日本語 | 🦀 |
-        | Rust | ok |
-    "}
-    .trim_end();
+        | Rust | ok |"
+    };
 
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 6);
@@ -447,9 +438,8 @@ fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking(
     let md = indoc! {"
         | Column | Description |
         | --- | --- |
-        | 日本語テスト | 🦀 very long description |
-    "}
-    .trim_end();
+        | 日本語テスト | 🦀 very long description |"
+    };
 
     let lines = super::render_markdown_with_width(md, None, &theme, Some(20));
     assert_eq!(lines.len(), 5);
@@ -472,9 +462,8 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
         | A | B | C |
         | --- | --- | --- |
         | only |
-        | x | y | z | extra |
-    "}
-    .trim_end();
+        | x | y | z | extra |"
+    };
 
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 6);
@@ -493,9 +482,8 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
         Skip `https://ignored.example.com` and code blocks:
         ```
         https://also-ignored.example.com
-        ```
-    "}
-    .trim_end();
+        ```"
+    };
 
     let lines = render_markdown(md, None, &theme);
     let first_line = &lines[0];
@@ -552,9 +540,8 @@ fn render_markdown_underlines_links_inside_gfm_tables() {
         | Item | Link |
         | --- | --- |
         | Guide | [docs](https://example.com) |
-        | Plain | text |
-    "}
-    .trim_end();
+        | Plain | text |"
+    };
 
     let lines = render_markdown(md, None, &theme);
     assert_eq!(lines.len(), 6);
@@ -598,9 +585,8 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
         > outer
         > > inner
 
-            let x = 1;
-    "}
-    .trim_end();
+            let x = 1;"
+    };
 
     let lines = render_markdown(md, None, &theme);
     let rendered = rendered_lines(&lines);

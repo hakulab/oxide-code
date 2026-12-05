@@ -267,9 +267,8 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
     let summary = indoc! {"
         <compaction-summary>
         Summary body
-        </compaction-summary>
-    "}
-    .trim_end();
+        </compaction-summary>"
+    };
     let compacted_messages = vec![Message::user(summary), Message::user("second")];
     let outcome = CompactionOutcome {
         before_messages: 3,
