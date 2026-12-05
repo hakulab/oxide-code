@@ -68,12 +68,12 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 #### `[tui.input.paste]`
 
+![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.svg)
+
 | Field        | Type      | Default | Description                                                             |
 | ------------ | --------- | ------- | ----------------------------------------------------------------------- |
 | `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into a chip      |
 | `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into a chip |
-
-![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.svg)
 
 #### `[tui.input.triggers]`
 
