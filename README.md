@@ -14,10 +14,37 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Highlights
 
-- **Minimal Rust core with out-of-process JSON-RPC extensions**: Fast native binary (`ox`) built on a TUI-free Rust core library (`ox-core`). Tools, prompts, slash commands, compaction, hooks, and attachments extend via language-agnostic stdio JSON-RPC 2.0 plugins (see [Building Plugins](docs/guides/building-plugins.md)), out-of-process MCP (`ox-plugin-mcp`), and a native `ox acp` server.
-- **Provider-agnostic wire layer**: Direct streaming across Anthropic, OpenAI, and Google Gemini wires with custom gateways, headers, and external credential commands, backed by layered TOML profiles and a workspace trust gate.
-- **Composable, declarative TUI**: Mix TOML color palettes, glyph and layout presets (`default`, `nerd`, `ascii`, `compact`), and configurable statusline styles (`pill`, `plain`, `powerline`) with external command segments.
-- **Local-first and reproducible**: SQLite-backed session persistence, zero telemetry, and shareable `package_roots` designed for Nix and Home Manager setups.
+- **Minimal Rust core and language-agnostic extensions**
+
+  - Small, TUI-free Rust core (`ox-core`) with 4 built-in tools, SQLite session persistence, zero telemetry, and a workspace trust gate.
+  - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, commands, compaction, hooks, prompt sections, hints, and attachment converters (see [Building Plugins](docs/guides/building-plugins.md)).
+  - Out-of-process MCP (`ox-plugin-mcp`), keeping `ox-core` MCP-agnostic.
+
+- **Customizable permission gate, subagents, and deterministic skills**
+
+  - Minimal `allow` / `deny` / `ask` permission gate routed through `PermissionRequest` hooks, so users can customize or replace permission policies with their own handlers.
+  - Unified subagent primitives with configurable depth caps and narrowing tool allowlists.
+  - Matcher-triggered and always-active skills that load deterministically on matching tool calls without duplicate injection.
+
+- **Open, reproducible configuration and package ecosystem**
+
+  - Layered, read-only declarative TOML configuration with user and project overrides.
+  - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix and Home Manager setups.
+
+- **Provider-agnostic multi-wire client and model catalog**
+
+  - Direct Anthropic, OpenAI, and Google Gemini streaming wires with custom gateways, headers, and external credential commands.
+  - Objective built-in model catalog with user and project overrides alongside named profiles.
+
+- **Composable, declarative TUI**
+
+  - Mix TOML color palettes with glyph and layout presets (`default`, `nerd`, `ascii`, `compact`).
+  - Configurable statusline styles (`pill`, `plain`, `powerline`) with external command segments.
+
+- **Native ACP and headless modes**
+
+  - Zero-TUI-dependency `ox acp` (Agent Client Protocol) server over stdio for editor and IDE integrations.
+  - Headless `ox run` alongside interactive `ox chat`.
 
 ## Documentation
 
