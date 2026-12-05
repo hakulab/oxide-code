@@ -49,7 +49,7 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
   const repoRoot = options.repoRoot
     ? path.resolve(websiteDir, options.repoRoot)
     : path.dirname(docsRoot);
-  const assetsSubdir = options.assetsSubdir ?? 'assets';
+  const assetsSubdir = (options.assetsSubdir ?? 'assets').replace(/^\/+|\/+$/g, '');
   const docsAssetsRoot = path.join(docsRoot, assetsSubdir);
   const contentDocsRoot = path.resolve(websiteDir, options.contentDocsDir ?? './src/content/docs');
   const repoUrl = options.repoUrl.replace(/\/+$/, '');

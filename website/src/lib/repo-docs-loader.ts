@@ -7,6 +7,8 @@ import { glob } from 'astro/loaders';
 export interface RepoDocsLoaderOptions {
   /** Directory containing repository Markdown docs (relative to website root or absolute). */
   docsDir: string;
+  /** Repository root directory (relative to websiteDir or absolute). Defaults to parent of docsDir. */
+  repoRoot?: string;
   /** Directory containing local Starlight pages such as index.mdx. Defaults to './src/content/docs'. */
   localDocsDir?: string;
   /** Repository web URL used to build editUrl links (e.g. 'https://github.com/owner/repo'). */
@@ -106,10 +108,13 @@ function extractMetadata(
 export function repoDocsLoader(options: RepoDocsLoaderOptions): Loader {
   const websiteDir = options.websiteDir ?? process.cwd();
   const absDocsDir = path.resolve(websiteDir, options.docsDir);
+  const repoRoot = options.repoRoot
+    ? path.resolve(websiteDir, options.repoRoot)
+    : path.dirname(absDocsDir);
   const localDocsDir = options.localDocsDir ?? './src/content/docs';
   const branch = options.branch ?? 'main';
   const repoUrl = options.repoUrl.replace(/\/+$/, '');
-  const docsRelFromRepo = path.basename(absDocsDir);
+  const docsRelFromRepo = toPosixPath(path.relative(repoRoot, absDocsDir));
   const editBase = `${repoUrl}/edit/${branch}/${docsRelFromRepo}/`;
   const excludePatterns = (options.exclude ?? ['README.md']).map((pattern) =>
     pattern.startsWith('!') ? pattern : `!${pattern}`,

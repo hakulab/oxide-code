@@ -45,9 +45,18 @@ export function docsAssetsIntegration(options: DocsAssetsOptions): AstroIntegrat
                       next();
                       return;
                     }
-                    const rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
+                    let rel: string;
+                    try {
+                      rel = decodeURIComponent(rawUrl).replace(/^\/+/, '');
+                    } catch {
+                      next();
+                      return;
+                    }
                     const filePath = path.resolve(absAssetsDir, rel);
-                    if (!filePath.startsWith(absAssetsDir)) {
+                    if (
+                      filePath === absAssetsDir ||
+                      !filePath.startsWith(absAssetsDir + path.sep)
+                    ) {
                       next();
                       return;
                     }
