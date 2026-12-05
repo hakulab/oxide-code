@@ -757,6 +757,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
         app.input(),
         app.pending_attachments(),
         &app.tui_config().input,
+        &app.tui_config().glyphs.attachment,
         12,
     );
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
@@ -930,6 +931,7 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
         app.input(),
         app.pending_attachments(),
         &app.tui_config().input,
+        &app.tui_config().glyphs.attachment,
         80,
     );
     app.handle_paste(png.display().to_string());
@@ -937,12 +939,49 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
         app.input(),
         app.pending_attachments(),
         &app.tui_config().input,
+        &app.tui_config().glyphs.attachment,
         80,
     );
     assert_eq!(with_chip_height, base_height + 1);
 
     let rendered = render_to_string(&app, 80, 16);
-    assert!(rendered.contains("[image/png: shot.png]"));
+    assert!(rendered.contains("◫ [image/png: shot.png]"));
+}
+
+#[test]
+fn render_contextual_hint_keeps_input_and_statusline_anchored() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let without_hint = render_to_string(&app, 100, 20);
+    let input_y_without = without_hint
+        .lines()
+        .position(|line| line.contains("Ask anything..."))
+        .expect("input row without hint");
+    let status_y_without = without_hint
+        .lines()
+        .position(|line| line.contains("gemini-4-hydrogen"))
+        .expect("statusline row without hint");
+
+    app.hint_engine_mut()
+        .push_dynamic("test.anchor", "Press Ctrl+O to expand", 100);
+    app.evaluate_hints();
+
+    let with_hint = render_to_string(&app, 100, 20);
+    let hint_y = with_hint
+        .lines()
+        .position(|line| line.contains("Tip: Press Ctrl+O to expand"))
+        .expect("contextual hint row");
+    let input_y_with = with_hint
+        .lines()
+        .position(|line| line.contains("Ask anything..."))
+        .expect("input row with hint");
+    let status_y_with = with_hint
+        .lines()
+        .position(|line| line.contains("gemini-4-hydrogen"))
+        .expect("statusline row with hint");
+
+    assert_eq!(input_y_with, input_y_without);
+    assert_eq!(status_y_with, status_y_without);
+    assert!(hint_y < input_y_with);
 }
 
 #[test]

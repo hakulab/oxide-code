@@ -161,6 +161,8 @@ pub struct TuiGlyphsConfig {
     pub tool_running: String,
     /// Separator placed between statusline and header segments.
     pub status_separator: String,
+    /// Icon prefix rendered before pending attachment chips.
+    pub attachment: String,
 }
 
 impl Default for TuiGlyphsConfig {
@@ -180,6 +182,7 @@ impl TuiGlyphsConfig {
             && self.tool_error.is_ascii()
             && self.tool_running.is_ascii()
             && self.status_separator.is_ascii()
+            && self.attachment.is_ascii()
     }
 }
 
@@ -281,6 +284,9 @@ impl TuiConfig {
             }
             if let Some(status_separator) = &glyphs.status_separator {
                 self.glyphs.status_separator.clone_from(status_separator);
+            }
+            if let Some(attachment) = &glyphs.attachment {
+                self.glyphs.attachment.clone_from(attachment);
             }
         }
 

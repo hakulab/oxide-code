@@ -23,19 +23,29 @@ fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
 }
 
-fn attachment_chip_text(attachments: &[PendingAttachment]) -> String {
+fn attachment_chip_text(attachments: &[PendingAttachment], glyph: &str) -> String {
     attachments
         .iter()
-        .map(|att| att.label.as_str())
+        .map(|att| {
+            if glyph.is_empty() {
+                att.label.clone()
+            } else {
+                format!("{glyph} {}", att.label)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn attachment_chip_rows(attachments: &[PendingAttachment], content_width: usize) -> usize {
+fn attachment_chip_rows(
+    attachments: &[PendingAttachment],
+    glyph: &str,
+    content_width: usize,
+) -> usize {
     if attachments.is_empty() {
         return 0;
     }
-    let text = attachment_chip_text(attachments);
+    let text = attachment_chip_text(attachments, glyph);
     wrap_raw_line_ranges(&text, content_width).len()
 }
 
@@ -43,6 +53,7 @@ pub(super) fn compute_input_height(
     input: &str,
     pending_attachments: &[PendingAttachment],
     cfg: &TuiInputConfig,
+    attachment_glyph: &str,
     area_width: u16,
 ) -> u16 {
     let min_rows = cfg.min_height.max(1);
@@ -65,8 +76,12 @@ pub(super) fn compute_input_height(
     let content_lines = u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(min_rows, max_rows);
-    let chip_rows =
-        u16::try_from(attachment_chip_rows(pending_attachments, content_width)).unwrap_or(0);
+    let chip_rows = u16::try_from(attachment_chip_rows(
+        pending_attachments,
+        attachment_glyph,
+        content_width,
+    ))
+    .unwrap_or(0);
     let border_rows = match cfg.border {
         InputBorderStyle::TopBottom | InputBorderStyle::Rounded | InputBorderStyle::Plain => 2,
         InputBorderStyle::None => 0,
@@ -117,6 +132,7 @@ fn build_input_lines(
     app: &App,
     ctx: RenderCtx<'_>,
     cfg: &TuiInputConfig,
+    attachment_glyph: &str,
     prompt_style: Style,
     continuation_pad: &str,
     content_width: usize,
@@ -126,7 +142,7 @@ fn build_input_lines(
         0
     } else {
         let chip_line = Line::from(Span::styled(
-            attachment_chip_text(app.pending_attachments()),
+            attachment_chip_text(app.pending_attachments(), attachment_glyph),
             ctx.theme.message.user_prefix,
         ));
         let rows = wrap_lines(std::slice::from_ref(&chip_line), content_width).len();
@@ -165,6 +181,7 @@ pub(super) fn render_input(
     app: &App,
     ctx: RenderCtx<'_>,
     cfg: &TuiInputConfig,
+    attachment_glyph: &str,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
@@ -192,6 +209,7 @@ pub(super) fn render_input(
         app,
         ctx,
         cfg,
+        attachment_glyph,
         prompt_style,
         &continuation_pad,
         content_width,

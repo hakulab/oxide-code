@@ -43,6 +43,7 @@ tool_ok = "✓"
 tool_error = "✗"
 tool_running = "⋯"
 status_separator = " · "
+attachment = "◫"
 
 [hints]
 enabled = true

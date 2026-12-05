@@ -67,6 +67,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         app.input(),
         app.pending_attachments(),
         &config.input,
+        &config.glyphs.attachment,
         frame.area().width,
     );
     let completion = if app.overlay().is_none() {
@@ -96,7 +97,15 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(app, ctx, &config.input, ascii, frame, area);
+                input::render_input(
+                    app,
+                    ctx,
+                    &config.input,
+                    &config.glyphs.attachment,
+                    ascii,
+                    frame,
+                    area,
+                );
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
@@ -143,6 +152,7 @@ fn build_layout_plan(
     let mut overlay_inserted = overlay.is_none();
     let mut completion_inserted = completion.is_none();
     let mut subagent_inserted = !has_subagents;
+    let mut hint_inserted = !needs_transient_hint;
 
     for &slot in &config.layout.slots {
         if slot == LayoutSlot::Input {
@@ -158,6 +168,10 @@ fn build_layout_plan(
                 slots.push(ResolvedSlot::SubagentStrip);
                 subagent_inserted = true;
             }
+            if !hint_inserted {
+                slots.push(ResolvedSlot::ContextualHint);
+                hint_inserted = true;
+            }
         }
         slots.push(ResolvedSlot::Configured(slot));
     }
@@ -171,7 +185,7 @@ fn build_layout_plan(
     if !subagent_inserted {
         slots.push(ResolvedSlot::SubagentStrip);
     }
-    if needs_transient_hint {
+    if !hint_inserted {
         slots.push(ResolvedSlot::ContextualHint);
     }
 
