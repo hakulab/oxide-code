@@ -13,10 +13,10 @@
     <g>
       <rect x="31.6" y="298" width="54.6" height="18" fill="#b4befe"/>
       <rect x="16.0" y="388" width="7.8" height="18" fill="#313244"/>
-      <rect x="23.8" y="388" width="132.6" height="18" fill="#b4befe"/>
-      <rect x="156.4" y="388" width="23.4" height="18" fill="#313244"/>
-      <rect x="179.8" y="388" width="31.2" height="18" fill="#89b4fa"/>
-      <rect x="211.0" y="388" width="436.8" height="18" fill="#313244"/>
+      <rect x="23.8" y="388" width="117.0" height="18" fill="#b4befe"/>
+      <rect x="140.8" y="388" width="23.4" height="18" fill="#313244"/>
+      <rect x="164.2" y="388" width="31.2" height="18" fill="#89b4fa"/>
+      <rect x="195.4" y="388" width="452.4" height="18" fill="#313244"/>
       <rect x="647.8" y="388" width="46.8" height="18" fill="#f9e2af"/>
       <rect x="694.6" y="388" width="7.8" height="18" fill="#313244"/>
     </g>
@@ -32,9 +32,9 @@
       <path d="M 19.90 316.00 L 19.90 321.10 Q 19.90 325.00 23.80 325.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 698.50 316.00 L 698.50 321.10 Q 698.50 325.00 694.60 325.00" fill="none" stroke="#b4befe" stroke-width="1.20"/>
       <path d="M 23.80 388.00 A 7.80 9.00 0 0 0 23.80 406.00 Z" fill="#b4befe"/>
-      <path d="M 156.40 388.00 A 7.80 9.00 0 0 1 156.40 406.00 Z" fill="#b4befe"/>
-      <path d="M 179.80 388.00 A 7.80 9.00 0 0 0 179.80 406.00 Z" fill="#89b4fa"/>
-      <path d="M 211.00 388.00 A 7.80 9.00 0 0 1 211.00 406.00 Z" fill="#89b4fa"/>
+      <path d="M 140.80 388.00 A 7.80 9.00 0 0 1 140.80 406.00 Z" fill="#b4befe"/>
+      <path d="M 164.20 388.00 A 7.80 9.00 0 0 0 164.20 406.00 Z" fill="#89b4fa"/>
+      <path d="M 195.40 388.00 A 7.80 9.00 0 0 1 195.40 406.00 Z" fill="#89b4fa"/>
       <path d="M 647.80 388.00 A 7.80 9.00 0 0 0 647.80 406.00 Z" fill="#f9e2af"/>
       <path d="M 694.60 388.00 A 7.80 9.00 0 0 1 694.60 406.00 Z" fill="#f9e2af"/>
     </g>
@@ -45,7 +45,7 @@
       <text y="275" xml:space="preserve"><tspan x="31.6" textLength="491.4" lengthAdjust="spacing" fill="#89b4fa" font-weight="bold">Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?</tspan></text>
       <text y="311" xml:space="preserve"><tspan x="31.6" textLength="54.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold"> [Yes] </tspan><tspan x="86.2" textLength="608.4" lengthAdjust="spacing" fill="#cdd6f4">   [No]                                                                       </tspan></text>
       <text y="365" xml:space="preserve"><tspan x="16.0" textLength="93.6" lengthAdjust="spacing" fill="#6c7086">❯ Working...</tspan></text>
-      <text y="401" xml:space="preserve"><tspan x="23.8" textLength="132.6" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">◆ Claude Opus 5.5</tspan><tspan x="179.8" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">◐ 0%</tspan><tspan x="647.8" textLength="46.8" lengthAdjust="spacing" fill="#1e1e2e">› bash</tspan></text>
+      <text y="401" xml:space="preserve"><tspan x="23.8" textLength="117.0" lengthAdjust="spacing" fill="#1e1e2e" font-weight="bold">Claude Opus 5.5</tspan><tspan x="164.2" textLength="31.2" lengthAdjust="spacing" fill="#1e1e2e">○ 0%</tspan><tspan x="647.8" textLength="46.8" lengthAdjust="spacing" fill="#1e1e2e">› bash</tspan></text>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="717.4" height="417" rx="9.5" ry="9.5" fill="none" stroke="#45475a" stroke-width="1"/>
