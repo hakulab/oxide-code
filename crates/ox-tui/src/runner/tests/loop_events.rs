@@ -3,16 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::execute;
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use ratatui::backend::{CrosstermBackend, TestBackend};
+use ratatui::layout::Rect;
+use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
-use ox_core::agent::{Agent, AgentConfig, AgentEvent, SteeringMode};
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::tools::{ToolContext, ToolRegistry};
 
-use super::super::{EditorOutcome, run_loop};
+use super::super::{EditorOutcome, draw_synchronized, run_loop};
 use crate::app::{App, AppStatus, TranscriptEntry};
 
 use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, StaticWire};
@@ -577,4 +580,186 @@ async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
     let active = app.active_hint().expect("plugin hint should be active");
     assert_eq!(active.id, "git-helper:diff-tip");
     assert_eq!(active.text, "Run /diff to inspect changes");
+}
+
+#[test]
+fn draw_synchronized_wraps_frame_in_dec_2026_sequences() {
+    struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .expect("shared buffer lock")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let backend = CrosstermBackend::new(SharedBuf(Arc::clone(&output)));
+    let options = TerminalOptions {
+        viewport: Viewport::Fixed(Rect::new(0, 0, 80, 12)),
+    };
+    let mut terminal = Terminal::with_options(backend, options).expect("create fixed terminal");
+    let mut app = App::new("gemini-4-hydrogen");
+
+    draw_synchronized(&mut terminal, &mut app).expect("draw_synchronized should succeed");
+
+    let mut begin_seq = Vec::new();
+    execute!(&mut begin_seq, BeginSynchronizedUpdate).expect("encode BeginSynchronizedUpdate");
+    let mut end_seq = Vec::new();
+    execute!(&mut end_seq, EndSynchronizedUpdate).expect("encode EndSynchronizedUpdate");
+
+    let written = output.lock().expect("shared buffer lock");
+    assert!(
+        written.starts_with(&begin_seq),
+        "synchronized frame must start with BeginSynchronizedUpdate"
+    );
+    assert!(
+        written.ends_with(&end_seq),
+        "synchronized frame must end with EndSynchronizedUpdate"
+    );
+}
+
+#[tokio::test]
+async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let expected = "x".repeat(64);
+    let expected_pred = expected.clone();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(100, 12, tx.clone(), move |text| {
+        text.contains(&expected_pred) && !text.contains("streaming") && !text.contains("thinking")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    tx.send(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::NONE,
+    ))))
+    .expect("send key");
+    tx.send(Ok(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ))))
+    .expect("send enter");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| {
+                let mut burst: Vec<AgentEvent> =
+                    (0..64).map(|_| AgentEvent::TextDelta("x".into())).collect();
+                burst.push(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages: Vec::new(),
+                });
+                Box::pin(stream::iter(burst))
+            },
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("run_loop should quit once burst finishes")
+    .expect("run_loop should succeed");
+
+    assert!(app.should_quit());
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::User("p".into()),
+            TranscriptEntry::Assistant(expected.clone()),
+        ]
+    );
+    assert!(
+        terminal.backend().buffer_text().contains(&expected),
+        "final rendered buffer must contain full coalesced response"
+    );
+    assert!(
+        terminal.backend().draw_count() <= 10,
+        "burst of 64 streaming deltas should coalesce into far fewer draws, got {}",
+        terminal.backend().draw_count()
+    );
+}
+
+#[tokio::test]
+async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
+
+    let backend = TestBackend::new(80, 12);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    event_tx
+        .send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        ))))
+        .expect("send key");
+    event_tx
+        .send(Ok(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))))
+        .expect("send enter");
+
+    // Queue streaming deltas without Done, then close the event stream immediately so the
+    // deferred redraw must flush on exit.
+    let driver = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        agent_tx
+            .send(AgentEvent::TextDelta("deferred-tail".into()))
+            .expect("send delta");
+        tokio::task::yield_now().await;
+        drop(event_tx);
+        // Keep agent_tx alive briefly until run_loop exits.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(agent_tx);
+    });
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut agent_rx_opt = Some(agent_rx);
+
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        |_, _| {
+            let mut rx = agent_rx_opt.take().expect("turn started once");
+            Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)))
+        },
+        |_, _| Ok(()),
+        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+    )
+    .await
+    .expect("run_loop should exit cleanly on EOF");
+
+    driver.await.expect("driver task should finish");
+
+    let buf = terminal.backend().buffer();
+    let mut rendered = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            rendered.push_str(buf[(x, y)].symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(
+        rendered.contains("deferred-tail"),
+        "pending streaming redraw must flush before run_loop exits, got:\n{rendered}"
+    );
 }

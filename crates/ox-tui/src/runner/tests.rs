@@ -24,6 +24,7 @@ struct QuitOnRenderBackend<P> {
     inner: TestBackend,
     predicate: P,
     quit_tx: Option<mpsc::UnboundedSender<io::Result<Event>>>,
+    draw_count: usize,
 }
 
 impl<P: Fn(&str) -> bool> QuitOnRenderBackend<P> {
@@ -37,7 +38,12 @@ impl<P: Fn(&str) -> bool> QuitOnRenderBackend<P> {
             inner: TestBackend::new(width, height),
             predicate,
             quit_tx: Some(quit_tx),
+            draw_count: 0,
         }
+    }
+
+    const fn draw_count(&self) -> usize {
+        self.draw_count
     }
 
     fn buffer_text(&self) -> String {
@@ -100,6 +106,7 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
 
     fn flush(&mut self) -> Result<(), Self::Error> {
         self.inner.flush()?;
+        self.draw_count += 1;
         if self.quit_tx.is_some()
             && (self.predicate)(&self.buffer_text())
             && let Some(tx) = self.quit_tx.take()
@@ -112,6 +119,8 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
         Ok(())
     }
 }
+
+impl<P: Fn(&str) -> bool> super::SyncOutputBackend for QuitOnRenderBackend<P> {}
 
 struct StaticWire;
 

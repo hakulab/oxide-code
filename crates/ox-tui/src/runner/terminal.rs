@@ -12,8 +12,8 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    supports_keyboard_enhancement,
+    EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+    enable_raw_mode, supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -95,6 +95,7 @@ fn leave_screen(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> io::Result<()> {
+    execute!(writer, EndSynchronizedUpdate)?;
     if keyboard_enhancement {
         execute!(writer, PopKeyboardEnhancementFlags)?;
     }
@@ -181,6 +182,7 @@ mod tests {
 
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
     use crossterm::execute;
+    use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
     use indoc::indoc;
 
     use super::{enter_screen, leave_screen, open_in_external_editor_with};
@@ -292,5 +294,33 @@ mod tests {
                 .any(|w| w == disable_mouse_seq.as_slice()),
             "leave_screen with mouse_capture=true must emit DisableMouseCapture"
         );
+    }
+
+    #[test]
+    fn leave_screen_emits_end_synchronized_update_before_leaving_alternate_screen() {
+        let mut end_sync_seq = Vec::new();
+        execute!(&mut end_sync_seq, EndSynchronizedUpdate).expect("encode EndSynchronizedUpdate");
+        let mut leave_alt_seq = Vec::new();
+        execute!(&mut leave_alt_seq, LeaveAlternateScreen).expect("encode LeaveAlternateScreen");
+
+        for (mouse_capture, keyboard_enhancement) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut out = Vec::new();
+            leave_screen(&mut out, mouse_capture, keyboard_enhancement)
+                .expect("leave_screen should succeed");
+            let end_sync_pos = out
+                .windows(end_sync_seq.len())
+                .position(|w| w == end_sync_seq.as_slice())
+                .expect("leave_screen must emit EndSynchronizedUpdate");
+            let leave_alt_pos = out
+                .windows(leave_alt_seq.len())
+                .position(|w| w == leave_alt_seq.as_slice())
+                .expect("leave_screen must emit LeaveAlternateScreen");
+            assert!(
+                end_sync_pos < leave_alt_pos,
+                "EndSynchronizedUpdate must precede LeaveAlternateScreen"
+            );
+        }
     }
 }
