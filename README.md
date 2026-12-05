@@ -14,7 +14,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ## Highlights
 
-- **Minimal Rust core with out-of-process JSON-RPC extensions**: Fast native binary (`ox-core`) with zero TUI dependencies. Tools, prompts, slash commands, compaction, hooks, and attachments extend via language-agnostic stdio JSON-RPC 2.0 plugins (see [Building Plugins](docs/guides/building-plugins.md)), out-of-process MCP (`ox-plugin-mcp`), and a native `ox acp` server.
+- **Minimal Rust core with out-of-process JSON-RPC extensions**: Fast native binary (`ox`) built on a TUI-free Rust core library (`ox-core`). Tools, prompts, slash commands, compaction, hooks, and attachments extend via language-agnostic stdio JSON-RPC 2.0 plugins (see [Building Plugins](docs/guides/building-plugins.md)), out-of-process MCP (`ox-plugin-mcp`), and a native `ox acp` server.
 - **Provider-agnostic wire layer**: Direct streaming across Anthropic, OpenAI, and Google Gemini wires with custom gateways, headers, and external credential commands, backed by layered TOML profiles and a workspace trust gate.
 - **Composable, declarative TUI**: Mix TOML color palettes, glyph and layout presets (`default`, `nerd`, `ascii`, `compact`), and configurable statusline styles (`pill`, `plain`, `powerline`) with external command segments.
 - **Local-first and reproducible**: SQLite-backed session persistence, zero telemetry, and shareable `package_roots` designed for Nix and Home Manager setups.
