@@ -422,17 +422,9 @@ where
             apply_fork_result(ctx.app, (ctx.handlers.fork_session)(turn));
         }
 
-        AppAction::SwitchSession(id) => match (ctx.handlers.switch_session)(&id) {
-            Ok(messages) => {
-                ctx.app.set_session_id(id.clone());
-                ctx.app.replace_messages(messages);
-                ctx.app.push_system_message(format!("Resumed session {id}"));
-            }
-            Err(err) => {
-                ctx.app
-                    .push_system_message(format!("failed to resume session {id}: {err}"));
-            }
-        },
+        AppAction::SwitchSession(id) => {
+            handle_switch_session(ctx.app, &id, &mut ctx.handlers.switch_session);
+        }
 
         AppAction::ForkSession(source_id) => {
             handle_fork_session(ctx.app, &source_id, &mut ctx.handlers.switch_session);
@@ -469,6 +461,22 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    match switch_session(session_id) {
+        Ok(messages) => {
+            app.set_session_id(session_id.to_owned());
+            app.replace_messages(messages);
+            app.push_system_message(format!("Resumed session {session_id}"));
+        }
+        Err(err) => {
+            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
+        }
+    }
 }
 
 fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)

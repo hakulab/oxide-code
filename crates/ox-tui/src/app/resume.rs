@@ -96,6 +96,9 @@ impl App {
             self.push_system_message("Cannot resume session while the agent is busy.");
             return;
         }
+        self.overlay = None;
+        self.composer.active_trigger = None;
+        self.composer.cached_trigger_files = None;
         let state = ResumeState::new(sessions, self.session.cwd.as_deref());
         self.fullscreen = Some(FullscreenMode::Resume(state));
         self.refresh_resume_preview();
@@ -277,16 +280,24 @@ impl App {
                 if title.is_empty() {
                     return None;
                 }
-                if let Some(store) = self.session.session_store.clone()
-                    && let Ok(guard) = store.lock()
-                    && let Err(err) = guard.update_title(&id, &title)
-                {
-                    state.notice = Some(format!("Rename failed: {err}"));
-                    return None;
+                if let Some(store) = self.session.session_store.clone() {
+                    let result = store
+                        .lock()
+                        .map_err(|_| "session store lock poisoned".to_owned())
+                        .and_then(|guard| {
+                            guard
+                                .update_title(&id, &title)
+                                .map_err(|err| err.to_string())
+                        });
+                    if let Err(err) = result {
+                        state.notice = Some(format!("Rename failed: {err}"));
+                        return None;
+                    }
                 }
                 if let Some(session) = state.sessions.iter_mut().find(|s| s.id == id) {
                     session.title = title;
                 }
+                self.refresh_resume_preview();
             }
 
             (KeyCode::Backspace, KeyModifiers::NONE) => {
@@ -320,12 +331,15 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 let id = state.confirm_delete.take()?;
-                if let Some(store) = self.session.session_store.clone()
-                    && let Ok(guard) = store.lock()
-                    && let Err(err) = guard.delete_session(&id)
-                {
-                    state.notice = Some(format!("Delete failed: {err}"));
-                    return None;
+                if let Some(store) = self.session.session_store.clone() {
+                    let result = store
+                        .lock()
+                        .map_err(|_| "session store lock poisoned".to_owned())
+                        .and_then(|guard| guard.delete_session(&id).map_err(|err| err.to_string()));
+                    if let Err(err) = result {
+                        state.notice = Some(format!("Delete failed: {err}"));
+                        return None;
+                    }
                 }
                 state.sessions.retain(|s| s.id != id);
                 let remaining = state.filtered_sessions(cwd.as_deref()).len();
