@@ -90,3 +90,12 @@ By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database p
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
 3. `~/.local/share/ox/sessions.db`
+
+## Logging
+
+`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log` (falling back to `~/.local/state/ox/logs/ox.log`), rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common credential patterns (`sk-...`, `AIza...`, `Bearer ...`, `Authorization`, `x-api-key`, `x-goog-api-key`) are redacted before log lines are written.
+
+| Variable        | Default                                                             | Description                                                                                        |
+| --------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `OX_LOG`        | `warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info` | Log filter directive (takes precedence over `RUST_LOG`)                                            |
+| `OX_LOG_STDERR` | Unset                                                               | Mirror scrubbed logs to stderr in non-TUI modes (`1`, `true`, `yes`, or `on`); ignored in TUI mode |
