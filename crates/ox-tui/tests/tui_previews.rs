@@ -1,5 +1,8 @@
 //! Deterministic SVG preview snapshot generator for `ox-tui` themes and feature UIs.
 
+#[path = "common/demo_frames.rs"]
+mod demo_frames;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -475,4 +478,12 @@ fn tui_feature_svg_previews_are_up_to_date() {
         let path = dir.join(filename);
         assert_or_update_svg(&path, &svg, update);
     }
+}
+
+#[test]
+fn demo_webp_frames_are_up_to_date() {
+    let update = std::env::var_os("OX_UPDATE_TUI_PREVIEWS").is_some();
+    let path = workspace_root().join("docs/assets/demo/ox-demo.sha256");
+    let expected = demo_frames::render_demo_frames().sha256();
+    assert_or_update_svg(&path, &expected, update);
 }
