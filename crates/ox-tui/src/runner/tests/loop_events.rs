@@ -1,13 +1,15 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
-use ratatui::backend::{CrosstermBackend, TestBackend};
-use ratatui::layout::Rect;
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, TestBackend, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::layout::{Position, Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
@@ -15,10 +17,10 @@ use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMo
 use ox_core::client::StopReason;
 use ox_core::tools::{ToolContext, ToolRegistry};
 
-use super::super::{EditorOutcome, draw_synchronized, run_loop};
+use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
 use crate::app::{App, AppStatus, TranscriptEntry};
 
-use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, StaticWire};
+use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -695,69 +697,264 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
     );
 }
 
-#[tokio::test]
+#[test]
+fn draw_synchronized_ends_sync_on_draw_error_and_surfaces_end_error() {
+    struct StubSyncBackend {
+        inner: TestBackend,
+        fail_flush: bool,
+        fail_end_sync: bool,
+        begin_calls: usize,
+        end_calls: usize,
+    }
+
+    impl StubSyncBackend {
+        fn new(fail_flush: bool, fail_end_sync: bool) -> Self {
+            Self {
+                inner: TestBackend::new(80, 12),
+                fail_flush,
+                fail_end_sync,
+                begin_calls: 0,
+                end_calls: 0,
+            }
+        }
+    }
+
+    impl Backend for StubSyncBackend {
+        type Error = io::Error;
+
+        fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
+        where
+            I: Iterator<Item = (u16, u16, &'a Cell)>,
+        {
+            self.inner.draw(content).map_err(|e| match e {})
+        }
+
+        fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+            self.inner.hide_cursor().map_err(|e| match e {})
+        }
+
+        fn show_cursor(&mut self) -> Result<(), Self::Error> {
+            self.inner.show_cursor().map_err(|e| match e {})
+        }
+
+        fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
+            self.inner.get_cursor_position().map_err(|e| match e {})
+        }
+
+        fn set_cursor_position<Pos: Into<Position>>(
+            &mut self,
+            position: Pos,
+        ) -> Result<(), Self::Error> {
+            self.inner
+                .set_cursor_position(position)
+                .map_err(|e| match e {})
+        }
+
+        fn clear(&mut self) -> Result<(), Self::Error> {
+            self.inner.clear().map_err(|e| match e {})
+        }
+
+        fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
+            self.inner.clear_region(clear_type).map_err(|e| match e {})
+        }
+
+        fn size(&self) -> Result<Size, Self::Error> {
+            self.inner.size().map_err(|e| match e {})
+        }
+
+        fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
+            self.inner.window_size().map_err(|e| match e {})
+        }
+
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            if self.fail_flush {
+                return Err(io::Error::other("flush failed"));
+            }
+            self.inner.flush().map_err(|e| match e {})
+        }
+    }
+
+    impl SyncOutputBackend for StubSyncBackend {
+        fn begin_synchronized_update(&mut self) -> io::Result<()> {
+            self.begin_calls += 1;
+            Ok(())
+        }
+
+        fn end_synchronized_update(&mut self) -> io::Result<()> {
+            self.end_calls += 1;
+            if self.fail_end_sync {
+                return Err(io::Error::other("end sync failed"));
+            }
+            Ok(())
+        }
+    }
+
+    let mut app = App::new("gemini-4-hydrogen");
+
+    let mut draw_fail_terminal =
+        Terminal::new(StubSyncBackend::new(true, false)).expect("create stub terminal");
+    let err = draw_synchronized(&mut draw_fail_terminal, &mut app)
+        .expect_err("draw failure should propagate");
+    assert!(err.to_string().contains("flush failed"));
+    assert_eq!(draw_fail_terminal.backend().begin_calls, 1);
+    assert_eq!(draw_fail_terminal.backend().end_calls, 1);
+
+    let mut end_fail_terminal =
+        Terminal::new(StubSyncBackend::new(false, true)).expect("create stub terminal");
+    let err = draw_synchronized(&mut end_fail_terminal, &mut app)
+        .expect_err("end_synchronized_update failure should propagate");
+    assert!(err.to_string().contains("end sync failed"));
+    assert_eq!(end_fail_terminal.backend().begin_calls, 1);
+    assert_eq!(end_fail_terminal.backend().end_calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_loop_fires_redraw_timer_after_frame_interval() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let (delta_consumed_tx, delta_consumed_rx) = tokio::sync::oneshot::channel();
+
+    let mut terminal =
+        Terminal::new(SnapshotBackend::new(80, 12, frames_tx)).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut agent_rx_opt = Some((agent_rx, Some(delta_consumed_tx)));
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| {
+                let (mut rx, mut consumed_tx) = agent_rx_opt.take().expect("turn started once");
+                Box::pin(stream::poll_fn(move |cx| {
+                    let poll = rx.poll_recv(cx);
+                    if let std::task::Poll::Ready(Some(_)) = &poll
+                        && let Some(tx) = consumed_tx.take()
+                    {
+                        _ = tx.send(());
+                    }
+                    poll
+                }))
+            },
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+        async {
+            let _initial = frames_rx.recv().await.expect("initial frame");
+            event_tx
+                .send(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Char('p'),
+                    KeyModifiers::NONE,
+                ))))
+                .expect("send key");
+            let _typed = frames_rx.recv().await.expect("key frame");
+            event_tx
+                .send(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                ))))
+                .expect("send enter");
+            let _submitted = frames_rx.recv().await.expect("submit frame");
+
+            agent_tx
+                .send(AgentEvent::TextDelta("delayed-delta".into()))
+                .expect("send delta");
+            delta_consumed_rx.await.expect("delta consumed by run_loop");
+
+            tokio::time::advance(FRAME_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
+            assert!(
+                frames_rx.try_recv().is_err(),
+                "streaming delta must not redraw before FRAME_INTERVAL"
+            );
+
+            tokio::time::advance(Duration::from_millis(1)).await;
+            let deferred_frame = frames_rx
+                .recv()
+                .await
+                .expect("deferred frame should render once FRAME_INTERVAL elapses");
+            assert!(
+                deferred_frame.contains("delayed-delta"),
+                "deferred frame must include streamed delta, got:\n{deferred_frame}"
+            );
+
+            drop(event_tx);
+        }
+    );
+    drop(agent_tx);
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+}
+
+#[tokio::test(start_paused = true)]
 async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
     let mut app = App::new("gemini-4-hydrogen");
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let (delta_consumed_tx, delta_consumed_rx) = tokio::sync::oneshot::channel();
 
-    let backend = TestBackend::new(80, 12);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-
-    event_tx
-        .send(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('q'),
-            KeyModifiers::NONE,
-        ))))
-        .expect("send key");
-    event_tx
-        .send(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::NONE,
-        ))))
-        .expect("send enter");
-
-    // Queue streaming deltas without Done, then close the event stream immediately so the
-    // deferred redraw must flush on exit.
-    let driver = tokio::spawn(async move {
-        tokio::task::yield_now().await;
-        agent_tx
-            .send(AgentEvent::TextDelta("deferred-tail".into()))
-            .expect("send delta");
-        tokio::task::yield_now().await;
-        drop(event_tx);
-        // Keep agent_tx alive briefly until run_loop exits.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        drop(agent_tx);
-    });
-
+    let mut terminal =
+        Terminal::new(SnapshotBackend::new(80, 12, frames_tx)).expect("create test terminal");
     let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
-    let mut agent_rx_opt = Some(agent_rx);
+    let mut agent_rx_opt = Some((agent_rx, Some(delta_consumed_tx)));
 
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        |_, _| {
-            let mut rx = agent_rx_opt.take().expect("turn started once");
-            Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)))
-        },
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should exit cleanly on EOF");
+    let (loop_res, ()) = tokio::join!(
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| {
+                let (mut rx, mut consumed_tx) = agent_rx_opt.take().expect("turn started once");
+                Box::pin(stream::poll_fn(move |cx| {
+                    let poll = rx.poll_recv(cx);
+                    if let std::task::Poll::Ready(Some(_)) = &poll
+                        && let Some(tx) = consumed_tx.take()
+                    {
+                        _ = tx.send(());
+                    }
+                    poll
+                }))
+            },
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+        async {
+            let _initial = frames_rx.recv().await.expect("initial frame");
+            event_tx
+                .send(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Char('q'),
+                    KeyModifiers::NONE,
+                ))))
+                .expect("send key");
+            let _typed = frames_rx.recv().await.expect("key frame");
+            event_tx
+                .send(Ok(Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                ))))
+                .expect("send enter");
+            let _submitted = frames_rx.recv().await.expect("submit frame");
 
-    driver.await.expect("driver task should finish");
+            agent_tx
+                .send(AgentEvent::TextDelta("deferred-tail".into()))
+                .expect("send delta");
+            delta_consumed_rx.await.expect("delta consumed by run_loop");
 
-    let buf = terminal.backend().buffer();
-    let mut rendered = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            rendered.push_str(buf[(x, y)].symbol());
+            assert!(
+                frames_rx.try_recv().is_err(),
+                "streaming redraw should still be pending before EOF"
+            );
+
+            drop(event_tx);
         }
-        rendered.push('\n');
-    }
+    );
+    drop(agent_tx);
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+
+    let rendered = terminal.backend().buffer_text();
     assert!(
         rendered.contains("deferred-tail"),
         "pending streaming redraw must flush before run_loop exits, got:\n{rendered}"

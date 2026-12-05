@@ -132,10 +132,7 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
                 agent.set_history(messages.to_vec());
                 result.map(|_| ()).map_err(|err| err.to_string())
             },
-            open_editor: |terminal: &mut Terminal<
-                ratatui::backend::CrosstermBackend<io::Stdout>,
-            >,
-                          initial: &str| {
+            open_editor: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, initial: &str| {
                 suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
             },
             fork_session: |turn| {
