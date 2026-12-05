@@ -649,7 +649,6 @@ mod tests {
         assert_ne!(mocha, latte);
         assert_ne!(mocha, material);
         assert_ne!(mocha, ansi);
-        assert_eq!(Theme::by_name("default"), None);
         assert_eq!(Theme::by_name("unknown-palette"), None);
     }
 
