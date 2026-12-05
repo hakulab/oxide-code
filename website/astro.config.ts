@@ -4,45 +4,47 @@ import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import catppuccin from '@catppuccin/starlight';
 import tailwindcss from '@tailwindcss/vite';
+import mermaid from 'astro-mermaid';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 
-import { docsAssetsIntegration } from './src/lib/docs-assets-integration';
-import { remarkMermaid } from './src/lib/remark-mermaid';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
-import { SITE_CONFIG } from './src/site.config';
+
+const REPO_URL = 'https://github.com/hakulab/oxide-code';
+const BRANCH = 'main';
+const DOCS_DIR = '../docs';
+const REPO_ROOT = '..';
 
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
   output: 'static',
 
   integrations: [
+    mermaid({
+      autoTheme: true,
+      enableLog: false,
+    }),
+
     starlight({
       title: 'oxide-code',
       description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+
+      editLink: {
+        baseUrl: `${REPO_URL}/edit/${BRANCH}/website/`,
+      },
 
       social: [
         {
           icon: 'github',
           label: 'GitHub',
-          href: SITE_CONFIG.repoUrl,
+          href: REPO_URL,
         },
       ],
 
       customCss: ['./src/styles/global.css'],
 
-      components: {
-        Head: './src/components/Head.astro',
-        ThemeSelect: './src/components/ThemeToggle.astro',
-      },
-
       expressiveCode: {
         themes: ['catppuccin-mocha', 'catppuccin-latte'],
-        styleOverrides: {
-          codeBackground: 'var(--sl-color-bg-nav)',
-          borderColor: 'var(--sl-color-hairline)',
-          borderRadius: '0.5rem',
-        },
       },
 
       plugins: [
@@ -114,10 +116,6 @@ export default defineConfig({
         },
       ],
     }),
-
-    docsAssetsIntegration({
-      assetsDir: SITE_CONFIG.assetsDir,
-    }),
   ],
 
   markdown: {
@@ -126,13 +124,12 @@ export default defineConfig({
         [
           remarkRepoLinks,
           {
-            docsDir: SITE_CONFIG.docsDir,
-            repoRoot: SITE_CONFIG.repoRoot,
-            repoUrl: SITE_CONFIG.repoUrl,
-            branch: SITE_CONFIG.branch,
+            docsDir: DOCS_DIR,
+            repoRoot: REPO_ROOT,
+            repoUrl: REPO_URL,
+            branch: BRANCH,
           },
         ],
-        remarkMermaid,
       ],
     }),
   },
@@ -141,7 +138,7 @@ export default defineConfig({
     plugins: [tailwindcss()],
     server: {
       fs: {
-        allow: [path.resolve(SITE_CONFIG.repoRoot)],
+        allow: [path.resolve(REPO_ROOT)],
       },
     },
   },

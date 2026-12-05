@@ -1,4 +1,7 @@
-# Project Trust
+---
+title: Project Trust
+description: Per-repository trust approval store guarding project-local hooks, plugins, and commands.
+---
 
 Project-local hooks, plugins, and commands can execute arbitrary code when `ox` opens a repository. The project trust store records user-approved project roots so untrusted repositories cannot run project-local extensions automatically.
 

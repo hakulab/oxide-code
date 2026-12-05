@@ -1,4 +1,7 @@
-# Themes
+---
+title: Themes
+description: Built-in color palettes and custom TOML theme files for ox-tui.
+---
 
 `ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../../crates/ox-tui/themes/).
 

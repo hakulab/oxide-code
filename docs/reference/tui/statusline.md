@@ -1,4 +1,7 @@
-# Statusline
+---
+title: Statusline
+description: Built-in configurable statusline segments, styles, and external command mode.
+---
 
 The `ox` TUI renders a single-row statusline at the bottom of the screen in one of two modes: built-in configurable segments (the default) or full external command replacement.
 

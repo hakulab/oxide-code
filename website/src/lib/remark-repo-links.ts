@@ -3,8 +3,6 @@ import path from 'node:path';
 import type { Definition, Image, Link, Root } from 'mdast';
 import { visit } from 'unist-util-visit';
 
-import { isSubPath, toPosixPath } from './paths';
-
 export interface RemarkRepoLinksOptions {
   /** Directory containing repository Markdown docs (relative to websiteDir or absolute). */
   docsDir: string;
@@ -58,14 +56,6 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
     }
 
     const fileDir = path.dirname(absFilePath);
-
-    // Strip the first H1 heading from repo docs because Starlight renders frontmatter.title as H1.
-    const firstH1Index = tree.children.findIndex(
-      (child) => child.type === 'heading' && child.depth === 1,
-    );
-    if (firstH1Index >= 0) {
-      tree.children.splice(firstH1Index, 1);
-    }
 
     const rewriteLinkUrl = (url: string): string => {
       if (!isRelativeUrl(url)) {
@@ -154,6 +144,15 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
     file.path = normalizedPath;
     file.history = [normalizedPath];
   };
+}
+
+function toPosixPath(p: string): string {
+  return p.split(path.sep).join('/');
+}
+
+function isSubPath(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function isRelativeUrl(url: string): boolean {

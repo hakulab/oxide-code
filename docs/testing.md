@@ -1,4 +1,7 @@
-# Testing
+---
+title: Testing
+description: Three-layer test pyramid covering unit, integration, and live provider contract tests.
+---
 
 `oxide-code` uses a 3-layer test pyramid across the workspace to keep default CI fast and deterministic while still verifying real process boundaries and live provider contracts.
 

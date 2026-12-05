@@ -1,4 +1,7 @@
-# Conventions
+---
+title: Conventions
+description: Repository-specific architecture, boundary, and documentation rules for oxide-code.
+---
 
 Shared rules live upstream so they stay consistent across repositories:
 

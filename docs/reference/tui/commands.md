@@ -1,4 +1,7 @@
-# Commands
+---
+title: Commands
+description: Built-in interactive TUI slash commands and input triggers.
+---
 
 Built-in interactive TUI slash commands and input triggers. See [Keybindings](keybindings.md) for default shortcuts and custom keymaps.
 
