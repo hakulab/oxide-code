@@ -78,6 +78,7 @@ export default defineConfig({
             { slug: 'reference/core/steering' },
             { slug: 'reference/core/system-prompt' },
             { slug: 'reference/core/trust' },
+            { slug: 'reference/performance' },
           ],
         },
 

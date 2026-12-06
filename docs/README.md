@@ -24,6 +24,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [Compaction](reference/core/compaction.md)       | Automatic and manual compaction, preservation, and session boundaries  |
 | [Configuration](reference/core/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
 | [Models](reference/core/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
+| [Performance](reference/performance.md)          | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 | [Sessions](reference/core/sessions.md)           | SQLite session schema, `seq` invariants, and rewind semantics          |
 | [Steering](reference/core/steering.md)           | Mid-stream steering channel, injection points, and persistence         |
 | [System Prompt](reference/core/system-prompt.md) | Named system prompt sections and declarative Markdown overrides        |
