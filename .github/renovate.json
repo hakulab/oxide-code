@@ -3,27 +3,10 @@
   "extends": ["github>hakulab/devkit#v3"],
   "packageRules": [
     {
-      "description": "Split 0.x Astro and Starlight patch releases from minor releases so patches stay in the Node dependencies automerge group.",
+      "description": "Group Astro and Starlight ecosystem updates together with automerge.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "starlight-*", "@*/starlight*"],
-      "matchCurrentVersion": "/^0\\./",
-      "separateMinorPatch": true
-    },
-    {
-      "description": "Group Astro and Starlight major updates together with CI-gated automerge.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "starlight-*", "@*/starlight*"],
-      "matchUpdateTypes": ["major"],
-      "groupName": "Astro and Starlight (major)",
-      "automerge": true
-    },
-    {
-      "description": "Treat 0.x Astro and Starlight minor bumps as breaking updates in the major group with CI-gated automerge.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "starlight-*", "@*/starlight*"],
-      "matchCurrentVersion": "/^0\\./",
-      "matchUpdateTypes": ["minor"],
-      "groupName": "Astro and Starlight (major)",
+      "groupName": "Astro and Starlight",
       "automerge": true
     }
   ]
