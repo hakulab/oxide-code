@@ -8,7 +8,7 @@ use tempfile::{TempDir, tempdir};
 use super::super::{Agent, AgentConfig, AgentEvent};
 use super::{empty_agent, seeded_session_store};
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
-use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG};
+use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::SessionStore;
@@ -72,6 +72,18 @@ async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_pl
         .expect("persisted compaction");
     assert_eq!(latest.up_to_seq, 1);
     assert_eq!(latest.trigger, "manual");
+    let parsed = parse_compaction_summary(&latest.summary).expect("parse persisted summary");
+    assert_eq!(parsed.summary, "## Goal\nFallback summary");
+    assert_eq!(
+        parsed.archived_session_id.as_deref(),
+        Some("session-compact")
+    );
+    assert_eq!(parsed.archived_seq_range, Some((0, 1)));
+    assert_eq!(
+        parse_compaction_summary(&outcome.summary),
+        Some(parsed),
+        "in-memory outcome summary should match persisted summary"
+    );
 }
 
 #[tokio::test]

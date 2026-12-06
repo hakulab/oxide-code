@@ -8,10 +8,11 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::{
-    ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionTrigger,
-    MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
-    default_compaction_prompt, estimate_message_tokens, extract_active_skills_block, extract_files,
-    find_cut_point, format_active_skills_block_with_budget, format_transcript,
+    ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
+    CompactionTrigger, MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS,
+    attach_archive_pointer, compact_messages, default_compaction_prompt, estimate_message_tokens,
+    extract_active_skills_block, extract_files, find_cut_point,
+    format_active_skills_block_with_budget, format_transcript, parse_compaction_summary,
     prune_deferred_tools, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
 use crate::client::{ResponseEvent, StopReason};
@@ -166,6 +167,69 @@ fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
     // With keep_recent_tokens = 200, index 4 has < 200 tokens, index 2 is ToolResult (not a user
     // turn), and index 0 is excluded (`i > 0`), so no cut point exists.
     assert_eq!(find_cut_point(&messages, 200), None);
+}
+
+#[test]
+fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
+    let plain = indoc! {"
+        <compaction-summary>
+        ## Goal
+        Ship compaction epochs.
+        </compaction-summary>"
+    };
+    assert_eq!(
+        parse_compaction_summary(plain),
+        Some(CompactionSummaryView {
+            summary: "## Goal\nShip compaction epochs.".to_owned(),
+            archived_session_id: None,
+            archived_seq_range: None,
+        })
+    );
+
+    let with_pointer = attach_archive_pointer(plain, "session-42", 0, 7);
+    assert!(with_pointer.contains("ox sessions show session-42 --full"));
+    assert_eq!(
+        parse_compaction_summary(&with_pointer),
+        Some(CompactionSummaryView {
+            summary: "## Goal\nShip compaction epochs.".to_owned(),
+            archived_session_id: Some("session-42".to_owned()),
+            archived_seq_range: Some((0, 7)),
+        })
+    );
+
+    let special_id = r#"s&"1"<2>"#;
+    let escaped = attach_archive_pointer(&format!("{plain}\n"), special_id, 0, 3);
+    assert!(escaped.contains(r#"session="s&amp;&quot;1&quot;&lt;2&gt;""#));
+    assert_eq!(
+        parse_compaction_summary(&escaped),
+        Some(CompactionSummaryView {
+            summary: "## Goal\nShip compaction epochs.".to_owned(),
+            archived_session_id: Some(special_id.to_owned()),
+            archived_seq_range: Some((0, 3)),
+        })
+    );
+
+    let dot_dot = indoc! {r#"
+        <compaction-summary>
+        Summary body
+
+        <archived-transcript session="session-7" seq="1..4" command="ox sessions show session-7 --full" />
+        </compaction-summary>"#
+    };
+    assert_eq!(
+        parse_compaction_summary(dot_dot),
+        Some(CompactionSummaryView {
+            summary: "Summary body".to_owned(),
+            archived_session_id: Some("session-7".to_owned()),
+            archived_seq_range: Some((1, 4)),
+        })
+    );
+
+    assert_eq!(parse_compaction_summary("ordinary user message"), None);
+    assert_eq!(
+        parse_compaction_summary("<compaction-summary>unclosed"),
+        None
+    );
 }
 
 #[test]

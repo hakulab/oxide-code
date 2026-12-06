@@ -320,8 +320,19 @@ fn build_resume_picker_svg() -> String {
 
     // Offset timestamps into the middle of each relative-age bucket so `format_relative_age`
     // stays deterministic across test execution delays.
-    let now = now_millis();
-    let summaries = vec![
+    let summaries = preview_resume_summaries(now_millis());
+
+    let mut app = base_app(mocha_theme(), false)
+        .with_session_id("s-rpc-timeout")
+        .with_session_store(store);
+    app.open_resume_picker(summaries);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+
+    render_app_svg(&app, 24, "ox - resume picker", mocha_canvas())
+}
+
+fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
+    vec![
         SessionSummary {
             id: "s-rpc-timeout".to_owned(),
             title: "Fix plugin RPC timeout handling".to_owned(),
@@ -331,6 +342,7 @@ fn build_resume_picker_svg() -> String {
             created_at: now - 30 * 60_000,
             updated_at: now - 12 * 60_000 - 30_000,
             message_count: 8,
+            compaction_count: 0,
         },
         SessionSummary {
             id: "s-overlay-polish".to_owned(),
@@ -341,6 +353,7 @@ fn build_resume_picker_svg() -> String {
             created_at: now - 4 * 3_600_000,
             updated_at: now - 2 * 3_600_000 - 1_800_000,
             message_count: 14,
+            compaction_count: 0,
         },
         SessionSummary {
             id: "s-thinking-collapse".to_owned(),
@@ -351,6 +364,7 @@ fn build_resume_picker_svg() -> String {
             created_at: now - 2 * 86_400_000,
             updated_at: now - 86_400_000 - 43_200_000,
             message_count: 6,
+            compaction_count: 0,
         },
         SessionSummary {
             id: "s-narrow-hints".to_owned(),
@@ -361,6 +375,7 @@ fn build_resume_picker_svg() -> String {
             created_at: now - 4 * 86_400_000,
             updated_at: now - 3 * 86_400_000 - 43_200_000,
             message_count: 11,
+            compaction_count: 0,
         },
         SessionSummary {
             id: "s-devkit-flake".to_owned(),
@@ -371,16 +386,9 @@ fn build_resume_picker_svg() -> String {
             created_at: now - 6 * 86_400_000,
             updated_at: now - 5 * 86_400_000 - 43_200_000,
             message_count: 4,
+            compaction_count: 0,
         },
-    ];
-
-    let mut app = base_app(mocha_theme(), false)
-        .with_session_id("s-rpc-timeout")
-        .with_session_store(store);
-    app.open_resume_picker(summaries);
-    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-
-    render_app_svg(&app, 24, "ox - resume picker", mocha_canvas())
+    ]
 }
 
 fn build_rewind_picker_svg() -> String {

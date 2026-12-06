@@ -1,12 +1,15 @@
 //! Session persistence helpers and `ox sessions` subcommand handlers.
 
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
+
+use crate::SessionShowArgs;
 
 const MAX_TITLE_CHARS: usize = 60;
 const SESSION_DB_FILENAME: &str = "sessions.db";
@@ -251,6 +254,123 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
     (year, m, d)
 }
 
+/// Displays messages from a persisted session in active, full, or single-epoch mode.
+pub(crate) fn run_sessions_show(
+    store: &SessionStore,
+    args: &SessionShowArgs,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let id = &args.id;
+    let session = store
+        .get_session(id)
+        .with_context(|| format!("failed to load session {id}"))?;
+    if session.is_none() {
+        bail!("session not found: {id}");
+    }
+
+    let messages = if args.full {
+        store
+            .load_messages(id)
+            .with_context(|| format!("failed to load messages for session {id}"))?
+            .into_iter()
+            .map(|stored| stored.message)
+            .collect()
+    } else if let Some(epoch_num) = args.epoch {
+        let epochs = store
+            .list_session_epochs(id)
+            .with_context(|| format!("failed to list epochs for session {id}"))?;
+        if epochs.is_empty() {
+            bail!("session {id} has no epochs");
+        }
+        let Some(epoch) = epochs.iter().find(|e| e.epoch_index == epoch_num) else {
+            let available = epochs.len();
+            bail!("invalid epoch {epoch_num} for session {id} (available: 1..={available})");
+        };
+        store
+            .load_epoch_messages(id, epoch.start_seq, epoch.end_seq)
+            .with_context(|| {
+                format!("failed to load epoch {epoch_num} messages for session {id}")
+            })?
+    } else {
+        store
+            .load_active_messages(id)
+            .with_context(|| format!("failed to load active messages for session {id}"))?
+    };
+
+    let needle = args.grep.as_deref().map(str::to_lowercase);
+    let mut rendered: Vec<String> = Vec::with_capacity(messages.len());
+    for message in &messages {
+        let text = render_message(message);
+        if let Some(ref pattern) = needle
+            && !text.to_lowercase().contains(pattern)
+        {
+            continue;
+        }
+        rendered.push(text);
+    }
+
+    if rendered.is_empty() {
+        if args.grep.is_some() {
+            writeln!(stdout, "No matching messages.")?;
+        } else {
+            writeln!(stdout, "No messages found.")?;
+        }
+        return Ok(());
+    }
+
+    writeln!(stdout, "{}", rendered.join("\n\n"))?;
+    Ok(())
+}
+
+fn render_message(message: &Message) -> String {
+    let role = match message.role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+
+    let mut out = format!("[{role}]");
+    for block in &message.content {
+        match block {
+            ContentBlock::Text { text } => {
+                _ = write!(out, "\n{text}");
+            }
+
+            ContentBlock::Reasoning { text, .. } => {
+                _ = write!(out, "\n[reasoning]\n{text}");
+            }
+
+            ContentBlock::RedactedReasoning { .. } => {
+                out.push_str("\n[redacted reasoning]");
+            }
+
+            ContentBlock::ToolCall {
+                name, arguments, ..
+            } => {
+                _ = write!(out, "\n[tool_call: {name}] {arguments}");
+            }
+
+            ContentBlock::ToolResult {
+                call_id,
+                content,
+                is_error,
+            } => {
+                let status = if *is_error { "error" } else { "ok" };
+                _ = write!(out, "\n[tool_result: {call_id} ({status})]\n{content}");
+            }
+
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            } => {
+                let label = filename.as_deref().unwrap_or("unnamed");
+                _ = write!(out, "\n[attachment: {label} ({media_type})]");
+            }
+        }
+    }
+    out
+}
+
 /// Deletes a persisted session and its messages by identifier.
 pub(crate) fn run_sessions_delete(
     store: &SessionStore,
@@ -280,8 +400,9 @@ mod tests {
     use super::{
         SessionContext, SessionMode, default_session_db_path_from, derive_session_title,
         format_timestamp_millis, generate_session_id, persist_new_messages, prepare_session,
-        resolve_session_db_path, run_sessions_delete, run_sessions_list,
+        resolve_session_db_path, run_sessions_delete, run_sessions_list, run_sessions_show,
     };
+    use crate::SessionShowArgs;
 
     fn session_ctx<'a>(workdir: &'a Path, prompt: &'a str) -> SessionContext<'a> {
         SessionContext {
@@ -661,6 +782,135 @@ mod tests {
         let err = run_sessions_delete(&store, "session-1", &mut stdout)
             .expect_err("deleting missing session must fail");
         assert!(err.to_string().contains("session not found: session-1"));
+    }
+
+    #[test]
+    fn run_sessions_show_renders_active_full_epoch_and_grep() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-show", "Show test", "gpt-6.2", "/tmp")
+            .expect("create session");
+        persist_new_messages(
+            &store,
+            "session-show",
+            &[
+                Message::user("early Alpha question"),
+                Message::assistant("early alpha answer"),
+                Message::user("later Beta question"),
+                Message::assistant("later beta answer"),
+            ],
+        )
+        .expect("persist messages");
+        store
+            .record_compaction(
+                "session-show",
+                1,
+                "<compaction-summary>\nSummary of Alpha\n</compaction-summary>",
+                "manual",
+            )
+            .expect("record compaction");
+
+        let show = |full: bool, epoch: Option<usize>, grep: Option<&str>| {
+            let mut stdout = Vec::new();
+            run_sessions_show(
+                &store,
+                &SessionShowArgs {
+                    id: "session-show".into(),
+                    full,
+                    epoch,
+                    grep: grep.map(ToOwned::to_owned),
+                },
+                &mut stdout,
+            )
+            .expect("show session");
+            String::from_utf8(stdout).expect("utf8")
+        };
+
+        let active = show(false, None, None);
+        assert!(active.contains("Summary of Alpha"));
+        assert!(active.contains("later Beta question"));
+        assert!(!active.contains("early Alpha question"));
+
+        let full = show(true, None, None);
+        assert!(full.contains("early Alpha question"));
+        assert!(full.contains("early alpha answer"));
+        assert!(full.contains("later Beta question"));
+        assert!(full.contains("later beta answer"));
+
+        let epoch_one = show(false, Some(1), None);
+        assert!(epoch_one.contains("early Alpha question"));
+        assert!(epoch_one.contains("early alpha answer"));
+        assert!(!epoch_one.contains("later Beta question"));
+
+        let filtered = show(true, None, Some("ALPHA QUESTION"));
+        assert!(filtered.contains("early Alpha question"));
+        assert!(!filtered.contains("early alpha answer"));
+        assert!(!filtered.contains("later Beta question"));
+    }
+
+    #[test]
+    fn run_sessions_show_rejects_invalid_epoch_and_missing_session() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-show", "Show test", "gpt-6.2", "/tmp")
+            .expect("create session");
+        persist_new_messages(
+            &store,
+            "session-show",
+            &[Message::user("u0"), Message::user("u1")],
+        )
+        .expect("persist messages");
+        store
+            .record_compaction(
+                "session-show",
+                0,
+                "<compaction-summary>S</compaction-summary>",
+                "manual",
+            )
+            .expect("record compaction");
+
+        let mut stdout = Vec::new();
+        let oob = run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "session-show".into(),
+                full: false,
+                epoch: Some(3),
+                grep: None,
+            },
+            &mut stdout,
+        )
+        .expect_err("epoch 3 must fail");
+        assert!(oob.to_string().contains("invalid epoch 3"));
+        assert!(oob.to_string().contains("1..=2"));
+
+        let mut stdout = Vec::new();
+        let zero = run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "session-show".into(),
+                full: false,
+                epoch: Some(0),
+                grep: None,
+            },
+            &mut stdout,
+        )
+        .expect_err("epoch 0 must fail");
+        assert!(zero.to_string().contains("invalid epoch 0"));
+
+        let mut stdout = Vec::new();
+        let missing = run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "missing".into(),
+                full: false,
+                epoch: None,
+                grep: None,
+            },
+            &mut stdout,
+        )
+        .expect_err("missing session must fail");
+        assert!(missing.to_string().contains("session not found: missing"));
     }
 
     #[test]

@@ -21,7 +21,9 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
-use crate::sessions::{SessionMode, open_session_store, run_sessions_delete, run_sessions_list};
+use crate::sessions::{
+    SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
+};
 use crate::workspace::resolve_workspace_trust;
 
 /// Terminal-based AI coding assistant.
@@ -223,10 +225,28 @@ enum McpCommand {
     },
 }
 
+/// Flags for `ox sessions show`.
+#[derive(Debug, Args)]
+pub(crate) struct SessionShowArgs {
+    /// Identifier of the session to display.
+    pub(crate) id: String,
+    /// Show all raw messages across all compaction epochs.
+    #[arg(long, conflicts_with = "epoch")]
+    pub(crate) full: bool,
+    /// Show raw messages from a specific 1-based compaction epoch.
+    #[arg(long, value_name = "N", conflicts_with = "full")]
+    pub(crate) epoch: Option<usize>,
+    /// Filter displayed messages by a case-insensitive substring match.
+    #[arg(long, value_name = "PATTERN")]
+    pub(crate) grep: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 enum SessionsCommand {
     /// List persisted sessions ordered by last update time.
     List,
+    /// Show persisted messages for a session.
+    Show(SessionShowArgs),
     /// Delete a persisted session and its messages.
     Delete {
         /// Identifier of the session to delete.
@@ -309,6 +329,7 @@ fn run_sessions_command(
     let store = open_session_store(session_db)?;
     match action {
         SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Show(args) => run_sessions_show(&store, &args, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
 }
@@ -323,7 +344,9 @@ mod tests {
     use ox_core::session::SessionStore;
     use tempfile::TempDir;
 
-    use super::{Cli, Command, RunArgs, SessionArgs, SessionsCommand, run_sessions_command};
+    use super::{
+        Cli, Command, RunArgs, SessionArgs, SessionShowArgs, SessionsCommand, run_sessions_command,
+    };
     use crate::sessions::SessionMode;
 
     #[test]
@@ -597,6 +620,58 @@ mod tests {
                 session_db: Some(ref path),
             }) if path == &PathBuf::from("/tmp/ox.db")
         ));
+
+        let cli = Cli::try_parse_from([
+            "ox",
+            "sessions",
+            "show",
+            "session-42",
+            "--full",
+            "--grep",
+            "needle",
+        ])
+        .expect("parse ox sessions show --full");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Show(SessionShowArgs {
+                    ref id,
+                    full: true,
+                    epoch: None,
+                    grep: Some(ref pattern),
+                }),
+                session_db: None,
+            }) if id == "session-42" && pattern == "needle"
+        ));
+
+        let cli = Cli::try_parse_from(["ox", "sessions", "show", "session-42", "--epoch", "2"])
+            .expect("parse ox sessions show --epoch");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Show(SessionShowArgs {
+                    ref id,
+                    full: false,
+                    epoch: Some(2),
+                    grep: None,
+                }),
+                session_db: None,
+            }) if id == "session-42"
+        ));
+
+        assert!(
+            Cli::try_parse_from([
+                "ox",
+                "sessions",
+                "show",
+                "session-42",
+                "--full",
+                "--epoch",
+                "1"
+            ])
+            .is_err(),
+            "--full and --epoch must conflict"
+        );
 
         let cli = Cli::try_parse_from(["ox", "sessions", "delete", "session-42"])
             .expect("parse ox sessions delete");

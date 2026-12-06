@@ -77,6 +77,14 @@ fn list_session_summaries_returns_counts_and_recency_order() {
     store
         .append_message("s-busy", &Message::assistant("world"))
         .expect("append a1");
+    store
+        .record_compaction(
+            "s-busy",
+            0,
+            "<compaction-summary>S</compaction-summary>",
+            "manual",
+        )
+        .expect("record compaction");
 
     let summaries = store.list_session_summaries().expect("list summaries");
     assert_eq!(summaries.len(), 2);
@@ -85,9 +93,11 @@ fn list_session_summaries_returns_counts_and_recency_order() {
     assert_eq!(busy.model, "model-b");
     assert_eq!(busy.working_dir, "/work/b");
     assert_eq!(busy.message_count, 2);
+    assert_eq!(busy.compaction_count, 1);
 
     let empty = summaries.iter().find(|s| s.id == "s-empty").expect("empty");
     assert_eq!(empty.message_count, 0);
+    assert_eq!(empty.compaction_count, 0);
 }
 
 #[test]
@@ -727,6 +737,43 @@ fn fork_session_handles_empty_source_and_missing_source() {
 }
 
 #[test]
+fn fork_session_at_seq_returns_record_and_errors_on_missing_source() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-seq", "Epoch Fork", "model-a", "/work")
+        .expect("create parent");
+    store
+        .append_message("parent-seq", &Message::user("u0"))
+        .expect("append u0");
+    store
+        .append_message("parent-seq", &Message::assistant("a0"))
+        .expect("append a0");
+    store
+        .append_message("parent-seq", &Message::user("u1"))
+        .expect("append u1");
+
+    let forked = store
+        .fork_session_at_seq("parent-seq", 1)
+        .expect("fork at seq 1");
+    assert_ne!(forked.id, "parent-seq");
+    assert_eq!(forked.title, "Epoch Fork");
+    assert_eq!(forked.model, "model-a");
+    assert_eq!(forked.working_dir, "/work");
+    assert_eq!(forked.parent_session_id.as_deref(), Some("parent-seq"));
+    assert_eq!(forked.forked_from_seq, Some(1));
+
+    let msgs = store.load_messages(&forked.id).expect("load forked msgs");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].message, Message::user("u0"));
+    assert_eq!(msgs[1].message, Message::assistant("a0"));
+
+    let missing = store
+        .fork_session_at_seq("missing", 1)
+        .expect_err("missing source must fail");
+    assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
+}
+
+#[test]
 fn fork_session_at_user_turn_respects_turn_index_and_errors() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -867,6 +914,133 @@ fn compaction_persistence_rewind_and_fork() {
     // Rewind to user turn 0 (seq 0) invalidates compaction (up_to_seq 1 >= 0).
     store.rewind_to_user_turn("s1", 0).expect("rewind to u0");
     assert!(store.latest_compaction("s1").unwrap().is_none());
+}
+
+#[test]
+fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-epochs", "Epochs", "model-a", "/work")
+        .expect("create session");
+
+    assert_eq!(store.list_session_epochs("s-epochs").unwrap(), Vec::new());
+
+    store
+        .append_message("s-epochs", &Message::user("first task"))
+        .unwrap();
+    store
+        .append_message("s-epochs", &Message::assistant("first reply"))
+        .unwrap();
+
+    let initial = store.list_session_epochs("s-epochs").unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].epoch_index, 1);
+    assert_eq!(initial[0].start_seq, 0);
+    assert_eq!(initial[0].end_seq, 1);
+    assert!(initial[0].is_current);
+    assert_eq!(initial[0].message_count, 2);
+    assert_eq!(initial[0].first_user_preview.as_deref(), Some("first task"));
+    assert_eq!(initial[0].summary_preview, None);
+
+    // Single compaction produces [Epoch 1, Current].
+    store
+        .append_message("s-epochs", &Message::user("second task"))
+        .unwrap();
+    store
+        .append_message("s-epochs", &Message::assistant("second reply"))
+        .unwrap();
+    store
+        .record_compaction(
+            "s-epochs",
+            1,
+            "<compaction-summary>\nSummary one\n</compaction-summary>",
+            "manual",
+        )
+        .unwrap();
+
+    let single = store.list_session_epochs("s-epochs").unwrap();
+    assert_eq!(single.len(), 2);
+    assert_eq!(single[0].epoch_index, 1);
+    assert_eq!((single[0].start_seq, single[0].end_seq), (0, 1));
+    assert!(!single[0].is_current);
+    assert_eq!(single[0].message_count, 2);
+    assert_eq!(single[0].first_user_preview.as_deref(), Some("first task"));
+    assert_eq!(single[0].summary_preview.as_deref(), Some("Summary one"));
+
+    assert_eq!(single[1].epoch_index, 2);
+    assert_eq!((single[1].start_seq, single[1].end_seq), (2, 3));
+    assert!(single[1].is_current);
+    assert_eq!(single[1].message_count, 2);
+    assert_eq!(single[1].first_user_preview.as_deref(), Some("second task"));
+    assert_eq!(single[1].summary_preview, None);
+
+    // Multiple compactions produce [Epoch 1, Epoch 2, Current].
+    store
+        .append_message("s-epochs", &Message::user("third task"))
+        .unwrap();
+    store
+        .record_compaction(
+            "s-epochs",
+            3,
+            "<compaction-summary>\nSummary two\n</compaction-summary>",
+            "auto",
+        )
+        .unwrap();
+
+    let multi = store.list_session_epochs("s-epochs").unwrap();
+    assert_eq!(multi.len(), 3);
+    assert_eq!(
+        (multi[0].epoch_index, multi[0].start_seq, multi[0].end_seq),
+        (1, 0, 1)
+    );
+    assert!(!multi[0].is_current);
+    assert_eq!(
+        (multi[1].epoch_index, multi[1].start_seq, multi[1].end_seq),
+        (2, 2, 3)
+    );
+    assert!(!multi[1].is_current);
+    assert_eq!(multi[1].summary_preview.as_deref(), Some("Summary two"));
+    assert_eq!(
+        (multi[2].epoch_index, multi[2].start_seq, multi[2].end_seq),
+        (3, 4, 4)
+    );
+    assert!(multi[2].is_current);
+    assert_eq!(multi[2].first_user_preview.as_deref(), Some("third task"));
+
+    store
+        .record_compaction(
+            "s-epochs",
+            3,
+            "<compaction-summary>\nSummary two revised\n</compaction-summary>",
+            "manual",
+        )
+        .unwrap();
+
+    let deduped = store.list_session_epochs("s-epochs").unwrap();
+    assert_eq!(deduped.len(), 3);
+    assert_eq!(
+        deduped[1].summary_preview.as_deref(),
+        Some("Summary two revised")
+    );
+}
+
+#[test]
+fn load_epoch_messages_returns_inclusive_range_in_order() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-range", "Range", "model-a", "/work")
+        .expect("create session");
+    for idx in 0..4 {
+        store
+            .append_message("s-range", &Message::user(format!("msg {idx}")))
+            .unwrap();
+    }
+
+    let slice = store.load_epoch_messages("s-range", 1, 2).unwrap();
+    assert_eq!(slice, vec![Message::user("msg 1"), Message::user("msg 2")]);
+
+    let empty = store.load_epoch_messages("s-range", 5, 6).unwrap();
+    assert_eq!(empty, Vec::new());
 }
 
 #[test]
