@@ -100,17 +100,17 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.glyphs]`
 
-| Field              | Type     | Default | Description                                             |
-| ------------------ | -------- | ------- | ------------------------------------------------------- |
-| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages   |
-| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                    |
-| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                     |
-| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                   |
-| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                       |
-| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls                      |
-| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments |
-| `attachment`       | `string` | `"◫"`   | Icon prefix rendered before pending attachment chips    |
-| `search`           | `string` | `"⌕"`   | Search input icon shown in the command palette          |
+| Field              | Type     | Default | Description                                                                                                                                  |
+| ------------------ | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accent_bar`       | `string` | `"▎ "`  | Left accent bar prefix for user and thinking messages                                                                                        |
+| `tool_collapsed`   | `string` | `"▸"`   | Fold marker for collapsed tool calls                                                                                                         |
+| `tool_expanded`    | `string` | `"▾"`   | Fold marker for expanded tool calls                                                                                                          |
+| `tool_ok`          | `string` | `"✓"`   | Status icon for successful tool calls                                                                                                        |
+| `tool_error`       | `string` | `"✗"`   | Status icon for failed tool calls                                                                                                            |
+| `tool_running`     | `string` | `"⋯"`   | Status icon for running tool calls and subagents (built-in presets animate a Braille / ASCII spinner, while custom values render statically) |
+| `status_separator` | `string` | `" · "` | Separator placed between statusline and header segments                                                                                      |
+| `attachment`       | `string` | `"◫"`   | Icon prefix rendered before pending attachment chips                                                                                         |
+| `search`           | `string` | `"⌕"`   | Search input icon shown in the command palette                                                                                               |
 
 ### `[tui.hints]`
 

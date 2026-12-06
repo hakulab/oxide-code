@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 
 use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
 use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
-use crate::app::{App, AppStatus, TranscriptEntry};
+use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -1135,4 +1135,41 @@ async fn run_loop_ticks_spinner_only_while_busy() {
     .expect("busy run_loop should succeed");
 
     assert!(busy_app.spinner_tick() >= 2);
+}
+
+#[tokio::test]
+async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert!(app.needs_spinner());
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 12, tx, |text| {
+        text.contains("⣻ reviewer: checking diff")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _| Box::pin(stream::empty()),
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("idle run_loop with running subagent should advance spinner and quit")
+    .expect("run_loop should succeed");
+
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert!(app.spinner_tick() >= 2);
 }

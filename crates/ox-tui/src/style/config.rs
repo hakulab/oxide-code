@@ -156,7 +156,8 @@ pub struct TuiGlyphsConfig {
     pub tool_ok: String,
     /// Status icon for failed tool calls.
     pub tool_error: String,
-    /// Status icon for running tool calls.
+    /// Status icon for running tool calls and subagents (built-in presets animate a Braille /
+    /// ASCII spinner, while a custom value renders statically).
     pub tool_running: String,
     /// Separator placed between statusline and header segments.
     pub status_separator: String,
