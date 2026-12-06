@@ -434,6 +434,7 @@ fn render_label_spans(
     }
     let mut out = Vec::new();
     let mut label_chars = label.chars().peekable();
+    let mut truncated = false;
     for span in ansi_spans {
         let mut chunk = String::new();
         for ch in span.content.chars() {
@@ -441,6 +442,7 @@ fn render_label_spans(
                 chunk.push(ch);
                 _ = label_chars.next();
             } else {
+                truncated = true;
                 break;
             }
         }
@@ -450,13 +452,16 @@ fn render_label_spans(
                 merge_ansi_style(base_style, span.style, modifier_override),
             ));
         }
-        if label_chars.peek().is_none() {
+        if truncated || label_chars.peek().is_none() {
             break;
         }
     }
     let tail: String = label_chars.collect();
     if !tail.is_empty() {
-        out.push(Span::styled(tail, base_style));
+        out.push(Span::styled(
+            tail,
+            merge_ansi_style(base_style, Style::default(), modifier_override),
+        ));
     }
     out
 }

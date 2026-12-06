@@ -377,32 +377,6 @@ fn build_statusline_parses_ansi_in_command_segments_unless_color_overridden() {
         }
     }
 
-    // Truncating a multi-span ANSI command segment preserves prefix styling and fits width.
-    let mut narrow_app = App::new("m").with_statusline(
-        StatusLineConfig::with_segments(vec![StatusSegment::Command(cmd.clone())], vec![])
-            .with_style(StatusLineStyle::Plain),
-    );
-    narrow_app.set_command_segment_output(
-        cmd.clone(),
-        Some(
-            concat!(
-                "\x1b[36m",
-                "feat/",
-                "\x1b[32m",
-                "very-long-branch-name\x1b[0m"
-            )
-            .into(),
-        ),
-    );
-    let narrow_line = build_statusline(&narrow_app, render_ctx(&theme, false), 12);
-    assert!(narrow_line.width() <= 12);
-    let feat_span = narrow_line
-        .spans
-        .iter()
-        .find(|s| s.content.as_ref() == "feat/")
-        .expect("truncated prefix span");
-    assert_eq!(feat_span.style.fg, Some(Color::Cyan));
-
     // Explicit fg or bg override strips ANSI SGR and applies the configured color instead.
     let styled_cmd = StatusSegment::Command(cmd.clone()).with_style(SegmentStyle {
         bg: Some("#a6e3a1".into()),
@@ -432,6 +406,72 @@ fn build_statusline_parses_ansi_in_command_segments_unless_color_overridden() {
         line_text(&build_statusline(&empty_app, render_ctx(&theme, false), 60)).trim(),
         ""
     );
+}
+
+#[test]
+fn build_statusline_truncates_ansi_command_segments_and_styles_ellipsis() {
+    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
+    let cmd = vec!["git".into(), "branch".into()];
+
+    // Truncating a multi-span ANSI command segment preserves prefix styling and fits width.
+    let mut narrow_app = App::new("m").with_statusline(
+        StatusLineConfig::with_segments(vec![StatusSegment::Command(cmd.clone())], vec![])
+            .with_style(StatusLineStyle::Plain),
+    );
+    narrow_app.set_command_segment_output(
+        cmd.clone(),
+        Some(
+            concat!(
+                "\x1b[36m",
+                "feat/",
+                "\x1b[32m",
+                "very-long-branch-name\x1b[0m"
+            )
+            .into(),
+        ),
+    );
+    let narrow_line = build_statusline(&narrow_app, render_ctx(&theme, false), 12);
+    assert!(narrow_line.width() <= 12);
+    let feat_span = narrow_line
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "feat/")
+        .expect("truncated prefix span");
+    assert_eq!(feat_span.style.fg, Some(Color::Cyan));
+
+    // ASCII truncation stops matching once truncated and applies modifier overrides to the ellipsis.
+    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii");
+    let ascii_tui = resolve_tui_config(None, None, &ascii_patch);
+    let italic_cmd = StatusSegment::Command(cmd.clone()).with_style(SegmentStyle {
+        italic: Some(true),
+        ..SegmentStyle::default()
+    });
+    let mut ascii_narrow_app = App::new("m").with_tui_config(ascii_tui).with_statusline(
+        StatusLineConfig::with_segments(vec![italic_cmd], vec![])
+            .with_style(StatusLineStyle::Plain),
+    );
+    ascii_narrow_app.set_command_segment_output(
+        cmd,
+        Some(
+            concat!(
+                "\x1b[36m",
+                "feat/",
+                "\x1b[32m",
+                "very-long",
+                "\x1b[31m",
+                ".ext\x1b[0m"
+            )
+            .into(),
+        ),
+    );
+    let ascii_narrow_line = build_statusline(&ascii_narrow_app, render_ctx(&theme, false), 12);
+    let ellipsis_span = ascii_narrow_line
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "...")
+        .expect("truncated ascii ellipsis span");
+    assert_eq!(ellipsis_span.style.fg, None);
+    assert!(ellipsis_span.style.add_modifier.contains(Modifier::ITALIC));
 }
 
 #[test]
