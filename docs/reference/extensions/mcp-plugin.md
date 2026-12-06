@@ -76,9 +76,35 @@ headers = { Authorization = "Bearer token" }
 }
 ```
 
+### Top-Level Fields
+
+| Field         | Type               | Default | Description                                                                                   |
+| ------------- | ------------------ | ------- | --------------------------------------------------------------------------------------------- |
+| `defer_tools` | `boolean`          | `true`  | Mark discovered MCP tools `deferred: true` by default unless overridden on a server entry     |
+| `servers`     | `map<string, map>` | `{}`    | Map of server namespace names to stdio or Streamable HTTP server entries (alias `mcpServers`) |
+
+### Stdio Server Fields
+
+| Field         | Type                   | Default   | Description                                                                |
+| ------------- | ---------------------- | --------- | -------------------------------------------------------------------------- |
+| `command`     | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable) |
+| `args`        | `string[]`             | `[]`      | Additional arguments appended after `command`                              |
+| `env`         | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process                   |
+| `timeout_ms`  | `integer`              | `30000`   | Per-request timeout in milliseconds                                        |
+| `defer_tools` | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                   |
+
+### Streamable HTTP Server Fields
+
+| Field         | Type                  | Default   | Description                                                                         |
+| ------------- | --------------------- | --------- | ----------------------------------------------------------------------------------- |
+| `url`         | `string`              | Required  | Endpoint URL for JSON-RPC `POST` requests (must start with `http://` or `https://`) |
+| `headers`     | `map<string, string>` | `{}`      | Optional HTTP headers attached to every request                                     |
+| `timeout_ms`  | `integer`             | `30000`   | Per-request timeout in milliseconds                                                 |
+| `defer_tools` | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                            |
+
 ## Tool and Command Namespacing
 
-Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__`.
+Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__` or `:`.
 
 ## Deferred Tool Discovery
 
