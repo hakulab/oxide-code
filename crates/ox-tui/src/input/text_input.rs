@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 const MAX_UNDO_HISTORY: usize = 100;
 
-/// Mutable text buffer with a UTF-8 byte cursor, readline kill ring, and bounded undo/redo history.
+/// Text buffer with a UTF-8 byte cursor, readline kill ring, and bounded undo / redo history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TextInput {
     text: String,
@@ -37,7 +37,7 @@ impl TextInput {
         &self.kill_buffer
     }
 
-    /// Replaces the buffer contents, places the cursor at the end, and clears undo/redo history.
+    /// Replaces the buffer contents, places the cursor at the end, and clears undo / redo history.
     pub(crate) fn set_text(&mut self, text: String) {
         self.cursor = text.len();
         self.text = text;
@@ -46,7 +46,7 @@ impl TextInput {
         self.coalesce_word_insert = false;
     }
 
-    /// Takes the buffer contents, resetting the cursor to `0` and clearing undo/redo history.
+    /// Takes the buffer contents, resetting the cursor to `0` and clearing undo / redo history.
     pub(crate) fn take_text(&mut self) -> String {
         self.cursor = 0;
         self.undo_stack.clear();
