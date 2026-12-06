@@ -107,7 +107,7 @@ pub struct PendingAttachment {
     pub block: ContentBlock,
 }
 
-/// Side-effect requested by [`super::App::handle_key`].
+/// Side-effect requested by [`super::App::handle_key`] or [`super::App::handle_mouse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     /// Submit a user prompt and any staged attachments to the agent.

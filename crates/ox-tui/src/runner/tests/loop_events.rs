@@ -405,23 +405,33 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
     assert!(app.should_quit());
 }
 
+fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
+    let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
+    scratch
+        .draw(|frame| crate::render::ui::render(app, frame))
+        .expect("draw scratch frame");
+    let buf = scratch.backend().buffer();
+    for y in 0..height {
+        let mut text = String::new();
+        let mut col_starts = Vec::with_capacity(usize::from(width));
+        for x in 0..width {
+            col_starts.push((text.len(), x));
+            text.push_str(buf[(x, y)].symbol());
+        }
+        if let Some(byte_idx) = text.find(needle)
+            && let Some(&(_, col)) = col_starts
+                .iter()
+                .rev()
+                .find(|&&(start, _)| start <= byte_idx)
+        {
+            return (col, y);
+        }
+    }
+    panic!("text {needle:?} not found in rendered frame");
+}
+
 #[tokio::test]
 async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
-    let find_rendered_text = |app: &App, width: u16, height: u16, needle: &str| -> (u16, u16) {
-        let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
-        scratch
-            .draw(|frame| crate::render::ui::render(app, frame))
-            .expect("draw scratch frame");
-        let buf = scratch.backend().buffer();
-        for y in 0..height {
-            let line: String = (0..width).map(|x| buf[(x, y)].symbol()).collect();
-            if let Some(col) = line.find(needle) {
-                return (u16::try_from(col).expect("col fits u16"), y);
-            }
-        }
-        panic!("text {needle:?} not found in rendered frame");
-    };
-
     let mut clear_app = App::new("gemini-4-hydrogen");
     for i in 1..=3 {
         clear_app.submit_user_message(format!("turn-{i}"), Vec::new());

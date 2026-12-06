@@ -337,7 +337,7 @@ impl App {
         self
     }
 
-    /// Configures whether the terminal runner enables mouse capture for wheel scrolling.
+    /// Configures whether the terminal runner enables mouse capture for clicks and wheel scrolling.
     #[must_use]
     pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
         self.tui_config.input.mouse.capture = enabled;
@@ -594,7 +594,7 @@ impl App {
     // Chrome, statusline, overlay, hints, and subagents
     // -------------------------------------------------------------------------
 
-    /// Returns `true` when terminal mouse capture is enabled for wheel scrolling.
+    /// Returns `true` when terminal mouse capture is enabled for clicks and wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
         self.tui_config.input.mouse.capture
     }

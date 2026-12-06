@@ -174,6 +174,12 @@ impl App {
         ) {
             return None;
         }
+        if matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) {
+            self.last_click = None;
+        }
 
         if self.fullscreen.is_some() {
             return self.handle_fullscreen_mouse(mouse, now);

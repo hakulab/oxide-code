@@ -15,6 +15,7 @@ use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
+
 /// Minimum terminal width for the 2-column list + preview split layout.
 const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
