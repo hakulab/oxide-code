@@ -293,6 +293,13 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
     assert_eq!(agent.history(), loaded.as_slice());
 }
 
+async fn run_follow_up_turn(agent: &Agent, prompt: &str) {
+    let mut next_turn = agent.history().to_vec();
+    next_turn.push(Message::user(prompt));
+    let events: Vec<_> = agent.run(next_turn).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+}
+
 #[tokio::test]
 async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
     let dir = tempdir().expect("create tempdir");
@@ -370,11 +377,7 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
     let switched = agent.switch_session("s2").expect("switch to s2");
     assert_eq!(switched[0].content[1], attachment);
     assert_eq!(agent.history()[0].content[1], attachment);
-
-    let mut next_turn = agent.history().to_vec();
-    next_turn.push(Message::user("after switch"));
-    let events: Vec<_> = agent.run(next_turn).collect().await;
-    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    run_follow_up_turn(&agent, "after switch").await;
 
     let fork_id = agent
         .fork_session(None)
@@ -382,20 +385,12 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
         .expect("fork id");
     assert_ne!(fork_id, "s2");
     assert_eq!(agent.history()[0].content[1], attachment);
-
-    let mut next_turn = agent.history().to_vec();
-    next_turn.push(Message::user("after fork"));
-    let events: Vec<_> = agent.run(next_turn).collect().await;
-    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    run_follow_up_turn(&agent, "after fork").await;
 
     let deleted = agent.rewind_to_user_message(0).expect("rewind to turn 0");
     assert_eq!(deleted, 2);
     assert_eq!(agent.history()[0].content[1], attachment);
-
-    let mut next_turn = agent.history().to_vec();
-    next_turn.push(Message::user("after rewind"));
-    let events: Vec<_> = agent.run(next_turn).collect().await;
-    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    run_follow_up_turn(&agent, "after rewind").await;
 
     let recorded = wire.recorded_requests();
     assert_eq!(recorded.len(), 3);

@@ -1044,6 +1044,47 @@ fn load_epoch_messages_returns_inclusive_range_in_order() {
 }
 
 #[test]
+fn load_hydrated_active_messages_hydrates_blobs_and_errors_on_missing_blob() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s1", "Hydrate active", "model-a", "/work")
+        .expect("create session");
+    let attachment_msg = Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("diagram.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "iVBORw0KGgo=".into(),
+            },
+        }],
+    };
+    store
+        .append_message("s1", &Message::user("before compaction"))
+        .expect("append pre-compaction message");
+    store
+        .record_compaction("s1", 0, "summary-0", "manual")
+        .expect("record compaction");
+    store
+        .append_message("s1", &attachment_msg)
+        .expect("append attachment message");
+
+    let hydrated = store
+        .load_hydrated_active_messages("s1")
+        .expect("load hydrated active messages");
+    assert_eq!(hydrated, vec![Message::user("summary-0"), attachment_msg]);
+
+    store
+        .conn
+        .execute("DELETE FROM blobs", [])
+        .expect("delete stored blobs");
+    let err = store
+        .load_hydrated_active_messages("s1")
+        .expect_err("missing blob should fail");
+    assert!(matches!(err, SessionError::BlobNotFound { .. }));
+}
+
+#[test]
 fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compaction() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
