@@ -204,6 +204,104 @@ fn normalize_media_type_handles_case_parameters_and_invalid_inputs() {
     }
 }
 
+#[tokio::test]
+async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
+    let raw = indoc! {"
+
+        : comment
+        data:
+
+        data: [DONE]
+
+        data: first
+
+        data: second
+
+    "}
+    .replace('\n', "\r\n");
+    let bytes = stream::iter([Ok::<_, ClientError>(raw.into_bytes())]);
+    let mut events = sse_event_stream_from_bytes(bytes, RecordingParser::default());
+
+    let mut collected = Vec::new();
+    while let Some(item) = events.next().await {
+        collected.push(item.expect("valid SSE event"));
+    }
+
+    assert_eq!(
+        collected,
+        vec![
+            ResponseEvent::TextDelta("first".into()),
+            ResponseEvent::TextDelta("second".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sse_event_stream_handles_split_utf8_across_chunks() {
+    let payload = indoc! {"
+        data: 你好
+
+    "};
+    let bytes = payload.as_bytes();
+    // Split right in the middle of the multi-byte UTF-8 character '你'.
+    let split_at = payload.find('你').unwrap() + 1;
+    let chunks = vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()];
+
+    let events: Vec<ResponseEvent> = collect_sse_chunks(chunks, RecordingParser::default())
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::TextDelta("你好".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
+    let mut complete_buf = vec![b'a'; MAX_SSE_LINE_BYTES + 1];
+    complete_buf.push(b'\n');
+
+    let cases = [
+        (
+            "invalid utf-8",
+            vec![0xff, 0xfe, b'\n'],
+            "invalid UTF-8",
+            false,
+        ),
+        ("complete line overflow", complete_buf, "byte limit", true),
+        (
+            "unterminated buffer overflow",
+            vec![b'b'; MAX_SSE_LINE_BYTES + 1],
+            "byte limit",
+            true,
+        ),
+    ];
+
+    for (name, buf, expected_msg, expect_eof_after) in cases {
+        let mut s = sse_event_stream_from_bytes(
+            stream::iter([Ok::<_, ClientError>(buf)]),
+            RecordingParser::default(),
+        );
+        assert!(
+            matches!(
+                s.next().await,
+                Some(Err(ClientError::StreamParse(msg))) if msg.contains(expected_msg)
+            ),
+            "{name}: expected StreamParse containing {expected_msg:?}"
+        );
+        if expect_eof_after {
+            assert!(s.next().await.is_none(), "{name}: expected stream to end");
+        }
+    }
+}
+
 #[test]
 fn parse_retry_after_and_retry_delay_compute_backoff() {
     let mut headers = HeaderMap::new();
@@ -336,102 +434,4 @@ async fn send_with_retry_triggers_timeout_cleanly() {
         .expect_err("request exceeding timeout_ms must time out");
     assert!(matches!(err, ClientError::Http(ref e) if e.is_timeout()));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
-    let raw = indoc! {"
-
-        : comment
-        data:
-
-        data: [DONE]
-
-        data: first
-
-        data: second
-
-    "}
-    .replace('\n', "\r\n");
-    let bytes = stream::iter([Ok::<_, ClientError>(raw.into_bytes())]);
-    let mut events = sse_event_stream_from_bytes(bytes, RecordingParser::default());
-
-    let mut collected = Vec::new();
-    while let Some(item) = events.next().await {
-        collected.push(item.expect("valid SSE event"));
-    }
-
-    assert_eq!(
-        collected,
-        vec![
-            ResponseEvent::TextDelta("first".into()),
-            ResponseEvent::TextDelta("second".into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn sse_event_stream_handles_split_utf8_across_chunks() {
-    let payload = indoc! {"
-        data: 你好
-
-    "};
-    let bytes = payload.as_bytes();
-    // Split right in the middle of the multi-byte UTF-8 character '你'.
-    let split_at = payload.find('你').unwrap() + 1;
-    let chunks = vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()];
-
-    let events: Vec<ResponseEvent> = collect_sse_chunks(chunks, RecordingParser::default())
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-
-    assert_eq!(
-        events,
-        vec![
-            ResponseEvent::TextDelta("你好".into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
-    let mut complete_buf = vec![b'a'; MAX_SSE_LINE_BYTES + 1];
-    complete_buf.push(b'\n');
-
-    let cases = [
-        (
-            "invalid utf-8",
-            vec![0xff, 0xfe, b'\n'],
-            "invalid UTF-8",
-            false,
-        ),
-        ("complete line overflow", complete_buf, "byte limit", true),
-        (
-            "unterminated buffer overflow",
-            vec![b'b'; MAX_SSE_LINE_BYTES + 1],
-            "byte limit",
-            true,
-        ),
-    ];
-
-    for (name, buf, expected_msg, expect_eof_after) in cases {
-        let mut s = sse_event_stream_from_bytes(
-            stream::iter([Ok::<_, ClientError>(buf)]),
-            RecordingParser::default(),
-        );
-        assert!(
-            matches!(
-                s.next().await,
-                Some(Err(ClientError::StreamParse(msg))) if msg.contains(expected_msg)
-            ),
-            "{name}: expected StreamParse containing {expected_msg:?}"
-        );
-        if expect_eof_after {
-            assert!(s.next().await.is_none(), "{name}: expected stream to end");
-        }
-    }
 }

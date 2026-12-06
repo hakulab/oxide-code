@@ -573,17 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_section_returns_none_when_missing_or_blank() {
-        let temp = TempDir::new().unwrap();
-        let store = MemoryStore::at_dir(temp.path().join("empty"));
-
-        assert_eq!(store.prompt_section(), None);
-
-        store.write_index("   \n\t\n").unwrap();
-        assert_eq!(store.prompt_section(), None);
-    }
-
-    #[test]
     fn prompt_section_renders_index_and_bounds_lines_and_bytes() {
         let temp = TempDir::new().unwrap();
         let store = MemoryStore::at_dir(temp.path().join("proj"));
@@ -607,6 +596,17 @@ mod tests {
         let byte_bounded = store.prompt_section_bounded(10, 12).unwrap().unwrap();
         assert!(byte_bounded.contains("- line 1\n- l"));
         assert!(byte_bounded.contains("[Truncated:"));
+    }
+
+    #[test]
+    fn prompt_section_returns_none_when_missing_or_blank() {
+        let temp = TempDir::new().unwrap();
+        let store = MemoryStore::at_dir(temp.path().join("empty"));
+
+        assert_eq!(store.prompt_section(), None);
+
+        store.write_index("   \n\t\n").unwrap();
+        assert_eq!(store.prompt_section(), None);
     }
 
     #[test]
