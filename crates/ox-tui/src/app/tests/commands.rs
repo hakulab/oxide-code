@@ -56,7 +56,7 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
 }
 
 #[test]
-fn fork_command_emits_action_when_idle_and_warns_when_busy() {
+fn fork_command_emits_action() {
     let mut app = App::new("test-model")
         .with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
     assert_eq!(app.messages().len(), 2);
@@ -67,38 +67,71 @@ fn fork_command_emits_action_when_idle_and_warns_when_busy() {
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Fork(Some(0)))
     );
-
-    _ = app.submit_user_message("in flight".into(), Vec::new());
-    type_text(&mut app, "/fork");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("Cannot fork while the agent is busy.")
-    ));
 }
 
 #[test]
-fn shell_prefix_dispatches_single_and_double_bang_and_records_result() {
+fn shell_prefix_dispatches_commands_and_records_results() {
+    let inverted_patch = TuiConfigPatch {
+        input: Some(TuiInputPatch {
+            triggers: Some(TuiTriggerPatch {
+                shell_inject_default: Some(false),
+                ..TuiTriggerPatch::default()
+            }),
+            ..TuiInputPatch::default()
+        }),
+        ..TuiConfigPatch::default()
+    };
+    let inverted_cfg = resolve_tui_config(None, None, &inverted_patch);
+
+    let cases = [
+        (
+            "default single bang injects",
+            true,
+            "!echo hi",
+            Some(("echo hi", true)),
+        ),
+        (
+            "default double bang stays local",
+            true,
+            "!!pwd",
+            Some(("pwd", false)),
+        ),
+        ("empty single bang", true, "!", None),
+        ("empty double bang", true, "!!", None),
+        ("whitespace-only bang", true, "!   ", None),
+        (
+            "inverted single bang stays local",
+            false,
+            "!echo local",
+            Some(("echo local", false)),
+        ),
+        (
+            "inverted double bang injects",
+            false,
+            "!!echo inject",
+            Some(("echo inject", true)),
+        ),
+    ];
+
+    for (name, default_inject, input, expected) in cases {
+        let mut app = if default_inject {
+            App::new("gemini-4-hydrogen")
+        } else {
+            App::new("gemini-4-hydrogen").with_tui_config(inverted_cfg.clone())
+        };
+        app.set_input(input.into());
+        let expected_action = expected.map(|(command, inject)| AppAction::RunShell {
+            command: command.into(),
+            inject,
+        });
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            expected_action,
+            "{name}"
+        );
+    }
+
     let mut app = App::new("gemini-4-hydrogen");
-
-    type_text(&mut app, "!echo hi");
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::RunShell {
-            command: "echo hi".into(),
-            inject: true,
-        })
-    );
-
-    type_text(&mut app, "!!pwd");
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::RunShell {
-            command: "pwd".into(),
-            inject: false,
-        })
-    );
-
     app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
     assert_eq!(app.messages().len(), 1);
     assert_eq!(
@@ -116,46 +149,7 @@ fn shell_prefix_dispatches_single_and_double_bang_and_records_result() {
 }
 
 #[test]
-fn shell_prefix_empty_and_inverted_default_and_popup_navigation_and_set_input() {
-    let mut app = App::new("gemini-4-hydrogen");
-
-    // Empty shell commands return None.
-    for empty in ["!", "!!", "!   "] {
-        app.set_input(empty.into());
-        assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{empty:?}");
-    }
-
-    // shell_inject_default = false inverts `!` vs `!!`.
-    let patch = TuiConfigPatch {
-        input: Some(TuiInputPatch {
-            triggers: Some(TuiTriggerPatch {
-                shell_inject_default: Some(false),
-                ..TuiTriggerPatch::default()
-            }),
-            ..TuiInputPatch::default()
-        }),
-        ..TuiConfigPatch::default()
-    };
-    let mut inverted =
-        App::new("gemini-4-hydrogen").with_tui_config(resolve_tui_config(None, None, &patch));
-    type_text(&mut inverted, "!echo local");
-    assert_eq!(
-        inverted.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::RunShell {
-            command: "echo local".into(),
-            inject: false,
-        })
-    );
-    type_text(&mut inverted, "!!echo inject");
-    assert_eq!(
-        inverted.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::RunShell {
-            command: "echo inject".into(),
-            inject: true,
-        })
-    );
-
-    // Completion popup Up/Down/Esc, non-blocking typing, and set_input clearing active_trigger.
+fn completion_popup_navigation_and_set_input_clear_trigger() {
     let mut popup_app = App::new("gemini-4-hydrogen");
     type_text(&mut popup_app, "/");
     assert!(popup_app.active_trigger().is_some());
@@ -164,10 +158,12 @@ fn shell_prefix_empty_and_inverted_default_and_popup_navigation_and_set_input() 
     assert_eq!(popup_app.active_trigger().unwrap().selected, first + 1);
     popup_app.handle_key(key(KeyCode::Up));
     assert_eq!(popup_app.active_trigger().unwrap().selected, first);
+
     // Non-blocking typing narrows the popup.
     popup_app.handle_key(key(KeyCode::Char('h')));
     assert_eq!(popup_app.input(), "/h");
     assert!(popup_app.active_trigger().is_some());
+
     // Esc dismisses the popup.
     popup_app.handle_key(key(KeyCode::Esc));
     assert!(popup_app.active_trigger().is_none());
@@ -294,7 +290,7 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
 }
 
 #[test]
-fn compact_command_dispatches_when_idle_and_rejects_when_busy() {
+fn compact_command_dispatches_with_optional_instructions() {
     let mut app = App::new("test-model");
     app.set_input("/compact".into());
     assert_eq!(
@@ -307,31 +303,30 @@ fn compact_command_dispatches_when_idle_and_rejects_when_busy() {
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Compact(Some("focus on tests".into())))
     );
-
-    app.submit_user_message("working".into(), Vec::new());
-    app.set_input("/compact".into());
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Cannot compact while the agent is busy.".into()
-        ))
-    );
 }
 
 #[test]
-fn clear_command_rejects_when_busy() {
-    let mut app = App::new("test-model");
-    app.submit_user_message("working".into(), Vec::new());
-    let entry_count = app.entries().len();
+fn busy_guards_reject_mutating_slash_commands() {
+    let cases = [
+        ("/clear", "Cannot clear transcript while the agent is busy."),
+        ("/compact", "Cannot compact while the agent is busy."),
+        ("/fork", "Cannot fork while the agent is busy."),
+        ("/rewind", "Cannot rewind while the agent is busy."),
+    ];
 
-    app.set_input("/clear".into());
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(app.entries().len(), entry_count + 1);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Cannot clear transcript while the agent is busy.".into()
-        ))
-    );
+    for (cmd, expected_notice) in cases {
+        let mut app = App::new("test-model");
+        app.submit_user_message("working".into(), Vec::new());
+        let entry_count = app.entries().len();
+
+        app.set_input(cmd.into());
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None, "{cmd}");
+        assert!(app.fullscreen().is_none(), "{cmd}");
+        assert_eq!(app.entries().len(), entry_count + 1, "{cmd}");
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(expected_notice.into())),
+            "{cmd}"
+        );
+    }
 }

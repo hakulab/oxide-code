@@ -3,6 +3,7 @@ use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
@@ -15,6 +16,9 @@ use super::{
     statusline_height,
 };
 use crate::app::{App, AppStatus};
+use crate::style::config::{
+    TuiConfig, TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config,
+};
 use crate::style::theme::{RenderCtx, Theme};
 
 fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
@@ -23,6 +27,21 @@ fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
         theme,
         expanded,
     }
+}
+
+fn render_statusline_buf(app: &App, theme: &Theme, width: u16) -> Buffer {
+    let mut term = Terminal::new(TestBackend::new(width, 1)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline(
+                app,
+                render_ctx(theme, false),
+                frame,
+                Rect::new(0, 0, width, 1),
+            );
+        })
+        .expect("draw statusline");
+    term.backend().buffer().clone()
 }
 
 fn line_text(line: &Line<'_>) -> String {
@@ -197,26 +216,53 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
 }
 
 #[test]
-fn build_statusline_applies_context_three_tier_thresholds() {
+fn build_statusline_applies_default_and_custom_context_thresholds() {
     let theme = Theme::default();
-    let mut app = App::new("m")
-        .with_context_window(100_000)
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
-
-    for (input_tokens, expected_label, expected_style) in [
-        (1_500, "Ctx: 1%", theme.tool.ok),
+    let default_samples = [
+        (1_500_u64, "Ctx: 1%", theme.tool.ok),
         (51_000, "Ctx: 51%", theme.tool.running),
         (81_000, "Ctx: 81%", theme.tool.error),
-    ] {
-        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens,
-            output_tokens: 0,
-            ..Usage::default()
-        }));
-        let (label, style) = context_span_text_and_style(&app, &theme);
-        assert_eq!(label, expected_label, "tokens: {input_tokens}");
-        assert_eq!(style, expected_style, "tokens: {input_tokens}");
+    ];
+    let custom_samples = [
+        (25_000_u64, "Ctx: 25%", theme.tool.running),
+        (45_000, "Ctx: 45%", theme.tool.error),
+    ];
+    let cases = [
+        ("default thresholds", None, default_samples.as_slice()),
+        (
+            "custom thresholds",
+            Some(ContextThresholds {
+                warn_pct: 20,
+                error_pct: 40,
+            }),
+            custom_samples.as_slice(),
+        ),
+    ];
+
+    for (name, thresholds, samples) in cases {
+        let mut config = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
+        if let Some(custom) = thresholds {
+            config = config.with_context_thresholds(custom);
+        }
+        let mut app = App::new("m")
+            .with_context_window(100_000)
+            .with_statusline(config);
+
+        for &(input_tokens, expected_label, expected_style) in samples {
+            app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+                input_tokens,
+                output_tokens: 0,
+                ..Usage::default()
+            }));
+            let (label, style) = context_span_text_and_style(&app, &theme);
+            assert_eq!(label, expected_label, "{name}, tokens: {input_tokens}");
+            assert_eq!(style, expected_style, "{name}, tokens: {input_tokens}");
+        }
     }
+
+    // Serde defaults populate 50 / 80 when omitted
+    let parsed: StatusLineConfig = toml::from_str("").expect("deserialize empty config");
+    assert_eq!(parsed.context_thresholds, ContextThresholds::default());
 }
 
 #[test]
@@ -254,38 +300,6 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
     });
     assert_eq!(app.latest_context_tokens(), 0);
     assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 0%");
-}
-
-#[test]
-fn build_statusline_respects_custom_context_thresholds() {
-    let theme = Theme::default();
-    let config = StatusLineConfig::default()
-        .with_style(StatusLineStyle::Plain)
-        .with_context_thresholds(ContextThresholds {
-            warn_pct: 20,
-            error_pct: 40,
-        });
-    let mut app = App::new("m")
-        .with_context_window(100_000)
-        .with_statusline(config);
-
-    for (input_tokens, expected_label, expected_style) in [
-        (25_000, "Ctx: 25%", theme.tool.running),
-        (45_000, "Ctx: 45%", theme.tool.error),
-    ] {
-        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens,
-            output_tokens: 0,
-            ..Usage::default()
-        }));
-        let (label, style) = context_span_text_and_style(&app, &theme);
-        assert_eq!(label, expected_label, "tokens: {input_tokens}");
-        assert_eq!(style, expected_style, "tokens: {input_tokens}");
-    }
-
-    // Serde defaults populate 50 / 80 when omitted
-    let parsed: StatusLineConfig = toml::from_str("").expect("deserialize empty config");
-    assert_eq!(parsed.context_thresholds, ContextThresholds::default());
 }
 
 #[test]
@@ -456,21 +470,10 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         let parsed: StatusLineConfig = toml::from_str(raw).expect("parse statusline style");
         assert_eq!(parsed.style, expected, "input: {raw:?}");
     }
-
-    for width in [5_u16, 1_u16, 0_u16] {
-        for app in [&plain_app, &pl_app] {
-            let narrow = build_statusline(app, render_ctx(&theme, false), width);
-            assert!(
-                narrow.width() <= usize::from(width),
-                "width={width}, line={:?}",
-                line_text(&narrow)
-            );
-        }
-    }
 }
 
 #[test]
-fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
+fn build_statusline_supports_pill_style_unicode_and_ascii() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
 
     let pill_with_status = || {
@@ -540,15 +543,6 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     assert!(!ascii_text.contains('\u{e0b6}'));
     assert!(!ascii_text.contains('\u{e0b4}'));
 
-    for width in [5_u16, 1_u16, 0_u16] {
-        let narrow = build_statusline(&app, render_ctx(&theme, true), width);
-        assert!(
-            narrow.width() <= usize::from(width),
-            "width={width}, line={:?}",
-            line_text(&narrow)
-        );
-    }
-
     for span in &line.spans {
         if matches!(span.content.as_ref(), "\u{e0b6}" | "\u{e0b4}")
             || span.content.trim().is_empty()
@@ -571,18 +565,7 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
     let pill_app = App::new("m")
         .with_context_window(100_000)
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
-    let mut pill_term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
-    _ = pill_term
-        .draw(|frame| {
-            render_statusline(
-                &pill_app,
-                render_ctx(&theme, false),
-                frame,
-                Rect::new(0, 0, 40, 1),
-            );
-        })
-        .expect("draw pill statusline");
-    let pill_buf = pill_term.backend().buffer();
+    let pill_buf = render_statusline_buf(&pill_app, &theme, 40);
     assert_eq!(pill_buf[(0, 0)].symbol(), "\u{e0b6}");
     assert_eq!(pill_buf[(0, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].bg, Color::Reset);
@@ -592,19 +575,9 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
         let app = App::new("m")
             .with_context_window(100_000)
             .with_statusline(StatusLineConfig::default().with_style(style));
-        let mut term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
-        _ = term
-            .draw(|frame| {
-                render_statusline(
-                    &app,
-                    render_ctx(&theme, false),
-                    frame,
-                    Rect::new(0, 0, 40, 1),
-                );
-            })
-            .expect("draw statusline");
+        let buf = render_statusline_buf(&app, &theme, 40);
         assert_eq!(
-            term.backend().buffer()[(39, 0)].bg,
+            buf[(39, 0)].bg,
             expected_bar_bg,
             "trailing track cell for {style:?}"
         );
@@ -614,92 +587,74 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
         StatusLineConfig::with_command(vec!["statusline".into()]).with_style(StatusLineStyle::Pill),
     );
     ext_app.set_external_statusline(Some("ext".into()));
-    let mut ext_term = Terminal::new(TestBackend::new(40, 1)).expect("test terminal");
-    _ = ext_term
-        .draw(|frame| {
-            render_statusline(
-                &ext_app,
-                render_ctx(&theme, false),
-                frame,
-                Rect::new(0, 0, 40, 1),
-            );
-        })
-        .expect("draw external statusline");
-    assert_eq!(ext_term.backend().buffer()[(39, 0)].bg, expected_bar_bg);
+    let ext_buf = render_statusline_buf(&ext_app, &theme, 40);
+    assert_eq!(ext_buf[(39, 0)].bg, expected_bar_bg);
 }
 
 #[test]
-fn pill_context_usage_icon_progresses_across_five_thresholds() {
+fn pill_context_usage_icon_progresses_across_unicode_and_nerd_thresholds() {
     let theme = Theme::default();
-    let cases = [
-        (0_u64, "○ 0%"),
-        (11_000, "○ 11%"),
-        (12_000, "◔ 12%"),
-        (36_000, "◔ 36%"),
-        (37_000, "◑ 37%"),
-        (61_000, "◑ 61%"),
-        (62_000, "◕ 62%"),
-        (86_000, "◕ 86%"),
-        (87_000, "● 87%"),
-        (100_000, "● 100%"),
-    ];
-
-    for (used, expected) in cases {
-        let mut app = App::new("gemini-4")
-            .with_context_window(100_000)
-            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
-        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens: used,
-            output_tokens: 0,
-            ..Usage::default()
-        }));
-
-        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
-        assert!(
-            text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
-            "expected `{expected}` for {used} tokens, got `{text}`"
-        );
-    }
-}
-
-#[test]
-fn pill_context_usage_icon_uses_nerd_font_circle_slices_when_nerd_preset_active() {
-    let theme = Theme::default();
-    let nerd_patch = crate::style::config::load_builtin_tui_preset("nerd").expect("nerd");
-    let nerd_tui = crate::style::config::resolve_tui_config(None, None, &nerd_patch);
+    let nerd_patch = load_builtin_tui_preset("nerd").expect("nerd");
+    let nerd_tui = resolve_tui_config(None, None, &nerd_patch);
     assert!(nerd_tui.glyphs.is_nerd());
-    assert!(!crate::style::config::TuiGlyphsConfig::default().is_nerd());
+    assert!(!TuiGlyphsConfig::default().is_nerd());
 
-    let cases = [
-        (0_u64, "\u{f0130} 0%"),
-        (5_000, "\u{f0130} 5%"),
-        (6_000, "\u{f0a9e} 6%"),
-        (19_000, "\u{f0a9f} 19%"),
-        (31_000, "\u{f0aa0} 31%"),
-        (44_000, "\u{f0aa1} 44%"),
-        (56_000, "\u{f0aa2} 56%"),
-        (69_000, "\u{f0aa3} 69%"),
-        (81_000, "\u{f0aa4} 81%"),
-        (94_000, "\u{f0aa5} 94%"),
-        (100_000, "\u{f0aa5} 100%"),
+    let suites = [
+        (
+            "unicode",
+            TuiConfig::default(),
+            [
+                (0_u64, "○ 0%"),
+                (11_000, "○ 11%"),
+                (12_000, "◔ 12%"),
+                (36_000, "◔ 36%"),
+                (37_000, "◑ 37%"),
+                (61_000, "◑ 61%"),
+                (62_000, "◕ 62%"),
+                (86_000, "◕ 86%"),
+                (87_000, "● 87%"),
+                (100_000, "● 100%"),
+            ]
+            .as_slice(),
+        ),
+        (
+            "nerd",
+            nerd_tui,
+            [
+                (0_u64, "\u{f0130} 0%"),
+                (5_000, "\u{f0130} 5%"),
+                (6_000, "\u{f0a9e} 6%"),
+                (19_000, "\u{f0a9f} 19%"),
+                (31_000, "\u{f0aa0} 31%"),
+                (44_000, "\u{f0aa1} 44%"),
+                (56_000, "\u{f0aa2} 56%"),
+                (69_000, "\u{f0aa3} 69%"),
+                (81_000, "\u{f0aa4} 81%"),
+                (94_000, "\u{f0aa5} 94%"),
+                (100_000, "\u{f0aa5} 100%"),
+            ]
+            .as_slice(),
+        ),
     ];
 
-    for (used, expected) in cases {
-        let mut app = App::new("gemini-4")
-            .with_context_window(100_000)
-            .with_tui_config(nerd_tui.clone())
-            .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
-        app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-            input_tokens: used,
-            output_tokens: 0,
-            ..Usage::default()
-        }));
+    for (name, tui_config, samples) in suites {
+        for &(used, expected) in samples {
+            let mut app = App::new("gemini-4")
+                .with_context_window(100_000)
+                .with_tui_config(tui_config.clone())
+                .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Pill));
+            app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+                input_tokens: used,
+                output_tokens: 0,
+                ..Usage::default()
+            }));
 
-        let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
-        assert!(
-            text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
-            "expected `{expected}` for {used} tokens, got `{text}`"
-        );
+            let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
+            assert!(
+                text.contains(&format!("\u{e0b6}{expected}\u{e0b4}")),
+                "{name}: expected `{expected}` for {used} tokens, got `{text}`"
+            );
+        }
     }
 }
 
@@ -739,7 +694,7 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
 #[test]
 fn build_statusline_fits_narrow_widths_across_all_styles() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
-    let widths = [20_u16, 40, 50, 60, 80, 100];
+    let widths = [0_u16, 1, 5, 20, 40, 50, 60, 80, 100];
 
     for style in [
         StatusLineStyle::Pill,

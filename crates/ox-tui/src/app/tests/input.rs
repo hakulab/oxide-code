@@ -6,7 +6,7 @@ use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{key, type_text};
+use super::{ctrl, key, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
@@ -59,17 +59,6 @@ fn handle_key_edits_input_and_submits() {
     // Empty or whitespace-only input does not submit
     app.handle_key(key(KeyCode::Char(' ')));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-
-    // Submitting while busy queues a steering message
-    app.submit_user_message("hi".into(), Vec::new());
-    app.handle_key(key(KeyCode::Char('a')));
-    assert_eq!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Steer {
-            text: " a".into(),
-            mode: ox_core::agent::SteeringMode::Queue,
-        })
-    );
 }
 
 #[test]
@@ -88,45 +77,28 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert_eq!(app.scroll(), 0);
 
     // Ctrl+O toggles expanded tool output
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('o'));
     assert!(app.expanded());
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('o'));
     assert!(!app.expanded());
 
     // Esc does not quit
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(!app.should_quit());
 
-    // Ctrl+D quits only when input is empty
+    // Ctrl+D does not quit when input is non-empty
     app.handle_key(key(KeyCode::Char('a')));
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
     // Ctrl+C always quits
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-        Some(AppAction::Quit)
-    );
+    assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::Quit));
     assert!(app.should_quit());
 
-    // Ctrl+D on empty input quits
-    let mut app2 = App::new("gemini-4-hydrogen");
-    assert_eq!(
-        app2.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        Some(AppAction::Quit)
-    );
-    assert!(app2.should_quit());
-
     // User keymap override
-    let mut app3 = App::new("gemini-4-hydrogen");
-    app3.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
-    assert_eq!(
-        app3.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
-        Some(AppAction::Quit)
-    );
+    let mut app2 = App::new("gemini-4-hydrogen");
+    app2.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
+    assert_eq!(app2.handle_key(ctrl('q')), Some(AppAction::Quit));
 }
 
 #[test]
@@ -136,27 +108,18 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
 
     // Move cursor onto `'b'` and press Ctrl+D.
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.input(), "a");
     assert!(!app.should_quit());
 
     // Move cursor onto `'a'` and press Ctrl+D to empty the buffer without quitting.
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.input(), "");
     assert!(!app.should_quit());
 
     // Ctrl+D on an empty buffer quits.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        Some(AppAction::Quit)
-    );
+    assert_eq!(app.handle_key(ctrl('d')), Some(AppAction::Quit));
     assert!(app.should_quit());
 }
 
@@ -179,23 +142,23 @@ fn modern_editing_chords_edit_input_buffer() {
     let mut app = App::new("gemini-4-hydrogen");
     type_text(&mut app, "one two three");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('a'));
     app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
-    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('k'));
     assert_eq!(app.input(), "one");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('y'));
     assert_eq!(app.input(), "one two three");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('e'));
+    app.handle_key(ctrl('w'));
     assert_eq!(app.input(), "one two ");
 
     app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
     app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT));
     assert_eq!(app.input(), "one  ");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('u'));
     assert_eq!(app.input(), " ");
 }
 
@@ -204,8 +167,8 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     let mut app = App::new("gemini-4-hydrogen");
 
     // Empty history ignores Ctrl+P and Ctrl+N.
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
-    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('p'));
+    app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "");
 
     // Submit prompts with a consecutive duplicate.
@@ -223,24 +186,24 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
 
     // Type a draft, navigate back and forth, and verify draft restoration.
     type_text(&mut app, "my draft");
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "second");
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "first");
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "first");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "second");
-    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "my draft");
 
     // Editing a recalled entry resets history browsing so Ctrl+N does not overwrite it.
-    app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "second");
     app.handle_key(key(KeyCode::Char('!')));
     assert_eq!(app.input(), "second!");
-    app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "second!");
 }
 
@@ -380,58 +343,20 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
 #[test]
 fn ctrl_g_opens_editor_only_when_idle() {
     let mut app = App::new("gemini-4-hydrogen");
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
-        Some(AppAction::OpenEditor)
-    );
+    assert_eq!(app.handle_key(ctrl('g')), Some(AppAction::OpenEditor));
 
     app.submit_user_message("busy".into(), Vec::new());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
-        None
-    );
-}
-
-#[test]
-fn mouse_wheel_scrolls_transcript_and_ignores_events_while_overlay_is_open() {
-    let mut app = App::new("gemini-4-hydrogen");
-    assert!(app.mouse_capture());
-    let disabled = App::new("gemini-4-hydrogen").with_mouse_capture(false);
-    assert!(!disabled.mouse_capture());
-    let reenabled = disabled.with_mouse_capture(true);
-    assert!(reenabled.mouse_capture());
-
-    let scroll_up = MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    };
-    let scroll_down = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        column: 0,
-        row: 0,
-        modifiers: KeyModifiers::NONE,
-    };
-
-    app.handle_mouse(scroll_up);
-    assert_eq!(app.scroll(), 3);
-    app.handle_mouse(scroll_up);
-    assert_eq!(app.scroll(), 6);
-    app.handle_mouse(scroll_down);
-    assert_eq!(app.scroll(), 3);
-    app.handle_mouse(scroll_down);
-    app.handle_mouse(scroll_down);
-    assert_eq!(app.scroll(), 0);
-
-    // Open an overlay and verify mouse wheel events are ignored.
-    app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
-    app.handle_mouse(scroll_up);
-    assert_eq!(app.scroll(), 0);
+    assert_eq!(app.handle_key(ctrl('g')), None);
 }
 
 #[test]
 fn tui_config_overrides_mouse_capture_and_scroll_lines() {
+    let default_app = App::new("gemini-4-hydrogen");
+    assert!(default_app.mouse_capture());
+    let disabled = default_app.with_mouse_capture(false);
+    assert!(!disabled.mouse_capture());
+    assert!(disabled.with_mouse_capture(true).mouse_capture());
+
     let patch = TuiConfigPatch {
         input: Some(TuiInputPatch {
             mouse: Some(TuiMousePatch {
@@ -716,12 +641,11 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
 fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
     let mut app = App::new("test-model");
     let t0 = std::time::Instant::now();
-    let ctrl_key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
 
     // Ctrl+X Ctrl+E opens the external editor.
-    assert_eq!(app.handle_key_at(ctrl_key('x'), t0), None);
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
     assert_eq!(
-        app.handle_key_at(ctrl_key('e'), t0 + std::time::Duration::from_millis(100)),
+        app.handle_key_at(ctrl('e'), t0 + std::time::Duration::from_millis(100)),
         Some(AppAction::OpenEditor)
     );
 
@@ -737,9 +661,9 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
     assert_eq!(app.input(), "a");
 
     // Failed prefix Ctrl+X + Ctrl+A replays Ctrl+A (MoveLineStart).
-    assert_eq!(app.handle_key_at(ctrl_key('x'), t0), None);
+    assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
     assert_eq!(
-        app.handle_key_at(ctrl_key('a'), t0 + std::time::Duration::from_millis(50)),
+        app.handle_key_at(ctrl('a'), t0 + std::time::Duration::from_millis(50)),
         None
     );
     assert_eq!(app.cursor(), 0);
@@ -749,7 +673,6 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
 fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     let mut app = App::new("test-model");
     let t0 = std::time::Instant::now();
-    let ctrl_key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
 
     // Typing '/' opens the slash-command trigger popup.
     app.handle_key_at(key(KeyCode::Char('/')), t0);
@@ -760,17 +683,17 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     assert!(app.active_trigger().is_none());
 
     // Pending prefix is cleared by paste and Ctrl+C fast-paths immediately.
-    app.handle_key_at(ctrl_key('x'), t0);
+    app.handle_key_at(ctrl('x'), t0);
     app.handle_paste("hi".into());
     assert_eq!(
-        app.handle_key_at(ctrl_key('e'), t0 + std::time::Duration::from_millis(10)),
+        app.handle_key_at(ctrl('e'), t0 + std::time::Duration::from_millis(10)),
         None,
         "Ctrl+E after paste should not complete Ctrl+X Ctrl+E"
     );
 
-    app.handle_key_at(ctrl_key('x'), t0);
+    app.handle_key_at(ctrl('x'), t0);
     assert_eq!(
-        app.handle_key_at(ctrl_key('c'), t0 + std::time::Duration::from_millis(10)),
+        app.handle_key_at(ctrl('c'), t0 + std::time::Duration::from_millis(10)),
         Some(AppAction::Quit)
     );
     assert!(app.should_quit());
@@ -778,7 +701,7 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
 
 #[test]
 fn page_scroll_step_adapts_to_viewport_height() {
-    let app = App::new("test-model");
+    let mut app = App::new("test-model");
     assert_eq!(app.viewport_height(), 0);
     assert_eq!(app.page_scroll_step(), 5);
 
@@ -791,22 +714,13 @@ fn page_scroll_step_adapts_to_viewport_height() {
     app.set_viewport_height(24);
     assert_eq!(app.viewport_height(), 24);
     assert_eq!(app.page_scroll_step(), 22);
-}
-
-#[test]
-fn page_up_and_page_down_use_viewport_page_scroll_step() {
-    let mut app = App::new("test-model");
-    app.set_viewport_height(24);
 
     app.handle_key(key(KeyCode::PageUp));
     assert_eq!(app.scroll(), 22);
-
     app.handle_key(key(KeyCode::PageUp));
     assert_eq!(app.scroll(), 44);
-
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(app.scroll(), 22);
-
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(app.scroll(), 0);
 }

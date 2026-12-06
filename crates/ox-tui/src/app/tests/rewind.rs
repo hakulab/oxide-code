@@ -4,7 +4,7 @@ use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{key, type_text};
+use super::{ctrl, key, type_text};
 
 #[test]
 fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
@@ -80,18 +80,6 @@ fn rewind_picker_navigates_and_rewinds_with_and_without_prefill() {
     assert!(app.fullscreen().is_none());
     assert_eq!(app.messages(), []);
     assert_eq!(app.input(), "");
-
-    // Busy guard blocks /rewind.
-    app.submit_user_message("busy turn".into(), Vec::new());
-    type_text(&mut app, "/rewind");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.fullscreen().is_none());
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Cannot rewind while the agent is busy.".into()
-        ))
-    );
 }
 
 #[test]
@@ -151,10 +139,7 @@ fn fullscreen_rewind_navigation_scroll_expand_and_fork() {
     assert_eq!(selected(&app).1, 0);
 
     // Ctrl+O toggles expanded; Esc restores saved_expanded.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('o')), None);
     assert!(app.expanded());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.fullscreen().is_none());
@@ -210,7 +195,7 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings_and_unbinding() {
 
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
     app.handle_key(key(KeyCode::PageUp));
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('o'));
     assert_eq!(rewind_state(&app), (1, 0, true));
     assert!(!app.expanded());
 
@@ -219,12 +204,12 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings_and_unbinding() {
     app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
     assert_eq!(rewind_state(&app), (1, 0, false));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('b'));
     assert_eq!(rewind_state(&app), (1, 22, false));
-    app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('f'));
     assert_eq!(rewind_state(&app), (1, 0, false));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('t'));
     assert!(app.expanded());
 
     app.handle_key(key(KeyCode::Up));
@@ -261,7 +246,7 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings_and_unbinding() {
     unbound_app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
     unbound_app.handle_key(key(KeyCode::PageUp));
     unbound_app.handle_key(key(KeyCode::PageDown));
-    unbound_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    unbound_app.handle_key(ctrl('o'));
     assert_eq!(rewind_state(&unbound_app), (1, 0, true));
     assert!(!unbound_app.expanded());
 

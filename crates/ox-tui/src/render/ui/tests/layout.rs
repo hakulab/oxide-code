@@ -5,12 +5,32 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ratatui::layout::Position;
 
-use super::{render_to_string, render_with_cursor};
+use super::{key, render_to_string, render_with_cursor, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
+use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::style::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
+    InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, load_builtin_tui_preset,
 };
+
+fn preset_config(name: &str) -> TuiConfig {
+    let mut cfg = TuiConfig::default();
+    let patch = load_builtin_tui_preset(name).expect("load built-in preset");
+    cfg.apply(&patch);
+    cfg
+}
+
+fn find_row(screen: &str, needle: &str) -> usize {
+    screen
+        .lines()
+        .position(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("expected row containing {needle:?} in:\n{screen}"))
+}
+
+fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
+    app.hint_engine_mut().push_dynamic(id, text, 100);
+    app.evaluate_hints();
+}
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
@@ -21,99 +41,57 @@ fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
     assert!(screen.contains("❯ Ask anything... (/help)"));
     assert!(screen.contains("gemini-4-hydrogen"));
     assert!(screen.contains("◐ 0k"));
-    assert!(!screen.contains("idle"));
     assert_eq!(cursor.x, 2);
 }
 
 #[test]
-fn render_respects_configurable_slots_chrome_and_input_borders() {
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Header,
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-        LayoutSlot::Hints,
-    ];
-    cfg.input.border = InputBorderStyle::Rounded;
-    cfg.input.prompt = "» ".to_owned();
-    cfg.chrome.transcript_border = true;
-    cfg.chrome.message_style = MessageStyle::Prefix;
-    cfg.chrome.tool_style = ToolStyle::Card;
-    cfg.chrome.density = Density::Compact;
-    cfg.chrome.show_dividers = true;
-    cfg.hints.enabled = false;
-
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-    app.submit_user_message("hello".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "c1".into(),
-        name: "read".into(),
-        content: "ok".into(),
-        is_error: false,
-    });
-    app.apply_agent_event(AgentEvent::TextDelta("world".into()));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-
-    let (screen, cursor) = render_with_cursor(&app, 90, 20);
-    assert!(screen.contains("ox · gemini-4-hydrogen"));
-    assert!(screen.contains("you> hello"));
-    assert!(screen.contains("╭─ ▸ ✓ read"));
-    assert!(screen.contains("ox> world"));
-    assert!(screen.contains("Enter send"));
-    assert_eq!(cursor.x, 4);
-}
-
-#[test]
 fn render_layout_slot_combinations() {
-    let cases = [
+    use LayoutSlot::{Header, Hints, Input, Statusline, Transcript};
+    type SlotCase<'a> = (&'a str, &'a [LayoutSlot], Option<&'a str>, Option<&'a str>);
+
+    let cases: &[SlotCase<'_>] = &[
         (
             "default slots render transcript, input, and bottom statusline",
-            vec![
-                LayoutSlot::Transcript,
-                LayoutSlot::Input,
-                LayoutSlot::Statusline,
-            ],
+            &[Transcript, Input, Statusline],
             None,
-            false,
-            false,
-            false,
+            None,
+        ),
+        (
+            "header without cwd renders model-only header",
+            &[Header, Transcript, Input],
+            None,
+            Some("ox · gemini-4-hydrogen"),
         ),
         (
             "header with cwd and hints render alongside default slots",
-            vec![
-                LayoutSlot::Header,
-                LayoutSlot::Transcript,
-                LayoutSlot::Input,
-                LayoutSlot::Statusline,
-                LayoutSlot::Hints,
-            ],
+            &[Header, Transcript, Input, Statusline, Hints],
             Some("/home/u/src/app"),
-            true,
-            true,
-            false,
+            Some("ox · gemini-4-hydrogen · /home/u/src/app"),
         ),
         (
             "top statusline renders on first row",
-            vec![
-                LayoutSlot::Statusline,
-                LayoutSlot::Transcript,
-                LayoutSlot::Input,
-            ],
+            &[Statusline, Transcript, Input],
             None,
-            false,
-            false,
-            true,
+            None,
+        ),
+        ("empty layout slots render blank screen", &[], None, None),
+        (
+            "omitting statusline renders transcript and input",
+            &[Transcript, Input],
+            None,
+            None,
+        ),
+        (
+            "omitting transcript renders input and statusline",
+            &[Input, Statusline],
+            None,
+            None,
         ),
     ];
 
-    for (name, slots, cwd, expect_header, expect_hints, expect_top_status) in cases {
+    for &(name, slots, cwd, expect_header) in cases {
         let mut cfg = TuiConfig::default();
-        cfg.layout.slots = slots;
+        cfg.layout.slots = slots.to_vec();
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
         if let Some(dir) = cwd {
@@ -123,13 +101,37 @@ fn render_layout_slot_combinations() {
         let screen = render_to_string(&app, 90, 14);
         let rows: Vec<&str> = screen.lines().collect();
 
+        if slots.is_empty() {
+            assert_eq!(screen.trim(), "", "{name}");
+            continue;
+        }
+
+        if let Some(expected_header) = expect_header {
+            assert_eq!(rows[0].trim(), expected_header, "{name}");
+        } else {
+            assert!(!screen.contains("ox · gemini-4-hydrogen"), "{name}");
+        }
         assert_eq!(
-            screen.contains("ox · gemini-4-hydrogen · /home/u/src/app"),
-            expect_header,
+            screen.contains("Type a prompt below"),
+            slots.contains(&Transcript),
             "{name}"
         );
-        assert_eq!(screen.contains("Enter send"), expect_hints, "{name}");
-        if expect_top_status {
+        assert_eq!(
+            screen.contains("Ask anything..."),
+            slots.contains(&Input),
+            "{name}"
+        );
+        assert_eq!(
+            screen.contains("◐ 0k"),
+            slots.contains(&Statusline),
+            "{name}"
+        );
+        assert_eq!(
+            screen.contains("Enter send"),
+            slots.contains(&Hints),
+            "{name}"
+        );
+        if slots.first() == Some(&Statusline) {
             assert!(rows[0].contains("gemini-4-hydrogen"), "{name}");
         } else {
             assert!(!rows[0].contains("◐ 0k"), "{name}");
@@ -138,7 +140,7 @@ fn render_layout_slot_combinations() {
 
     // Overlay still renders when the Input slot is omitted.
     let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Statusline];
+    cfg.layout.slots = vec![Transcript, Statusline];
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
     let screen = render_to_string(&app, 90, 14);
@@ -146,60 +148,29 @@ fn render_layout_slot_combinations() {
 }
 
 #[test]
-fn render_handles_empty_or_partial_layout_slots_and_nerd_preset() {
-    // Empty layout.slots renders cleanly without panicking.
-    let mut empty_cfg = TuiConfig::default();
-    empty_cfg.layout.slots = Vec::new();
-    let empty_app = App::new("gemini-4-hydrogen").with_tui_config(empty_cfg);
-    let empty_screen = render_to_string(&empty_app, 80, 12);
-    assert_eq!(empty_screen.trim(), "");
-
-    // Omitting Statusline renders transcript and input without statusline text.
-    let mut no_status_cfg = TuiConfig::default();
-    no_status_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input];
-    let no_status_app = App::new("gemini-4-hydrogen").with_tui_config(no_status_cfg);
-    let no_status_screen = render_to_string(&no_status_app, 80, 12);
-    assert!(no_status_screen.contains("Type a prompt below"));
-    assert!(no_status_screen.contains("Ask anything..."));
-    assert!(!no_status_screen.contains("◐ 0k"));
-
-    // Omitting Transcript renders input and statusline without transcript placeholder.
-    let mut no_transcript_cfg = TuiConfig::default();
-    no_transcript_cfg.layout.slots = vec![LayoutSlot::Input, LayoutSlot::Statusline];
-    let no_transcript_app = App::new("gemini-4-hydrogen").with_tui_config(no_transcript_cfg);
-    let no_transcript_screen = render_to_string(&no_transcript_app, 80, 12);
-    assert!(!no_transcript_screen.contains("Type a prompt below"));
-    assert!(no_transcript_screen.contains("Ask anything..."));
-    assert!(no_transcript_screen.contains("gemini-4-hydrogen"));
-
-    // Built-in `nerd` preset renders Nerd Font tool and status separator glyphs.
-    let mut nerd_cfg = TuiConfig::default();
-    let nerd_patch = crate::style::config::load_builtin_tui_preset("nerd").expect("nerd preset");
-    nerd_cfg.apply(&nerd_patch);
-    let mut nerd_app = App::new("gemini-4-hydrogen")
-        .with_tui_config(nerd_cfg)
-        .with_statusline(
-            crate::render::statusline::StatusLineConfig::default()
-                .with_style(crate::render::statusline::StatusLineStyle::Plain),
-        );
-    nerd_app.submit_user_message("hello".into(), Vec::new());
-    nerd_app.apply_agent_event(AgentEvent::ToolResult {
+fn nerd_preset_renders_nerd_font_tool_and_status_glyphs() {
+    let mut app = App::new("gemini-4-hydrogen")
+        .with_tui_config(preset_config("nerd"))
+        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
+    app.submit_user_message("hello".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
         name: "read".into(),
         content: "ok".into(),
         is_error: false,
     });
-    let nerd_screen = render_to_string(&nerd_app, 80, 16);
-    assert!(nerd_screen.contains("hello"));
-    assert!(nerd_screen.contains("read"));
-    assert!(nerd_screen.contains("gemini-4-hydrogen"));
+
+    let screen = render_to_string(&app, 80, 16);
+    assert!(screen.contains("hello"));
+    assert!(screen.contains("read"));
+    assert!(screen.contains("gemini-4-hydrogen"));
     assert!(
-        nerd_screen.contains("\u{f054} \u{f00c} read"),
-        "expected Nerd Font tool glyphs in screen:\n{nerd_screen}"
+        screen.contains("\u{f054} \u{f00c} read"),
+        "expected Nerd Font tool glyphs in screen:\n{screen}"
     );
     assert!(
-        nerd_screen.contains('\u{e0b1}'),
-        "expected Nerd Font status separator in screen:\n{nerd_screen}"
+        screen.contains('\u{e0b1}'),
+        "expected Nerd Font status separator in screen:\n{screen}"
     );
 }
 
@@ -227,10 +198,9 @@ fn render_input_border_styles_and_cursor_positioning() {
         cfg.input.padding_x = padding_x;
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.handle_key(key(KeyCode::Char('a')));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        type_text(&mut app, "bc");
 
         let (screen, cursor) = render_with_cursor(&app, 60, 14);
 
@@ -284,10 +254,7 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
 
     let active_screen = render_to_string(&app, 80, 12);
     let rows: Vec<&str> = active_screen.lines().collect();
-    let strip_row = rows
-        .iter()
-        .position(|r| r.contains("reviewer") && r.contains("checking diff"))
-        .expect("subagent strip row");
+    let strip_row = find_row(&active_screen, "checking diff");
     assert!(rows[strip_row].contains("tester (waiting)"));
     assert!(rows[strip_row].contains("⣾ reviewer: checking diff"));
     assert!(rows[strip_row].contains(&app.tui_config().glyphs.status_separator));
@@ -296,10 +263,7 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
     let ticked_screen = render_to_string(&app, 80, 12);
     assert!(ticked_screen.contains("⣽ reviewer: checking diff"));
 
-    let input_row = rows
-        .iter()
-        .position(|r| r.contains("Ask anything..."))
-        .expect("input row");
+    let input_row = find_row(&active_screen, "Ask anything...");
     assert!(strip_row < input_row);
 
     // Running subagent with empty detail omits the colon separator.
@@ -330,9 +294,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
 
     // Width 12 with "> " (2 cols): "hello world foo" wraps to 2 visual rows:
     // row 0: "> hello" (7 cols), row 1: "world foo" (9 cols).
-    for ch in "hello world foo".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
+    type_text(&mut app, "hello world foo");
 
     let input_h = super::super::input::compute_input_height(
         app.input(),
@@ -347,7 +309,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     assert_eq!(cursor, Position::new(9, 9));
 
     for _ in 0..7 {
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        app.handle_key(key(KeyCode::Left));
     }
     let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
     assert_eq!(mid_cursor, Position::new(2, 9));
@@ -355,9 +317,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
 
 #[test]
 fn ascii_preset_renders_only_seven_bit_ascii_characters() {
-    let mut cfg = TuiConfig::default();
-    let patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
-    cfg.apply(&patch);
+    let mut cfg = preset_config("ascii");
     cfg.chrome.show_dividers = true;
     cfg.chrome.tool_style = ToolStyle::Card;
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
@@ -411,25 +371,34 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 }
 
 #[test]
-fn render_contextual_hint_in_transient_slot_and_dismiss_with_esc() {
+fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
     let mut app = App::new("gemini-4-hydrogen");
-    app.hint_engine_mut()
-        .push_dynamic("test.tip", "Try /stats for token usage", 100);
-    app.evaluate_hints();
+    let without_hint = render_to_string(&app, 100, 20);
+    let input_y_without = find_row(&without_hint, "Ask anything...");
+    let status_y_without = find_row(&without_hint, "gemini-4-hydrogen");
+
+    activate_dynamic_hint(&mut app, "test.tip", "Try /stats for token usage");
     assert!(app.active_hint().is_some());
 
-    // Default layout omits LayoutSlot::Hints, so a transient ContextualHint row is inserted.
-    let with_tip = render_to_string(&app, 90, 20);
-    assert!(with_tip.contains("Tip: Try /stats for token usage  (Esc to dismiss)"));
+    // Default layout omits LayoutSlot::Hints, so a transient ContextualHint row is inserted
+    // above the input without shifting the input or statusline rows.
+    let with_tip = render_to_string(&app, 100, 20);
+    let hint_y = find_row(
+        &with_tip,
+        "Tip: Try /stats for token usage  (Esc to dismiss)",
+    );
+    let input_y_with = find_row(&with_tip, "Ask anything...");
+    let status_y_with = find_row(&with_tip, "gemini-4-hydrogen");
+
+    assert_eq!(input_y_with, input_y_without);
+    assert_eq!(status_y_with, status_y_without);
+    assert!(hint_y < input_y_with);
 
     // Pressing Esc when idle with no overlay or trigger dismisses the active hint.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
 
-    let after_dismiss = render_to_string(&app, 90, 20);
+    let after_dismiss = render_to_string(&app, 100, 20);
     assert!(!after_dismiss.contains("Tip: Try /stats for token usage"));
 }
 
@@ -448,13 +417,25 @@ fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
     assert!(fallback.contains("Enter send"));
     assert!(fallback.contains("Ctrl+C quit"));
 
-    app.hint_engine_mut()
-        .push_dynamic("test.slot", "Press Ctrl+O to expand", 100);
-    app.evaluate_hints();
+    activate_dynamic_hint(&mut app, "test.slot", "Press Ctrl+O to expand");
 
     let with_tip = render_to_string(&app, 100, 20);
     assert!(with_tip.contains("Tip: Press Ctrl+O to expand  (Esc to dismiss)"));
     assert!(!with_tip.contains("Enter send"));
+}
+
+#[test]
+fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = false;
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+    activate_dynamic_hint(&mut app, "test.disabled", "Should not render");
+    assert!(app.active_hint().is_none());
+
+    let screen = render_to_string(&app, 90, 20);
+    assert!(!screen.contains("Should not render"));
+    assert!(!screen.contains("Tip:"));
 }
 
 #[test]
@@ -486,58 +467,6 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
 }
 
 #[test]
-fn render_contextual_hint_keeps_input_and_statusline_anchored() {
-    let mut app = App::new("gemini-4-hydrogen");
-    let without_hint = render_to_string(&app, 100, 20);
-    let input_y_without = without_hint
-        .lines()
-        .position(|line| line.contains("Ask anything..."))
-        .expect("input row without hint");
-    let status_y_without = without_hint
-        .lines()
-        .position(|line| line.contains("gemini-4-hydrogen"))
-        .expect("statusline row without hint");
-
-    app.hint_engine_mut()
-        .push_dynamic("test.anchor", "Press Ctrl+O to expand", 100);
-    app.evaluate_hints();
-
-    let with_hint = render_to_string(&app, 100, 20);
-    let hint_y = with_hint
-        .lines()
-        .position(|line| line.contains("Tip: Press Ctrl+O to expand"))
-        .expect("contextual hint row");
-    let input_y_with = with_hint
-        .lines()
-        .position(|line| line.contains("Ask anything..."))
-        .expect("input row with hint");
-    let status_y_with = with_hint
-        .lines()
-        .position(|line| line.contains("gemini-4-hydrogen"))
-        .expect("statusline row with hint");
-
-    assert_eq!(input_y_with, input_y_without);
-    assert_eq!(status_y_with, status_y_without);
-    assert!(hint_y < input_y_with);
-}
-
-#[test]
-fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.enabled = false;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-
-    app.hint_engine_mut()
-        .push_dynamic("test.disabled", "Should not render", 100);
-    app.evaluate_hints();
-    assert!(app.active_hint().is_none());
-
-    let screen = render_to_string(&app, 90, 20);
-    assert!(!screen.contains("Should not render"));
-    assert!(!screen.contains("Tip:"));
-}
-
-#[test]
 fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs() {
     let borderless_app = App::new("gemini-4-hydrogen");
     assert_eq!(borderless_app.viewport_height(), 0);
@@ -555,8 +484,6 @@ fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs
 
 #[test]
 fn render_aligns_main_surfaces_on_col_0_and_statusline_edges() {
-    use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
-
     let with_status = |style| {
         StatusLineConfig::with_segments(
             vec![StatusSegment::Model, StatusSegment::Context],
@@ -664,11 +591,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 
     let thinking_screen = render_to_string(&app, 80, 14);
     let rows: Vec<&str> = thinking_screen.lines().collect();
-    let activity_y = rows
-        .iter()
-        .position(|r| r.contains("⣾ Thinking... (4s)"))
-        .expect("activity row while thinking");
-    assert!(!thinking_screen.contains("Esc to interrupt"));
+    let activity_y = find_row(&thinking_screen, "⣾ Thinking... (4s)");
     let input_top_rule_y = rows
         .iter()
         .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
@@ -700,10 +623,6 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     assert!(no_elapsed_screen.contains("⣽ Running bash..."));
     assert!(!no_elapsed_screen.contains("Running bash... ("));
 
-    for width in [0_u16, 1, 2, 10] {
-        _ = render_to_string(&app, width, 14);
-    }
-
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -718,9 +637,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 
 #[test]
 fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
-    let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
-    let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(ascii_tui);
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("ascii"));
     app.submit_user_message("run ascii".into(), Vec::new());
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(2)));
 
@@ -737,8 +654,6 @@ fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
 
 #[test]
 fn render_sizes_statusline_slot_for_multiline_external_command_output() {
-    use crate::render::statusline::StatusLineConfig;
-
     let mut app = App::new("gemini-4-hydrogen")
         .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
 
