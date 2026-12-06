@@ -48,7 +48,7 @@ pub use render::statusline::{
 pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use style::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiHintsConfig,
     TuiHintsPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig,
     TuiMousePatch, TuiPasteConfig, TuiPastePatch, TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch,

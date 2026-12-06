@@ -28,9 +28,9 @@ pub use statusline::{
     StatusSegmentKind, StatusSegmentRef,
 };
 pub use tui::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
-    TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch,
-    TuiTriggerPatch,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
+    TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
+    TuiPastePatch, TuiTriggerPatch,
 };
 
 /// Errors produced while loading or resolving configuration.

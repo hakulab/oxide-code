@@ -72,6 +72,73 @@ pub enum Density {
     Relaxed,
 }
 
+/// Single static glyph or ordered list of animation frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GlyphFrames {
+    /// Static single glyph rendered across all ticks.
+    Single(String),
+    /// Ordered frame sequence cycled on each spinner tick.
+    Frames(Vec<String>),
+}
+
+impl GlyphFrames {
+    /// Returns `true` when no non-empty frame is configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(frame) => frame.is_empty(),
+            Self::Frames(frames) => frames.iter().all(String::is_empty),
+        }
+    }
+
+    /// Returns the frame for `tick`, or `None` when no non-empty frame is configured.
+    #[must_use]
+    pub fn frame(&self, tick: usize) -> Option<&str> {
+        match self {
+            Self::Single(frame) => (!frame.is_empty()).then_some(frame.as_str()),
+            Self::Frames(frames) => {
+                let count = frames.iter().filter(|frame| !frame.is_empty()).count();
+                if count == 0 {
+                    return None;
+                }
+                frames
+                    .iter()
+                    .filter(|frame| !frame.is_empty())
+                    .nth(tick % count)
+                    .map(String::as_str)
+            }
+        }
+    }
+
+    /// Returns `true` when every configured frame uses only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        match self {
+            Self::Single(frame) => frame.is_ascii(),
+            Self::Frames(frames) => frames.iter().all(|frame| frame.is_ascii()),
+        }
+    }
+}
+
+impl From<String> for GlyphFrames {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<&str> for GlyphFrames {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_owned())
+    }
+}
+
+impl From<Vec<String>> for GlyphFrames {
+    fn from(value: Vec<String>) -> Self {
+        Self::Frames(value)
+    }
+}
+
 /// Partial override for TUI layout settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,9 +275,12 @@ pub struct TuiGlyphsPatch {
     /// Override for failed tool status icon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_error: Option<String>,
-    /// Override for running tool status icon.
+    /// Override for spinner frames used by the activity indicator and running tools.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_running: Option<String>,
+    pub spinner: Option<GlyphFrames>,
+    /// Override for running tool call and subagent status glyph or animation frames.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_running: Option<GlyphFrames>,
     /// Override for statusline and header segment separator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_separator: Option<String>,
@@ -317,6 +387,7 @@ impl TuiConfigPatch {
             merge_opt(&mut target.tool_expanded, overlay_glyphs.tool_expanded);
             merge_opt(&mut target.tool_ok, overlay_glyphs.tool_ok);
             merge_opt(&mut target.tool_error, overlay_glyphs.tool_error);
+            merge_opt(&mut target.spinner, overlay_glyphs.spinner);
             merge_opt(&mut target.tool_running, overlay_glyphs.tool_running);
             merge_opt(
                 &mut target.status_separator,
@@ -533,6 +604,7 @@ mod tests {
             tool_expanded = "v"
             tool_ok = "OK"
             tool_error = "ERR"
+            spinner = ["-", "\\", "|", "/"]
             tool_running = "..."
             status_separator = " / "
         "#};
@@ -545,6 +617,7 @@ mod tests {
             tool_expanded = "-"
             tool_ok = "Y"
             tool_error = "N"
+            spinner = ["◐", "◓", "◑", "◒"]
             tool_running = "*"
             status_separator = " :: "
         "#};
@@ -561,7 +634,16 @@ mod tests {
         assert_eq!(glyphs.tool_expanded.as_deref(), Some("-"));
         assert_eq!(glyphs.tool_ok.as_deref(), Some("Y"));
         assert_eq!(glyphs.tool_error.as_deref(), Some("N"));
-        assert_eq!(glyphs.tool_running.as_deref(), Some("*"));
+        assert_eq!(
+            glyphs.spinner,
+            Some(GlyphFrames::Frames(vec![
+                "◐".into(),
+                "◓".into(),
+                "◑".into(),
+                "◒".into(),
+            ]))
+        );
+        assert_eq!(glyphs.tool_running, Some(GlyphFrames::Single("*".into())));
         assert_eq!(glyphs.status_separator.as_deref(), Some(" :: "));
     }
 

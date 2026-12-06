@@ -10,7 +10,8 @@ use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::style::config::{
-    InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig, load_builtin_tui_preset,
+    GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
+    load_builtin_tui_preset,
 };
 
 fn preset_config(name: &str) -> TuiConfig {
@@ -712,6 +713,40 @@ fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
             "expected `{expected}` in:\n{screen}"
         );
         app.tick_spinner();
+    }
+}
+
+#[test]
+fn render_activity_indicator_uses_nerd_and_custom_spinner_frames() {
+    let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("nerd"));
+    nerd_app.submit_user_message("run nerd".into(), Vec::new());
+    nerd_app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(3)));
+
+    for expected_frame in [
+        "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+    ] {
+        let screen = render_to_string(&nerd_app, 80, 14);
+        let expected = format!("{expected_frame} Thinking... (3s)");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        nerd_app.tick_spinner();
+    }
+
+    let mut cfg = TuiConfig::default();
+    cfg.glyphs.spinner = GlyphFrames::Single("*".into());
+    let mut static_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    static_app.submit_user_message("run static".into(), Vec::new());
+    static_app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(1)));
+
+    for _ in 0..3 {
+        let screen = render_to_string(&static_app, 80, 14);
+        assert!(
+            screen.contains("* Thinking... (1s)"),
+            "expected static spinner in:\n{screen}"
+        );
+        static_app.tick_spinner();
     }
 }
 

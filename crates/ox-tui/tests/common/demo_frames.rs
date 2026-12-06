@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
+const SPINNER_FRAME_MS: u32 = 120;
 
 /// Rendered demo frames and timing manifest.
 pub struct DemoFrames {
@@ -58,8 +59,9 @@ pub fn render_demo_frames() -> DemoFrames {
 
     record_scene_1_initial(&mut app, &mut recorder);
     record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
-    record_scene_3_skill_and_tools(&mut app, &mut recorder);
-    record_scene_4_summary_and_command(&mut app, &mut recorder);
+    let mut elapsed_ms = 0;
+    record_scene_3_skill_and_tools(&mut app, &mut recorder, &mut elapsed_ms);
+    record_scene_4_summary_and_command(&mut app, &mut recorder, &mut elapsed_ms);
 
     recorder.finish()
 }
@@ -93,6 +95,18 @@ impl FrameRecorder {
         let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
+    }
+
+    fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
+        let mut remaining = total_ms;
+        while remaining > 0 {
+            let step = remaining.min(SPINNER_FRAME_MS);
+            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
+            self.capture(app, step);
+            app.tick_spinner();
+            *elapsed_ms += step;
+            remaining -= step;
+        }
     }
 
     fn finish(self) -> DemoFrames {
@@ -171,7 +185,11 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     recorder.capture(app, 650);
 }
 
-fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
+fn record_scene_3_skill_and_tools(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    elapsed_ms: &mut u32,
+) {
     // Scene 3: Submit prompt, stream thinking, load `rust` skill, edit `plugin.rs`, and test.
     app.set_input(String::new());
     _ = app.submit_user_message(
@@ -182,7 +200,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         "Touching a Rust source file, loading the `rust` skill first, then inspecting plugin.rs."
             .to_owned(),
     ));
-    recorder.capture(app, 1300);
+    recorder.capture_animated(app, 1300, elapsed_ms);
 
     // Auto-load the `rust` skill before inspecting the Rust source file.
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -190,7 +208,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         name: "load_skill".to_owned(),
         arguments: json!({ "name": "rust" }),
     });
-    recorder.capture(app, 1500);
+    recorder.capture_animated(app, 1500, elapsed_ms);
 
     // Finish skill load and read `crates/ox-core/src/plugin.rs`.
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -206,7 +224,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         name: "read".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
     });
-    recorder.capture(app, 1600);
+    recorder.capture_animated(app, 1600, elapsed_ms);
 
     // Edit `crates/ox-core/src/plugin.rs` to add timeout handling.
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -220,7 +238,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         name: "edit".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
     });
-    recorder.capture(app, 1500);
+    recorder.capture_animated(app, 1500, elapsed_ms);
 
     // Run the targeted `cargo test` check.
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -234,7 +252,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
         name: "bash".to_owned(),
         arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
     });
-    recorder.capture(app, 1600);
+    recorder.capture_animated(app, 1600, elapsed_ms);
 
     // Hold on the passing test output.
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -245,21 +263,25 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
                 .to_owned(),
         is_error: false,
     });
-    recorder.capture(app, 1800);
+    recorder.capture_animated(app, 1800, elapsed_ms);
 }
 
-fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorder) {
+fn record_scene_4_summary_and_command(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    elapsed_ms: &mut u32,
+) {
     // Scene 4: Stream Markdown summary and update context usage (26% -> 32%).
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
-    recorder.capture(app, 240);
+    recorder.capture_animated(app, 240, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Wrapped plugin RPC requests in `tokio::time::timeout` and mapped `Elapsed` to `PluginError::Timeout`.\n\n"
             .to_owned(),
     ));
-    recorder.capture(app, 280);
+    recorder.capture_animated(app, 280, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -272,7 +294,7 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
         "}
         .to_owned(),
     ));
-    recorder.capture(app, 320);
+    recorder.capture_animated(app, 320, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Added `plugin::tests::timeout_returns_error`, and `cargo test -p ox-core` passes.\n"
