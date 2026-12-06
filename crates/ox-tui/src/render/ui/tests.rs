@@ -7,6 +7,7 @@ use crate::app::App;
 
 mod fullscreen;
 mod layout;
+mod mouse;
 mod narrow;
 mod overlays;
 mod transcript;
