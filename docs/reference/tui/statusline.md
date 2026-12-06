@@ -26,18 +26,24 @@ By default, the statusline renders rounded pill badges split into left and right
 
 ### Built-in Segments
 
-| Segment                 | Description                                                |
-| ----------------------- | ---------------------------------------------------------- |
-| `model`                 | Active model display name (or wire model identifier)       |
-| `context`               | Context token usage with 3-tier color thresholds           |
-| `expanded`              | Shown as `expanded` when tool call details are expanded    |
-| `status`                | Active agent state (`thinking`, `streaming`, or tool name) |
-| `{ command = ["..."] }` | First stdout line from an external command as one segment  |
+| Segment                              | Description                                                |
+| ------------------------------------ | ---------------------------------------------------------- |
+| `model`                              | Active model display name (or wire model identifier)       |
+| `context`                            | Context token usage with 3-tier color thresholds           |
+| `expanded`                           | Shown as `expanded` when tool call details are expanded    |
+| `status`                             | Active agent state (`thinking`, `streaming`, or tool name) |
+| `{ command = ["..."] }`              | First stdout line from an external command as one segment  |
+| `{ segment = "...", fg = ..., ... }` | Built-in segment with per-segment style overrides          |
+| `{ command = [...], fg = ..., ... }` | Command segment with per-segment style overrides           |
 
 ```toml
 [statusline]
 style = "pill"
-left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
+left = [
+  { segment = "model", fg = "#1e1e2e", bg = "#cba6f7" },
+  "context",
+  { command = ["git", "branch", "--show-current"], bg = "#a6e3a1" },
+]
 right = ["expanded", "status"]
 
 [statusline.context_thresholds]
@@ -46,6 +52,16 @@ error_pct = 80
 ```
 
 To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`](tui.md#tuichrome).
+
+### Segment Colors and Styling
+
+Segment styles resolve in three layers, from highest to lowest priority:
+
+1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes](themes.md#color-values).
+2. **Theme `[statusline]` defaults**: optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
+3. **Built-in layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
+
+In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
 ## External Command Mode
 

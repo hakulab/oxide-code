@@ -5,11 +5,11 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::plain::{SegmentRenderCtx, render_segment};
+use super::plain::{RenderedSegment, SegmentRenderCtx, render_segment};
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    contrast_fg_for, fit_status_segments, segment_can_truncate, segment_drop_priority,
-    segment_interactive, shift_hit_spans,
+    contrast_fg_for, fit_status_segments, render_label_spans, segment_can_truncate,
+    segment_drop_priority, segment_interactive, shift_hit_spans,
 };
 use crate::style::theme::Theme;
 
@@ -61,57 +61,25 @@ pub(super) fn render_powerline_bar(
 fn collect_powerline_slots(
     segments: &[ox_core::config::StatusSegment],
     seg_ctx: &SegmentRenderCtx<'_>,
-) -> Vec<SegmentSlot<Style>> {
+) -> Vec<SegmentSlot<RenderedSegment>> {
     segments
         .iter()
         .filter_map(|segment| {
-            let span = render_segment(segment, seg_ctx)?;
+            let rendered = render_segment(segment, seg_ctx)?;
             Some(SegmentSlot {
-                label: span.content.into_owned(),
+                label: rendered.label.clone(),
                 overhead: 3,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
                 interactive: segment_interactive(segment),
-                payload: span.style,
+                payload: rendered,
             })
         })
         .collect()
 }
 
-fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
-    if index.is_multiple_of(2) {
-        theme.overlay.selected
-    } else {
-        theme.chrome.status_bar
-    }
-}
-
-fn apply_pill_bg(span: &Span<'static>, pill_style: Style, theme: &Theme) -> Span<'static> {
-    let mut style = match pill_style.bg {
-        Some(bg) => span.style.bg(bg),
-        None => span.style,
-    };
-    if let Some(bg) = pill_style.bg
-        && pill_style.bg == theme.overlay.selected.bg
-    {
-        style = style.fg(contrast_fg_for(bg, theme.overlay.selected.fg));
-    }
-    Span::styled(span.content.clone(), style)
-}
-
-fn chevron_style(from_style: Style, to_style: Style) -> Style {
-    let mut style = Style::default();
-    if let Some(fg) = from_style.bg {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = to_style.bg {
-        style = style.bg(bg);
-    }
-    style
-}
-
 fn build_powerline_left(
-    slots: &[SegmentSlot<Style>],
+    slots: &[SegmentSlot<RenderedSegment>],
     chevron: &'static str,
     theme: &Theme,
 ) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
@@ -121,16 +89,15 @@ fn build_powerline_left(
     let mut col = 0usize;
     for (idx, slot) in slots.iter().enumerate() {
         let start_col = col;
-        let pill = powerline_pill_style(idx, theme);
+        let pill = slot_pill_style(idx, slot, theme);
         let next_bg = if idx + 1 < slots.len() {
-            powerline_pill_style(idx + 1, theme)
+            slot_pill_style(idx + 1, &slots[idx + 1], theme)
         } else {
             theme.chrome.status_bar
         };
-        let item = Span::styled(slot.label.clone(), slot.payload);
         let item_w = slot.label.width();
         out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(&item, pill, theme));
+        out.extend(build_powerline_content(slot, pill, theme));
         out.push(Span::styled(" ", pill));
         out.push(Span::styled(chevron, chevron_style(pill, next_bg)));
         let total_w = item_w + 2 + chevron_w;
@@ -147,7 +114,7 @@ fn build_powerline_left(
 }
 
 fn build_powerline_right(
-    slots: &[SegmentSlot<Style>],
+    slots: &[SegmentSlot<RenderedSegment>],
     chevron: &'static str,
     theme: &Theme,
 ) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
@@ -157,17 +124,16 @@ fn build_powerline_right(
     let mut col = 0usize;
     for (idx, slot) in slots.iter().enumerate() {
         let start_col = col;
-        let pill = powerline_pill_style(idx, theme);
+        let pill = slot_pill_style(idx, slot, theme);
         let prev_bg = if idx > 0 {
-            powerline_pill_style(idx - 1, theme)
+            slot_pill_style(idx - 1, &slots[idx - 1], theme)
         } else {
             theme.chrome.status_bar
         };
-        let item = Span::styled(slot.label.clone(), slot.payload);
         let item_w = slot.label.width();
         out.push(Span::styled(chevron, chevron_style(pill, prev_bg)));
         out.push(Span::styled(" ", pill));
-        out.push(apply_pill_bg(&item, pill, theme));
+        out.extend(build_powerline_content(slot, pill, theme));
         out.push(Span::styled(" ", pill));
         let total_w = chevron_w + item_w + 2;
         if let Some(target) = slot.interactive {
@@ -180,4 +146,70 @@ fn build_powerline_right(
         col += total_w;
     }
     (out, hits)
+}
+
+fn slot_pill_style(index: usize, slot: &SegmentSlot<RenderedSegment>, theme: &Theme) -> Style {
+    let mut pill = powerline_pill_style(index, theme);
+    if let Some(bg) = slot.payload.override_style.and_then(|s| s.bg) {
+        pill = pill.bg(bg);
+    }
+    pill
+}
+
+fn powerline_pill_style(index: usize, theme: &Theme) -> Style {
+    if index.is_multiple_of(2) {
+        theme.overlay.selected
+    } else {
+        theme.chrome.status_bar
+    }
+}
+
+fn build_powerline_content(
+    slot: &SegmentSlot<RenderedSegment>,
+    pill_style: Style,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let payload = &slot.payload;
+    let content_style = resolve_powerline_content_style(payload, pill_style, theme);
+    let modifier_override = (!payload.ansi_spans.is_empty())
+        .then_some(payload.override_style)
+        .flatten();
+    render_label_spans(
+        &slot.label,
+        &payload.ansi_spans,
+        content_style,
+        modifier_override,
+    )
+}
+
+fn resolve_powerline_content_style(
+    payload: &RenderedSegment,
+    pill_style: Style,
+    theme: &Theme,
+) -> Style {
+    let mut style = match pill_style.bg {
+        Some(bg) => payload.style.bg(bg),
+        None => payload.style,
+    };
+    let explicit_foreground = payload.override_style.is_some_and(|s| s.fg.is_some());
+    let explicit_background = payload.override_style.is_some_and(|s| s.bg.is_some());
+    if !explicit_foreground && let Some(bg) = pill_style.bg {
+        if explicit_background {
+            style = style.fg(contrast_fg_for(bg, None));
+        } else if pill_style.bg == theme.overlay.selected.bg {
+            style = style.fg(contrast_fg_for(bg, theme.overlay.selected.fg));
+        }
+    }
+    style
+}
+
+fn chevron_style(from_style: Style, to_style: Style) -> Style {
+    let mut style = Style::default();
+    if let Some(fg) = from_style.bg {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = to_style.bg {
+        style = style.bg(bg);
+    }
+    style
 }
