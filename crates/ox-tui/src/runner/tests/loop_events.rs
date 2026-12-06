@@ -12,15 +12,15 @@ use futures_util::stream;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::tools::{ToolContext, ToolRegistry};
-use ratatui::backend::{Backend, ClearType, CrosstermBackend, TestBackend, WindowSize};
-use ratatui::buffer::Cell;
-use ratatui::layout::{Position, Rect, Size};
+use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
+use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
 use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
 use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
+use crate::render::statusline::{StatusLineConfig, StatusSegment};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -203,74 +203,58 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
 }
 
 #[tokio::test]
-async fn run_loop_updates_external_statusline_asynchronously() {
-    let mut app = App::new("gemini-4-hydrogen").with_statusline(
-        crate::render::statusline::StatusLineConfig::with_command(vec![
-            "sh".into(),
-            "-c".into(),
-            "printf 'async-status-ok'".into(),
-        ]),
-    );
+async fn run_loop_updates_async_statusline_sources() {
+    let ext_cmd = vec!["sh".into(), "-c".into(), "printf 'async-status-ok'".into()];
+    let seg_cmd = vec!["sh".into(), "-c".into(), "printf 'async-seg-ok'".into()];
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let backend = QuitOnRenderBackend::new(80, 12, tx, |text| text.contains("async-status-ok"));
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
-
-    tokio::time::timeout(
-        RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
-            &mut terminal,
-            &mut app,
-            &mut events,
-            |_, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+    let cases = [
+        (
+            "external command",
+            StatusLineConfig::with_command(ext_cmd),
+            "async-status-ok",
+            None,
         ),
-    )
-    .await
-    .expect("run_loop should quit once external statusline renders")
-    .expect("run_loop should succeed");
-
-    assert_eq!(app.external_statusline(), Some("async-status-ok"));
-}
-
-#[tokio::test]
-async fn run_loop_updates_command_status_segments_asynchronously() {
-    let cmd = vec!["sh".into(), "-c".into(), "printf 'async-seg-ok'".into()];
-    let mut app = App::new("gemini-4-hydrogen").with_statusline(
-        crate::render::statusline::StatusLineConfig::with_segments(
-            vec![crate::render::statusline::StatusSegment::Command(
-                cmd.clone(),
-            )],
-            vec![],
+        (
+            "command segment",
+            StatusLineConfig::with_segments(vec![StatusSegment::Command(seg_cmd.clone())], vec![]),
+            "async-seg-ok",
+            Some(seg_cmd),
         ),
-    );
+    ];
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let backend = QuitOnRenderBackend::new(80, 12, tx, |text| text.contains("async-seg-ok"));
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    for (name, status_cfg, expected, segment_cmd) in cases {
+        let mut app = App::new("gemini-4-hydrogen").with_statusline(status_cfg);
 
-    tokio::time::timeout(
-        RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
-            &mut terminal,
-            &mut app,
-            &mut events,
-            |_, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        ),
-    )
-    .await
-    .expect("run_loop should quit once command segment renders")
-    .expect("run_loop should succeed");
+        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+        let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| text.contains(expected));
+        let mut terminal = Terminal::new(backend).expect("create test terminal");
+        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-    assert_eq!(
-        app.command_segment_outputs().get(&cmd).map(String::as_str),
-        Some("async-seg-ok")
-    );
+        tokio::time::timeout(
+            RUN_LOOP_TEST_TIMEOUT,
+            run_loop(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                |_, _| Box::pin(stream::empty()),
+                |_, _| Ok(()),
+                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{name}: run_loop should quit once statusline renders"))
+        .unwrap_or_else(|err| panic!("{name}: run_loop failed: {err}"));
+
+        if let Some(cmd) = segment_cmd {
+            assert_eq!(
+                app.command_segment_outputs().get(&cmd).map(String::as_str),
+                Some(expected),
+                "{name}"
+            );
+        } else {
+            assert_eq!(app.external_statusline(), Some(expected), "{name}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -831,51 +815,7 @@ fn draw_synchronized_ends_sync_on_draw_error_and_surfaces_end_error() {
     }
 
     impl Backend for StubSyncBackend {
-        type Error = io::Error;
-
-        fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
-        where
-            I: Iterator<Item = (u16, u16, &'a Cell)>,
-        {
-            self.inner.draw(content).map_err(|e| match e {})
-        }
-
-        fn hide_cursor(&mut self) -> Result<(), Self::Error> {
-            self.inner.hide_cursor().map_err(|e| match e {})
-        }
-
-        fn show_cursor(&mut self) -> Result<(), Self::Error> {
-            self.inner.show_cursor().map_err(|e| match e {})
-        }
-
-        fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
-            self.inner.get_cursor_position().map_err(|e| match e {})
-        }
-
-        fn set_cursor_position<Pos: Into<Position>>(
-            &mut self,
-            position: Pos,
-        ) -> Result<(), Self::Error> {
-            self.inner
-                .set_cursor_position(position)
-                .map_err(|e| match e {})
-        }
-
-        fn clear(&mut self) -> Result<(), Self::Error> {
-            self.inner.clear().map_err(|e| match e {})
-        }
-
-        fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
-            self.inner.clear_region(clear_type).map_err(|e| match e {})
-        }
-
-        fn size(&self) -> Result<Size, Self::Error> {
-            self.inner.size().map_err(|e| match e {})
-        }
-
-        fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
-            self.inner.window_size().map_err(|e| match e {})
-        }
+        delegate_test_backend_methods!();
 
         fn flush(&mut self) -> Result<(), Self::Error> {
             if self.fail_flush {
@@ -919,8 +859,10 @@ fn draw_synchronized_ends_sync_on_draw_error_and_surfaces_end_error() {
     assert_eq!(end_fail_terminal.backend().end_calls, 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn run_loop_fires_redraw_timer_after_frame_interval() {
+async fn run_paused_streaming_turn<F>(prompt_char: char, delta: &str, after_delta: F) -> String
+where
+    F: AsyncFnOnce(&mut mpsc::UnboundedReceiver<String>),
+{
     let mut app = App::new("gemini-4-hydrogen");
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -956,7 +898,7 @@ async fn run_loop_fires_redraw_timer_after_frame_interval() {
             let _initial = frames_rx.recv().await.expect("initial frame");
             event_tx
                 .send(Ok(Event::Key(KeyEvent::new(
-                    KeyCode::Char('p'),
+                    KeyCode::Char(prompt_char),
                     KeyModifiers::NONE,
                 ))))
                 .expect("send key");
@@ -970,102 +912,52 @@ async fn run_loop_fires_redraw_timer_after_frame_interval() {
             let _submitted = frames_rx.recv().await.expect("submit frame");
 
             agent_tx
-                .send(AgentEvent::TextDelta("delayed-delta".into()))
+                .send(AgentEvent::TextDelta(delta.to_owned()))
                 .expect("send delta");
             delta_consumed_rx.await.expect("delta consumed by run_loop");
 
-            tokio::time::advance(FRAME_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
-            assert!(
-                frames_rx.try_recv().is_err(),
-                "streaming delta must not redraw before FRAME_INTERVAL"
-            );
-
-            tokio::time::advance(Duration::from_millis(1)).await;
-            let deferred_frame = frames_rx
-                .recv()
-                .await
-                .expect("deferred frame should render once FRAME_INTERVAL elapses");
-            assert!(
-                deferred_frame.contains("delayed-delta"),
-                "deferred frame must include streamed delta, got:\n{deferred_frame}"
-            );
-
+            after_delta(&mut frames_rx).await;
             drop(event_tx);
         }
     );
     drop(agent_tx);
 
     loop_res.expect("run_loop should exit cleanly on EOF");
+    terminal.backend().buffer_text()
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_loop_fires_redraw_timer_after_frame_interval() {
+    _ = run_paused_streaming_turn('p', "delayed-delta", async |frames_rx| {
+        tokio::time::advance(FRAME_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
+        assert!(
+            frames_rx.try_recv().is_err(),
+            "streaming delta must not redraw before FRAME_INTERVAL"
+        );
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let deferred_frame = frames_rx
+            .recv()
+            .await
+            .expect("deferred frame should render once FRAME_INTERVAL elapses");
+        assert!(
+            deferred_frame.contains("delayed-delta"),
+            "deferred frame must include streamed delta, got:\n{deferred_frame}"
+        );
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
-    let mut app = App::new("gemini-4-hydrogen");
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
-    let (delta_consumed_tx, delta_consumed_rx) = tokio::sync::oneshot::channel();
+    let rendered = run_paused_streaming_turn('q', "deferred-tail", async |frames_rx| {
+        assert!(
+            frames_rx.try_recv().is_err(),
+            "streaming redraw should still be pending before EOF"
+        );
+    })
+    .await;
 
-    let mut terminal =
-        Terminal::new(SnapshotBackend::new(80, 12, frames_tx)).expect("create test terminal");
-    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
-    let mut agent_rx_opt = Some((agent_rx, Some(delta_consumed_tx)));
-
-    let (loop_res, ()) = tokio::join!(
-        run_loop(
-            &mut terminal,
-            &mut app,
-            &mut events,
-            |_, _| {
-                let (mut rx, mut consumed_tx) = agent_rx_opt.take().expect("turn started once");
-                Box::pin(stream::poll_fn(move |cx| {
-                    let poll = rx.poll_recv(cx);
-                    if let std::task::Poll::Ready(Some(_)) = &poll
-                        && let Some(tx) = consumed_tx.take()
-                    {
-                        _ = tx.send(());
-                    }
-                    poll
-                }))
-            },
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        ),
-        async {
-            let _initial = frames_rx.recv().await.expect("initial frame");
-            event_tx
-                .send(Ok(Event::Key(KeyEvent::new(
-                    KeyCode::Char('q'),
-                    KeyModifiers::NONE,
-                ))))
-                .expect("send key");
-            let _typed = frames_rx.recv().await.expect("key frame");
-            event_tx
-                .send(Ok(Event::Key(KeyEvent::new(
-                    KeyCode::Enter,
-                    KeyModifiers::NONE,
-                ))))
-                .expect("send enter");
-            let _submitted = frames_rx.recv().await.expect("submit frame");
-
-            agent_tx
-                .send(AgentEvent::TextDelta("deferred-tail".into()))
-                .expect("send delta");
-            delta_consumed_rx.await.expect("delta consumed by run_loop");
-
-            assert!(
-                frames_rx.try_recv().is_err(),
-                "streaming redraw should still be pending before EOF"
-            );
-
-            drop(event_tx);
-        }
-    );
-    drop(agent_tx);
-
-    loop_res.expect("run_loop should exit cleanly on EOF");
-
-    let rendered = terminal.backend().buffer_text();
     assert!(
         rendered.contains("deferred-tail"),
         "pending streaming redraw must flush before run_loop exits, got:\n{rendered}"

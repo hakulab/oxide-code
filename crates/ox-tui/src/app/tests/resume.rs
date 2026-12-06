@@ -1,9 +1,16 @@
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 
-use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{key, type_text};
+use super::super::{App, AppAction, FullscreenMode, ResumeState, TranscriptEntry};
+use super::{ctrl, key, type_text};
+
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected FullscreenMode::Resume"),
+    }
+}
 
 #[test]
 fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
@@ -42,31 +49,24 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
     // /resume opens fullscreen picker scoped to current folder (2 sessions).
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert!(!state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 2);
 
     // Tab toggles to All Projects (3 sessions).
     app.handle_key(key(KeyCode::Tab));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert!(state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 3);
 
     // Type query "other" -> filters to s-other.
     type_text(&mut app, "other");
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    let filtered = state.filtered_sessions(app.cwd());
+    let filtered = resume_state(&app).filtered_sessions(app.cwd());
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "s-other");
 
     // Ctrl+R inline rename -> append "!" and Enter commits to store.
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     app.handle_key(key(KeyCode::Char('!')));
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(
@@ -81,7 +81,7 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
     );
 
     // Ctrl+D on non-active session opens inline confirmation; 'y' deletes it.
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('d'));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(
         store
@@ -94,17 +94,12 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
 
     // Esc clears non-empty query first, then closes fullscreen on second Esc.
     app.handle_key(key(KeyCode::Esc));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume after clearing query");
-    };
-    assert_eq!(state.query, "");
+    assert_eq!(resume_state(&app).query, "");
 
     // Ctrl+D on active session is blocked with a notice.
     type_text(&mut app, "s-cur");
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    app.handle_key(ctrl('d'));
+    let state = resume_state(&app);
     assert!(state.confirm_delete.is_none());
     assert!(
         state
@@ -114,8 +109,8 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
     );
 
     // Clear query, then Esc closes fullscreen.
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Esc));
     assert!(app.fullscreen().is_none());
 }
 
@@ -145,7 +140,7 @@ fn resume_picker_guards_missing_store_and_busy_state() {
 }
 
 #[test]
-fn resume_picker_paging_preview_fork_and_cancel_paths() {
+fn resume_picker_paging_and_preview_formatting() {
     // Populate 7 sessions in-memory, including multi-line messages for preview formatting.
     let store = Arc::new(std::sync::Mutex::new(
         ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
@@ -183,9 +178,7 @@ fn resume_picker_paging_preview_fork_and_cancel_paths() {
 
     // Filter to s-7 so preview deterministically loads its multi-line messages.
     type_text(&mut app, "s-7");
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert!(state.preview_lines.iter().any(|l| l == "You: line one"));
     assert!(state.preview_lines.iter().any(|l| l == "  line two"));
     assert!(
@@ -201,40 +194,22 @@ fn resume_picker_paging_preview_fork_and_cancel_paths() {
 
     // PageDown / PageUp / Down / Up navigation.
     app.handle_key(key(KeyCode::PageDown));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 5);
+    assert_eq!(resume_state(&app).selected, 5);
 
     app.handle_key(key(KeyCode::Down));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 6);
+    assert_eq!(resume_state(&app).selected, 6);
 
     app.handle_key(key(KeyCode::Up));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 5);
+    assert_eq!(resume_state(&app).selected, 5);
 
     app.handle_key(key(KeyCode::PageUp));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 0);
+    assert_eq!(resume_state(&app).selected, 0);
 
     // Ctrl+E toggles show_preview on and off.
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert!(state.show_preview);
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert!(!state.show_preview);
+    app.handle_key(ctrl('e'));
+    assert!(resume_state(&app).show_preview);
+    app.handle_key(ctrl('e'));
+    assert!(!resume_state(&app).show_preview);
 }
 
 #[test]
@@ -262,12 +237,10 @@ fn resume_picker_rename_delete_cancel_and_fork() {
     type_text(&mut app, "s-7");
 
     // Ctrl+R rename cancel (Esc) and empty-title no-op (Backspace all + Enter).
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     app.handle_key(key(KeyCode::Backspace));
     app.handle_key(key(KeyCode::Esc));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert!(state.renaming.is_none());
 
     let orig_title = state
@@ -275,16 +248,13 @@ fn resume_picker_rename_delete_cancel_and_fork() {
         .expect("selected session")
         .title
         .clone();
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     for _ in 0..orig_title.len() {
         app.handle_key(key(KeyCode::Backspace));
     }
     app.handle_key(key(KeyCode::Enter));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
     assert_eq!(
-        state
+        resume_state(&app)
             .selected_session(app.cwd())
             .expect("selected session")
             .title,
@@ -292,25 +262,17 @@ fn resume_picker_rename_delete_cancel_and_fork() {
     );
 
     // Ctrl+D delete cancel via 'n' and via Esc.
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('d'));
     app.handle_key(key(KeyCode::Char('n')));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert!(state.confirm_delete.is_none());
+    assert!(resume_state(&app).confirm_delete.is_none());
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('d'));
     app.handle_key(key(KeyCode::Esc));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert!(state.confirm_delete.is_none());
+    assert!(resume_state(&app).confirm_delete.is_none());
 
     // Backspace removes the last character of the active query ("s-7" -> "s-").
     app.handle_key(key(KeyCode::Backspace));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert_eq!(state.query, "s-");
 
     // Ctrl+F emits ForkSession and exits fullscreen.
@@ -320,7 +282,7 @@ fn resume_picker_rename_delete_cancel_and_fork() {
         .id
         .clone();
     assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)),
+        app.handle_key(ctrl('f')),
         Some(AppAction::ForkSession(expected_id))
     );
     assert!(app.fullscreen().is_none());
@@ -352,28 +314,17 @@ fn resume_picker_page_navigation_uses_list_page_size() {
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
+    let state = resume_state(&app);
     assert_eq!(state.list_page_size.get(), 5);
 
     state.list_page_size.set(8);
     app.handle_key(key(KeyCode::PageDown));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 8);
+    assert_eq!(resume_state(&app).selected, 8);
 
     app.handle_key(key(KeyCode::PageUp));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 0);
+    assert_eq!(resume_state(&app).selected, 0);
 
-    state.list_page_size.set(0);
+    resume_state(&app).list_page_size.set(0);
     app.handle_key(key(KeyCode::PageDown));
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected FullscreenMode::Resume");
-    };
-    assert_eq!(state.selected, 1);
+    assert_eq!(resume_state(&app).selected, 1);
 }

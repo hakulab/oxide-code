@@ -6,24 +6,19 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
-use super::super::render;
-use crate::app::{App, AppAction, FullscreenMode};
+use super::{key, render_buffer, row_string, type_text};
+use crate::app::{App, AppAction, FullscreenMode, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::{StatusLineConfig, StatusLineStyle};
 use crate::style::config::{ToolStyle, TuiConfig};
 
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for ch in text.chars() {
-        app.handle_key(key(KeyCode::Char(ch)));
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected resume fullscreen"),
     }
 }
 
@@ -43,21 +38,6 @@ fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
         row,
         modifiers: KeyModifiers::NONE,
     }
-}
-
-fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| render(app, frame))
-        .expect("draw frame");
-    terminal.backend().buffer().clone()
-}
-
-fn row_string(buf: &Buffer, row: u16) -> String {
-    (0..buf.area.width)
-        .map(|x| buf[(x, row)].symbol())
-        .collect()
 }
 
 fn buffer_to_string(buf: &Buffer) -> String {
@@ -471,17 +451,14 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
     for (label, width, height) in cases {
         let store = make_resume_store();
         let mut app = open_resume_app(store);
-        let (row1_id, row1_title, row2_id, row2_title) = match app.fullscreen() {
-            Some(FullscreenMode::Resume(state)) => {
-                let filtered = state.filtered_sessions(app.cwd());
-                (
-                    filtered[1].id.clone(),
-                    filtered[1].title.clone(),
-                    filtered[2].id.clone(),
-                    filtered[2].title.clone(),
-                )
-            }
-            _ => panic!("{label}: expected resume fullscreen"),
+        let (row1_id, row1_title, row2_id, row2_title) = {
+            let filtered = resume_state(&app).filtered_sessions(app.cwd());
+            (
+                filtered[1].id.clone(),
+                filtered[1].title.clone(),
+                filtered[2].id.clone(),
+                filtered[2].title.clone(),
+            )
         };
         let buf = render_buffer(&app, width, height);
         let (row1_col, row1_row) = find_text(&buf, &row1_title);
@@ -492,9 +469,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
             None,
             "{label}: first click should only select"
         );
-        let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-            panic!("{label}: expected resume fullscreen");
-        };
+        let state = resume_state(&app);
         assert_eq!(state.selected, 1, "{label}: selected row");
         assert_eq!(
             state.preview_session_id.as_deref(),
@@ -549,10 +524,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
     let buf = render_buffer(&app, 120, 14);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
     assert_eq!(app.handle_mouse(left_click(beta_col, beta_row)), None);
-    let selected_beta = match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state.selected,
-        _ => panic!("expected resume fullscreen"),
-    };
+    let selected_beta = resume_state(&app).selected;
 
     let buf = render_buffer(&app, 120, 14);
     let (preview_col, preview_row) = find_text(&buf, "You: beta preview line");
@@ -563,9 +535,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
         None
     );
 
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
+    let state = resume_state(&app);
     assert_eq!(state.selected, selected_beta);
     assert!(
         state.preview_scroll.get() > 0,
@@ -577,10 +547,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
         app.handle_mouse(wheel(MouseEventKind::ScrollUp, preview_col, preview_row)),
         None
     );
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
-    assert!(state.preview_scroll.get() < scrolled_preview);
+    assert!(resume_state(&app).preview_scroll.get() < scrolled_preview);
 
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, preview_col, preview_row)),
@@ -596,9 +563,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
         None
     );
 
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
+    let state = resume_state(&app);
     assert_ne!(state.selected, selected_beta);
     assert_eq!(
         state.preview_scroll.get(),
@@ -615,19 +580,14 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let (scope_col, scope_row) = find_text(&buf, "[Current Folder]");
 
     assert_eq!(app.handle_mouse(left_click(scope_col, scope_row)), None);
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
+    let state = resume_state(&app);
     assert!(state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 4);
 
     let buf = render_buffer(&app, 120, 18);
     let (all_col, all_row) = find_text(&buf, "[All Projects]");
     assert_eq!(app.handle_mouse(left_click(all_col, all_row)), None);
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
-    assert!(!state.all_projects);
+    assert!(!resume_state(&app).all_projects);
 
     let buf = render_buffer(&app, 120, 18);
     let (beta_col, beta_row) = find_text(&buf, "Beta Session");
@@ -636,18 +596,15 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let buf = render_buffer(&app, 120, 18);
     let (del_col, del_row) = find_text(&buf, "Ctrl+D delete");
     assert_eq!(app.handle_mouse(left_click(del_col, del_row)), None);
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
-    assert_eq!(state.confirm_delete.as_deref(), Some("s-second"));
+    assert_eq!(
+        resume_state(&app).confirm_delete.as_deref(),
+        Some("s-second")
+    );
 
     let buf = render_buffer(&app, 120, 18);
     let (yn_col, yn_row) = find_text(&buf, "[y/N]");
     assert_eq!(app.handle_mouse(left_click(yn_col + 3, yn_row)), None);
-    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
-        panic!("expected resume fullscreen");
-    };
-    assert!(state.confirm_delete.is_none());
+    assert!(resume_state(&app).confirm_delete.is_none());
     assert!(
         store
             .lock()
@@ -993,6 +950,11 @@ fn shift_modified_mouse_events_are_ignored_and_empty_hit_map_wheel_falls_back() 
         None
     );
     assert_eq!(unrendered.scroll(), 3);
+    assert_eq!(
+        unrendered.handle_mouse(wheel(MouseEventKind::ScrollDown, 5, 5)),
+        None
+    );
+    assert_eq!(unrendered.scroll(), 0);
     assert_eq!(
         unrendered.handle_mouse(wheel(MouseEventKind::ScrollDown, 5, 5)),
         None

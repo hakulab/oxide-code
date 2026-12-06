@@ -1,13 +1,34 @@
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use ox_core::agent::AgentEvent;
 
-use super::render_to_string;
+use super::{key, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
+
+fn assert_row_tokens(
+    surface: &str,
+    width: u16,
+    row: &str,
+    must_contain: &[&str],
+    must_omit: &[&str],
+) {
+    for expected in must_contain {
+        assert!(
+            row.contains(expected),
+            "width={width}: expected `{expected}` in {surface} `{row}`"
+        );
+    }
+    for omitted in must_omit {
+        assert!(
+            !row.contains(omitted),
+            "width={width}: unexpected `{omitted}` in {surface} `{row}`"
+        );
+    }
+}
 
 #[test]
 fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() {
@@ -17,10 +38,8 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
         ox_core::message::Message::user("second prompt"),
         ox_core::message::Message::assistant("second answer"),
     ]);
-    for ch in "/rewind".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/rewind");
+    app.handle_key(key(KeyCode::Enter));
 
     let cases: &[(u16, &[&str], &[&str])] = &[
         (
@@ -90,19 +109,7 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
     for &(width, must_contain, must_omit) in cases {
         let rendered = render_to_string(&app, width, 12);
         let footer = rendered.lines().last().expect("rewind footer row");
-
-        for expected in must_contain {
-            assert!(
-                footer.contains(expected),
-                "width={width}: expected `{expected}` in footer `{footer}`"
-            );
-        }
-        for omitted in must_omit {
-            assert!(
-                !footer.contains(omitted),
-                "width={width}: unexpected `{omitted}` in footer `{footer}`"
-            );
-        }
+        assert_row_tokens("footer", width, footer, must_contain, must_omit);
     }
 
     for tiny in [0_u16, 1, 2] {
@@ -136,10 +143,8 @@ fn open_narrow_resume_app() -> App {
         .with_cwd("/home/u/projects/oxide-code")
         .with_session_id("session-long-1")
         .with_session_store(store);
-    for ch in "/resume".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
     app
 }
 
@@ -202,19 +207,7 @@ fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
         let title_row = rows[1];
         let meta_row = rows[2];
         let footer = rows.last().expect("resume footer row");
-
-        for expected in must_contain {
-            assert!(
-                footer.contains(expected),
-                "width={width}: expected `{expected}` in footer `{footer}`"
-            );
-        }
-        for omitted in must_omit {
-            assert!(
-                !footer.contains(omitted),
-                "width={width}: unexpected `{omitted}` in footer `{footer}`"
-            );
-        }
+        assert_row_tokens("footer", width, footer, must_contain, must_omit);
 
         if width >= 40 {
             assert!(
@@ -246,7 +239,7 @@ fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
 }
 
 #[test]
-fn narrow_composer_hints_and_dynamic_tip_wrapping() {
+fn narrow_composer_hints_drop_lower_priority_items() {
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![
         LayoutSlot::Transcript,
@@ -300,19 +293,7 @@ fn narrow_composer_hints_and_dynamic_tip_wrapping() {
     for &(width, must_contain, must_omit) in hint_cases {
         let rendered = render_to_string(&app, width, 14);
         let hint_row = rendered.lines().last().expect("hints row");
-
-        for expected in must_contain {
-            assert!(
-                hint_row.contains(expected),
-                "width={width}: expected `{expected}` in hints `{hint_row}`"
-            );
-        }
-        for omitted in must_omit {
-            assert!(
-                !hint_row.contains(omitted),
-                "width={width}: unexpected `{omitted}` in hints `{hint_row}`"
-            );
-        }
+        assert_row_tokens("hints", width, hint_row, must_contain, must_omit);
     }
 }
 

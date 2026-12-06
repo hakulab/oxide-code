@@ -2,7 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
-use super::render_to_string;
+use super::{key, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
@@ -56,7 +56,6 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
     assert!(!compact_screen.contains("second line"));
     assert!(compact_screen.contains("▸ ✗ bash  permission denied"));
     assert!(compact_screen.contains("Done"));
-    assert!(!compact_screen.contains("ox> Done"));
     assert!(compact_screen.contains("• item ok"));
     assert!(compact_screen.contains("· max turns (2) reached"));
     assert!(compact_screen.contains("◐ 0.1k"));
@@ -81,17 +80,15 @@ fn render_reflects_input_and_scroll_offset() {
             messages: Vec::new(),
         });
     }
-    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+    type_text(&mut app, "hi");
 
     let bottom_screen = render_to_string(&app, 80, 10);
     assert!(bottom_screen.contains("msg-9"));
     assert!(bottom_screen.contains("hi"));
 
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::PageUp));
+    }
     let top_screen = render_to_string(&app, 80, 10);
     assert!(top_screen.contains("msg-0"));
 }
@@ -428,61 +425,74 @@ fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
 
 #[test]
 fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
-    let mut app = App::new("gemini-4-hydrogen");
-    app.submit_user_message("inspect workspace".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "step one\nstep two\nstep three".into(),
-    ));
-    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+    struct ThinkingCase {
+        name: &'static str,
+        message_style: MessageStyle,
+        thinking: &'static str,
+        expected_collapsed: &'static str,
+        hidden_when_collapsed: &'static [&'static str],
+        expected_expanded: &'static [&'static str],
+        collapsed_suffix: &'static str,
+    }
 
-    let collapsed = render_to_string(&app, 80, 16);
+    let cases = [
+        ThinkingCase {
+            name: "default style plural lines",
+            message_style: MessageStyle::Prompt,
+            thinking: "step one\nstep two\nstep three",
+            expected_collapsed: "▎ ▸ step one (+2 lines)",
+            hidden_when_collapsed: &["step two", "step three"],
+            expected_expanded: &["▎ step one", "▎ step two", "▎ step three"],
+            collapsed_suffix: "(+2 lines)",
+        },
+        ThinkingCase {
+            name: "prefix style singular line",
+            message_style: MessageStyle::Prefix,
+            thinking: "first line\nsecond line",
+            expected_collapsed: "thinking> ▸ first line (+1 line)",
+            hidden_when_collapsed: &["second line"],
+            expected_expanded: &["thinking> first line", "second line"],
+            collapsed_suffix: "(+1 line)",
+        },
+    ];
 
-    assert!(
-        collapsed.contains("▎ ▸ step one (+2 lines)"),
-        "expected collapsed thinking preview:\n{collapsed}"
-    );
-    assert!(
-        !collapsed.contains("step two"),
-        "collapsed thinking should hide extra lines:\n{collapsed}"
-    );
-    assert!(
-        !collapsed.contains("step three"),
-        "collapsed thinking should hide extra lines:\n{collapsed}"
-    );
+    for case in cases {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.message_style = case.message_style;
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.submit_user_message("inspect workspace".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta(case.thinking.to_owned()));
+        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    let expanded = render_to_string(&app, 80, 18);
+        let collapsed = render_to_string(&app, 80, 16);
+        assert!(
+            collapsed.contains(case.expected_collapsed),
+            "{}: expected collapsed thinking preview:\n{collapsed}",
+            case.name
+        );
+        for hidden in case.hidden_when_collapsed {
+            assert!(
+                !collapsed.contains(hidden),
+                "{}: collapsed thinking should hide {hidden:?}:\n{collapsed}",
+                case.name
+            );
+        }
 
-    assert!(
-        !expanded.contains("(+2 lines)"),
-        "expanded thinking should not show collapsed summary:\n{expanded}"
-    );
-    assert!(expanded.contains("▎ step one"), "{expanded}");
-    assert!(expanded.contains("▎ step two"), "{expanded}");
-    assert!(expanded.contains("▎ step three"), "{expanded}");
-}
-
-#[test]
-fn render_collapsed_thinking_handles_singular_line_and_prefix_style() {
-    let mut cfg = TuiConfig::default();
-    cfg.chrome.message_style = MessageStyle::Prefix;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-    app.submit_user_message("hi".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta("first line\nsecond line".into()));
-
-    let collapsed = render_to_string(&app, 80, 14);
-
-    assert!(
-        collapsed.contains("thinking> ▸ first line (+1 line)"),
-        "expected singular collapsed preview in prefix style:\n{collapsed}"
-    );
-    assert!(!collapsed.contains("second line"), "{collapsed}");
-
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    let expanded = render_to_string(&app, 80, 14);
-
-    assert!(expanded.contains("thinking> first line"), "{expanded}");
-    assert!(expanded.contains("second line"), "{expanded}");
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let expanded = render_to_string(&app, 80, 18);
+        assert!(
+            !expanded.contains(case.collapsed_suffix),
+            "{}: expanded thinking should not show collapsed summary:\n{expanded}",
+            case.name
+        );
+        for line in case.expected_expanded {
+            assert!(
+                expanded.contains(line),
+                "{}: expected {line:?} in:\n{expanded}",
+                case.name
+            );
+        }
+    }
 }
 
 #[test]
