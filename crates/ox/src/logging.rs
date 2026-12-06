@@ -477,6 +477,7 @@ mod tests {
 
         for (label, input, expected) in cases {
             assert_eq!(scrub_secrets(input), expected, "case: {label}");
+            assert_eq!(scrub_secrets(expected), expected, "idempotent: {label}");
         }
     }
 
