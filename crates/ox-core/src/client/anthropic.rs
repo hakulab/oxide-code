@@ -1145,7 +1145,7 @@ mod tests {
                 }],
                 ..req.clone()
             };
-            let err = AnthropicRequest::from_request(&invalid_req).unwrap_err();
+            let err = AnthropicRequest::from_request(&invalid_req).expect_err(media_type);
             assert!(
                 matches!(err, ClientError::UnsupportedContent(_)),
                 "media_type={media_type}"

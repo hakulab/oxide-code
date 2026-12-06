@@ -188,7 +188,7 @@ mod tests {
             ("unknown field", json!({ "path": "a.txt", "extra": 1 })),
         ];
         for (label, args) in cases {
-            let err = tool.execute(&ctx, args).await.unwrap_err();
+            let err = tool.execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
     }
