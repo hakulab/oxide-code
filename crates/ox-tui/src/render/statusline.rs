@@ -582,10 +582,10 @@ fn format_tokens_k(tokens: u64) -> String {
 
 fn split_external_lines(input: &str) -> Vec<&str> {
     let mut lines: Vec<&str> = input.lines().collect();
+    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
     while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }
-    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
     lines
 }
 

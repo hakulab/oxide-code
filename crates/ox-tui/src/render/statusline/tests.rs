@@ -927,6 +927,13 @@ fn parse_ansi_lines_and_render_statusline_support_multiline_external_output() {
     assert_eq!(line_text(&trailing_trimmed[0]), "first");
     assert_eq!(line_text(&trailing_trimmed[1]), "second");
 
+    // Truncating at MAX_EXTERNAL_STATUSLINE_LINES must also drop a newly exposed trailing blank line.
+    let truncated_blank = parse_ansi_lines("a\nb\nc\n\ne");
+    assert_eq!(truncated_blank.len(), 3);
+    assert_eq!(line_text(&truncated_blank[0]), "a");
+    assert_eq!(line_text(&truncated_blank[1]), "b");
+    assert_eq!(line_text(&truncated_blank[2]), "c");
+
     let mut ext_app =
         App::new("m").with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
     ext_app.set_external_statusline(Some(
