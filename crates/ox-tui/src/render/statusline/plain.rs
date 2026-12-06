@@ -1,13 +1,14 @@
 //! Plain-style statusline renderer.
 
-use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
+use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    context_tier_style, fit_status_segments, format_tokens_k, segment_can_truncate,
+    context_tier_style, fit_status_segments, format_tokens_k, has_explicit_color,
+    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
     segment_drop_priority, segment_interactive, shift_hit_spans,
 };
 use crate::app::AppStatus;
@@ -17,6 +18,13 @@ pub(super) struct SegmentRenderCtx<'a> {
     pub(super) thresholds: ContextThresholds,
     pub(super) ctx: &'a StatusContext<'a>,
     pub(super) theme: &'a Theme,
+}
+
+pub(super) struct RenderedSegment {
+    pub(super) label: String,
+    pub(super) style: Style,
+    pub(super) override_style: Option<Style>,
+    pub(super) ansi_spans: Vec<Span<'static>>,
 }
 
 pub(super) fn render_plain_bar(
@@ -73,25 +81,25 @@ pub(super) fn render_plain_bar(
 fn collect_plain_slots(
     segments: &[StatusSegment],
     seg_ctx: &SegmentRenderCtx<'_>,
-) -> Vec<SegmentSlot<Style>> {
+) -> Vec<SegmentSlot<RenderedSegment>> {
     segments
         .iter()
         .filter_map(|segment| {
-            let span = render_segment(segment, seg_ctx)?;
+            let rendered = render_segment(segment, seg_ctx)?;
             Some(SegmentSlot {
-                label: span.content.into_owned(),
+                label: rendered.label.clone(),
                 overhead: 0,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
                 interactive: segment_interactive(segment),
-                payload: span.style,
+                payload: rendered,
             })
         })
         .collect()
 }
 
 fn build_plain_spans(
-    slots: &[SegmentSlot<Style>],
+    slots: &[SegmentSlot<RenderedSegment>],
     seg_ctx: &SegmentRenderCtx<'_>,
 ) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
     let sep_width = seg_ctx.ctx.separator.width();
@@ -114,7 +122,21 @@ fn build_plain_spans(
                 target,
             });
         }
-        out.push(Span::styled(slot.label.clone(), slot.payload));
+        let payload = &slot.payload;
+        let base_style = if payload.ansi_spans.is_empty() {
+            payload.style
+        } else {
+            Style::default()
+        };
+        let modifier_override = (!payload.ansi_spans.is_empty())
+            .then_some(payload.override_style)
+            .flatten();
+        out.extend(render_label_spans(
+            &slot.label,
+            &payload.ansi_spans,
+            base_style,
+            modifier_override,
+        ));
         col += width;
     }
     (out, hits)
@@ -123,11 +145,12 @@ fn build_plain_spans(
 pub(super) fn render_segment(
     segment: &StatusSegment,
     seg_ctx: &SegmentRenderCtx<'_>,
-) -> Option<Span<'static>> {
+) -> Option<RenderedSegment> {
     let ctx = seg_ctx.ctx;
     let theme = seg_ctx.theme;
-    match segment {
-        StatusSegment::Model => {
+    let override_style = resolved_segment_override(segment, theme);
+    let (label, default_style, ansi_spans) = match segment.kind_ref() {
+        StatusSegmentRef::Model => {
             let mut style = Style::default().add_modifier(Modifier::BOLD);
             if let Some(fg) = theme
                 .chrome
@@ -137,32 +160,49 @@ pub(super) fn render_segment(
             {
                 style = style.fg(fg);
             }
-            Some(Span::styled(ctx.model_display.to_owned(), style))
+            (ctx.model_display.to_owned(), style, Vec::new())
         }
 
-        StatusSegment::Context => Some(render_context_segment(seg_ctx)),
+        StatusSegmentRef::Context => {
+            let span = render_context_segment(seg_ctx);
+            (span.content.into_owned(), span.style, Vec::new())
+        }
 
-        StatusSegment::Expanded => ctx
-            .expanded
-            .then(|| Span::styled("expanded", theme.chrome.muted)),
+        StatusSegmentRef::Expanded => {
+            if !ctx.expanded {
+                return None;
+            }
+            ("expanded".to_owned(), theme.chrome.muted, Vec::new())
+        }
 
-        StatusSegment::Status => match ctx.status {
-            AppStatus::Idle => None,
-            AppStatus::Thinking => Some(Span::styled("thinking", theme.tool.running)),
-            AppStatus::Streaming => Some(Span::styled("streaming", theme.tool.ok)),
-            AppStatus::RunningTool(name) => Some(Span::styled(name.clone(), theme.tool.running)),
+        StatusSegmentRef::Status => match ctx.status {
+            AppStatus::Idle => return None,
+            AppStatus::Thinking => ("thinking".to_owned(), theme.tool.running, Vec::new()),
+            AppStatus::Streaming => ("streaming".to_owned(), theme.tool.ok, Vec::new()),
+            AppStatus::RunningTool(name) => (name.clone(), theme.tool.running, Vec::new()),
         },
 
-        StatusSegment::Command(cmd) => {
+        StatusSegmentRef::Command(cmd) => {
             let output = ctx.command_outputs.get(cmd)?;
-            let first_line = output.lines().next().unwrap_or_default().trim();
-            if first_line.is_empty() {
-                None
+            let (plain, raw_spans) = parse_command_output(output)?;
+            let ansi_spans = if has_explicit_color(override_style) {
+                Vec::new()
             } else {
-                Some(Span::raw(first_line.to_owned()))
-            }
+                raw_spans
+            };
+            (plain, Style::default(), ansi_spans)
         }
-    }
+    };
+    let style = match override_style {
+        Some(ov) => default_style.patch(ov),
+        None => default_style,
+    };
+    Some(RenderedSegment {
+        label,
+        style,
+        override_style,
+        ansi_spans,
+    })
 }
 
 fn render_context_segment(seg_ctx: &SegmentRenderCtx<'_>) -> Span<'static> {

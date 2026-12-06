@@ -3,7 +3,7 @@
 use tokio::sync::mpsc;
 
 use crate::app::App;
-use crate::render::statusline::{StatusLineInput, StatusSegment, run_statusline_command};
+use crate::render::statusline::{StatusLineInput, run_statusline_command};
 
 pub(super) struct StatuslineRefresher {
     external_tx: mpsc::UnboundedSender<Option<String>>,
@@ -66,10 +66,7 @@ impl StatuslineRefresher {
             .left
             .iter()
             .chain(app.statusline().right.iter())
-            .filter_map(|seg| match seg {
-                StatusSegment::Command(cmd) => Some(cmd.clone()),
-                _ => None,
-            })
+            .filter_map(|seg| seg.command().map(ToOwned::to_owned))
             .collect();
         if segment_commands.is_empty() {
             return;

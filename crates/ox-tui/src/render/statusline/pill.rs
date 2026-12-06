@@ -1,17 +1,25 @@
 //! Pill-style statusline renderer.
 
-use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
+use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    context_tier_style, contrast_fg_for, fit_status_segments, format_tokens_k,
-    segment_can_truncate, segment_drop_priority, segment_interactive, shift_hit_spans,
+    context_tier_style, contrast_fg_for, fit_status_segments, format_tokens_k, has_explicit_color,
+    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
+    segment_drop_priority, segment_interactive, shift_hit_spans,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
+
+struct PillPayload {
+    pill_bg: Option<Color>,
+    body_style: Style,
+    ansi_spans: Vec<Span<'static>>,
+    modifier_override: Option<Style>,
+}
 
 pub(super) fn track_style(theme: &Theme) -> Style {
     let mut style = theme.chrome.status_bar;
@@ -66,27 +74,30 @@ fn collect_pill_slots(
     thresholds: ContextThresholds,
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Vec<SegmentSlot<(Option<Color>, Style)>> {
+) -> Vec<SegmentSlot<PillPayload>> {
     segments
         .iter()
         .filter_map(|segment| {
-            let (label, pill_bg, body_style) =
-                render_pill_segment(segment, thresholds, ctx, theme)?;
-            let overhead = if ctx.ascii || pill_bg.is_some() { 2 } else { 0 };
+            let (label, payload) = render_pill_segment(segment, thresholds, ctx, theme)?;
+            let overhead = if ctx.ascii || payload.pill_bg.is_some() {
+                2
+            } else {
+                0
+            };
             Some(SegmentSlot {
                 label,
                 overhead,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
                 interactive: segment_interactive(segment),
-                payload: (pill_bg, body_style),
+                payload,
             })
         })
         .collect()
 }
 
 fn build_pill_spans(
-    slots: &[SegmentSlot<(Option<Color>, Style)>],
+    slots: &[SegmentSlot<PillPayload>],
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
@@ -101,22 +112,28 @@ fn build_pill_spans(
             col += 1;
         }
         let start_col = col;
-        let (pill_bg, body_style) = slot.payload;
+        let payload = &slot.payload;
         let label_w = slot.label.width();
+        let body_spans = render_label_spans(
+            &slot.label,
+            &payload.ansi_spans,
+            payload.body_style,
+            payload.modifier_override,
+        );
         if ctx.ascii {
             let cap_style = bar_style.patch(theme.chrome.muted);
             out.push(Span::styled("[", cap_style));
-            out.push(Span::styled(slot.label.clone(), body_style));
+            out.extend(body_spans);
             out.push(Span::styled("]", cap_style));
             col += label_w + 2;
-        } else if let Some(bg) = pill_bg {
+        } else if let Some(bg) = payload.pill_bg {
             let cap_style = bar_style.fg(bg);
             out.push(Span::styled("\u{e0b6}", cap_style));
-            out.push(Span::styled(slot.label.clone(), body_style));
+            out.extend(body_spans);
             out.push(Span::styled("\u{e0b4}", cap_style));
             col += label_w + 2;
         } else {
-            out.push(Span::styled(slot.label.clone(), body_style));
+            out.extend(body_spans);
             col += label_w;
         }
         if let Some(target) = slot.interactive {
@@ -129,6 +146,71 @@ fn build_pill_spans(
     }
 
     (out, hits)
+}
+
+fn render_pill_segment(
+    segment: &StatusSegment,
+    thresholds: ContextThresholds,
+    ctx: &StatusContext<'_>,
+    theme: &Theme,
+) -> Option<(String, PillPayload)> {
+    let override_style = resolved_segment_override(segment, theme);
+    let (label, default_bg, default_style, ansi_spans) = match segment.kind_ref() {
+        StatusSegmentRef::Model => {
+            let (label, bg, style) = render_pill_model(ctx, theme);
+            (label, bg, style, Vec::new())
+        }
+        StatusSegmentRef::Context => {
+            let (label, bg, style) = render_pill_context(thresholds, ctx, theme);
+            (label, bg, style, Vec::new())
+        }
+        StatusSegmentRef::Expanded => {
+            let (label, bg, style) = render_pill_expanded(ctx, theme)?;
+            (label, bg, style, Vec::new())
+        }
+        StatusSegmentRef::Status => {
+            let (label, bg, style) = render_pill_status(ctx, theme)?;
+            (label, bg, style, Vec::new())
+        }
+        StatusSegmentRef::Command(cmd) => render_pill_command(cmd, ctx, theme, override_style)?,
+    };
+    let (pill_bg, body_style) = apply_pill_override(default_bg, default_style, override_style);
+    let modifier_override = (!ansi_spans.is_empty()).then_some(override_style).flatten();
+    Some((
+        label,
+        PillPayload {
+            pill_bg,
+            body_style,
+            ansi_spans,
+            modifier_override,
+        },
+    ))
+}
+
+fn apply_pill_override(
+    default_bg: Option<Color>,
+    default_style: Style,
+    override_style: Option<Style>,
+) -> (Option<Color>, Style) {
+    let Some(ov) = override_style else {
+        return (default_bg, default_style);
+    };
+    let pill_bg = ov.bg.or(default_bg);
+    let mut style = default_style;
+    if let Some(bg) = ov.bg {
+        style = style.bg(bg);
+        if ov.fg.is_none() {
+            style = style.fg(contrast_fg_for(bg, None));
+        }
+    }
+    if let Some(fg) = ov.fg {
+        style = style.fg(fg);
+    }
+    style.add_modifier.remove(ov.sub_modifier);
+    style.add_modifier.insert(ov.add_modifier);
+    style.sub_modifier.remove(ov.add_modifier);
+    style.sub_modifier.insert(ov.sub_modifier);
+    (pill_bg, style)
 }
 
 fn pill_body_style(
@@ -150,21 +232,6 @@ fn pill_body_style(
         style = style.add_modifier(Modifier::BOLD);
     }
     (Some(bg), style)
-}
-
-fn render_pill_segment(
-    segment: &StatusSegment,
-    thresholds: ContextThresholds,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> Option<(String, Option<Color>, Style)> {
-    match segment {
-        StatusSegment::Model => Some(render_pill_model(ctx, theme)),
-        StatusSegment::Context => Some(render_pill_context(thresholds, ctx, theme)),
-        StatusSegment::Expanded => render_pill_expanded(ctx, theme),
-        StatusSegment::Status => render_pill_status(ctx, theme),
-        StatusSegment::Command(cmd) => render_pill_command(cmd, ctx, theme),
-    }
 }
 
 fn render_pill_model(ctx: &StatusContext<'_>, theme: &Theme) -> (String, Option<Color>, Style) {
@@ -198,16 +265,18 @@ fn render_pill_command(
     cmd: &[String],
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Option<(String, Option<Color>, Style)> {
+    override_style: Option<Style>,
+) -> Option<(String, Option<Color>, Style, Vec<Span<'static>>)> {
     let bar_style = track_style(theme);
     let output = ctx.command_outputs.get(cmd)?;
-    let first_line = output.lines().next().unwrap_or_default().trim();
-    if first_line.is_empty() {
-        None
+    let (plain, raw_spans) = parse_command_output(output)?;
+    let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
+    let ansi_spans = if has_explicit_color(override_style) {
+        Vec::new()
     } else {
-        let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-        Some((first_line.to_owned(), bg, style))
-    }
+        raw_spans
+    };
+    Some((plain, bg, style, ansi_spans))
 }
 
 fn context_usage_icon(pct: u64, nerd: bool) -> &'static str {

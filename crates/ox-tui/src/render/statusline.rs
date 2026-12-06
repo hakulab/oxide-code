@@ -5,7 +5,10 @@ use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::{ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment};
+pub use ox_core::config::{
+    ContextThresholds, SegmentStyle, StatusLineConfig, StatusLineStyle, StatusSegment,
+    StatusSegmentKind, StatusSegmentRef,
+};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -17,7 +20,7 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::app::{App, AppStatus};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
-use crate::style::theme::{RenderCtx, Theme};
+use crate::style::theme::{RenderCtx, Theme, resolve_segment_style};
 
 mod pill;
 mod plain;
@@ -356,25 +359,122 @@ struct FitBudget {
     ascii: bool,
 }
 
-const fn segment_can_truncate(segment: &StatusSegment) -> bool {
-    matches!(segment, StatusSegment::Model | StatusSegment::Command(_))
+fn segment_can_truncate(segment: &StatusSegment) -> bool {
+    matches!(
+        segment.kind_ref(),
+        StatusSegmentRef::Model | StatusSegmentRef::Command(_)
+    )
 }
 
-const fn segment_drop_priority(segment: &StatusSegment) -> u8 {
-    match segment {
-        StatusSegment::Model => 0,
-        StatusSegment::Context | StatusSegment::Status | StatusSegment::Command(_) => 1,
-        StatusSegment::Expanded => 2,
+fn segment_drop_priority(segment: &StatusSegment) -> u8 {
+    match segment.kind_ref() {
+        StatusSegmentRef::Model => 0,
+        StatusSegmentRef::Context | StatusSegmentRef::Status | StatusSegmentRef::Command(_) => 1,
+        StatusSegmentRef::Expanded => 2,
     }
 }
 
-const fn segment_interactive(segment: &StatusSegment) -> Option<HitTarget> {
-    match segment {
-        StatusSegment::Expanded => Some(HitTarget::StatuslineToggleExpand),
-        StatusSegment::Model
-        | StatusSegment::Context
-        | StatusSegment::Status
-        | StatusSegment::Command(_) => None,
+fn segment_interactive(segment: &StatusSegment) -> Option<HitTarget> {
+    match segment.kind_ref() {
+        StatusSegmentRef::Expanded => Some(HitTarget::StatuslineToggleExpand),
+        StatusSegmentRef::Model
+        | StatusSegmentRef::Context
+        | StatusSegmentRef::Status
+        | StatusSegmentRef::Command(_) => None,
+    }
+}
+
+fn resolved_segment_override(segment: &StatusSegment, theme: &Theme) -> Option<Style> {
+    let theme_override = match segment.kind_ref() {
+        StatusSegmentRef::Model => theme.statusline.model,
+        StatusSegmentRef::Expanded => theme.statusline.expanded,
+        StatusSegmentRef::Command(_) => theme.statusline.command,
+        StatusSegmentRef::Context | StatusSegmentRef::Status => None,
+    };
+    let segment_override = segment.style().map(resolve_segment_style);
+    match (theme_override, segment_override) {
+        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
+        (Some(theme_style), None) => Some(theme_style),
+        (None, Some(seg_style)) => Some(seg_style),
+        (None, None) => None,
+    }
+}
+
+fn has_explicit_color(style: Option<Style>) -> bool {
+    style.is_some_and(|s| s.fg.is_some() || s.bg.is_some())
+}
+
+fn parse_command_output(output: &str) -> Option<(String, Vec<Span<'static>>)> {
+    let first_line = output.lines().next().unwrap_or_default().trim();
+    if first_line.is_empty() {
+        return None;
+    }
+    let parsed = parse_ansi_line(first_line);
+    let plain: String = parsed.spans.iter().map(|s| s.content.as_ref()).collect();
+    if plain.trim().is_empty() {
+        return None;
+    }
+    let has_ansi_style = parsed.spans.iter().any(|s| s.style != Style::default());
+    let spans = if has_ansi_style {
+        parsed.spans
+    } else {
+        Vec::new()
+    };
+    Some((plain, spans))
+}
+
+fn render_label_spans(
+    label: &str,
+    ansi_spans: &[Span<'static>],
+    base_style: Style,
+    modifier_override: Option<Style>,
+) -> Vec<Span<'static>> {
+    if ansi_spans.is_empty() {
+        return vec![Span::styled(label.to_owned(), base_style)];
+    }
+    let mut out = Vec::new();
+    let mut label_chars = label.chars().peekable();
+    let mut truncated = false;
+    for span in ansi_spans {
+        let mut chunk = String::new();
+        for ch in span.content.chars() {
+            if label_chars.peek() == Some(&ch) {
+                chunk.push(ch);
+                _ = label_chars.next();
+            } else {
+                truncated = true;
+                break;
+            }
+        }
+        if !chunk.is_empty() {
+            out.push(Span::styled(
+                chunk,
+                merge_ansi_style(base_style, span.style, modifier_override),
+            ));
+        }
+        if truncated || label_chars.peek().is_none() {
+            break;
+        }
+    }
+    let tail: String = label_chars.collect();
+    if !tail.is_empty() {
+        out.push(Span::styled(
+            tail,
+            merge_ansi_style(base_style, Style::default(), modifier_override),
+        ));
+    }
+    out
+}
+
+fn merge_ansi_style(
+    base_style: Style,
+    ansi_style: Style,
+    modifier_override: Option<Style>,
+) -> Style {
+    let style = base_style.patch(ansi_style);
+    match modifier_override {
+        Some(ov) => style.patch(ov),
+        None => style,
     }
 }
 

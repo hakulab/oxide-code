@@ -6,6 +6,8 @@ use anyhow::{Context as _, Result, bail};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
+use ox_core::config::SegmentStyle;
+
 use crate::style::config::TuiConfigPatch;
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
@@ -35,6 +37,8 @@ pub struct Theme {
     pub code: CodeTheme,
     /// Overlay dialog and selection list styles.
     pub overlay: OverlayTheme,
+    /// Optional statusline segment style overrides.
+    pub statusline: StatusLineTheme,
     /// Optional TUI layout, input, and chrome defaults bundled with the theme.
     pub tui: Option<TuiConfigPatch>,
 }
@@ -210,6 +214,29 @@ impl OverlayTheme {
     }
 }
 
+/// Optional statusline segment style overrides.
+///
+/// Unspecified slots (`None`) fall back to each statusline layout's built-in theme defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusLineTheme {
+    /// Optional override for the `model` segment.
+    pub model: Option<Style>,
+    /// Optional override for the `expanded` segment.
+    pub expanded: Option<Style>,
+    /// Optional override for `{ command = [...] }` segments.
+    pub command: Option<Style>,
+}
+
+impl StatusLineTheme {
+    /// Applies a partial statusline patch onto this section.
+    pub fn apply(&mut self, patch: &StatusLineThemePatch) -> Result<()> {
+        apply_optional_slot(&mut self.model, patch.model.as_ref())?;
+        apply_optional_slot(&mut self.expanded, patch.expanded.as_ref())?;
+        apply_optional_slot(&mut self.command, patch.command.as_ref())?;
+        Ok(())
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::load_builtin_root(CATPPUCCIN_MOCHA_TOML)
@@ -226,6 +253,7 @@ impl Theme {
             markdown: MarkdownTheme::default(),
             code: CodeTheme::default(),
             overlay: OverlayTheme::default(),
+            statusline: StatusLineTheme::default(),
             tui: None,
         }
     }
@@ -292,6 +320,9 @@ impl Theme {
         }
         if let Some(overlay) = &patch.overlay {
             self.overlay.apply(overlay)?;
+        }
+        if let Some(statusline) = &patch.statusline {
+            self.statusline.apply(statusline)?;
         }
 
         if let Some(tui_patch) = &patch.tui {
@@ -451,6 +482,18 @@ pub struct OverlayThemePatch {
     pub item: Option<StyleSpec>,
 }
 
+/// Partial TOML overrides for [`StatusLineTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusLineThemePatch {
+    /// Model segment style override.
+    pub model: Option<StyleSpec>,
+    /// Expanded indicator segment style override.
+    pub expanded: Option<StyleSpec>,
+    /// Command segment style override.
+    pub command: Option<StyleSpec>,
+}
+
 /// Serializable TOML theme definition supporting partial overrides on top of a built-in palette.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -471,6 +514,8 @@ pub struct ThemePatch {
     pub code: Option<CodeThemePatch>,
     /// Overlay dialog and selection list overrides.
     pub overlay: Option<OverlayThemePatch>,
+    /// Optional statusline segment overrides.
+    pub statusline: Option<StatusLineThemePatch>,
     /// Optional TUI layout, input, and chrome defaults bundled with the theme.
     pub tui: Option<TuiConfigPatch>,
 }
@@ -486,9 +531,34 @@ pub struct RenderCtx<'a> {
     pub expanded: bool,
 }
 
+/// Resolves a [`SegmentStyle`] into a Ratatui [`Style`], ignoring unrecognized color strings.
+#[must_use]
+pub(crate) fn resolve_segment_style(spec: &SegmentStyle) -> Style {
+    let mut style = Style::default();
+    if let Some(fg) = spec.fg.as_deref().and_then(|raw| parse_color(raw).ok()) {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = spec.bg.as_deref().and_then(|raw| parse_color(raw).ok()) {
+        style = style.bg(bg);
+    }
+    style = apply_modifier(style, Modifier::BOLD, spec.bold);
+    style = apply_modifier(style, Modifier::ITALIC, spec.italic);
+    style = apply_modifier(style, Modifier::DIM, spec.dim);
+    style = apply_modifier(style, Modifier::UNDERLINED, spec.underlined);
+    style
+}
+
 fn apply_optional_style(target: &mut Style, spec: Option<&StyleSpec>) -> Result<()> {
     if let Some(spec) = spec {
         *target = apply_style_spec(*target, spec)?;
+    }
+    Ok(())
+}
+
+fn apply_optional_slot(target: &mut Option<Style>, spec: Option<&StyleSpec>) -> Result<()> {
+    if let Some(spec) = spec {
+        let base = target.unwrap_or_default();
+        *target = Some(apply_style_spec(base, spec)?);
     }
     Ok(())
 }
@@ -557,7 +627,12 @@ mod tests {
     use indoc::indoc;
     use ratatui::style::{Color, Modifier};
 
-    use super::{MarkdownThemePatch, RenderCtx, StyleSpec, Theme, ThemePatch, parse_color};
+    use ox_core::config::SegmentStyle;
+
+    use super::{
+        MarkdownThemePatch, RenderCtx, StatusLineThemePatch, StyleSpec, Theme, ThemePatch,
+        parse_color, resolve_segment_style,
+    };
 
     #[test]
     fn default_theme_sets_distinct_semantic_styles() {
@@ -706,6 +781,78 @@ mod tests {
             mocha.message.assistant_prefix
         );
         assert_eq!(theme.markdown.heading, mocha.markdown.heading);
+    }
+
+    #[test]
+    fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
+        let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+        assert_eq!(mocha.statusline.model, None);
+        assert_eq!(mocha.statusline.expanded, None);
+        assert_eq!(mocha.statusline.command, None);
+
+        let toml = indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [statusline.model]
+            fg = "#1e1e2e"
+            bg = "#cba6f7"
+            bold = false
+
+            [statusline.expanded]
+            fg = "yellow"
+            dim = true
+
+            [statusline.command]
+            fg = "#1e1e2e"
+            bg = "#a6e3a1"
+            italic = true
+        "##};
+
+        let mut theme = Theme::from_toml(toml).expect("statusline theme overrides should parse");
+        let model = theme.statusline.model.expect("model override");
+        assert_eq!(model.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+        assert_eq!(model.bg, Some(Color::Rgb(0xcb, 0xa6, 0xf7)));
+        assert!(model.sub_modifier.contains(Modifier::BOLD));
+
+        let expanded = theme.statusline.expanded.expect("expanded override");
+        assert_eq!(expanded.fg, Some(Color::Yellow));
+        assert!(expanded.add_modifier.contains(Modifier::DIM));
+
+        let command = theme.statusline.command.expect("command override");
+        assert_eq!(command.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
+        assert_eq!(command.bg, Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
+        assert!(command.add_modifier.contains(Modifier::ITALIC));
+
+        // Applying a child patch preserves untouched properties in existing slots.
+        let child_patch = ThemePatch {
+            statusline: Some(StatusLineThemePatch {
+                model: Some(StyleSpec {
+                    italic: Some(true),
+                    ..StyleSpec::default()
+                }),
+                ..StatusLineThemePatch::default()
+            }),
+            ..ThemePatch::default()
+        };
+        theme.apply(&child_patch).expect("child patch should apply");
+        let merged_model = theme.statusline.model.expect("merged model override");
+        assert_eq!(merged_model.bg, Some(Color::Rgb(0xcb, 0xa6, 0xf7)));
+        assert!(merged_model.add_modifier.contains(Modifier::ITALIC));
+
+        // resolve_segment_style resolves valid colors and ignores unrecognized color names.
+        let resolved = resolve_segment_style(&SegmentStyle {
+            fg: Some("#ff00aa".into()),
+            bg: Some("not-a-color".into()),
+            bold: Some(true),
+            dim: Some(false),
+            italic: None,
+            underlined: Some(true),
+        });
+        assert_eq!(resolved.fg, Some(Color::Rgb(0xff, 0x00, 0xaa)));
+        assert_eq!(resolved.bg, None);
+        assert!(resolved.add_modifier.contains(Modifier::BOLD));
+        assert!(resolved.add_modifier.contains(Modifier::UNDERLINED));
+        assert!(resolved.sub_modifier.contains(Modifier::DIM));
     }
 
     #[test]
