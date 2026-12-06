@@ -3,8 +3,11 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
 use super::render_to_string;
-use crate::app::App;
-use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
+use crate::app::{App, SubagentState, SubagentStatus};
+use crate::style::config::{
+    Density, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
+    resolve_tui_config,
+};
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
@@ -18,7 +21,7 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
     });
 
     let running_screen = render_to_string(&app, 90, 16);
-    assert!(running_screen.contains("▸ ⋯ read"));
+    assert!(running_screen.contains("▸ ⣾ read"));
     assert!(running_screen.contains("Working..."));
 
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -218,7 +221,7 @@ fn render_tool_styles_cover_compact_and_card_states() {
             "compact collapsed",
             ToolStyle::Compact,
             false,
-            "▸ ⋯ scan",
+            "▸ ⣾ scan",
             "▸ ✓ read  out1",
             "▸ ✗ bash  err1",
         ),
@@ -226,7 +229,7 @@ fn render_tool_styles_cover_compact_and_card_states() {
             "compact expanded",
             ToolStyle::Compact,
             true,
-            "▾ ⋯ scan",
+            "▾ ⣾ scan",
             "  │ out: out1",
             "  │ err: err1",
         ),
@@ -234,7 +237,7 @@ fn render_tool_styles_cover_compact_and_card_states() {
             "card collapsed",
             ToolStyle::Card,
             false,
-            "╭─ ▸ ⋯ scan",
+            "╭─ ▸ ⣾ scan",
             "╭─ ▸ ✓ read",
             "╭─ ▸ ✗ bash",
         ),
@@ -525,5 +528,71 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
             "{name}:\n{screen}"
         );
         assert!(!screen.contains("second"), "{name}:\n{screen}");
+    }
+}
+
+#[test]
+fn render_running_tool_call_animates_spinner_for_default_and_ascii_presets() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+
+    for expected_frame in ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "⣾"] {
+        let screen = render_to_string(&app, 80, 14);
+        let expected = format!("▸ {expected_frame} bash");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        app.tick_spinner();
+    }
+
+    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_patch), &TuiConfigPatch::default());
+    let mut ascii_app = App::new("gemini-4-hydrogen").with_tui_config(ascii_cfg);
+    ascii_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_2".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+
+    for expected_frame in ["|", "/", "-", "\\", "|"] {
+        let screen = render_to_string(&ascii_app, 80, 14);
+        let expected = format!("> {expected_frame} bash");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        ascii_app.tick_spinner();
+    }
+}
+
+#[test]
+fn render_custom_tool_running_glyph_stays_static_across_ticks() {
+    let mut cfg = TuiConfig::default();
+    cfg.glyphs.tool_running = "*".into();
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+
+    for _ in 0..3 {
+        let screen = render_to_string(&app, 80, 14);
+        assert!(screen.contains("▸ * bash"), "screen:\n{screen}");
+        assert!(
+            screen.contains("* reviewer: checking diff"),
+            "screen:\n{screen}"
+        );
+        app.tick_spinner();
     }
 }

@@ -1104,7 +1104,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
     let mut busy_app = App::new("gemini-4-hydrogen");
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend =
-        QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("⠹ Thinking..."));
+        QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("⣻ Thinking..."));
     let mut busy_terminal = Terminal::new(backend).expect("create test terminal");
 
     tx.send(Ok(Event::Key(KeyEvent::new(
