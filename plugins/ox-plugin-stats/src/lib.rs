@@ -36,10 +36,10 @@ impl StatsRange {
     /// Parses a `/stats` argument string into a [`StatsRange`].
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "all" => Ok(Self::All),
             "day" => Ok(Self::Day),
             "week" => Ok(Self::Week),
             "month" => Ok(Self::Month),
+            "" | "all" => Ok(Self::All),
             other => Err(format!(
                 "invalid range {other:?}: expected one of day, week, month, all"
             )),
@@ -122,18 +122,74 @@ struct CommandInvokeParams {
     context: CommandContext,
 }
 
-fn stats_command_json() -> Value {
-    json!({
-        "name": "stats",
-        "description": "Show token usage and cost summary from the state database",
-        "arguments": [
-            {
-                "name": "range",
-                "description": "Time window: day, week, month, or all (default: all)",
-                "required": false
+/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
+pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut lines = BufReader::new(reader);
+    let mut init_db_path: Option<PathBuf> = None;
+
+    while let Some(line) = read_line(&mut lines)
+        .await
+        .context("failed to read JSON-RPC line")?
+    {
+        let req = match parse_request(&line) {
+            Ok(req) => req,
+            Err(err_resp) => {
+                write_message(&mut writer, &err_resp)
+                    .await
+                    .context("failed to write JSON-RPC error response")?;
+                continue;
             }
-        ]
-    })
+        };
+
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        let params = req.params.unwrap_or(Value::Null);
+        let response = match req.method.as_str() {
+            "initialize" => match parse_initialize_params(params) {
+                Ok(parsed) => {
+                    init_db_path = parsed.state_db_path;
+                    Response::ok(id, plugin_manifest_json())
+                }
+                Err(err) => Response::err(id, err),
+            },
+
+            "command/list" => Response::ok(id, json!({ "commands": [stats_command_json()] })),
+
+            "command/invoke" => match handle_command_invoke(params, init_db_path.as_ref()) {
+                Ok(value) => Response::ok(id, value),
+                Err(err) => Response::err(id, err),
+            },
+
+            "shutdown" => {
+                write_message(&mut writer, &Response::ok(id, json!({})))
+                    .await
+                    .context("failed to write shutdown response")?;
+                break;
+            }
+
+            other => Response::err(id, RpcError::method_not_found(other)),
+        };
+
+        write_message(&mut writer, &response)
+            .await
+            .context("failed to write JSON-RPC response")?;
+    }
+
+    Ok(())
+}
+
+fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
+    if params.is_null() {
+        return Ok(InitializeParams::default());
+    }
+    serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
 }
 
 fn plugin_manifest_json() -> Value {
@@ -152,18 +208,50 @@ fn plugin_manifest_json() -> Value {
     })
 }
 
-fn default_state_db_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir).join("ox").join("state.db"));
+fn stats_command_json() -> Value {
+    json!({
+        "name": "stats",
+        "description": "Show token usage and cost summary from the state database",
+        "arguments": [
+            {
+                "name": "range",
+                "description": "Time window: day, week, month, or all (default: all)",
+                "required": false
+            }
+        ]
+    })
+}
+
+fn handle_command_invoke(
+    params: Value,
+    init_db_path: Option<&PathBuf>,
+) -> std::result::Result<Value, RpcError> {
+    let invoke: CommandInvokeParams = serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid command/invoke params: {err}")))?;
+
+    if invoke.name != "stats" {
+        return Err(RpcError::invalid_params(format!(
+            "unknown command: {}",
+            invoke.name
+        )));
     }
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("ox")
-            .join("state.db"),
-    )
+
+    let range = StatsRange::parse(&invoke.args).map_err(RpcError::invalid_params)?;
+    let db_path = resolve_db_path(invoke.context.state_db_path.as_ref(), init_db_path)
+        .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
+
+    let summary = query_usage_since(&db_path, range.since_ms(now_millis())).map_err(|err| {
+        RpcError::internal_error(format!(
+            "failed to query state database {}: {err}",
+            db_path.display()
+        ))
+    })?;
+
+    Ok(json!({
+        "content": format_usage_markdown(range, &summary),
+        "description": format!("Usage summary ({})", range.label()),
+        "mode": "markdown"
+    }))
 }
 
 fn resolve_db_path(context_path: Option<&PathBuf>, init_path: Option<&PathBuf>) -> Option<PathBuf> {
@@ -181,11 +269,18 @@ fn resolve_db_path(context_path: Option<&PathBuf>, init_path: Option<&PathBuf>) 
     default_state_db_path()
 }
 
-fn now_millis() -> i64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    i64::try_from(millis).unwrap_or(i64::MAX)
+fn default_state_db_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("ox").join("state.db"));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("ox")
+            .join("state.db"),
+    )
 }
 
 fn query_usage_since(
@@ -259,12 +354,11 @@ fn query_usage_since(
     Ok(summary)
 }
 
-fn format_cost_usd(cost_micros: i64) -> String {
-    let sign = if cost_micros < 0 { "-" } else { "" };
-    let abs = cost_micros.unsigned_abs();
-    let dollars = abs / 1_000_000;
-    let frac = (abs % 1_000_000) / 100;
-    format!("{sign}${dollars}.{frac:04}")
+fn now_millis() -> i64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
 /// Renders a [`UsageSummary`] for `range` as a Markdown report.
@@ -312,106 +406,12 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
     out
 }
 
-fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
-    if params.is_null() {
-        return Ok(InitializeParams::default());
-    }
-    serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
-}
-
-fn handle_command_invoke(
-    params: Value,
-    init_db_path: Option<&PathBuf>,
-) -> std::result::Result<Value, RpcError> {
-    let invoke: CommandInvokeParams = serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid command/invoke params: {err}")))?;
-
-    if invoke.name != "stats" {
-        return Err(RpcError::invalid_params(format!(
-            "unknown command: {}",
-            invoke.name
-        )));
-    }
-
-    let range = StatsRange::parse(&invoke.args).map_err(RpcError::invalid_params)?;
-    let db_path = resolve_db_path(invoke.context.state_db_path.as_ref(), init_db_path)
-        .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
-
-    let summary = query_usage_since(&db_path, range.since_ms(now_millis())).map_err(|err| {
-        RpcError::internal_error(format!(
-            "failed to query state database {}: {err}",
-            db_path.display()
-        ))
-    })?;
-
-    Ok(json!({
-        "content": format_usage_markdown(range, &summary),
-        "description": format!("Usage summary ({})", range.label()),
-        "mode": "markdown"
-    }))
-}
-
-/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let mut lines = BufReader::new(reader);
-    let mut init_db_path: Option<PathBuf> = None;
-
-    while let Some(line) = read_line(&mut lines)
-        .await
-        .context("failed to read JSON-RPC line")?
-    {
-        let req = match parse_request(&line) {
-            Ok(req) => req,
-            Err(err_resp) => {
-                write_message(&mut writer, &err_resp)
-                    .await
-                    .context("failed to write JSON-RPC error response")?;
-                continue;
-            }
-        };
-
-        let Some(id) = req.id else {
-            continue;
-        };
-
-        let params = req.params.unwrap_or(Value::Null);
-        let response = match req.method.as_str() {
-            "initialize" => match parse_initialize_params(params) {
-                Ok(parsed) => {
-                    init_db_path = parsed.state_db_path;
-                    Response::ok(id, plugin_manifest_json())
-                }
-                Err(err) => Response::err(id, err),
-            },
-
-            "command/list" => Response::ok(id, json!({ "commands": [stats_command_json()] })),
-
-            "command/invoke" => match handle_command_invoke(params, init_db_path.as_ref()) {
-                Ok(value) => Response::ok(id, value),
-                Err(err) => Response::err(id, err),
-            },
-
-            "shutdown" => {
-                write_message(&mut writer, &Response::ok(id, json!({})))
-                    .await
-                    .context("failed to write shutdown response")?;
-                break;
-            }
-
-            other => Response::err(id, RpcError::method_not_found(other)),
-        };
-
-        write_message(&mut writer, &response)
-            .await
-            .context("failed to write JSON-RPC response")?;
-    }
-
-    Ok(())
+fn format_cost_usd(cost_micros: i64) -> String {
+    let sign = if cost_micros < 0 { "-" } else { "" };
+    let abs = cost_micros.unsigned_abs();
+    let dollars = abs / 1_000_000;
+    let frac = (abs % 1_000_000) / 100;
+    format!("{sign}${dollars}.{frac:04}")
 }
 
 #[cfg(test)]
@@ -438,23 +438,6 @@ mod tests {
             .expect("read response line should succeed")
             .expect("response line should be present");
         serde_json::from_str(&line).expect("response should be valid JSON-RPC")
-    }
-
-    #[test]
-    fn parse_range_accepts_known_values_and_rejects_unknown() {
-        assert_eq!(StatsRange::parse(""), Ok(StatsRange::All));
-        assert_eq!(StatsRange::parse("all"), Ok(StatsRange::All));
-        assert_eq!(StatsRange::parse("DAY"), Ok(StatsRange::Day));
-        assert_eq!(StatsRange::parse(" week "), Ok(StatsRange::Week));
-        assert_eq!(StatsRange::parse("month"), Ok(StatsRange::Month));
-        assert!(StatsRange::parse("year").is_err());
-    }
-
-    #[test]
-    fn format_usage_markdown_handles_empty_summary() {
-        let rendered = format_usage_markdown(StatsRange::Day, &UsageSummary::default());
-        assert!(rendered.contains("Last 24 Hours"));
-        assert!(rendered.contains("No usage events recorded"));
     }
 
     fn seed_state_store() -> (TempDir, std::path::PathBuf) {
@@ -494,6 +477,23 @@ mod tests {
             .expect("older usage event should record");
 
         (dir, db_path)
+    }
+
+    #[test]
+    fn parse_range_accepts_known_values_and_rejects_unknown() {
+        assert_eq!(StatsRange::parse(""), Ok(StatsRange::All));
+        assert_eq!(StatsRange::parse("all"), Ok(StatsRange::All));
+        assert_eq!(StatsRange::parse("DAY"), Ok(StatsRange::Day));
+        assert_eq!(StatsRange::parse(" week "), Ok(StatsRange::Week));
+        assert_eq!(StatsRange::parse("month"), Ok(StatsRange::Month));
+        assert!(StatsRange::parse("year").is_err());
+    }
+
+    #[test]
+    fn format_usage_markdown_handles_empty_summary() {
+        let rendered = format_usage_markdown(StatsRange::Day, &UsageSummary::default());
+        assert!(rendered.contains("Last 24 Hours"));
+        assert!(rendered.contains("No usage events recorded"));
     }
 
     #[tokio::test]

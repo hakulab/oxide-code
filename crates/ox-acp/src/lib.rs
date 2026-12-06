@@ -79,6 +79,46 @@ mod tests {
         }
     }
 
+    struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for DropNotifier {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                _ = tx.send(());
+            }
+        }
+    }
+
+    struct BlockingTool {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl ox_core::tools::Tool for BlockingTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: "block_forever".into(),
+                description: "Blocks until cancelled.".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _args: Value,
+        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                _ = tx.send(());
+            }
+            let _guard = DropNotifier(self.dropped.lock().unwrap().take());
+            std::future::pending::<()>().await;
+            Ok(ox_core::tools::ToolOutput::ok("unreachable"))
+        }
+    }
+
     fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
         Agent::new(
             wire,
@@ -293,6 +333,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<()> {
+        let dir = TempDir::new()?;
+        let png_path = dir.path().join("chart.png");
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake")?;
+
+        let wire = scripted_wire(vec![Ok(vec![
+            ResponseEvent::TextDelta("seen".to_owned()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ])]);
+        let mut harness = TestHarness::spawn_with_wire(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            dir.path().to_path_buf(),
+        );
+
+        harness.send_rpc(1, "initialize", None).await?;
+        let init = harness.read().await?;
+        let caps = &init["result"]["capabilities"]["promptCapabilities"];
+        assert_eq!(caps["embeddedContext"], true);
+        assert_eq!(caps["image"], true);
+        assert_eq!(caps["audio"], true);
+
+        let session_id = harness.new_session(2).await?;
+
+        // Invalid embedded resource, non-file://, and remote-host resource_link return
+        // INVALID_PARAMS.
+        for (id, block) in [
+            (
+                3,
+                json!({ "type": "resource", "resource": { "uri": "file:///a.txt" } }),
+            ),
+            (
+                4,
+                json!({ "type": "resource_link", "uri": "https://example.com/a.png" }),
+            ),
+            (
+                5,
+                json!({ "type": "resource_link", "uri": "file://remotehost/a.png" }),
+            ),
+        ] {
+            harness
+                .send_rpc(
+                    id,
+                    "session/prompt",
+                    Some(json!({ "sessionId": session_id, "prompt": [block] })),
+                )
+                .await?;
+            let err_resp = harness.read().await?;
+            assert_eq!(err_resp["error"]["code"], INVALID_PARAMS);
+        }
+
+        // Valid multimodal prompt with all five block kinds succeeds with clean history.
+        let file_uri = format!("file://{}", png_path.display());
+        harness
+            .send_rpc(
+                6,
+                "session/prompt",
+                Some(json!({
+                    "sessionId": session_id,
+                    "prompt": [
+                        { "type": "text", "text": "inspect" },
+                        { "type": "image", "data": "aW1n", "mimeType": "image/png" },
+                        { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
+                        { "type": "resource", "resource": { "uri": "file:///note.md", "text": "ctx" } },
+                        { "type": "resource", "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" } },
+                        { "type": "resource_link", "uri": file_uri },
+                    ],
+                })),
+            )
+            .await?;
+        _ = harness.read().await?;
+        let ok_resp = harness.read().await?;
+        assert_eq!(ok_resp["id"], 6);
+        assert_eq!(ok_resp["result"]["stopReason"], "end_turn");
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[0].messages[0].content.len(), 6);
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
     async fn handles_jsonrpc_and_agent_errors() -> Result<()> {
         let mut harness = TestHarness::spawn_with_factory(|_cwd| Err(anyhow!("boom")));
 
@@ -366,6 +489,30 @@ mod tests {
             .await?;
         let internal_err = harness.read().await?;
         assert_eq!(internal_err["error"]["code"], INTERNAL_ERROR);
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn prompt_agent_error_emits_internal_error() -> Result<()> {
+        let dir = TempDir::new()?;
+        let wire = scripted_wire(vec![Err(ClientError::StreamParse(
+            "upstream boom".to_owned(),
+        ))]);
+        let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
+
+        let session_id = harness.new_session(1).await?;
+
+        harness
+            .send_rpc(
+                2,
+                "session/prompt",
+                Some(json!({ "sessionId": session_id, "prompt": "fail" })),
+            )
+            .await?;
+        let err_resp = harness.read().await?;
+        assert_eq!(err_resp["id"], 2);
+        assert_eq!(err_resp["error"]["code"], INTERNAL_ERROR);
 
         harness.finish().await
     }
@@ -469,30 +616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prompt_agent_error_emits_internal_error() -> Result<()> {
-        let dir = TempDir::new()?;
-        let wire = scripted_wire(vec![Err(ClientError::StreamParse(
-            "upstream boom".to_owned(),
-        ))]);
-        let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
-
-        let session_id = harness.new_session(1).await?;
-
-        harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "fail" })),
-            )
-            .await?;
-        let err_resp = harness.read().await?;
-        assert_eq!(err_resp["id"], 2);
-        assert_eq!(err_resp["error"]["code"], INTERNAL_ERROR);
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
     async fn stdin_eof_mid_prompt_cancels_and_ignores_in_flight_blank_lines() -> Result<()> {
         let dir = TempDir::new()?;
         let mut harness =
@@ -516,46 +639,6 @@ mod tests {
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
         harness.finish().await
-    }
-
-    struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
-
-    impl Drop for DropNotifier {
-        fn drop(&mut self) {
-            if let Some(tx) = self.0.take() {
-                _ = tx.send(());
-            }
-        }
-    }
-
-    struct BlockingTool {
-        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    }
-
-    #[async_trait]
-    impl ox_core::tools::Tool for BlockingTool {
-        fn spec(&self) -> ox_core::message::ToolSpec {
-            ox_core::message::ToolSpec {
-                name: "block_forever".into(),
-                description: "Blocks until cancelled.".into(),
-                input_schema: json!({ "type": "object" }),
-                deferred: false,
-            }
-        }
-
-        async fn execute(
-            &self,
-            _ctx: &ToolContext,
-            _args: Value,
-        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
-            if let Some(tx) = self.started.lock().unwrap().take() {
-                _ = tx.send(());
-            }
-            let _guard = DropNotifier(self.dropped.lock().unwrap().take());
-            std::future::pending::<()>().await;
-            Ok(ox_core::tools::ToolOutput::ok("unreachable"))
-        }
     }
 
     #[tokio::test]
@@ -623,89 +706,6 @@ mod tests {
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
         tokio::time::timeout(std::time::Duration::from_secs(2), dropped_rx).await??;
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
-    async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<()> {
-        let dir = TempDir::new()?;
-        let png_path = dir.path().join("chart.png");
-        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake")?;
-
-        let wire = scripted_wire(vec![Ok(vec![
-            ResponseEvent::TextDelta("seen".to_owned()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ])]);
-        let mut harness = TestHarness::spawn_with_wire(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            dir.path().to_path_buf(),
-        );
-
-        harness.send_rpc(1, "initialize", None).await?;
-        let init = harness.read().await?;
-        let caps = &init["result"]["capabilities"]["promptCapabilities"];
-        assert_eq!(caps["embeddedContext"], true);
-        assert_eq!(caps["image"], true);
-        assert_eq!(caps["audio"], true);
-
-        let session_id = harness.new_session(2).await?;
-
-        // Invalid embedded resource, non-file://, and remote-host resource_link return
-        // INVALID_PARAMS.
-        for (id, block) in [
-            (
-                3,
-                json!({ "type": "resource", "resource": { "uri": "file:///a.txt" } }),
-            ),
-            (
-                4,
-                json!({ "type": "resource_link", "uri": "https://example.com/a.png" }),
-            ),
-            (
-                5,
-                json!({ "type": "resource_link", "uri": "file://remotehost/a.png" }),
-            ),
-        ] {
-            harness
-                .send_rpc(
-                    id,
-                    "session/prompt",
-                    Some(json!({ "sessionId": session_id, "prompt": [block] })),
-                )
-                .await?;
-            let err_resp = harness.read().await?;
-            assert_eq!(err_resp["error"]["code"], INVALID_PARAMS);
-        }
-
-        // Valid multimodal prompt with all five block kinds succeeds with clean history.
-        let file_uri = format!("file://{}", png_path.display());
-        harness
-            .send_rpc(
-                6,
-                "session/prompt",
-                Some(json!({
-                    "sessionId": session_id,
-                    "prompt": [
-                        { "type": "text", "text": "inspect" },
-                        { "type": "image", "data": "aW1n", "mimeType": "image/png" },
-                        { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
-                        { "type": "resource", "resource": { "uri": "file:///note.md", "text": "ctx" } },
-                        { "type": "resource", "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" } },
-                        { "type": "resource_link", "uri": file_uri },
-                    ],
-                })),
-            )
-            .await?;
-        _ = harness.read().await?;
-        let ok_resp = harness.read().await?;
-        assert_eq!(ok_resp["id"], 6);
-        assert_eq!(ok_resp["result"]["stopReason"], "end_turn");
-
-        let recorded = wire.recorded_requests();
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].messages.len(), 1);
-        assert_eq!(recorded[0].messages[0].content.len(), 6);
 
         harness.finish().await
     }

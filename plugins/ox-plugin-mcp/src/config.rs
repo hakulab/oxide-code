@@ -356,62 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn split_cli_spec_rejects_empty_name_or_value() {
-        let cases = ["=cmd", "name=", " = ", "missing_equals"];
-        for spec in cases {
-            let err = split_cli_spec(spec).expect_err("invalid cli spec should fail");
-            assert!(
-                matches!(err, ConfigError::InvalidCliSpec(ref raw) if raw == spec),
-                "unexpected error for `{spec}`: {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_rejects_invalid_server_configs() {
-        let stdio = |command: CommandSpec| {
-            McpServerConfig::Stdio(StdioServerConfig {
-                command,
-                args: Vec::new(),
-                env: BTreeMap::new(),
-                timeout_ms: None,
-                defer_tools: None,
-            })
-        };
-        let http = |url: &str| {
-            McpServerConfig::Http(HttpServerConfig {
-                url: url.to_owned(),
-                headers: BTreeMap::new(),
-                timeout_ms: None,
-                defer_tools: None,
-            })
-        };
-
-        let cases = [
-            ("", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("bad__name", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("bad:name", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("empty_list", stdio(CommandSpec::List(Vec::new()))),
-            ("empty_exec", stdio(CommandSpec::Single(String::new()))),
-            ("bad_scheme", http("ftp://example.com")),
-        ];
-
-        for (name, server) in cases {
-            let mut servers = BTreeMap::new();
-            servers.insert(name.to_owned(), server);
-            let config = McpConfig {
-                servers,
-                ..McpConfig::default()
-            };
-            let err = config.validate().expect_err("invalid config should fail");
-            assert!(
-                matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
-                "unexpected error for `{name}`: {err:?}"
-            );
-        }
-    }
-
-    #[test]
     fn defer_tools_defaults_to_true_and_supports_overrides() {
         assert!(McpConfig::default().defer_tools);
 
@@ -465,5 +409,61 @@ mod tests {
         assert!(!eager_json.defer_tools);
         assert!(!eager_json.should_defer_tools(&eager_json.servers["git"]));
         assert!(eager_json.should_defer_tools(&eager_json.servers["remote"]));
+    }
+
+    #[test]
+    fn split_cli_spec_rejects_empty_name_or_value() {
+        let cases = ["=cmd", "name=", " = ", "missing_equals"];
+        for spec in cases {
+            let err = split_cli_spec(spec).expect_err("invalid cli spec should fail");
+            assert!(
+                matches!(err, ConfigError::InvalidCliSpec(ref raw) if raw == spec),
+                "unexpected error for `{spec}`: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_server_configs() {
+        let stdio = |command: CommandSpec| {
+            McpServerConfig::Stdio(StdioServerConfig {
+                command,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                timeout_ms: None,
+                defer_tools: None,
+            })
+        };
+        let http = |url: &str| {
+            McpServerConfig::Http(HttpServerConfig {
+                url: url.to_owned(),
+                headers: BTreeMap::new(),
+                timeout_ms: None,
+                defer_tools: None,
+            })
+        };
+
+        let cases = [
+            ("", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("bad__name", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("bad:name", stdio(CommandSpec::Single("echo".to_owned()))),
+            ("empty_list", stdio(CommandSpec::List(Vec::new()))),
+            ("empty_exec", stdio(CommandSpec::Single(String::new()))),
+            ("bad_scheme", http("ftp://example.com")),
+        ];
+
+        for (name, server) in cases {
+            let mut servers = BTreeMap::new();
+            servers.insert(name.to_owned(), server);
+            let config = McpConfig {
+                servers,
+                ..McpConfig::default()
+            };
+            let err = config.validate().expect_err("invalid config should fail");
+            assert!(
+                matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
+                "unexpected error for `{name}`: {err:?}"
+            );
+        }
     }
 }

@@ -51,24 +51,6 @@ impl HttpMcpClient {
         })
     }
 
-    async fn post_json(&self, payload: &impl Serialize) -> Result<reqwest::Response, McpError> {
-        let mut req = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .json(payload);
-
-        if let Some(session_id) = self.session_id.lock().await.as_ref() {
-            req = req.header("mcp-session-id", session_id);
-        }
-
-        Ok(req.send().await?)
-    }
-
     pub(super) async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let payload = ox_jsonrpc::Request::new(id, method, params);
@@ -119,6 +101,24 @@ impl HttpMcpClient {
             });
         }
         Ok(())
+    }
+
+    async fn post_json(&self, payload: &impl Serialize) -> Result<reqwest::Response, McpError> {
+        let mut req = self
+            .client
+            .post(&self.url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(payload);
+
+        if let Some(session_id) = self.session_id.lock().await.as_ref() {
+            req = req.header("mcp-session-id", session_id);
+        }
+
+        Ok(req.send().await?)
     }
 }
 
