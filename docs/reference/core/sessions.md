@@ -66,6 +66,16 @@ An index `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` backs `
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
 
 - `SessionStore::fork_session(source_id, up_to_seq)` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies all messages with `seq <= up_to_seq` (or all messages when `up_to_seq` is `None`).
+- `SessionStore::fork_session_at_seq(session_id, up_to_seq)` forks through `up_to_seq` and returns the newly created `SessionRecord`.
 - `SessionStore::fork_session_at_user_turn(source_id, user_turn_index)` resolves the zero-based human user turn index using `is_user_turn` and forks through that turn's sequence number.
 - `Agent::fork_session(user_turn_index)` forks the attached session and switches the active session identifier to the new fork, returning `Ok(None)` when no `SessionStore` is attached.
 - From the CLI, pass `--fork` (optionally with `--session <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place.
+
+## Compaction Epochs
+
+Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages.
+
+- `SessionStore::list_session_epochs(session_id)` derives 1-based `SessionEpoch` entries from `compactions` and `messages`, returning a single current epoch when no compaction records exist or `[Epoch 1, ..., Epoch k, Current]` when compaction boundaries exist.
+- `SessionStore::load_epoch_messages(session_id, start_seq, end_seq)` loads raw messages in the inclusive sequence range `start_seq..=end_seq` ordered by `seq ASC`.
+- `SessionSummary::compaction_count` reports the number of persisted compaction records for each session in `SessionStore::list_session_summaries`.
+- When compaction persists a summary for a session, `ox-core` appends an `<archived-transcript session="<id>" seq="<start>..=<end>" command="ox sessions show <id> --full" />` pointer inside `<compaction-summary>`, which `parse_compaction_summary` extracts into a `CompactionSummaryView`.

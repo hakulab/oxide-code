@@ -8,7 +8,8 @@ use super::tools::inject_always_active_skills;
 use super::{Agent, AgentConfig, AgentEvent, RunContext, SystemPromptRefresher};
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
-    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, prune_deferred_tools,
+    MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
+    prune_deferred_tools,
 };
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
@@ -52,10 +53,10 @@ impl Agent {
             focus,
             hook_guidance: hook_guidance.as_deref(),
         };
-        let (next_messages, outcome) = compact_messages(&req, &self.history).await?;
+        let (mut next_messages, mut outcome) = compact_messages(&req, &self.history).await?;
 
         if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(store, session_id, &outcome)?;
+            persist_compaction(store, session_id, &mut outcome, &mut next_messages)?;
         }
 
         self.history = next_messages;
@@ -102,9 +103,10 @@ pub(super) async fn maybe_auto_compact(
     };
 
     match compact_messages(&req, messages).await {
-        Ok((next_messages, outcome)) => {
+        Ok((mut next_messages, mut outcome)) => {
             if let Some((store, session_id)) = &ctx.runtime.session
-                && let Err(err) = persist_compaction(store, session_id, &outcome)
+                && let Err(err) =
+                    persist_compaction(store, session_id, &mut outcome, &mut next_messages)
             {
                 tracing::warn!(error = %err, "failed to persist auto-compaction record");
             }
@@ -172,7 +174,8 @@ async fn run_pre_compact_hooks_inner(
 fn persist_compaction(
     store: &Arc<Mutex<SessionStore>>,
     session_id: &str,
-    outcome: &CompactionOutcome,
+    outcome: &mut CompactionOutcome,
+    next_messages: &mut [Message],
 ) -> Result<(), SessionError> {
     let guard = crate::lock_unpoisoned(store);
     let stored = guard.load_messages(session_id)?;
@@ -199,11 +202,12 @@ fn persist_compaction(
         msg.seq
     };
 
-    _ = guard.record_compaction(
-        session_id,
-        up_to_seq,
-        &outcome.summary,
-        outcome.trigger.as_str(),
-    )?;
+    let start_seq = stored.first().map_or(0, |m| m.seq);
+    let summary = attach_archive_pointer(&outcome.summary, session_id, start_seq, up_to_seq);
+    _ = guard.record_compaction(session_id, up_to_seq, &summary, outcome.trigger.as_str())?;
+    outcome.summary.clone_from(&summary);
+    if let Some(first) = next_messages.first_mut() {
+        *first = Message::user(summary);
+    }
     Ok(())
 }

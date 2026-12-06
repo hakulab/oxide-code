@@ -13,8 +13,11 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 use self::schema::{migrate, store_message_blobs};
+use crate::compaction::parse_compaction_summary;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
+
+const MAX_PREVIEW_CHARS: usize = 80;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -108,7 +111,7 @@ pub struct SessionRecord {
     pub updated_at: i64,
 }
 
-/// Summary metadata and message count for a persisted conversation session.
+/// Summary metadata, message count, and compaction count for a persisted conversation session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     /// Unique session identifier.
@@ -127,6 +130,8 @@ pub struct SessionSummary {
     pub updated_at: i64,
     /// Total number of persisted messages in this session.
     pub message_count: usize,
+    /// Total number of persisted compaction records in this session.
+    pub compaction_count: usize,
 }
 
 /// A persisted conversation message with its storage metadata.
@@ -159,6 +164,29 @@ pub struct CompactionRecord {
     pub trigger: String,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
+}
+
+/// A contiguous conversation epoch within a persisted session, bounded by compaction records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEpoch {
+    /// One-based chronological epoch index.
+    pub epoch_index: usize,
+    /// First inclusive `messages.seq` covered by this epoch.
+    pub start_seq: i64,
+    /// Last inclusive `messages.seq` covered by this epoch.
+    pub end_seq: i64,
+    /// Whether this epoch is the active post-compaction tail or sole history without compaction.
+    pub is_current: bool,
+    /// Number of persisted messages in this epoch.
+    pub message_count: usize,
+    /// Timestamp in Unix epoch milliseconds (compaction time for archived epochs, or last message
+    /// time for the current epoch).
+    pub created_at: i64,
+    /// Single-line preview of the first human user turn in this epoch, if any.
+    pub first_user_preview: Option<String>,
+    /// Single-line preview of the compaction summary for archived epochs, or `None` for the
+    /// current epoch.
+    pub summary_preview: Option<String>,
 }
 
 /// SQLite-backed store for sessions and ordered conversation messages.
@@ -245,20 +273,21 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
-    /// Lists all sessions with their persisted message counts, ordered by `updated_at` descending
-    /// and breaking ties by `id` ascending.
+    /// Lists all sessions with their persisted message and compaction counts, ordered by
+    /// `updated_at` descending and breaking ties by `id` ascending.
     pub fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, SessionError> {
         let mut stmt = self.conn.prepare(indoc! {"
             SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
-                   s.created_at, s.updated_at, COUNT(m.id)
+                   s.created_at, s.updated_at,
+                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+                   (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
             FROM sessions s
-            LEFT JOIN messages m ON m.session_id = s.id
-            GROUP BY s.id
             ORDER BY s.updated_at DESC, s.id ASC
         "})?;
 
         let rows = stmt.query_map([], |row| {
-            let count: i64 = row.get(7)?;
+            let message_count: i64 = row.get(7)?;
+            let compaction_count: i64 = row.get(8)?;
             Ok(SessionSummary {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -267,7 +296,8 @@ impl SessionStore {
                 parent_session_id: row.get(4)?,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
-                message_count: usize::try_from(count).unwrap_or(0),
+                message_count: usize::try_from(message_count).unwrap_or(0),
+                compaction_count: usize::try_from(compaction_count).unwrap_or(0),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -496,6 +526,128 @@ impl SessionStore {
             .map_err(SessionError::from)
     }
 
+    /// Lists chronological conversation epochs for `session_id`, derived from `compactions` and
+    /// `messages`.
+    ///
+    /// Returns an empty vector when `session_id` has no persisted messages, a single current epoch
+    /// when no compaction records exist, or `[Epoch 1, ..., Epoch k, Current]` when compacted with
+    /// post-compaction messages.
+    pub fn list_session_epochs(&self, session_id: &str) -> Result<Vec<SessionEpoch>, SessionError> {
+        let messages = self.load_messages(session_id)?;
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT id, session_id, up_to_seq, summary, trigger, created_at
+            FROM compactions
+            WHERE session_id = ?1
+            ORDER BY up_to_seq ASC, id ASC
+        "})?;
+        let raw_compactions: Vec<CompactionRecord> = stmt
+            .query_map(params![session_id], |row| {
+                Ok(CompactionRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    up_to_seq: row.get(2)?,
+                    summary: row.get(3)?,
+                    trigger: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Deduplicate repeated compactions at the same `up_to_seq`, keeping the latest record.
+        let mut compactions: Vec<CompactionRecord> = Vec::new();
+        for record in raw_compactions {
+            if let Some(last) = compactions.last_mut()
+                && last.up_to_seq == record.up_to_seq
+            {
+                *last = record;
+            } else {
+                compactions.push(record);
+            }
+        }
+
+        if compactions.is_empty() {
+            let first = &messages[0];
+            let last = &messages[messages.len() - 1];
+            return Ok(vec![SessionEpoch {
+                epoch_index: 1,
+                start_seq: first.seq,
+                end_seq: last.seq,
+                is_current: true,
+                message_count: messages.len(),
+                created_at: last.created_at,
+                first_user_preview: first_user_turn_preview(&messages),
+                summary_preview: None,
+            }]);
+        }
+
+        let mut epochs = Vec::with_capacity(compactions.len() + 1);
+        let mut cursor = 0usize;
+        let mut prev_end: Option<i64> = None;
+
+        for compaction in &compactions {
+            let end =
+                cursor + messages[cursor..].partition_point(|m| m.seq <= compaction.up_to_seq);
+            let slice = &messages[cursor..end];
+            cursor = end;
+
+            let start_seq = slice
+                .first()
+                .map_or_else(|| prev_end.map_or(0, |lo| lo + 1), |m| m.seq);
+            let end_seq = slice.last().map_or(compaction.up_to_seq, |m| m.seq);
+            epochs.push(SessionEpoch {
+                epoch_index: epochs.len() + 1,
+                start_seq,
+                end_seq,
+                is_current: false,
+                message_count: slice.len(),
+                created_at: compaction.created_at,
+                first_user_preview: first_user_turn_preview(slice),
+                summary_preview: summary_preview(&compaction.summary),
+            });
+            prev_end = Some(compaction.up_to_seq);
+        }
+
+        let tail = &messages[cursor..];
+        if let (Some(first), Some(last)) = (tail.first(), tail.last()) {
+            epochs.push(SessionEpoch {
+                epoch_index: epochs.len() + 1,
+                start_seq: first.seq,
+                end_seq: last.seq,
+                is_current: true,
+                message_count: tail.len(),
+                created_at: last.created_at,
+                first_user_preview: first_user_turn_preview(tail),
+                summary_preview: None,
+            });
+        }
+
+        Ok(epochs)
+    }
+
+    /// Loads raw persisted messages for `session_id` whose `seq` falls within `start_seq..=end_seq`,
+    /// ordered by `seq` ascending.
+    pub fn load_epoch_messages(
+        &self,
+        session_id: &str,
+        start_seq: i64,
+        end_seq: i64,
+    ) -> Result<Vec<Message>, SessionError> {
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT role, content
+            FROM messages
+            WHERE session_id = ?1 AND seq >= ?2 AND seq <= ?3
+            ORDER BY seq ASC
+        "})?;
+        let rows = stmt.query_map(params![session_id, start_seq, end_seq], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        decode_message_rows(rows)
+    }
+
     /// Loads the active conversation history for `session_id`, applying the latest compaction
     /// summary boundary when present.
     pub fn load_active_messages(&self, session_id: &str) -> Result<Vec<Message>, SessionError> {
@@ -684,6 +836,30 @@ impl SessionStore {
         Ok(new_id)
     }
 
+    /// Creates a new session forked from `session_id` up to and including `up_to_seq` and returns
+    /// the newly created [`SessionRecord`].
+    pub fn fork_session_at_seq(
+        &self,
+        session_id: &str,
+        up_to_seq: i64,
+    ) -> Result<SessionRecord, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let new_id = fork_session_in_tx(&tx, session_id, Some(up_to_seq), now)?;
+        let record = tx.query_row(
+            indoc! {"
+                SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                       created_at, updated_at
+                FROM sessions
+                WHERE id = ?1
+            "},
+            params![new_id],
+            row_to_session,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     /// Creates a new session forked from `source_id` at the zero-based human `user_turn_index`.
     ///
     /// Tool-result-only user messages are excluded from the turn count. Returns the newly created
@@ -735,6 +911,43 @@ pub fn is_user_turn(message: &Message) -> bool {
             .content
             .iter()
             .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
+}
+
+fn first_user_turn_preview(messages: &[StoredMessage]) -> Option<String> {
+    let user_msg = messages.iter().find(|m| is_user_turn(&m.message))?;
+    let mut parts = Vec::new();
+    for block in &user_msg.message.content {
+        if let ContentBlock::Text { text } = block {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    compact_preview(&parts.join(" "))
+}
+
+fn summary_preview(raw_summary: &str) -> Option<String> {
+    if let Some(view) = parse_compaction_summary(raw_summary) {
+        compact_preview(&view.summary)
+    } else {
+        compact_preview(raw_summary)
+    }
+}
+
+fn compact_preview(text: &str) -> Option<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{prefix}..."))
+    } else {
+        Some(prefix)
+    }
 }
 
 fn resolve_user_turn_seq(

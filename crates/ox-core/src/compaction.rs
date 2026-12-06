@@ -37,6 +37,7 @@ pub const MAX_COMPACTION_TOOL_OUTPUTS_CHARS: usize = 64_000;
 const MODIFIED_FILES_TAG: &str = "modified-files";
 const READ_FILES_TAG: &str = "read-files";
 const ACTIVE_SKILLS_TAG: &str = "active-skills";
+const ARCHIVED_TRANSCRIPT_PREFIX: &str = "<archived-transcript";
 
 const MIN_PRESERVED_SKILL_CHARS: usize = 64;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
@@ -120,6 +121,18 @@ pub struct CompactionOutcome {
     pub compacted_prefix_len: usize,
 }
 
+/// Parsed representation of a `<compaction-summary>` message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionSummaryView {
+    /// Inner summary body with any `<archived-transcript ... />` pointer stripped.
+    pub summary: String,
+    /// Session identifier referenced by an `<archived-transcript>` pointer, if present.
+    pub archived_session_id: Option<String>,
+    /// Inclusive `(start_seq, end_seq)` sequence range referenced by an `<archived-transcript>`
+    /// pointer, if present.
+    pub archived_seq_range: Option<(i64, i64)>,
+}
+
 /// Estimates the approximate token count of `message` using `chars / 4` plus a fixed allowance per
 /// attachment.
 pub fn estimate_message_tokens(message: &Message) -> u64 {
@@ -192,6 +205,36 @@ pub fn extract_prior_summary(messages: &[Message]) -> Option<&str> {
         }
     }
     None
+}
+
+/// Parses a `<compaction-summary>` message into its summary body and optional archival pointer.
+///
+/// Returns `None` when `text` does not contain a `<compaction-summary>...</compaction-summary>`
+/// block.
+pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
+    let inner = extract_tag_inner(text, SUMMARY_OPEN_TAG, SUMMARY_CLOSE_TAG)?;
+    let Some(pointer) = extract_archived_transcript_pointer(inner) else {
+        return Some(CompactionSummaryView {
+            summary: inner.to_owned(),
+            archived_session_id: None,
+            archived_seq_range: None,
+        });
+    };
+
+    let before = inner[..pointer.start].trim_end();
+    let after = inner[pointer.end..].trim_start();
+    let summary = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => before.to_owned(),
+        (true, false) => after.to_owned(),
+        (false, false) => format!("{before}\n\n{after}"),
+    };
+
+    Some(CompactionSummaryView {
+        summary,
+        archived_session_id: pointer.session_id,
+        archived_seq_range: pointer.seq_range,
+    })
 }
 
 /// Resolves the compaction system prompt with precedence:
@@ -694,6 +737,23 @@ fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) 
     }
 }
 
+/// Inserts an `<archived-transcript ... />` pointer inside a wrapped `<compaction-summary>` block.
+pub(crate) fn attach_archive_pointer(
+    summary: &str,
+    session_id: &str,
+    start_seq: i64,
+    end_seq: i64,
+) -> String {
+    let pointer = format!(
+        r#"<archived-transcript session="{session_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {session_id} --full" />"#
+    );
+    let Some(prefix) = summary.strip_suffix(SUMMARY_CLOSE_TAG) else {
+        return format!("{summary}\n\n{pointer}");
+    };
+    let prefix = prefix.trim_end();
+    format!("{prefix}\n\n{pointer}\n{SUMMARY_CLOSE_TAG}")
+}
+
 fn format_xml_block(tag: &str, body: &str) -> String {
     formatdoc! {"
         <{tag}>
@@ -712,6 +772,49 @@ fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a s
     let start = text.find(open)? + open.len();
     let end = text[start..].find(close)? + start;
     Some(text[start..end].trim())
+}
+
+struct ArchivedTranscriptPointer {
+    start: usize,
+    end: usize,
+    session_id: Option<String>,
+    seq_range: Option<(i64, i64)>,
+}
+
+fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptPointer> {
+    let start = text.find(ARCHIVED_TRANSCRIPT_PREFIX)?;
+    let rest = &text[start..];
+    let close_offset = rest.find("/>")?;
+    let end = start + close_offset + 2;
+    let tag = &text[start..end];
+
+    let session_id = extract_xml_attr(tag, "session").map(ToOwned::to_owned);
+    let seq_range = extract_xml_attr(tag, "seq").and_then(parse_seq_range);
+    Some(ArchivedTranscriptPointer {
+        start,
+        end,
+        session_id,
+        seq_range,
+    })
+}
+
+fn extract_xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let marker = format!(r#"{name}=""#);
+    let start = tag.find(&marker)? + marker.len();
+    let end = tag[start..].find('"')? + start;
+    let value = &tag[start..end];
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
+    let (start, end) = raw.split_once("..=").or_else(|| raw.split_once(".."))?;
+    let start = start.trim().parse::<i64>().ok()?;
+    let end = end.trim().parse::<i64>().ok()?;
+    if start <= end {
+        Some((start, end))
+    } else {
+        None
+    }
 }
 
 fn extract_path_arg(arguments: &Value) -> Option<&str> {
