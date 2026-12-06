@@ -59,6 +59,7 @@ pub(crate) async fn run_mcp_list(
 
 /// Returns an error on non-Unix platforms where Unix domain sockets are unavailable.
 #[cfg(not(unix))]
+#[expect(clippy::unused_async, reason = "matches the async Unix signature")]
 pub(crate) async fn run_mcp_list(
     socket: &Path,
     _json_output: bool,
@@ -118,6 +119,7 @@ pub(crate) async fn run_mcp_call(
 
 /// Returns an error on non-Unix platforms where Unix domain sockets are unavailable.
 #[cfg(not(unix))]
+#[expect(clippy::unused_async, reason = "matches the async Unix signature")]
 pub(crate) async fn run_mcp_call(
     socket: &Path,
     _tool: &str,
