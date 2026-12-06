@@ -204,6 +204,8 @@ fn render_session_list(
     let inner = inset_horizontal(area, view.config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let ascii = view.config.glyphs.is_ascii();
+    let max_rows = (usize::from(inner.height) / 2).max(1);
+    view.state.list_page_size.set(max_rows);
     if filtered.is_empty() {
         let mut lines = vec![Line::from(Span::styled(
             truncate_to_width("No matching sessions.", inner_width, ascii),
@@ -219,69 +221,21 @@ fn render_session_list(
         return;
     }
 
-    let max_rows = (usize::from(inner.height) / 2).max(1);
     let range = visible_window(filtered.len(), selected_idx, max_rows);
     let now = now_millis();
     let sep = &view.config.glyphs.status_separator;
-    let active_id = view.app.session_id();
     let mut lines = Vec::with_capacity(range.len() * 2);
 
     for (offset, idx) in range.enumerate() {
         let session = filtered[idx];
         let is_selected = idx == selected_idx;
-        let is_current = active_id == Some(session.id.as_str());
-        let is_fork = session.parent_session_id.is_some();
 
-        let title = if session.title.trim().is_empty() {
-            "(untitled)"
-        } else {
-            session.title.as_str()
-        };
-        let marker = if is_selected { "> " } else { "  " };
-        let title_style = if is_selected {
-            view.render.theme.overlay.selected
-        } else {
-            view.render.theme.overlay.title
-        };
-
-        let badges_width = usize::from(is_current) * " [current]".width()
-            + usize::from(is_fork) * " [fork]".width();
-        let mut row1 = Vec::new();
-        if 2 + title.width() + badges_width <= inner_width {
-            row1.push(Span::styled(marker, title_style));
-            row1.push(Span::styled(title.to_owned(), title_style));
-            if is_current {
-                row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
-            }
-            if is_fork {
-                row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
-            }
-        } else if 2 + badges_width + 4 <= inner_width {
-            let title_budget = inner_width - 2 - badges_width;
-            row1.push(Span::styled(marker, title_style));
-            row1.push(Span::styled(
-                truncate_to_width(title, title_budget, ascii),
-                title_style,
-            ));
-            if is_current {
-                row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
-            }
-            if is_fork {
-                row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
-            }
-        } else if inner_width > 2 {
-            row1.push(Span::styled(marker, title_style));
-            row1.push(Span::styled(
-                truncate_to_width(title, inner_width - 2, ascii),
-                title_style,
-            ));
-        } else {
-            row1.push(Span::styled(
-                truncate_to_width(marker, inner_width, ascii),
-                title_style,
-            ));
-        }
-        lines.push(Line::from(row1));
+        lines.push(build_session_title_line(
+            view,
+            session,
+            is_selected,
+            inner_width,
+        ));
 
         let age = format_relative_age(now, session.updated_at);
         let msg_word = if session.message_count == 1 {
@@ -307,6 +261,67 @@ fn render_session_list(
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn build_session_title_line(
+    view: ResumeRenderCtx<'_>,
+    session: &SessionSummary,
+    is_selected: bool,
+    inner_width: usize,
+) -> Line<'static> {
+    let ascii = view.config.glyphs.is_ascii();
+    let is_current = view.app.session_id() == Some(session.id.as_str());
+    let is_fork = session.parent_session_id.is_some();
+    let title = if session.title.trim().is_empty() {
+        "(untitled)"
+    } else {
+        session.title.as_str()
+    };
+    let marker = if is_selected { "> " } else { "  " };
+    let title_style = if is_selected {
+        view.render.theme.overlay.selected
+    } else {
+        view.render.theme.overlay.title
+    };
+
+    let badges_width =
+        usize::from(is_current) * " [current]".width() + usize::from(is_fork) * " [fork]".width();
+    let mut row1 = Vec::new();
+    if 2 + title.width() + badges_width <= inner_width {
+        row1.push(Span::styled(marker, title_style));
+        row1.push(Span::styled(title.to_owned(), title_style));
+        if is_current {
+            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
+        }
+        if is_fork {
+            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+        }
+    } else if 2 + badges_width + 4 <= inner_width {
+        let title_budget = inner_width - 2 - badges_width;
+        row1.push(Span::styled(marker, title_style));
+        row1.push(Span::styled(
+            truncate_to_width(title, title_budget, ascii),
+            title_style,
+        ));
+        if is_current {
+            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
+        }
+        if is_fork {
+            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+        }
+    } else if inner_width > 2 {
+        row1.push(Span::styled(marker, title_style));
+        row1.push(Span::styled(
+            truncate_to_width(title, inner_width - 2, ascii),
+            title_style,
+        ));
+    } else {
+        row1.push(Span::styled(
+            truncate_to_width(marker, inner_width, ascii),
+            title_style,
+        ));
+    }
+    Line::from(row1)
 }
 
 fn render_preview_pane(
