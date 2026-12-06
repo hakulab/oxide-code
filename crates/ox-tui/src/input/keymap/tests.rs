@@ -169,9 +169,18 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
             ),
             CommandId::Undo,
         ),
+        (KeyChord::alt('z'), CommandId::Undo),
         (
             KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
             CommandId::Undo,
+        ),
+        (
+            KeyChord::new(KeyCode::Char('Z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            CommandId::Redo,
+        ),
+        (
+            KeyChord::new(KeyCode::Char('z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            CommandId::Redo,
         ),
         (
             KeyChord::new(
@@ -185,15 +194,6 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
                 KeyCode::Char('z'),
                 KeyModifiers::SUPER | KeyModifiers::SHIFT,
             ),
-            CommandId::Redo,
-        ),
-        (KeyChord::alt('_'), CommandId::Redo),
-        (
-            KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-            CommandId::Redo,
-        ),
-        (
-            KeyChord::new(KeyCode::Char('-'), KeyModifiers::ALT | KeyModifiers::SHIFT),
             CommandId::Redo,
         ),
         (KeyChord::plain(KeyCode::Up), CommandId::HistoryPrev),
@@ -365,11 +365,11 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
         ),
         (CommandId::KillWordRight, &["Ctrl+Delete", "Alt+Delete"]),
         (CommandId::KillToLineStart, &["Ctrl+U", "Cmd+Backspace"]),
-        (CommandId::Undo, &["Ctrl+Shift+-", "Ctrl+_", "Cmd+Z"]),
         (
-            CommandId::Redo,
-            &["Alt+Shift+-", "Alt+Shift+_", "Alt+_", "Shift+Cmd+Z"],
+            CommandId::Undo,
+            &["Ctrl+Shift+-", "Ctrl+_", "Alt+Z", "Cmd+Z"],
         ),
+        (CommandId::Redo, &["Alt+Shift+Z", "Shift+Cmd+Z"]),
         (CommandId::HistoryPrev, &["Up", "Ctrl+P"]),
         (CommandId::HistoryNext, &["Down", "Ctrl+N"]),
         (CommandId::ScrollUp, &["Shift+Up"]),
