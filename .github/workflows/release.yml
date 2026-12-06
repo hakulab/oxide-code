@@ -1,0 +1,244 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.*']
+  pull_request:
+    paths:
+      - .github/workflows/ci.yml
+      - .github/workflows/release.yml
+      - about.toml
+      - LICENSE
+      - licenses/**
+      - Cargo.lock
+      - Cargo.toml
+      - crates/*/Cargo.toml
+      - plugins/*/Cargo.toml
+      - rust-toolchain.toml
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: >-
+          Tag whose release notes to republish from this ref's CHANGELOG.md, building
+          nothing (leave empty to build and check every target)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tagged-ci:
+    name: Check Tagged Commit CI
+    if: github.ref_type == 'tag' && !inputs.notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check workspace version
+        run: |
+          version=$(
+            python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
+          )
+          if [[ "v$version" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml workspace version $version"
+            exit 1
+          fi
+
+      - name: Wait for CI on the tagged commit
+        uses: hakulab/devkit/.github/actions/tagged-ci@v3
+
+  build:
+    name: Build (${{ matrix.target }})
+    if: ${{ !inputs.notes }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@cargo-about
+
+      - name: Generate third-party notices
+        shell: bash
+        run: |
+          cargo about generate \
+            --locked \
+            --workspace \
+            --target "${{ matrix.target }}" \
+            licenses/about.hbs \
+            -o THIRD-PARTY-NOTICES
+
+      - name: Build archive
+        id: binary
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          bin: ox,ox-plugin-compaction,ox-plugin-mcp,ox-plugin-stats
+          include: LICENSE,THIRD-PARTY-NOTICES
+          archive: oxide-code-$target
+          target: ${{ matrix.target }}
+          tar: unix
+          zip: windows
+          checksum: sha256
+          locked: true
+          dry-run: true
+          dry-run-intended: true
+
+      - name: Check archive
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.binary.outputs.tar || steps.binary.outputs.zip }}
+        run: |
+          mkdir smoke
+          exe=''
+          if [[ "$ARCHIVE" == *.zip ]]; then
+            7z x -o"smoke" "$ARCHIVE" > /dev/null
+            exe='.exe'
+          else
+            tar -xzf "$ARCHIVE" -C smoke
+          fi
+
+          if [[ "$GITHUB_REF_TYPE" == 'tag' ]]; then
+            expected=${GITHUB_REF_NAME#v}
+          else
+            expected=$(
+              cargo metadata --no-deps --format-version 1 |
+                jq -r '.packages[] | select(.name == "ox") | .version' |
+                tr -d '\r'
+            )
+          fi
+
+          test "$(smoke/ox --version)" = "ox $expected"
+          for bin in ox ox-plugin-compaction ox-plugin-mcp ox-plugin-stats; do
+            test -x "smoke/${bin}${exe}"
+          done
+          test -f smoke/LICENSE
+          test -s smoke/THIRD-PARTY-NOTICES
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: oxide-code-${{ matrix.target }}
+          path: |
+            ${{ steps.binary.outputs.tar }}
+            ${{ steps.binary.outputs.zip }}
+            ${{ steps.binary.outputs.sha256 }}
+          if-no-files-found: error
+          overwrite: true
+
+  nix:
+    name: Pin Nix packages
+    if: github.ref_type == 'tag' && !inputs.notes
+    needs: tagged-ci
+    uses: hakulab/devkit/.github/workflows/nix-cache.yml@v3
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  publish:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag' && !inputs.notes
+    needs: [tagged-ci, build, nix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: oxide-code-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            release-assets/oxide-code-x86_64-unknown-linux-gnu.tar.gz
+            release-assets/oxide-code-aarch64-apple-darwin.tar.gz
+            release-assets/oxide-code-x86_64-pc-windows-msvc.zip
+
+      - name: Publish release
+        uses: hakulab/devkit/.github/actions/publish-release@v3
+        with:
+          assets: |
+            release-assets/oxide-code-x86_64-unknown-linux-gnu.tar.gz
+            release-assets/oxide-code-x86_64-unknown-linux-gnu.sha256
+            release-assets/oxide-code-aarch64-apple-darwin.tar.gz
+            release-assets/oxide-code-aarch64-apple-darwin.sha256
+            release-assets/oxide-code-x86_64-pc-windows-msvc.zip
+            release-assets/oxide-code-x86_64-pc-windows-msvc.sha256
+
+  homebrew:
+    name: Notify Homebrew Tap
+    if: github.ref_type == 'tag' && !inputs.notes
+    needs: publish
+    uses: hakulab/devkit/.github/workflows/homebrew.yml@v3
+    with:
+      formula: oxide-code
+      tap-repository: homebrew-tap
+    secrets:
+      RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  notes:
+    name: Republish Release Notes
+    if: inputs.notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install changelog parser
+        uses: taiki-e/install-action@parse-changelog
+
+      - name: Republish notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.notes }}
+        run: |
+          parse-changelog CHANGELOG.md "${TAG#v}" > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md
