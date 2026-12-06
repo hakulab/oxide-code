@@ -44,6 +44,48 @@ pub(crate) struct ToolsAndPluginsParams<'a> {
     pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 }
 
+pub(crate) async fn build_tools_and_plugins(
+    params: ToolsAndPluginsParams<'_>,
+) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
+    let (callback, hook_runner, clients) = spawn_plugins_and_hooks(
+        params.workdir,
+        params.plugins,
+        params.hooks,
+        params.state_db_path,
+    )
+    .await?;
+    if let Some(tx) = params.hint_tx {
+        callback.set_hint_sender(tx);
+    }
+    let tools = build_tool_registry(ToolRegistryParams {
+        plugins: &clients,
+        skills: params.skills,
+        wire: params.wire,
+        wire_model: params.wire_model,
+        max_turns: params.max_turns,
+        hooks: &hook_runner,
+    });
+    callback.set_tools(Arc::clone(&tools));
+    Ok((tools, hook_runner, clients))
+}
+
+pub(crate) async fn spawn_plugins_and_hooks(
+    workdir: &Path,
+    plugins: &[PluginConfig],
+    hooks: Vec<HookConfig>,
+    state_db_path: Option<&Path>,
+) -> Result<(
+    Arc<WorkspaceHostCallback>,
+    HookRunner,
+    Vec<Arc<PluginClient>>,
+)> {
+    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
+    let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
+    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
+    callback.set_hooks(hook_runner.clone());
+    Ok((callback, hook_runner, clients))
+}
+
 pub(crate) async fn spawn_plugins(
     plugins: &[PluginConfig],
     callback: Arc<WorkspaceHostCallback>,
@@ -76,23 +118,6 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     }
 }
 
-pub(crate) async fn spawn_plugins_and_hooks(
-    workdir: &Path,
-    plugins: &[PluginConfig],
-    hooks: Vec<HookConfig>,
-    state_db_path: Option<&Path>,
-) -> Result<(
-    Arc<WorkspaceHostCallback>,
-    HookRunner,
-    Vec<Arc<PluginClient>>,
-)> {
-    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
-    let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
-    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
-    callback.set_hooks(hook_runner.clone());
-    Ok((callback, hook_runner, clients))
-}
-
 pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolRegistry> {
     let mut base_registry = ToolRegistry::with_defaults();
     for client in params.plugins {
@@ -121,31 +146,6 @@ pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolReg
     root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
 
     Arc::new(root_registry)
-}
-
-pub(crate) async fn build_tools_and_plugins(
-    params: ToolsAndPluginsParams<'_>,
-) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
-    let (callback, hook_runner, clients) = spawn_plugins_and_hooks(
-        params.workdir,
-        params.plugins,
-        params.hooks,
-        params.state_db_path,
-    )
-    .await?;
-    if let Some(tx) = params.hint_tx {
-        callback.set_hint_sender(tx);
-    }
-    let tools = build_tool_registry(ToolRegistryParams {
-        plugins: &clients,
-        skills: params.skills,
-        wire: params.wire,
-        wire_model: params.wire_model,
-        max_turns: params.max_turns,
-        hooks: &hook_runner,
-    });
-    callback.set_tools(Arc::clone(&tools));
-    Ok((tools, hook_runner, clients))
 }
 
 pub(crate) fn build_attachment_resolver(
