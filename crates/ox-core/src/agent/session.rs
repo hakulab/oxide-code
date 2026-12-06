@@ -28,7 +28,7 @@ impl Agent {
                     id: session_id.to_owned(),
                 });
             }
-            guard.load_active_messages(session_id)?
+            guard.load_hydrated_active_messages(session_id)?
         };
 
         self.history.clone_from(&active_messages);
@@ -89,7 +89,7 @@ impl Agent {
                 Some(idx) => guard.fork_session_at_user_turn(session_id, idx)?,
                 None => guard.fork_session(session_id, None)?,
             };
-            let active_messages = guard.load_active_messages(&new_id)?;
+            let active_messages = guard.load_hydrated_active_messages(&new_id)?;
             (new_id, active_messages)
         };
 
@@ -110,7 +110,7 @@ impl Agent {
             } else {
                 guard.rewind_to_user_turn(session_id, user_turn_index)?
             };
-            self.history = guard.load_active_messages(session_id)?;
+            self.history = guard.load_hydrated_active_messages(session_id)?;
             return Ok(deleted);
         }
 

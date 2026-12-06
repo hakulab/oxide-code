@@ -143,7 +143,7 @@ fn resume_session(
     id: String,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let prior_messages = load_active_hydrated_messages(store, &id)?;
+    let prior_messages = load_hydrated_active_messages(store, &id)?;
     writeln!(stderr, "[session] resumed {id}")?;
     Ok(ActiveSession { id, prior_messages })
 }
@@ -166,7 +166,7 @@ fn fork_session(
     let new_id = store
         .fork_session(source_id, None)
         .with_context(|| format!("failed to fork session {source_id}"))?;
-    let prior_messages = load_active_hydrated_messages(store, &new_id)?;
+    let prior_messages = load_hydrated_active_messages(store, &new_id)?;
     writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
     Ok(ActiveSession {
         id: new_id,
@@ -174,17 +174,10 @@ fn fork_session(
     })
 }
 
-fn load_active_hydrated_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
+fn load_hydrated_active_messages(store: &SessionStore, session_id: &str) -> Result<Vec<Message>> {
     store
-        .load_active_messages(session_id)
-        .with_context(|| format!("failed to load active messages for session {session_id}"))?
-        .into_iter()
-        .map(|message| {
-            store
-                .hydrate_message(&message)
-                .with_context(|| format!("failed to hydrate message in session {session_id}"))
-        })
-        .collect()
+        .load_hydrated_active_messages(session_id)
+        .with_context(|| format!("failed to load active messages for session {session_id}"))
 }
 
 /// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.

@@ -680,6 +680,19 @@ impl SessionStore {
         Ok(active)
     }
 
+    /// Loads the active conversation history for `session_id` and resolves any persisted
+    /// [`AttachmentSource::BlobRef`] attachments back into inline [`AttachmentSource::Base64`]
+    /// payloads.
+    pub fn load_hydrated_active_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<Message>, SessionError> {
+        self.load_active_messages(session_id)?
+            .into_iter()
+            .map(|message| self.hydrate_message(&message))
+            .collect()
+    }
+
     /// Loads up to the most recent `limit` active messages for `session_id` in chronological order.
     ///
     /// Respects the latest compaction summary boundary when present.
