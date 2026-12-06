@@ -86,16 +86,6 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 - `ox mcp list [--json]`: List available MCP tools as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
-### `ox clip-serve`
-
-Serves the local workstation OS clipboard (images and plain text) over a `0600` Unix domain socket so remote SSH sessions can paste images and text with `Ctrl+V` / `Alt+V` when `OX_CLIPBOARD_SOCK` points to the forwarded socket.
-
-| Flag              | Description                                                                                                                                   |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--socket <path>` | Path to bind the Unix domain socket (defaults to `$XDG_RUNTIME_DIR/ox-clip.sock`, `$XDG_CACHE_HOME/ox/clip.sock`, or `~/.cache/ox/clip.sock`) |
-
-Forward the socket over SSH using an explicit remote path (OpenSSH `-R` does not expand `~`): `ssh -R /run/user/<uid>/ox-clip.sock:/path/to/local/clip.sock <host>` (or `/home/<user>/.cache/ox/clip.sock:...`), then export `OX_CLIPBOARD_SOCK=/run/user/<uid>/ox-clip.sock` on the remote host.
-
 ## Session Database Path
 
 By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:

@@ -857,8 +857,6 @@ fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
     let Some(TranscriptEntry::System(msg)) = app.entries().last() else {
         panic!("expected system notice for missing remote media path");
     };
-    assert!(msg.contains("OX_CLIPBOARD_SOCK"));
-    assert!(msg.contains("ox clip-serve"));
     assert!(msg.contains("data:image/...;base64,..."));
     assert!(msg.contains("scp"));
 }

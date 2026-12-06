@@ -327,3 +327,38 @@ fn apply_clipboard_paste_outcome_handles_image_text_and_error() {
         Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
     ));
 }
+
+#[tokio::test]
+async fn spawn_clipboard_paste_with_forwards_content_errors_and_panics() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    super::super::spawn_clipboard_paste_with(&tx, || {
+        Ok(crate::clipboard::ClipboardContent::Text(
+            "clipboard text".into(),
+        ))
+    });
+    assert_eq!(
+        rx.recv().await,
+        Some(Ok(crate::clipboard::ClipboardContent::Text(
+            "clipboard text".into()
+        )))
+    );
+
+    super::super::spawn_clipboard_paste_with(&tx, || Err(anyhow::anyhow!("clipboard unavailable")));
+    let err = rx
+        .recv()
+        .await
+        .expect("error outcome")
+        .expect_err("expected error");
+    assert!(err.contains("clipboard unavailable"));
+
+    super::super::spawn_clipboard_paste_with(&tx, || -> anyhow::Result<_> {
+        panic!("simulated clipboard panic");
+    });
+    let panic_err = rx
+        .recv()
+        .await
+        .expect("panic outcome")
+        .expect_err("expected join error");
+    assert!(panic_err.contains("panicked"));
+}

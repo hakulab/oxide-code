@@ -14,11 +14,10 @@ pub use app::{
     SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 pub use clipboard::{
-    CLIPBOARD_SOCK_ENV, ClipboardContent, CopySummary, MAX_CLIPBOARD_SOCKET_BYTES,
-    OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer, copy_to_clipboard, detect_multiplexer,
-    detect_multiplexer_from, format_osc52, format_osc52_for, is_remote_session,
-    is_remote_session_from, is_ssh_session, is_ssh_session_from, read_clipboard,
-    read_clipboard_from_socket, read_local_clipboard, write_clipboard_socket_response,
+    ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
+    copy_to_clipboard, detect_multiplexer, detect_multiplexer_from, format_osc52, format_osc52_for,
+    is_remote_session, is_remote_session_from, is_ssh_session, is_ssh_session_from, read_clipboard,
+    read_local_clipboard,
 };
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,

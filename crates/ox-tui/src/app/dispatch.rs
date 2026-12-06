@@ -76,8 +76,7 @@ impl App {
             if let Some(first) = missing_local.first() {
                 self.push_system_message(format!(
                     "Cannot attach `{}`: file does not exist on this remote host (it looks like a \
-                     local workstation path). Forward your clipboard with `ox clip-serve` and \
-                     `OX_CLIPBOARD_SOCK`, paste a `data:image/...;base64,...` URI, or copy the \
+                     local workstation path). Paste a `data:image/...;base64,...` URI or copy the \
                      file with `scp`.",
                     first.display()
                 ));
