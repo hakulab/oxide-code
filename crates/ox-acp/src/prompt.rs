@@ -118,6 +118,15 @@ impl PromptBlock {
     }
 }
 
+fn filename_from_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim_end_matches('/');
+    let segment = trimmed.split('/').next_back()?;
+    if segment.is_empty() {
+        return None;
+    }
+    percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
+}
+
 fn parse_file_uri(uri: &str) -> Result<PathBuf, String> {
     let Some(rest) = uri.strip_prefix("file://") else {
         return Err(format!(
@@ -136,15 +145,6 @@ fn parse_file_uri(uri: &str) -> Result<PathBuf, String> {
         return Err(format!("empty file path in URI `{uri}`"));
     }
     Ok(PathBuf::from(decoded))
-}
-
-fn filename_from_uri(uri: &str) -> Option<String> {
-    let trimmed = uri.trim_end_matches('/');
-    let segment = trimmed.split('/').next_back()?;
-    if segment.is_empty() {
-        return None;
-    }
-    percent_decode_uri(segment).or_else(|| Some(segment.to_owned()))
 }
 
 fn percent_decode_uri(input: &str) -> Option<String> {

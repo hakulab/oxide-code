@@ -106,200 +106,6 @@ struct HostCompleteResult {
     content: String,
 }
 
-fn plugin_manifest_json() -> Value {
-    json!({
-        "name": PLUGIN_NAME,
-        "version": env!("CARGO_PKG_VERSION"),
-        "tools": [],
-        "commands": [],
-        "compaction": true
-    })
-}
-
-fn default_compaction_prompt(is_incremental: bool) -> String {
-    if is_incremental {
-        formatdoc! {"
-            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
-        "}
-    } else {
-        formatdoc! {"
-            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
-        "}
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let prefix: String = text.chars().take(max_chars).collect();
-    format!("{prefix}\n[truncated]")
-}
-
-fn format_transcript(
-    messages: &[WireMessage],
-    focus: Option<&str>,
-    hook_guidance: Option<&str>,
-) -> String {
-    let mut out = String::new();
-    for msg in messages {
-        let role = match msg.role {
-            WireRole::User => "USER",
-            WireRole::Assistant => "ASSISTANT",
-        };
-        _ = writeln!(out, "[{role}]");
-        for block in &msg.content {
-            match block {
-                WireContentBlock::Text { text } => {
-                    _ = writeln!(out, "{text}");
-                }
-
-                WireContentBlock::ToolCall { name, arguments } => {
-                    _ = writeln!(out, "ToolCall({name}): {arguments}");
-                }
-
-                WireContentBlock::ToolResult {
-                    call_id,
-                    content,
-                    is_error,
-                } => {
-                    let status = if *is_error { "error" } else { "ok" };
-                    let rendered = truncate_chars(content, MAX_TOOL_OUTPUT_CHARS);
-                    _ = writeln!(out, "ToolResult({call_id}, {status}): {rendered}");
-                }
-
-                WireContentBlock::Attachment {
-                    media_type,
-                    filename,
-                } => {
-                    let label = filename.as_deref().unwrap_or("unnamed");
-                    _ = writeln!(out, "[Attachment: {label} ({media_type})]");
-                }
-
-                WireContentBlock::Other => {}
-            }
-        }
-        out.push('\n');
-    }
-
-    if let Some(guidance) = hook_guidance.filter(|s| !s.trim().is_empty()) {
-        _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
-    }
-    if let Some(focus) = focus.filter(|s| !s.trim().is_empty()) {
-        _ = writeln!(out, "User focus instructions:\n{focus}");
-    }
-
-    out
-}
-
-fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
-    if params.is_null() {
-        return Ok(InitializeParams::default());
-    }
-    serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
-}
-
-async fn request_host_complete<R, W>(
-    lines: &mut R,
-    writer: &mut W,
-    callback_id: u64,
-    params: HostCompleteParams,
-) -> std::result::Result<HostCompleteResult, RpcError>
-where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let req_id = Value::from(format!("compaction-{callback_id}"));
-    let params_val = serde_json::to_value(params).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize host/complete params: {err}"))
-    })?;
-    let host_req = Request::new(req_id.clone(), HOST_METHOD_COMPLETE, params_val);
-
-    write_message(writer, &host_req)
-        .await
-        .map_err(|err| RpcError::internal_error(format!("failed to write host/complete: {err}")))?;
-
-    loop {
-        let Some(line) = read_line(lines).await.map_err(|err| {
-            RpcError::internal_error(format!("failed to read host/complete response: {err}"))
-        })?
-        else {
-            return Err(RpcError::internal_error(
-                "host closed connection while awaiting host/complete response",
-            ));
-        };
-
-        let Ok(resp) = serde_json::from_str::<Response>(&line) else {
-            continue;
-        };
-
-        if resp.id != req_id {
-            continue;
-        }
-
-        if let Some(err) = resp.error {
-            return Err(err);
-        }
-
-        let result = resp.result.ok_or_else(|| {
-            RpcError::internal_error("host/complete response missing result payload")
-        })?;
-        return serde_json::from_value(result).map_err(|err| {
-            RpcError::internal_error(format!("invalid host/complete result: {err}"))
-        });
-    }
-}
-
-async fn handle_compaction<R, W>(
-    params: Value,
-    max_tokens: Option<u32>,
-    lines: &mut R,
-    writer: &mut W,
-    next_callback_id: &mut u64,
-) -> std::result::Result<Value, RpcError>
-where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {
-        RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
-    })?;
-
-    let is_incremental = compact.previous_summary.is_some();
-    let system = default_compaction_prompt(is_incremental);
-    let prompt = format_transcript(
-        &compact.messages,
-        compact.focus.as_deref(),
-        compact.hook_guidance.as_deref(),
-    );
-
-    let callback_id = *next_callback_id;
-    *next_callback_id = next_callback_id.saturating_add(1);
-
-    let completed = request_host_complete(
-        lines,
-        writer,
-        callback_id,
-        HostCompleteParams {
-            prompt,
-            system: Some(system),
-            max_tokens,
-        },
-    )
-    .await?;
-
-    Ok(json!({ "summary": completed.content }))
-}
-
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
 where
@@ -369,6 +175,200 @@ where
     }
 
     Ok(())
+}
+
+fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
+    if params.is_null() {
+        return Ok(InitializeParams::default());
+    }
+    serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
+}
+
+fn plugin_manifest_json() -> Value {
+    json!({
+        "name": PLUGIN_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+        "tools": [],
+        "commands": [],
+        "compaction": true
+    })
+}
+
+async fn handle_compaction<R, W>(
+    params: Value,
+    max_tokens: Option<u32>,
+    lines: &mut R,
+    writer: &mut W,
+    next_callback_id: &mut u64,
+) -> std::result::Result<Value, RpcError>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {
+        RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
+    })?;
+
+    let is_incremental = compact.previous_summary.is_some();
+    let system = default_compaction_prompt(is_incremental);
+    let prompt = format_transcript(
+        &compact.messages,
+        compact.focus.as_deref(),
+        compact.hook_guidance.as_deref(),
+    );
+
+    let callback_id = *next_callback_id;
+    *next_callback_id = next_callback_id.saturating_add(1);
+
+    let completed = request_host_complete(
+        lines,
+        writer,
+        callback_id,
+        HostCompleteParams {
+            prompt,
+            system: Some(system),
+            max_tokens,
+        },
+    )
+    .await?;
+
+    Ok(json!({ "summary": completed.content }))
+}
+
+fn default_compaction_prompt(is_incremental: bool) -> String {
+    if is_incremental {
+        formatdoc! {"
+            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
+        "}
+    } else {
+        formatdoc! {"
+            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
+        "}
+    }
+}
+
+fn format_transcript(
+    messages: &[WireMessage],
+    focus: Option<&str>,
+    hook_guidance: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    for msg in messages {
+        let role = match msg.role {
+            WireRole::User => "USER",
+            WireRole::Assistant => "ASSISTANT",
+        };
+        _ = writeln!(out, "[{role}]");
+        for block in &msg.content {
+            match block {
+                WireContentBlock::Text { text } => {
+                    _ = writeln!(out, "{text}");
+                }
+
+                WireContentBlock::ToolCall { name, arguments } => {
+                    _ = writeln!(out, "ToolCall({name}): {arguments}");
+                }
+
+                WireContentBlock::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } => {
+                    let status = if *is_error { "error" } else { "ok" };
+                    let rendered = truncate_chars(content, MAX_TOOL_OUTPUT_CHARS);
+                    _ = writeln!(out, "ToolResult({call_id}, {status}): {rendered}");
+                }
+
+                WireContentBlock::Attachment {
+                    media_type,
+                    filename,
+                } => {
+                    let label = filename.as_deref().unwrap_or("unnamed");
+                    _ = writeln!(out, "[Attachment: {label} ({media_type})]");
+                }
+
+                WireContentBlock::Other => {}
+            }
+        }
+        out.push('\n');
+    }
+
+    if let Some(guidance) = hook_guidance.filter(|s| !s.trim().is_empty()) {
+        _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
+    }
+    if let Some(focus) = focus.filter(|s| !s.trim().is_empty()) {
+        _ = writeln!(out, "User focus instructions:\n{focus}");
+    }
+
+    out
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    format!("{prefix}\n[truncated]")
+}
+
+async fn request_host_complete<R, W>(
+    lines: &mut R,
+    writer: &mut W,
+    callback_id: u64,
+    params: HostCompleteParams,
+) -> std::result::Result<HostCompleteResult, RpcError>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let req_id = Value::from(format!("compaction-{callback_id}"));
+    let params_val = serde_json::to_value(params).map_err(|err| {
+        RpcError::internal_error(format!("failed to serialize host/complete params: {err}"))
+    })?;
+    let host_req = Request::new(req_id.clone(), HOST_METHOD_COMPLETE, params_val);
+
+    write_message(writer, &host_req)
+        .await
+        .map_err(|err| RpcError::internal_error(format!("failed to write host/complete: {err}")))?;
+
+    loop {
+        let Some(line) = read_line(lines).await.map_err(|err| {
+            RpcError::internal_error(format!("failed to read host/complete response: {err}"))
+        })?
+        else {
+            return Err(RpcError::internal_error(
+                "host closed connection while awaiting host/complete response",
+            ));
+        };
+
+        let Ok(resp) = serde_json::from_str::<Response>(&line) else {
+            continue;
+        };
+
+        if resp.id != req_id {
+            continue;
+        }
+
+        if let Some(err) = resp.error {
+            return Err(err);
+        }
+
+        let result = resp.result.ok_or_else(|| {
+            RpcError::internal_error("host/complete response missing result payload")
+        })?;
+        return serde_json::from_value(result).map_err(|err| {
+            RpcError::internal_error(format!("invalid host/complete result: {err}"))
+        });
+    }
 }
 
 #[cfg(test)]

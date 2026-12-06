@@ -134,50 +134,6 @@ impl McpClient {
         Ok(())
     }
 
-    async fn paginate_list<P, T, F>(
-        &self,
-        method: &str,
-        ignore_method_not_found: bool,
-        mut extract: F,
-    ) -> Result<Vec<T>, McpError>
-    where
-        P: DeserializeOwned,
-        F: FnMut(P) -> (Vec<T>, Option<String>),
-    {
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors = HashSet::new();
-        let mut items = Vec::new();
-
-        for _ in 0..MAX_LIST_PAGES {
-            let params = match &cursor {
-                Some(next) => json!({ "cursor": next }),
-                None => json!({}),
-            };
-            let result = match self.request(method, params).await {
-                Ok(val) => val,
-
-                Err(McpError::Rpc {
-                    code: ox_jsonrpc::METHOD_NOT_FOUND,
-                    ..
-                }) if ignore_method_not_found => return Ok(Vec::new()),
-
-                Err(err) => return Err(err),
-            };
-            let page: P = serde_json::from_value(result)?;
-            let (page_items, next_cursor) = extract(page);
-            items.extend(page_items);
-            match next_cursor {
-                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
-                    cursor = Some(next);
-                }
-
-                _ => break,
-            }
-        }
-
-        Ok(items)
-    }
-
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
     pub async fn list_tools(
         &self,
@@ -283,6 +239,50 @@ impl McpClient {
         if let McpTransport::Stdio(stdio) = self.transport {
             stdio.shutdown().await;
         }
+    }
+
+    async fn paginate_list<P, T, F>(
+        &self,
+        method: &str,
+        ignore_method_not_found: bool,
+        mut extract: F,
+    ) -> Result<Vec<T>, McpError>
+    where
+        P: DeserializeOwned,
+        F: FnMut(P) -> (Vec<T>, Option<String>),
+    {
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut items = Vec::new();
+
+        for _ in 0..MAX_LIST_PAGES {
+            let params = match &cursor {
+                Some(next) => json!({ "cursor": next }),
+                None => json!({}),
+            };
+            let result = match self.request(method, params).await {
+                Ok(val) => val,
+
+                Err(McpError::Rpc {
+                    code: ox_jsonrpc::METHOD_NOT_FOUND,
+                    ..
+                }) if ignore_method_not_found => return Ok(Vec::new()),
+
+                Err(err) => return Err(err),
+            };
+            let page: P = serde_json::from_value(result)?;
+            let (page_items, next_cursor) = extract(page);
+            items.extend(page_items);
+            match next_cursor {
+                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
+                    cursor = Some(next);
+                }
+
+                _ => break,
+            }
+        }
+
+        Ok(items)
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
