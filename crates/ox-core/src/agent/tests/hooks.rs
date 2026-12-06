@@ -7,7 +7,7 @@ use tempfile::tempdir;
 use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason};
 use super::{FixedPermissionHandler, GatedStreamWire, sh_hook};
 use crate::client::{ResponseEvent, StopReason, Wire};
-use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
+use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message};
 use crate::test_support::ScriptedWire;
 use crate::tools::{ToolContext, ToolRegistry};
@@ -33,28 +33,16 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
     ]));
 
     let hooks = HookRunner::new(vec![
-        HookConfig {
-            event: HookEvent::PreToolUse,
-            matcher: Some("write".into()),
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "printf 'writes disabled\\n' >&2; exit 2".into(),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        },
-        HookConfig {
-            event: HookEvent::Stop,
-            matcher: None,
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("printf 'stopped' > '{}'", stop_marker.display()),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        },
+        sh_hook(
+            HookEvent::PreToolUse,
+            Some("write"),
+            "printf 'writes disabled\\n' >&2; exit 2",
+        ),
+        sh_hook(
+            HookEvent::Stop,
+            None,
+            format!("printf 'stopped' > '{}'", stop_marker.display()),
+        ),
     ]);
 
     let agent = Agent::new(
@@ -102,28 +90,16 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
     ]));
 
     let hooks = HookRunner::new(vec![
-        HookConfig {
-            event: HookEvent::PreToolUse,
-            matcher: Some("write".into()),
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#.into(),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        },
-        HookConfig {
-            event: HookEvent::PostToolUse,
-            matcher: Some("write".into()),
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("cat > '{}'", post_marker.display()),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        },
+        sh_hook(
+            HookEvent::PreToolUse,
+            Some("write"),
+            r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#,
+        ),
+        sh_hook(
+            HookEvent::PostToolUse,
+            Some("write"),
+            format!("cat > '{}'", post_marker.display()),
+        ),
     ]);
 
     let agent = Agent::new(
@@ -259,29 +235,19 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     let end_marker = dir.path().join("ended.txt");
     let wire = Arc::new(ScriptedWire::new(Vec::new()));
 
+    let mut block_prompt = sh_hook(
+        HookEvent::UserPromptSubmit,
+        None,
+        "printf 'disallowed prompt\\n' >&2; exit 1",
+    );
+    block_prompt.on_error = HookErrorPolicy::Block;
     let hooks = HookRunner::new(vec![
-        HookConfig {
-            event: HookEvent::UserPromptSubmit,
-            matcher: None,
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "printf 'disallowed prompt\\n' >&2; exit 1".into(),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::Block,
-        },
-        HookConfig {
-            event: HookEvent::SessionEnd,
-            matcher: None,
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("printf 'ended' > '{}'", end_marker.display()),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        },
+        block_prompt,
+        sh_hook(
+            HookEvent::SessionEnd,
+            None,
+            format!("printf 'ended' > '{}'", end_marker.display()),
+        ),
     ]);
 
     let agent = Agent::new(
@@ -306,13 +272,11 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
 }
 
 fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
-    HookRunner::new(vec![HookConfig {
-        event: HookEvent::PermissionRequest,
-        matcher: Some(matcher.into()),
-        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }])
+    HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some(matcher),
+        script,
+    )])
 }
 
 fn single_read_tool_wire() -> Arc<dyn Wire> {
@@ -438,17 +402,11 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
 #[tokio::test]
 async fn pre_compact_hook_returns_compaction_guidance() {
     let dir = tempdir().expect("create tempdir");
-    let compact_hooks = HookRunner::new(vec![HookConfig {
-        event: HookEvent::PreCompact,
-        matcher: None,
-        command: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"printf '{"systemMessage":"Keep error traces."}'"#.into(),
-        ],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }]);
+    let compact_hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::PreCompact,
+        None,
+        r#"printf '{"systemMessage":"Keep error traces."}'"#,
+    )]);
     let agent = Agent::new(
         Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
         Arc::new(ToolRegistry::new()),

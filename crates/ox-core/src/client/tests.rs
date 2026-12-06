@@ -65,45 +65,49 @@ fn reasoning_effort_parses_and_formats() {
 }
 
 #[test]
-fn build_http_client_loads_extra_ca_certs() {
-    let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
-    file.write_all(TEST_CA_PEM.as_bytes()).expect("write pem");
+fn build_http_client_validates_extra_ca_certs() {
+    let mut valid_file = tempfile::NamedTempFile::new().expect("create temp pem");
+    valid_file
+        .write_all(TEST_CA_PEM.as_bytes())
+        .expect("write pem");
 
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.extra_ca_certs.push(file.path().to_path_buf());
-    cfg.no_proxy = true;
+    let mut invalid_file = tempfile::NamedTempFile::new().expect("create temp pem");
+    invalid_file
+        .write_all(
+            indoc! {"
+                -----BEGIN CERTIFICATE-----
+                !!!not-base64!!!
+                -----END CERTIFICATE-----
+            "}
+            .as_bytes(),
+        )
+        .expect("write invalid pem");
 
-    build_http_client(&cfg).expect("client should build with extra_ca_certs");
-}
+    let cases = [
+        ("valid pem", valid_file.path().to_path_buf(), true),
+        (
+            "missing file",
+            PathBuf::from("/nonexistent/path/to/ca.pem"),
+            false,
+        ),
+        ("invalid pem", invalid_file.path().to_path_buf(), false),
+    ];
 
-#[test]
-fn build_http_client_errors_on_missing_ca_cert() {
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.extra_ca_certs
-        .push(PathBuf::from("/nonexistent/path/to/ca.pem"));
+    for (label, cert_path, expect_ok) in cases {
+        let mut cfg = test_provider_config(ProviderWire::Google);
+        cfg.extra_ca_certs.push(cert_path);
+        cfg.no_proxy = true;
 
-    let err = build_http_client(&cfg).expect_err("missing cert must fail");
-    assert!(matches!(err, ClientError::CaCert { .. }));
-}
-
-#[test]
-fn build_http_client_errors_on_invalid_ca_cert_pem() {
-    let mut file = tempfile::NamedTempFile::new().expect("create temp pem");
-    file.write_all(
-        indoc! {"
-            -----BEGIN CERTIFICATE-----
-            !!!not-base64!!!
-            -----END CERTIFICATE-----
-        "}
-        .as_bytes(),
-    )
-    .expect("write invalid pem");
-
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.extra_ca_certs.push(file.path().to_path_buf());
-
-    let err = build_http_client(&cfg).expect_err("invalid pem must fail");
-    assert!(matches!(err, ClientError::CaCert { .. }));
+        let result = build_http_client(&cfg);
+        if expect_ok {
+            result.unwrap_or_else(|e| panic!("case `{label}` expected Ok, got {e:?}"));
+        } else {
+            assert!(
+                matches!(result, Err(ClientError::CaCert { .. })),
+                "case `{label}` expected CaCert error"
+            );
+        }
+    }
 }
 
 #[test]

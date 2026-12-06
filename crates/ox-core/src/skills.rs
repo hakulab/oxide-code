@@ -491,33 +491,39 @@ mod tests {
     }
 
     #[test]
-    fn format_skill_prompt_omits_trailing_section_when_args_empty() {
-        let prompt = format_skill_prompt("review", "\nCheck edge cases.\n", "");
-        assert_eq!(
-            prompt,
-            indoc! {r#"
-                <skill name="review">
-                Check edge cases.
-                </skill>
-            "#}
-            .trim_end()
-        );
-    }
+    fn format_skill_prompt_handles_empty_and_non_empty_args() {
+        let cases = [
+            (
+                "empty args",
+                "",
+                indoc! {r#"
+                    <skill name="review">
+                    Check edge cases.
+                    </skill>
+                "#}
+                .trim_end(),
+            ),
+            (
+                "non-empty args",
+                "focus on auth",
+                indoc! {r#"
+                    <skill name="review">
+                    Check edge cases.
+                    </skill>
 
-    #[test]
-    fn format_skill_prompt_appends_non_empty_args() {
-        let prompt = format_skill_prompt("review", "\nCheck edge cases.\n", "focus on auth");
-        assert_eq!(
-            prompt,
-            indoc! {r#"
-                <skill name="review">
-                Check edge cases.
-                </skill>
+                    focus on auth
+                "#}
+                .trim_end(),
+            ),
+        ];
 
-                focus on auth
-            "#}
-            .trim_end()
-        );
+        for (label, args, expected) in cases {
+            assert_eq!(
+                format_skill_prompt("review", "\nCheck edge cases.\n", args),
+                expected,
+                "case `{label}`"
+            );
+        }
     }
 
     #[test]
@@ -856,17 +862,15 @@ mod tests {
             .expect_err("unknown skill error");
         assert!(matches!(unknown, ToolError::PreconditionFailed(msg) if msg.contains("nope")));
 
-        let empty = tool
-            .execute(&ctx, json!({ "name": "   " }))
-            .await
-            .expect_err("empty name error");
-        assert!(matches!(empty, ToolError::InvalidArgs(_)));
-
-        let invalid = tool
-            .execute(&ctx, json!({}))
-            .await
-            .expect_err("missing field error");
-        assert!(matches!(invalid, ToolError::InvalidArgs(_)));
+        let invalid_cases = [
+            ("blank name", json!({ "name": "   " })),
+            ("missing field", json!({})),
+            ("unknown field", json!({ "name": "rust", "extra": true })),
+        ];
+        for (label, args) in invalid_cases {
+            let err = tool.execute(&ctx, args).await.expect_err(label);
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 
     #[test]
@@ -1014,19 +1018,5 @@ mod tests {
         assert!(skill.matches_tool_call("bash", Some("src/lib.rs")));
         assert!(skill.matches_tool_call("write", None));
         assert!(!skill.matches_tool_call("bash", Some("README.md")));
-    }
-
-    #[tokio::test]
-    async fn load_skill_tool_rejects_unknown_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = Arc::new(SkillRegistry::new());
-        let tool = LoadSkillTool::new(registry);
-        let ctx = ToolContext::new(dir.path());
-
-        let err = tool
-            .execute(&ctx, json!({ "name": "rust", "extra": true }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

@@ -1,11 +1,16 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::PermissionHandler;
+use super::{Agent, AgentConfig, PermissionHandler};
 use crate::client::{ClientError, ResponseEvent, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
+use crate::message::Message;
+use crate::session::SessionStore;
+use crate::test_support::ScriptedWire;
+use crate::tools::{ToolContext, ToolRegistry};
 
 mod compaction;
 mod core;
@@ -13,6 +18,39 @@ mod hooks;
 mod session;
 mod skills;
 mod steering;
+
+fn empty_agent(cwd: &Path) -> Agent {
+    Agent::new(
+        Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(cwd),
+        AgentConfig::new("mock-model"),
+    )
+}
+
+fn seeded_session_store(
+    session_id: &str,
+    title: &str,
+    messages: &[Message],
+    compaction: Option<(i64, &str)>,
+) -> Arc<Mutex<SessionStore>> {
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session(session_id, title, "mock-model", "/work")
+            .unwrap();
+        for message in messages {
+            guard.append_message(session_id, message).unwrap();
+        }
+        if let Some((up_to_seq, summary)) = compaction {
+            guard
+                .record_compaction(session_id, up_to_seq, summary, "manual")
+                .unwrap();
+        }
+    }
+    store
+}
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
     HookConfig {

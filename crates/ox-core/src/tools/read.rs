@@ -176,28 +176,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_rejects_empty_path_and_zero_offset_or_limit() {
+    async fn read_rejects_invalid_args() {
         let dir = tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let tool = ReadTool;
 
-        let err = tool
-            .execute(&ctx, json!({ "path": "   " }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-
-        let err = tool
-            .execute(&ctx, json!({ "path": "x.txt", "offset": 0 }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-
-        let err = tool
-            .execute(&ctx, json!({ "path": "x.txt", "limit": 0 }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
+        let cases = [
+            ("blank path", json!({ "path": "   " })),
+            ("zero offset", json!({ "path": "x.txt", "offset": 0 })),
+            ("zero limit", json!({ "path": "x.txt", "limit": 0 })),
+            ("unknown field", json!({ "path": "a.txt", "extra": 1 })),
+        ];
+        for (label, args) in cases {
+            let err = tool.execute(&ctx, args).await.expect_err(label);
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 
     #[tokio::test]
@@ -241,18 +234,5 @@ mod tests {
             .unwrap();
         assert!(out.content.ends_with(TRUNCATION_NOTICE));
         assert!(out.content.len() <= MAX_OUTPUT_BYTES + TRUNCATION_NOTICE.len());
-    }
-
-    #[tokio::test]
-    async fn read_rejects_unknown_fields() {
-        let dir = tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let tool = ReadTool;
-
-        let err = tool
-            .execute(&ctx, json!({ "path": "a.txt", "extra": 1 }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

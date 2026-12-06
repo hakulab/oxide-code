@@ -127,31 +127,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_rejects_empty_path() {
+    async fn write_rejects_invalid_args() {
         let dir = tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let tool = WriteTool;
 
-        let err = tool
-            .execute(&ctx, json!({ "path": "   ", "content": "new" }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-    }
-
-    #[tokio::test]
-    async fn write_rejects_unknown_fields() {
-        let dir = tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let tool = WriteTool;
-
-        let err = tool
-            .execute(
-                &ctx,
+        let cases = [
+            ("blank path", json!({ "path": "   ", "content": "new" })),
+            (
+                "unknown field",
                 json!({ "path": "a.txt", "content": "new", "extra": true }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
+            ),
+        ];
+        for (label, args) in cases {
+            let err = tool.execute(&ctx, args).await.expect_err(label);
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 }

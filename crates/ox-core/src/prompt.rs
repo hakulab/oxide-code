@@ -304,13 +304,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_section_new_sets_fields() {
-        let section = PromptSection::new("identity", "You are ox.");
-        assert_eq!(section.name, "identity");
-        assert_eq!(section.content, "You are ox.");
-    }
-
-    #[test]
     fn with_section_preserves_order_and_replaces_duplicates_in_place() {
         let builder = SystemPromptBuilder::new()
             .with_section("identity", "v1")

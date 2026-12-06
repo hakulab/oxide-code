@@ -537,7 +537,7 @@ mod tests {
     use crate::config::ProviderWire;
     use crate::message::Role;
     use crate::plugin::{PluginManifest, RpcError};
-    use crate::test_support::{ScriptedPlugin, ScriptedReply};
+    use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
     fn test_model(
         modalities: Vec<InputModality>,
@@ -571,15 +571,8 @@ mod tests {
     ) -> Arc<crate::plugin::PluginClient> {
         let reply = reply_text.to_owned();
         let manifest = PluginManifest {
-            name: name.into(),
-            version: "0.1.0".into(),
-            tools: Vec::new(),
-            commands: Vec::new(),
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
             attachment_converters: patterns.into_iter().map(str::to_owned).collect(),
-            hints: Vec::new(),
-            compaction: false,
+            ..test_manifest(name)
         };
         Arc::new(
             ScriptedPlugin::new(manifest)
@@ -762,15 +755,8 @@ mod tests {
             converter_plugin("default-converter", vec!["application/pdf"], "default").await;
         let custom_converter = converter_plugin("custom-converter", vec![], "custom").await;
         let failing_manifest = PluginManifest {
-            name: "broken-converter".into(),
-            version: "0.1.0".into(),
-            tools: Vec::new(),
-            commands: Vec::new(),
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
             attachment_converters: vec!["video/*".into()],
-            hints: Vec::new(),
-            compaction: false,
+            ..test_manifest("broken-converter")
         };
         let failing_converter = Arc::new(
             ScriptedPlugin::new(failing_manifest)
@@ -913,15 +899,8 @@ mod tests {
         let model = test_model(vec![InputModality::Text, InputModality::Image], Some(6));
         let empty_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "empty-converter".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
                 attachment_converters: vec!["application/pdf".into()],
-                hints: Vec::new(),
-                compaction: false,
+                ..test_manifest("empty-converter")
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({ "blocks": [] }))
@@ -932,15 +911,8 @@ mod tests {
         );
         let unsupported_out = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "bad-mime-converter".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
                 attachment_converters: vec!["video/*".into()],
-                hints: Vec::new(),
-                compaction: false,
+                ..test_manifest("bad-mime-converter")
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({
@@ -957,15 +929,8 @@ mod tests {
         );
         let oversized_out = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "big-out-converter".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
                 attachment_converters: vec!["audio/*".into()],
-                hints: Vec::new(),
-                compaction: false,
+                ..test_manifest("big-out-converter")
             })
             .on_request("attachment/convert", |_| {
                 ScriptedReply::Result(json!({

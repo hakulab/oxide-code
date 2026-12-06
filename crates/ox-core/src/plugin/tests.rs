@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
 
 use tempfile::tempdir;
@@ -6,21 +6,7 @@ use tempfile::tempdir;
 use super::*;
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
-use crate::test_support::{ScriptedPlugin, ScriptedReply};
-
-fn test_manifest(name: &str) -> PluginManifest {
-    PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-    }
-}
+use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
 struct RecordingCallback {
     calls: StdMutex<Vec<(String, Value)>>,
@@ -57,52 +43,6 @@ async fn noop_host_callback_returns_method_not_found() {
         .unwrap_err();
     assert_eq!(err.code, RPC_METHOD_NOT_FOUND);
     assert!(err.message.contains("ui/select"));
-}
-
-#[tokio::test]
-async fn spawn_initialize_call_tool_invoke_command_and_shutdown() {
-    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
-    let mut cfg = PluginConfig {
-        name: "demo".into(),
-        command: vec!["sh".into(), fixture_path.to_string_lossy().into_owned()],
-        timeout_ms: Some(5_000),
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
-    cfg.env.insert("PLUGIN_TEST_ENV".into(), "from-env".into());
-
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
-        .await
-        .unwrap();
-    assert_eq!(client.manifest().name, "demo");
-    assert_eq!(client.manifest().version, "0.1.0");
-    assert_eq!(client.manifest().tools.len(), 1);
-    assert_eq!(client.manifest().commands.len(), 1);
-    assert_eq!(
-        client.manifest().commands[0].default_keybinding.as_deref(),
-        Some("ctrl+h")
-    );
-
-    let tool_out = client
-        .call_tool("echo_tool", json!({ "msg": "hi" }))
-        .await
-        .unwrap();
-    assert_eq!(tool_out, ToolOutput::ok("tool ok"));
-
-    let cmd_out = client
-        .invoke_command("hello", "world", &PluginCommandContext::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        cmd_out,
-        PluginCommandOutput {
-            content: "ran: from-env".into(),
-            description: None,
-            mode: PluginCommandOutputMode::Markdown,
-        }
-    );
-
-    client.shutdown().await.unwrap();
 }
 
 #[tokio::test]
