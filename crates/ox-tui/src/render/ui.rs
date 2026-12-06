@@ -194,16 +194,7 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(
-                    app,
-                    ctx,
-                    &config.input,
-                    &config.glyphs.attachment,
-                    ascii,
-                    frame,
-                    area,
-                    &mut hits,
-                );
+                input::render_input(app, ctx, config, frame, area, &mut hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
@@ -273,10 +264,12 @@ fn render_fullscreen(
 
         FullscreenMode::Resume(state) => {
             resume::render_resume(
-                app,
-                state,
-                ctx,
-                config,
+                resume::ResumeRenderCtx {
+                    app,
+                    state,
+                    render: ctx,
+                    config,
+                },
                 frame,
                 content_area,
                 footer_area,

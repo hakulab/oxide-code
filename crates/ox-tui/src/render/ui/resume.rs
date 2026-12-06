@@ -23,34 +23,21 @@ use crate::style::theme::RenderCtx;
 const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
 #[derive(Clone, Copy)]
-struct ResumeRenderCtx<'a> {
-    app: &'a App,
-    state: &'a ResumeState,
-    render: RenderCtx<'a>,
-    config: &'a TuiConfig,
+pub(super) struct ResumeRenderCtx<'a> {
+    pub(super) app: &'a App,
+    pub(super) state: &'a ResumeState,
+    pub(super) render: RenderCtx<'a>,
+    pub(super) config: &'a TuiConfig,
 }
 
 /// Renders the fullscreen `/resume` session picker into `content_area` and `footer_area`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "fullscreen renderer takes app state, layout areas, frame, and hit map"
-)]
 pub(super) fn render_resume(
-    app: &App,
-    state: &ResumeState,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
+    view: ResumeRenderCtx<'_>,
     frame: &mut Frame,
     content_area: Rect,
     footer_area: Rect,
     hits: &mut HitMap,
 ) {
-    let view = ResumeRenderCtx {
-        app,
-        state,
-        render: ctx,
-        config,
-    };
     let (search_area, top_divider, body_area, bottom_divider) = if content_area.height >= 4 {
         let [search, top, body, bottom] = Layout::vertical([
             Constraint::Length(1),
@@ -66,11 +53,11 @@ pub(super) fn render_resume(
         (search, None, body, None)
     };
 
-    let filtered = state.filtered_sessions(app.cwd());
+    let filtered = view.state.filtered_sessions(view.app.cwd());
     let selected_idx = if filtered.is_empty() {
         0
     } else {
-        state.selected.min(filtered.len() - 1)
+        view.state.selected.min(filtered.len() - 1)
     };
     let selected_session = filtered.get(selected_idx).copied();
 
@@ -83,7 +70,7 @@ pub(super) fn render_resume(
         render_session_list(view, &filtered, selected_idx, frame, list_area, hits);
         render_preview_pane(view, selected_session, true, frame, preview_area, hits);
         Some(preview_area.x)
-    } else if state.show_preview {
+    } else if view.state.show_preview {
         render_preview_pane(view, selected_session, false, frame, body_area, hits);
         None
     } else {
