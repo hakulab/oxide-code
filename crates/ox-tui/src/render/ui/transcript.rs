@@ -6,10 +6,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{ASCII_BORDER_SET, inset_horizontal, running_tool_glyph};
+use super::{bordered_block, inset_horizontal, running_tool_glyph};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
@@ -62,10 +62,7 @@ fn prepare_transcript_frame<'a>(
 ) -> PreparedTranscript<'a> {
     let ascii = config.glyphs.is_ascii();
     let (render_area, content_rect, block) = if config.chrome.transcript_border {
-        let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
-        if ascii {
-            block = block.border_set(ASCII_BORDER_SET);
-        }
+        let block = bordered_block(Borders::ALL, true, ctx.theme.chrome.border, ascii, 1);
         let inner = block.inner(area);
         (area, inner, Some(block))
     } else {

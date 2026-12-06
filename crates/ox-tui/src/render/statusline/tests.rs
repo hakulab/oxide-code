@@ -478,14 +478,13 @@ fn build_statusline_supports_pill_style_unicode_ascii_and_narrow_widths() {
     }));
     app.submit_user_message("hi".into(), Vec::new());
 
-    // Unicode mode: 1-cell left+right margin, rounded pill caps, and 1-cell Unicode icons.
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
     let text = line_text(&line);
-    assert!(text.starts_with(" \u{e0b6}gemini-4\u{e0b4}"));
+    assert!(text.starts_with("\u{e0b6}gemini-4\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◕ 62%\u{e0b4}"));
     assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
-    assert_eq!(line.width(), 79);
+    assert_eq!(line.width(), 80);
 
     // Model pill uses overlay.selected bg + fg + BOLD.
     let model_span = line
@@ -571,10 +570,8 @@ fn render_statusline_uses_transparent_track_only_for_pill_style() {
         })
         .expect("draw pill statusline");
     let pill_buf = pill_term.backend().buffer();
-    assert_eq!(pill_buf[(0, 0)].symbol(), " ");
+    assert_eq!(pill_buf[(0, 0)].symbol(), "\u{e0b6}");
     assert_eq!(pill_buf[(0, 0)].bg, Color::Reset);
-    assert_eq!(pill_buf[(1, 0)].symbol(), "\u{e0b6}");
-    assert_eq!(pill_buf[(1, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].bg, Color::Reset);
     assert_eq!(pill_buf[(39, 0)].fg, expected_fg);
 
@@ -825,15 +822,15 @@ fn build_statusline_right_only_and_reclaimed_width_fit_narrow_bounds() {
         ..Usage::default()
     }));
 
-    let line = build_statusline(&reclaimed_app, render_ctx(&theme, false), 14);
+    let line = build_statusline(&reclaimed_app, render_ctx(&theme, false), 12);
     let text = line_text(&line);
-    assert!(line.width() <= 14, "width=14, text={text:?}");
+    assert!(line.width() <= 12, "width=12, text={text:?}");
     assert!(
         text.contains("claude-so…"),
         "expected dropped Context width to be reclaimed by Model, got {text:?}"
     );
     assert!(
         !text.contains("62%"),
-        "Context should be dropped at width=14"
+        "Context should be dropped at width=12"
     );
 }

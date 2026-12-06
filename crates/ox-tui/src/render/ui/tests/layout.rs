@@ -22,8 +22,7 @@ fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
     assert!(screen.contains("gemini-4-hydrogen"));
     assert!(screen.contains("◐ 0k"));
     assert!(!screen.contains("idle"));
-    // horizontal margin (1) + padding_x (0) + prompt width (2) = x=3
-    assert_eq!(cursor.x, 3);
+    assert_eq!(cursor.x, 2);
 }
 
 #[test]
@@ -66,8 +65,7 @@ fn render_respects_configurable_slots_chrome_and_input_borders() {
     assert!(screen.contains("╭─ ▸ ✓ read"));
     assert!(screen.contains("ox> world"));
     assert!(screen.contains("Enter send"));
-    // Rounded border (1) + padding_x (0) + prompt width (2) = x=3
-    assert_eq!(cursor.x, 3);
+    assert_eq!(cursor.x, 4);
 }
 
 #[test]
@@ -214,12 +212,12 @@ fn render_input_border_styles_and_cursor_positioning() {
             "❯ ",
             1,
             '─',
-            4,
+            3,
             11,
         ),
-        ("rounded", InputBorderStyle::Rounded, "» ", 2, '╭', 5, 11),
-        ("plain", InputBorderStyle::Plain, "> ", 1, '┌', 4, 11),
-        ("none", InputBorderStyle::None, "$ ", 2, ' ', 5, 12),
+        ("rounded", InputBorderStyle::Rounded, "» ", 2, '╭', 6, 11),
+        ("plain", InputBorderStyle::Plain, "> ", 1, '┌', 5, 11),
+        ("none", InputBorderStyle::None, "$ ", 2, ' ', 4, 12),
     ];
 
     for (name, border, prompt, padding_x, border_glyph, base_x, expected_y) in cases {
@@ -346,17 +344,13 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
     let (_, cursor) = render_with_cursor(&app, 12, 12);
-    // Layout height 12: transcript (7) + input (4, rows 7..11, content rows 8..10) + status (1).
-    // 1-cell left margin shifts content_area.x to 1: 1 + 9 = 10.
-    assert_eq!(cursor, Position::new(10, 9));
+    assert_eq!(cursor, Position::new(9, 9));
 
-    // Move cursor inside "world" ("hello wo|rld foo"): "world" wraps onto row 1 because of the
-    // characters after the cursor, so the cursor must stay on row 1 at col 1 + 2 = 3.
     for _ in 0..7 {
         app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     }
     let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(mid_cursor, Position::new(3, 9));
+    assert_eq!(mid_cursor, Position::new(2, 9));
 }
 
 #[test]
@@ -560,7 +554,7 @@ fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs
 }
 
 #[test]
-fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
+fn render_aligns_main_surfaces_on_col_0_and_statusline_edges() {
     use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
 
     let with_status = |style| {
@@ -571,9 +565,9 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
         .with_style(style)
     };
 
-    for (style, expected_status_first, expected_status_last) in [
-        (StatusLineStyle::Pill, '\u{e0b6}', '\u{e0b4}'),
-        (StatusLineStyle::Plain, 'g', 'g'),
+    for (style, expected_first_col, expected_first_ch, expected_last_col, expected_last_ch) in [
+        (StatusLineStyle::Pill, 0, '\u{e0b6}', 79, '\u{e0b4}'),
+        (StatusLineStyle::Plain, 1, 'g', 78, 'g'),
     ] {
         let mut app = App::new("gemini-4-hydrogen").with_statusline(with_status(style));
         app.submit_user_message("hello world".into(), Vec::new());
@@ -589,7 +583,7 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
             .chars()
             .position(|c| c == '❯')
             .expect("transcript prompt glyph");
-        assert_eq!(transcript_prompt_col, 1, "{style:?}: transcript ❯ at col 1");
+        assert_eq!(transcript_prompt_col, 0, "{style:?}: transcript ❯ at col 0");
 
         let activity_row = rows
             .iter()
@@ -599,9 +593,8 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
             .chars()
             .position(|c| c == '⣾')
             .expect("activity spinner glyph");
-        assert_eq!(activity_col, 1, "{style:?}: activity spinner at col 1");
+        assert_eq!(activity_col, 0, "{style:?}: activity spinner at col 0");
 
-        // Top and bottom input rules span full width edge-to-edge (col 0 .. 80).
         let rule_rows: Vec<&&str> = rows
             .iter()
             .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
@@ -616,32 +609,36 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
             .chars()
             .position(|c| c == '❯')
             .expect("input prompt glyph");
-        assert_eq!(input_prompt_col, 1, "{style:?}: input ❯ at col 1");
+        assert_eq!(input_prompt_col, 0, "{style:?}: input ❯ at col 0");
 
         let status_row = rows.last().expect("statusline row");
         let status_first_col = status_row
             .chars()
             .position(|c| c != ' ')
             .expect("non-space statusline cell");
-        assert_eq!(status_first_col, 1, "{style:?}: statusline starts at col 1");
         assert_eq!(
-            status_row.chars().nth(1),
-            Some(expected_status_first),
-            "{style:?}: statusline first char at col 1"
+            status_first_col, expected_first_col,
+            "{style:?}: statusline start col"
         );
         assert_eq!(
-            status_row.chars().nth(78),
-            Some(expected_status_last),
-            "{style:?}: statusline content ends at col 78 (1-cell right inset)"
+            status_row.chars().nth(expected_first_col),
+            Some(expected_first_ch),
+            "{style:?}: statusline first char"
         );
         assert_eq!(
-            status_row.chars().last(),
-            Some(' '),
-            "{style:?}: 1-cell right margin on statusline"
+            status_row.chars().nth(expected_last_col),
+            Some(expected_last_ch),
+            "{style:?}: statusline last char"
         );
+        if style == StatusLineStyle::Plain {
+            assert_eq!(
+                status_row.chars().last(),
+                Some(' '),
+                "plain statusline keeps 1-cell right bar padding"
+            );
+        }
     }
 
-    // Powerline statusline stays full-bleed edge-to-edge (col 0 .. width).
     let mut pl_app =
         App::new("gemini-4-hydrogen").with_statusline(with_status(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hello world".into(), Vec::new());
@@ -677,7 +674,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
         .expect("input top border row");
     assert_eq!(activity_y + 1, input_top_rule_y);
-    assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(1));
+    assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(0));
 
     let status_row = rows.last().expect("statusline row");
     assert!(!status_row.contains("thinking"));

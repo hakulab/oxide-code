@@ -100,4 +100,7 @@ else
   nix shell nixpkgs#resvg nixpkgs#libwebp -c bash -euo pipefail -c render_with_tools
 fi
 
-OX_UPDATE_TUI_PREVIEWS=1 cargo test -p ox-tui --test tui_previews
+cp "${tmp_root}/previews.sha256" docs/assets/previews.sha256
+cp "${tmp_root}/ox-demo.sha256" docs/assets/demo/ox-demo.sha256
+
+cargo test -p ox-tui --test tui_previews

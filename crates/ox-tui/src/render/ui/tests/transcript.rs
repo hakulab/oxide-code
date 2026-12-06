@@ -50,7 +50,7 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
 
     let compact_screen = render_to_string(&app, 90, 24);
     assert!(compact_screen.contains("❯ check files"));
-    assert!(compact_screen.contains("   line two"));
+    assert!(compact_screen.contains("  line two"));
     assert!(compact_screen.contains("▎ reading repo"));
     assert!(compact_screen.contains("▸ ✓ read  first line"));
     assert!(!compact_screen.contains("second line"));

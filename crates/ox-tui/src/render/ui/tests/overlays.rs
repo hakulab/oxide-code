@@ -144,7 +144,7 @@ fn render_palette_overlay_aligns_description_column() {
     let rendered = render_to_string(&app, 100, 24);
     let entry_lines: Vec<&str> = rendered
         .lines()
-        .filter(|line| line.contains("│    ") || line.contains("│  > "))
+        .filter(|line| line.contains("│   ") || line.contains("│ > "))
         .collect();
     assert!(
         entry_lines.len() >= 2,
@@ -155,8 +155,8 @@ fn render_palette_overlay_aligns_description_column() {
         .iter()
         .map(|line| {
             let after_prefix = line
-                .split_once("│  > ")
-                .or_else(|| line.split_once("│    "))
+                .split_once("│ > ")
+                .or_else(|| line.split_once("│   "))
                 .expect("palette row prefix")
                 .1;
             let trimmed_start = after_prefix.find("  ").expect("gap before description");

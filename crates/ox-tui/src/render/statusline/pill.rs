@@ -31,31 +31,26 @@ pub(super) fn render_pill_bar(
         &mut left_slots,
         &mut right_slots,
         FitBudget {
-            available: usize::from(ctx.width).saturating_sub(2),
+            available: usize::from(ctx.width),
             sep_width: 1,
             min_gap: 1,
             ascii: ctx.ascii,
         },
     );
 
-    let (left_spans, mut left_hits) = build_pill_spans(&left_slots, ctx, theme);
+    let (mut spans, mut left_hits) = build_pill_spans(&left_slots, ctx, theme);
     let (right_spans, mut right_hits) = build_pill_spans(&right_slots, ctx, theme);
-    if left_spans.is_empty() && right_spans.is_empty() {
+    if spans.is_empty() && right_spans.is_empty() {
         return (Line::default(), Vec::new());
     }
 
-    let min_gap = usize::from(!left_spans.is_empty());
-    let mut spans = Vec::with_capacity(left_spans.len() + 1);
-    spans.push(Span::styled(" ", bar_style));
-    shift_hit_spans(&mut left_hits, 1);
-    spans.extend(left_spans);
-
+    let min_gap = usize::from(!spans.is_empty());
     let right_start = append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
             width: ctx.width,
-            trailing_pad: 1,
+            trailing_pad: 0,
             min_gap,
             gap_style: Some(bar_style),
         },
