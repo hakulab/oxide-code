@@ -1,6 +1,6 @@
 ---
 name: tui-previews
-description: Design, regenerate, and visually inspect deterministic Maple Mono NF lossless WebP previews and animated hero demo for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview scenes.
+description: Design, regenerate, and visually inspect deterministic lossless WebP previews and animated hero demo for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview scenes.
 ---
 
 # TUI Previews
@@ -25,7 +25,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
    - Code block gutters align cleanly with the language label and highlighted code lines.
    - Blank lines separate adjacent Markdown blocks so nothing crowds the line above it.
    - The prompt (`❯`) aligns with the left edge of the transcript.
-   - Inline code pills, links, overlays, Nerd Font icons, context progress slice, and statusline pill/powerline caps have readable contrast, exact background alignment, and no clipping.
+   - Inline code pills, links, overlays, Nerd Font icons, context progress slice, and statusline pill / powerline caps have readable contrast, exact background alignment, and no clipping.
 
 4. **Iterate until clean**. Adjust `ox-tui` rendering, `ox-tui-svg` geometry, or the preview scene, then repeat steps 2 and 3.
 
