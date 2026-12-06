@@ -180,6 +180,78 @@ impl Overlay {
             } => handle_palette_key(entries, selected, query, cursor, key),
         }
     }
+
+    /// Selects and confirms a binary choice when this overlay is [`Overlay::Confirm`].
+    pub const fn confirm_choice(&mut self, confirmed: bool) -> Option<OverlayOutcome> {
+        let Self::Confirm { selected, .. } = self else {
+            return None;
+        };
+        *selected = confirmed;
+        Some(OverlayOutcome::Confirmed(confirmed))
+    }
+
+    /// Selects and activates the item at `filtered_idx` for [`Overlay::Select`] or
+    /// [`Overlay::Palette`].
+    pub fn select_filtered_row(&mut self, filtered_idx: usize) -> Option<OverlayOutcome> {
+        match self {
+            Self::Select {
+                items,
+                selected,
+                filter,
+                ..
+            } => {
+                let filtered = filter_items_indexed(items, filter);
+                let &(index, item) = filtered.get(filtered_idx)?;
+                *selected = filtered_idx;
+                Some(OverlayOutcome::Selected {
+                    index,
+                    value: item.to_owned(),
+                })
+            }
+
+            Self::Palette {
+                entries,
+                selected,
+                query,
+                ..
+            } => {
+                let filtered = filter_palette_entries(entries, query);
+                let entry = filtered.get(filtered_idx)?;
+                *selected = filtered_idx;
+                Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
+            }
+
+            Self::Confirm { .. } | Self::Input { .. } => None,
+        }
+    }
+
+    /// Moves the highlighted row by `delta` for list-based overlays, clamping to valid bounds.
+    pub fn move_selection(&mut self, delta: isize) {
+        let (selected, len) = match self {
+            Self::Select {
+                items,
+                selected,
+                filter,
+                ..
+            } => (selected, filter_items_indexed(items, filter).len()),
+
+            Self::Palette {
+                entries,
+                selected,
+                query,
+                ..
+            } => (selected, filter_palette_entries(entries, query).len()),
+
+            Self::Confirm { .. } | Self::Input { .. } => return,
+        };
+        if len == 0 {
+            *selected = 0;
+        } else if delta < 0 {
+            *selected = selected.saturating_sub(delta.unsigned_abs());
+        } else {
+            *selected = (*selected + delta.unsigned_abs()).min(len - 1);
+        }
+    }
 }
 
 fn filter_items_indexed<'a>(items: &'a [String], filter: &str) -> Vec<(usize, &'a str)> {

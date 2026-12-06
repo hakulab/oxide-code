@@ -11,6 +11,7 @@ use ox_core::session::SessionSummary;
 use crate::input::command::StatsRange;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
+use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
 
 /// Default number of recent turns kept visible when clearing the screen.
@@ -182,6 +183,13 @@ pub(super) struct PendingChord {
     pub(super) started_at: Instant,
 }
 
+/// Previous left-click target and timestamp used for double-click detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LastClick {
+    pub(super) target: HitTarget,
+    pub(super) at: Instant,
+}
+
 /// State for the fullscreen transcript rewind mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewindState {
@@ -216,6 +224,8 @@ pub struct ResumeState {
     pub preview_session_id: Option<String>,
     /// Pre-formatted recent message lines for the currently selected session.
     pub preview_lines: Vec<String>,
+    /// Vertical scroll offset in lines from the top of the preview pane (`0` = top).
+    pub preview_scroll: Cell<u16>,
     /// Session identifier awaiting inline `y/n` delete confirmation, if any.
     pub confirm_delete: Option<String>,
     /// Active inline rename `(session_id, draft_title)`, if any.

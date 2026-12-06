@@ -3,11 +3,12 @@
 use ox_core::config::{ContextThresholds, StatusLineConfig, StatusSegment};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, append_right_aligned,
+    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
     context_tier_style, contrast_fg_for, fit_status_segments, format_tokens_k,
-    segment_can_truncate, segment_drop_priority,
+    segment_can_truncate, segment_drop_priority, segment_interactive, shift_hit_spans,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -22,7 +23,7 @@ pub(super) fn render_pill_bar(
     config: &StatusLineConfig,
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Line<'static> {
+) -> (Line<'static>, Vec<StatusHitSpan>) {
     let bar_style = track_style(theme);
     let mut left_slots = collect_pill_slots(&config.left, config.context_thresholds, ctx, theme);
     let mut right_slots = collect_pill_slots(&config.right, config.context_thresholds, ctx, theme);
@@ -37,18 +38,19 @@ pub(super) fn render_pill_bar(
         },
     );
 
-    let left_spans = build_pill_spans(&left_slots, ctx, theme);
-    let right_spans = build_pill_spans(&right_slots, ctx, theme);
+    let (left_spans, mut left_hits) = build_pill_spans(&left_slots, ctx, theme);
+    let (right_spans, mut right_hits) = build_pill_spans(&right_slots, ctx, theme);
     if left_spans.is_empty() && right_spans.is_empty() {
-        return Line::default();
+        return (Line::default(), Vec::new());
     }
 
     let min_gap = usize::from(!left_spans.is_empty());
     let mut spans = Vec::with_capacity(left_spans.len() + 1);
     spans.push(Span::styled(" ", bar_style));
+    shift_hit_spans(&mut left_hits, 1);
     spans.extend(left_spans);
 
-    append_right_aligned(
+    let right_start = append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
@@ -58,8 +60,10 @@ pub(super) fn render_pill_bar(
             gap_style: Some(bar_style),
         },
     );
+    shift_hit_spans(&mut right_hits, right_start);
+    left_hits.extend(right_hits);
 
-    Line::from(spans)
+    (Line::from(spans), left_hits)
 }
 
 fn collect_pill_slots(
@@ -79,6 +83,7 @@ fn collect_pill_slots(
                 overhead,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
+                interactive: segment_interactive(segment),
                 payload: (pill_bg, body_style),
             })
         })
@@ -89,31 +94,46 @@ fn build_pill_spans(
     slots: &[SegmentSlot<(Option<Color>, Style)>],
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Vec<Span<'static>> {
+) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
     let bar_style = track_style(theme);
     let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let mut col = 0usize;
 
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
             out.push(Span::styled(" ", bar_style));
+            col += 1;
         }
+        let start_col = col;
         let (pill_bg, body_style) = slot.payload;
+        let label_w = slot.label.width();
         if ctx.ascii {
             let cap_style = bar_style.patch(theme.chrome.muted);
             out.push(Span::styled("[", cap_style));
             out.push(Span::styled(slot.label.clone(), body_style));
             out.push(Span::styled("]", cap_style));
+            col += label_w + 2;
         } else if let Some(bg) = pill_bg {
             let cap_style = bar_style.fg(bg);
             out.push(Span::styled("\u{e0b6}", cap_style));
             out.push(Span::styled(slot.label.clone(), body_style));
             out.push(Span::styled("\u{e0b4}", cap_style));
+            col += label_w + 2;
         } else {
             out.push(Span::styled(slot.label.clone(), body_style));
+            col += label_w;
+        }
+        if let Some(target) = slot.interactive {
+            hits.push(StatusHitSpan {
+                col: u16::try_from(start_col).unwrap_or(u16::MAX),
+                width: u16::try_from(col.saturating_sub(start_col)).unwrap_or(u16::MAX),
+                target,
+            });
         }
     }
 
-    out
+    (out, hits)
 }
 
 fn pill_body_style(

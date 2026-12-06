@@ -5,13 +5,14 @@ use ox_core::state::now_millis;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar};
+use super::hint_bar::{HintItem, fit_hint_bar_with_rects};
 use super::{ASCII_BORDER_SET, inset_horizontal, visible_window};
 use crate::app::{App, ResumeState};
-use crate::render::wrapping::truncate_to_width;
+use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
+use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 /// Minimum terminal width for the 2-column list + preview split layout.
@@ -26,6 +27,10 @@ struct ResumeRenderCtx<'a> {
 }
 
 /// Renders the fullscreen `/resume` session picker into `content_area` and `footer_area`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fullscreen renderer takes app state, layout areas, frame, and hit map"
+)]
 pub(super) fn render_resume(
     app: &App,
     state: &ResumeState,
@@ -34,6 +39,7 @@ pub(super) fn render_resume(
     frame: &mut Frame,
     content_area: Rect,
     footer_area: Rect,
+    hits: &mut HitMap,
 ) {
     let view = ResumeRenderCtx {
         app,
@@ -52,24 +58,43 @@ pub(super) fn render_resume(
     };
     let selected_session = filtered.get(selected_idx).copied();
 
-    render_search_bar(view, filtered.len(), frame, search_area);
+    render_search_bar(view, filtered.len(), frame, search_area, hits);
 
     if body_area.width >= WIDE_SPLIT_MIN_WIDTH {
         let [list_area, preview_area] =
             Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
                 .areas(body_area);
-        render_session_list(view, &filtered, selected_idx, frame, list_area);
-        render_preview_pane(view, selected_session, true, frame, preview_area);
+        render_session_list(view, &filtered, selected_idx, frame, list_area, hits);
+        render_preview_pane(view, selected_session, true, frame, preview_area, hits);
     } else if state.show_preview {
-        render_preview_pane(view, selected_session, false, frame, body_area);
+        render_preview_pane(view, selected_session, false, frame, body_area, hits);
     } else {
-        render_session_list(view, &filtered, selected_idx, frame, body_area);
+        render_session_list(view, &filtered, selected_idx, frame, body_area, hits);
     }
 
-    render_resume_footer(view, body_area.width, frame, footer_area);
+    render_resume_footer(view, body_area.width, frame, footer_area, hits);
 }
 
-fn render_search_bar(view: ResumeRenderCtx<'_>, shown: usize, frame: &mut Frame, area: Rect) {
+fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
+    let badge_rect = Rect::new(
+        inner
+            .x
+            .saturating_add(u16::try_from(badge_col).unwrap_or(u16::MAX)),
+        inner.y,
+        u16::try_from(badge.width()).unwrap_or(u16::MAX),
+        1,
+    )
+    .intersection(inner);
+    hits.push(badge_rect, HitTarget::ResumeScopeToggle);
+}
+
+fn render_search_bar(
+    view: ResumeRenderCtx<'_>,
+    shown: usize,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
     let inner = inset_horizontal(area, view.config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     if inner_width == 0 {
@@ -100,6 +125,12 @@ fn render_search_bar(view: ResumeRenderCtx<'_>, shown: usize, frame: &mut Frame,
     let full_width =
         icon_prefix.width() + full_query.width() + 2 + scope_badge.width() + count_text.width();
     if full_width <= inner_width {
+        push_scope_badge_hit(
+            inner,
+            icon_prefix.width() + full_query.width() + 2,
+            scope_badge,
+            hits,
+        );
         let spans = vec![
             Span::styled(icon_prefix, view.render.theme.overlay.title),
             Span::styled(full_query.to_owned(), query_style),
@@ -134,10 +165,9 @@ fn render_search_bar(view: ResumeRenderCtx<'_>, shown: usize, frame: &mut Frame,
 
     if badge_and_count_w + 4 <= after_icon {
         let query_budget = after_icon - badge_and_count_w;
-        spans.push(Span::styled(
-            truncate_to_width(short_query, query_budget, ascii),
-            query_style,
-        ));
+        let fitted_query = truncate_to_width(short_query, query_budget, ascii);
+        push_scope_badge_hit(inner, icon_w + fitted_query.width() + 2, scope_badge, hits);
+        spans.push(Span::styled(fitted_query, query_style));
         spans.push(Span::styled("  ", view.render.theme.chrome.muted));
         spans.push(Span::styled(
             scope_badge,
@@ -167,7 +197,9 @@ fn render_session_list(
     selected_idx: usize,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::ResumeListPane);
     let inner = inset_horizontal(area, view.config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let ascii = view.config.glyphs.is_ascii();
@@ -193,7 +225,7 @@ fn render_session_list(
     let active_id = view.app.session_id();
     let mut lines = Vec::with_capacity(range.len() * 2);
 
-    for idx in range {
+    for (offset, idx) in range.enumerate() {
         let session = filtered[idx];
         let is_selected = idx == selected_idx;
         let is_current = active_id == Some(session.id.as_str());
@@ -265,6 +297,12 @@ fn render_session_list(
             truncate_to_width(&meta, inner_width, ascii),
             view.render.theme.chrome.muted,
         )));
+
+        let row_y = inner
+            .y
+            .saturating_add(u16::try_from(offset.saturating_mul(2)).unwrap_or(u16::MAX));
+        let row_rect = Rect::new(inner.x, row_y, inner.width, 2).intersection(inner);
+        hits.push(row_rect, HitTarget::ResumeSessionRow(idx));
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -276,7 +314,9 @@ fn render_preview_pane(
     with_left_border: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::ResumePreviewPane);
     let inner = if with_left_border {
         let mut block = Block::default()
             .borders(Borders::LEFT)
@@ -292,6 +332,7 @@ fn render_preview_pane(
     };
 
     let Some(session) = selected else {
+        view.state.preview_scroll.set(0);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No session selected.",
@@ -334,21 +375,59 @@ fn render_preview_pane(
         }
     }
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let wrapped = wrap_lines(&lines, usize::from(inner.width));
+    let max_scroll = wrapped.len().saturating_sub(usize::from(inner.height));
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    let clamped = view.state.preview_scroll.get().min(max_scroll_u16);
+    view.state.preview_scroll.set(clamped);
+
+    frame.render_widget(Paragraph::new(wrapped).scroll((clamped, 0)), inner);
 }
 
-fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut Frame, area: Rect) {
+fn render_resume_delete_prompt(
+    view: ResumeRenderCtx<'_>,
+    id: &str,
+    frame: &mut Frame,
+    inner: Rect,
+    hits: &mut HitMap,
+) {
+    let prompt = format!("Delete session {id}? [y/N]");
+    let rendered = truncate_to_width(
+        &prompt,
+        usize::from(inner.width),
+        view.config.glyphs.is_ascii(),
+    );
+    if rendered.ends_with("[y/N]") {
+        let suffix_col = rendered.width().saturating_sub("[y/N]".width());
+        let base_x = inner
+            .x
+            .saturating_add(u16::try_from(suffix_col).unwrap_or(u16::MAX));
+        hits.push(
+            Rect::new(base_x, inner.y, 2, 1).intersection(inner),
+            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(true)),
+        );
+        hits.push(
+            Rect::new(base_x.saturating_add(3), inner.y, 2, 1).intersection(inner),
+            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(false)),
+        );
+    }
+    let line = Line::from(Span::styled(rendered, view.render.theme.overlay.selected));
+    frame.render_widget(Paragraph::new(line), inner);
+}
+
+fn render_resume_footer(
+    view: ResumeRenderCtx<'_>,
+    body_width: u16,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
     let inner = inset_horizontal(area, view.config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let ascii = view.config.glyphs.is_ascii();
 
     if let Some(id) = &view.state.confirm_delete {
-        let prompt = format!("Delete session {id}? [y/N]");
-        let line = Line::from(Span::styled(
-            truncate_to_width(&prompt, inner_width, ascii),
-            view.render.theme.overlay.selected,
-        ));
-        frame.render_widget(Paragraph::new(line), inner);
+        render_resume_delete_prompt(view, id, frame, inner, hits);
         return;
     }
 
@@ -396,8 +475,14 @@ fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut 
         HintItem::new("Tab scope", 3),
         HintItem::new("Enter resume", 0),
     ];
+    let mut actions = vec![
+        None,
+        Some(ResumeFooterAction::ToggleScope),
+        Some(ResumeFooterAction::Resume),
+    ];
     if body_width < WIDE_SPLIT_MIN_WIDTH {
         items.push(HintItem::new("Ctrl+E preview", 4));
+        actions.push(Some(ResumeFooterAction::TogglePreview));
     }
     items.extend([
         HintItem::new("Ctrl+F fork", 5),
@@ -405,8 +490,14 @@ fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut 
         HintItem::new("Ctrl+D delete", 7),
         HintItem::new("Esc close", 1),
     ]);
+    actions.extend([
+        Some(ResumeFooterAction::Fork),
+        Some(ResumeFooterAction::Rename),
+        Some(ResumeFooterAction::Delete),
+        Some(ResumeFooterAction::Close),
+    ]);
 
-    let line = fit_hint_bar(
+    let (line, item_rects) = fit_hint_bar_with_rects(
         None,
         &items,
         &view.config.glyphs.status_separator,
@@ -414,6 +505,13 @@ fn render_resume_footer(view: ResumeRenderCtx<'_>, body_width: u16, frame: &mut 
         inner_width,
         ascii,
     );
+    for (item_idx, x_off, width) in item_rects {
+        if let Some(action) = actions.get(item_idx).copied().flatten() {
+            let rect =
+                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
+            hits.push(rect, HitTarget::ResumeAction(action));
+        }
+    }
     frame.render_widget(Paragraph::new(line), inner);
 }
 

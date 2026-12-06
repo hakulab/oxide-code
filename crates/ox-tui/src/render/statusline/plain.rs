@@ -6,9 +6,9 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, append_right_aligned,
+    FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
     context_tier_style, fit_status_segments, format_tokens_k, segment_can_truncate,
-    segment_drop_priority,
+    segment_drop_priority, segment_interactive, shift_hit_spans,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -23,7 +23,7 @@ pub(super) fn render_plain_bar(
     config: &StatusLineConfig,
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Line<'static> {
+) -> (Line<'static>, Vec<StatusHitSpan>) {
     let seg_ctx = SegmentRenderCtx {
         thresholds: config.context_thresholds,
         ctx,
@@ -42,18 +42,19 @@ pub(super) fn render_plain_bar(
         },
     );
 
-    let left_spans = build_plain_spans(&left_slots, &seg_ctx);
-    let right_spans = build_plain_spans(&right_slots, &seg_ctx);
+    let (left_spans, mut left_hits) = build_plain_spans(&left_slots, &seg_ctx);
+    let (right_spans, mut right_hits) = build_plain_spans(&right_slots, &seg_ctx);
     if left_spans.is_empty() && right_spans.is_empty() {
-        return Line::default();
+        return (Line::default(), Vec::new());
     }
 
     let min_gap = if left_spans.is_empty() { 0 } else { 2 };
     let mut spans = Vec::with_capacity(left_spans.len() + 1);
     spans.push(Span::raw(" "));
+    shift_hit_spans(&mut left_hits, 1);
     spans.extend(left_spans);
 
-    append_right_aligned(
+    let right_start = append_right_aligned(
         &mut spans,
         right_spans,
         RightAlignOpts {
@@ -63,8 +64,10 @@ pub(super) fn render_plain_bar(
             gap_style: None,
         },
     );
+    shift_hit_spans(&mut right_hits, right_start);
+    left_hits.extend(right_hits);
 
-    Line::from(spans)
+    (Line::from(spans), left_hits)
 }
 
 fn collect_plain_slots(
@@ -80,6 +83,7 @@ fn collect_plain_slots(
                 overhead: 0,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
+                interactive: segment_interactive(segment),
                 payload: span.style,
             })
         })
@@ -89,18 +93,31 @@ fn collect_plain_slots(
 fn build_plain_spans(
     slots: &[SegmentSlot<Style>],
     seg_ctx: &SegmentRenderCtx<'_>,
-) -> Vec<Span<'static>> {
+) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
+    let sep_width = seg_ctx.ctx.separator.width();
     let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let mut col = 0usize;
     for (idx, slot) in slots.iter().enumerate() {
         if idx > 0 {
             out.push(Span::styled(
                 seg_ctx.ctx.separator.to_owned(),
                 seg_ctx.theme.chrome.muted,
             ));
+            col += sep_width;
+        }
+        let width = slot.label.width();
+        if let Some(target) = slot.interactive {
+            hits.push(StatusHitSpan {
+                col: u16::try_from(col).unwrap_or(u16::MAX),
+                width: u16::try_from(width).unwrap_or(u16::MAX),
+                target,
+            });
         }
         out.push(Span::styled(slot.label.clone(), slot.payload));
+        col += width;
     }
-    out
+    (out, hits)
 }
 
 pub(super) fn render_segment(

@@ -32,6 +32,7 @@ oxalica
 pkgs
 pname
 rasterizes
+rects
 resvg
 rfind
 rposition

@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::render_markdown_with_base_style;
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
@@ -66,7 +67,9 @@ pub(super) fn render_overlay(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::OverlaySurface);
     match overlay {
         Overlay::Select {
             title,
@@ -81,7 +84,7 @@ pub(super) fn render_overlay(
                 filter,
                 items: &items,
             };
-            render_select_overlay(view, ctx, search_icon, ascii, frame, area);
+            render_select_overlay(view, ctx, search_icon, ascii, frame, area, hits);
         }
 
         Overlay::Confirm {
@@ -89,7 +92,12 @@ pub(super) fn render_overlay(
             message,
             selected,
         } => {
-            render_confirm_overlay(title, message, *selected, ctx, ascii, frame, area);
+            let view = ConfirmView {
+                title,
+                message,
+                selected: *selected,
+            };
+            render_confirm_overlay(view, ctx, ascii, frame, area, hits);
         }
 
         Overlay::Input { title, value, .. } => {
@@ -104,7 +112,7 @@ pub(super) fn render_overlay(
         } => {
             let entries = overlay.filtered_palette_entries();
             let view = PaletteView::new(title, *selected, query, &entries);
-            render_palette_overlay(view, ctx, search_icon, ascii, frame, area);
+            render_palette_overlay(view, ctx, search_icon, ascii, frame, area, hits);
         }
     }
 }
@@ -194,7 +202,16 @@ fn render_select_overlay(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    let title = format_overlay_title(
+        view.title,
+        "Enter select, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
+    let block = overlay_block(title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let mut lines = search_bar_lines(
         view.filter,
@@ -204,6 +221,7 @@ fn render_select_overlay(
         search_icon,
         ascii,
     );
+    let header_rows = lines.len();
     if view.items.is_empty() {
         lines.push(Line::from(Span::styled(
             truncate_to_width("(no matches)", inner_width, ascii),
@@ -231,57 +249,90 @@ fn render_select_overlay(
                 truncate_to_width(prefix, inner_width, ascii)
             };
             lines.push(Line::from(Span::styled(row_text, style)));
+
+            let row_offset = header_rows + offset;
+            if row_offset < usize::from(inner.height) {
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
+                hits.push(
+                    Rect::new(inner.x, y, inner.width, 1),
+                    HitTarget::SelectRow(start + offset),
+                );
+            }
         }
     }
-    let title = format_overlay_title(
-        view.title,
-        "Enter select, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let widget =
-        Paragraph::new(lines).block(overlay_block(title, ctx.theme.chrome.border_focused, ascii));
+    let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
 }
 
-fn render_confirm_overlay(
-    title: &str,
-    message: &str,
+#[derive(Clone, Copy)]
+struct ConfirmView<'a> {
+    title: &'a str,
+    message: &'a str,
     selected: bool,
+}
+
+fn render_confirm_overlay(
+    view: ConfirmView<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
-    let yes_style = if selected {
+    let block_title = format_overlay_title(
+        view.title,
+        "y/n, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
+    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
+
+    let yes_style = if view.selected {
         ctx.theme.overlay.selected
     } else {
         ctx.theme.overlay.item
     };
-    let no_style = if selected {
+    let no_style = if view.selected {
         ctx.theme.overlay.item
     } else {
         ctx.theme.overlay.selected
     };
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let mut lines = confirm_message_lines(message, content_width, ctx, ascii);
+    let mut lines = confirm_message_lines(view.message, content_width, ctx, ascii);
     lines.push(Line::default());
+    let button_row_offset = lines.len();
+    let yes_label = " [Yes] ";
+    let gap = "  ";
+    let no_label = " [No] ";
     lines.push(Line::from(vec![
-        Span::styled(" [Yes] ", yes_style),
-        Span::raw("  "),
-        Span::styled(" [No] ", no_style),
+        Span::styled(yes_label, yes_style),
+        Span::raw(gap),
+        Span::styled(no_label, no_style),
     ]));
-    let block_title = format_overlay_title(
-        title,
-        "y/n, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let widget = Paragraph::new(lines).block(overlay_block(
-        block_title,
-        ctx.theme.chrome.border_focused,
-        ascii,
-    ));
+
+    if button_row_offset < usize::from(inner.height) {
+        let y = inner
+            .y
+            .saturating_add(u16::try_from(button_row_offset).unwrap_or(u16::MAX));
+        let yes_w = u16::try_from(yes_label.width()).unwrap_or(u16::MAX);
+        let gap_w = u16::try_from(gap.width()).unwrap_or(u16::MAX);
+        let no_w = u16::try_from(no_label.width()).unwrap_or(u16::MAX);
+        let yes_rect = Rect::new(inner.x, y, yes_w, 1).intersection(inner);
+        let no_rect = Rect::new(
+            inner.x.saturating_add(yes_w).saturating_add(gap_w),
+            y,
+            no_w,
+            1,
+        )
+        .intersection(inner);
+        hits.push(yes_rect, HitTarget::ConfirmButton(true));
+        hits.push(no_rect, HitTarget::ConfirmButton(false));
+    }
+
+    let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
 }
 
@@ -339,7 +390,16 @@ fn render_palette_overlay(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    let title = format_overlay_title(
+        palette.title,
+        "Enter run, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
+    let block = overlay_block(title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let mut lines = search_bar_lines(
         palette.query,
@@ -349,6 +409,7 @@ fn render_palette_overlay(
         search_icon,
         ascii,
     );
+    let header_rows = lines.len();
     if palette.entries.is_empty() {
         lines.push(Line::from(Span::styled(
             truncate_to_width("(no matching commands)", inner_width, ascii),
@@ -389,16 +450,20 @@ fn render_palette_overlay(
                 detail_style,
                 ascii,
             ));
+
+            let row_offset = header_rows + offset;
+            if row_offset < usize::from(inner.height) {
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
+                hits.push(
+                    Rect::new(inner.x, y, inner.width, 1),
+                    HitTarget::PaletteRow(start + offset),
+                );
+            }
         }
     }
-    let title = format_overlay_title(
-        palette.title,
-        "Enter run, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let widget =
-        Paragraph::new(lines).block(overlay_block(title, ctx.theme.chrome.border_focused, ascii));
+    let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
 }
 
