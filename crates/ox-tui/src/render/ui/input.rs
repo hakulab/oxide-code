@@ -11,7 +11,7 @@ use super::{bordered_block, inset_horizontal};
 use crate::app::{App, PendingAttachment};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
-use crate::style::config::{InputBorderStyle, TuiInputConfig};
+use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
 
 fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
@@ -227,20 +227,17 @@ fn build_input_lines(
     (wrap_lines(&raw_lines, content_width), chip_rows)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "input renderer takes app state, config, frame, area, and hit map"
-)]
 pub(super) fn render_input(
     app: &App,
     ctx: RenderCtx<'_>,
-    cfg: &TuiInputConfig,
-    attachment_glyph: &str,
-    ascii: bool,
+    config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let cfg = &config.input;
+    let attachment_glyph = &config.glyphs.attachment;
+    let ascii = config.glyphs.is_ascii();
     let focused = app.overlay().is_none() && !app.is_busy();
     let border_style = if focused {
         ctx.theme.chrome.border_focused

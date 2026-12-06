@@ -192,10 +192,6 @@ impl App {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Builders
-    // -------------------------------------------------------------------------
-
     /// Sets a human-friendly model display name shown in the TUI statusline and header.
     #[must_use]
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
@@ -343,11 +339,9 @@ impl App {
         self.tui_config.input.mouse.capture = enabled;
         self
     }
+}
 
-    // -------------------------------------------------------------------------
-    // Session & extension accessors
-    // -------------------------------------------------------------------------
-
+impl App {
     /// Returns the active model identifier.
     pub fn model(&self) -> &str {
         &self.session.model
@@ -432,11 +426,9 @@ impl App {
             provider: self.session.provider.clone(),
         }
     }
+}
 
-    // -------------------------------------------------------------------------
-    // Transcript & usage accessors
-    // -------------------------------------------------------------------------
-
+impl App {
     /// Returns the transcript entries in chronological order.
     pub fn entries(&self) -> &[TranscriptEntry] {
         &self.transcript.entries
@@ -524,11 +516,9 @@ impl App {
     pub const fn context_window(&self) -> Option<u64> {
         self.usage.context_window
     }
+}
 
-    // -------------------------------------------------------------------------
-    // Composer accessors
-    // -------------------------------------------------------------------------
-
+impl App {
     /// Returns the current input buffer contents.
     pub fn input(&self) -> &str {
         self.composer.input.as_str()
@@ -589,11 +579,9 @@ impl App {
     pub fn set_active_trigger(&mut self, trigger: Option<ActiveTrigger>) {
         self.composer.active_trigger = trigger;
     }
+}
 
-    // -------------------------------------------------------------------------
-    // Chrome, statusline, overlay, hints, and subagents
-    // -------------------------------------------------------------------------
-
+impl App {
     /// Returns `true` when terminal mouse capture is enabled for clicks and wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
         self.tui_config.input.mouse.capture
