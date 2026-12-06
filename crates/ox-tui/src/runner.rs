@@ -432,8 +432,10 @@ where
         }
 
         Event::Mouse(mouse) => {
-            ctx.app.handle_mouse(mouse);
-            Ok(LoopControl::Continue)
+            let Some(action) = ctx.app.handle_mouse(mouse) else {
+                return Ok(LoopControl::Continue);
+            };
+            handle_app_action(action, ctx).await
         }
 
         Event::Paste(text) => {

@@ -11,8 +11,9 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, inset_horizontal};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
-use crate::render::wrapping::{WrapOptions, wrap_line, wrap_lines};
+use crate::render::wrapping::{WrapOptions, wrap_line};
 use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -39,8 +40,14 @@ struct ToolBody<'a> {
     summary_style: Style,
 }
 
+struct RawEntrySpan {
+    raw_range: Range<usize>,
+    target: HitTarget,
+}
+
 struct PreparedTranscript<'a> {
     render_area: Rect,
+    content_rect: Rect,
     block: Option<Block<'static>>,
     inner_height: usize,
     ctx: TranscriptCtx<'a>,
@@ -53,28 +60,25 @@ fn prepare_transcript_frame<'a>(
     area: Rect,
 ) -> PreparedTranscript<'a> {
     let ascii = config.glyphs.is_ascii();
-    let (render_area, block) = if config.chrome.transcript_border {
+    let (render_area, content_rect, block) = if config.chrome.transcript_border {
         let mut block = Block::bordered().border_style(ctx.theme.chrome.border);
         if ascii {
             block = block.border_set(ASCII_BORDER_SET);
         }
-        (area, Some(block))
+        let inner = block.inner(area);
+        (area, inner, Some(block))
     } else {
-        (inset_horizontal(area, config.layout.padding_x), None)
+        let inset = inset_horizontal(area, config.layout.padding_x);
+        (inset, inset, None)
     };
 
-    let (inner_width, viewport_height) = if config.chrome.transcript_border {
-        (
-            render_area.width.saturating_sub(2),
-            render_area.height.saturating_sub(2),
-        )
-    } else {
-        (render_area.width, render_area.height)
-    };
+    let inner_width = content_rect.width;
+    let viewport_height = content_rect.height;
     app.set_viewport_height(viewport_height);
 
     PreparedTranscript {
         render_area,
+        content_rect,
         block,
         inner_height: usize::from(viewport_height),
         ctx: TranscriptCtx {
@@ -86,29 +90,86 @@ fn prepare_transcript_frame<'a>(
     }
 }
 
+fn wrap_lines_with_offsets(
+    raw_lines: &[Line<'_>],
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<usize>) {
+    let options = WrapOptions::new(width);
+    let mut wrapped = Vec::with_capacity(raw_lines.len());
+    let mut offsets = Vec::with_capacity(raw_lines.len() + 1);
+    for line in raw_lines {
+        offsets.push(wrapped.len());
+        wrapped.extend(wrap_line(line, &options));
+    }
+    offsets.push(wrapped.len());
+    (wrapped, offsets)
+}
+
+fn record_visible_entry_hits(
+    spans: &[RawEntrySpan],
+    raw_to_wrapped: &[usize],
+    visible_start: usize,
+    inner_height: usize,
+    content_rect: Rect,
+    hits: &mut HitMap,
+) {
+    let visible_end = visible_start.saturating_add(inner_height);
+    for span in spans {
+        let wrapped_start = raw_to_wrapped[span.raw_range.start];
+        let wrapped_end = raw_to_wrapped[span.raw_range.end];
+        let vis_start = wrapped_start.max(visible_start);
+        let vis_end = wrapped_end.min(visible_end);
+        if vis_start < vis_end {
+            let rel_y = u16::try_from(vis_start - visible_start).unwrap_or(u16::MAX);
+            let height = u16::try_from(vis_end - vis_start).unwrap_or(u16::MAX);
+            hits.push(
+                Rect::new(
+                    content_rect.x,
+                    content_rect.y.saturating_add(rel_y),
+                    content_rect.width,
+                    height,
+                ),
+                span.target,
+            );
+        }
+    }
+}
+
 pub(super) fn render_transcript(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::TranscriptPane);
     let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
-    let (raw_lines, _) = build_transcript_lines(
+    let (raw_lines, _, raw_spans) = build_transcript_lines(
         app.visible_entries(),
         app.hidden_turns(),
         None,
         prepared.ctx,
         &mut caches,
     );
-    let lines = wrap_lines(&raw_lines, usize::from(prepared.ctx.inner_width));
+    let (lines, raw_to_wrapped) =
+        wrap_lines_with_offsets(&raw_lines, usize::from(prepared.ctx.inner_width));
 
     let total_lines = lines.len();
     let max_scroll = total_lines.saturating_sub(prepared.inner_height);
     let scroll_offset = usize::from(app.scroll()).min(max_scroll);
     let start = max_scroll.saturating_sub(scroll_offset);
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
+
+    record_visible_entry_hits(
+        &raw_spans,
+        &raw_to_wrapped,
+        start,
+        prepared.inner_height,
+        prepared.content_rect,
+        hits,
+    );
 
     let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
     if let Some(block) = prepared.block {
@@ -124,10 +185,12 @@ pub(super) fn render_rewind_transcript(
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::RewindTranscriptPane);
     let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
-    let (raw_lines, selected_raw_range) = build_transcript_lines(
+    let (raw_lines, selected_raw_range, raw_spans) = build_transcript_lines(
         app.entries(),
         0,
         Some(state.selected_turn),
@@ -135,14 +198,8 @@ pub(super) fn render_rewind_transcript(
         &mut caches,
     );
     let width = usize::from(prepared.ctx.inner_width);
-    let (lines, selected_wrapped_start) = if let Some(range) = selected_raw_range {
-        let mut before = wrap_lines(&raw_lines[..range.start], width);
-        let start = before.len();
-        before.extend(wrap_lines(&raw_lines[range.start..], width));
-        (before, Some(start))
-    } else {
-        (wrap_lines(&raw_lines, width), None)
-    };
+    let (lines, raw_to_wrapped) = wrap_lines_with_offsets(&raw_lines, width);
+    let selected_wrapped_start = selected_raw_range.map(|range| raw_to_wrapped[range.start]);
 
     let total_lines = lines.len();
     let max_scroll = total_lines.saturating_sub(prepared.inner_height);
@@ -164,6 +221,15 @@ pub(super) fn render_rewind_transcript(
     let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
     let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
 
+    record_visible_entry_hits(
+        &raw_spans,
+        &raw_to_wrapped,
+        start,
+        prepared.inner_height,
+        prepared.content_rect,
+        hits,
+    );
+
     let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
     if let Some(block) = prepared.block {
         widget = widget.block(block);
@@ -177,7 +243,7 @@ fn build_transcript_lines(
     highlight_user_turn: Option<usize>,
     ctx: TranscriptCtx<'_>,
     markdown_caches: &mut Vec<MarkdownCache>,
-) -> (Vec<Line<'static>>, Option<Range<usize>>) {
+) -> (Vec<Line<'static>>, Option<Range<usize>>, Vec<RawEntrySpan>) {
     if entries.is_empty() && hidden_turns == 0 {
         markdown_caches.clear();
         return (
@@ -186,6 +252,7 @@ fn build_transcript_lines(
                 ctx.render.theme.chrome.muted,
             ))],
             None,
+            Vec::new(),
         );
     }
 
@@ -193,6 +260,7 @@ fn build_transcript_lines(
 
     let mut lines = Vec::new();
     let mut selected_range = None;
+    let mut raw_spans = Vec::new();
     let mut user_turn_idx = 0usize;
     push_hidden_turns_banner(&mut lines, hidden_turns, !entries.is_empty(), ctx);
 
@@ -206,12 +274,28 @@ fn build_transcript_lines(
                 let is_selected = highlight_user_turn == Some(user_turn_idx);
                 let start = lines.len();
                 render_user_entry(&mut lines, text, is_selected, ctx);
+                let raw_range = start..lines.len();
                 if is_selected {
-                    selected_range = Some(start..lines.len());
+                    selected_range = Some(raw_range.clone());
+                }
+                if highlight_user_turn.is_some() {
+                    raw_spans.push(RawEntrySpan {
+                        raw_range,
+                        target: HitTarget::RewindTurn(user_turn_idx),
+                    });
                 }
                 user_turn_idx += 1;
             }
-            TranscriptEntry::Thinking(text) => render_thinking_entry(&mut lines, text, ctx),
+            TranscriptEntry::Thinking(text) => {
+                let start = lines.len();
+                render_thinking_entry(&mut lines, text, ctx);
+                if text.trim_end().contains('\n') && lines.len() > start {
+                    raw_spans.push(RawEntrySpan {
+                        raw_range: start..lines.len(),
+                        target: HitTarget::TranscriptToggleExpand,
+                    });
+                }
+            }
             TranscriptEntry::Assistant(text) => {
                 render_assistant_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
             }
@@ -220,7 +304,16 @@ fn build_transcript_lines(
                 arguments,
                 status,
                 ..
-            } => render_tool_call(&mut lines, name, arguments, status, ctx),
+            } => {
+                let start = lines.len();
+                render_tool_call(&mut lines, name, arguments, status, ctx);
+                if lines.len() > start {
+                    raw_spans.push(RawEntrySpan {
+                        raw_range: start..lines.len(),
+                        target: HitTarget::TranscriptToggleExpand,
+                    });
+                }
+            }
             TranscriptEntry::System(text) => render_system_entry(&mut lines, text, ctx),
             TranscriptEntry::Markdown(text) => {
                 render_markdown_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
@@ -233,7 +326,7 @@ fn build_transcript_lines(
             } => render_shell_entry(&mut lines, command, output, *exit_code, *injected, ctx),
         }
     }
-    (lines, selected_range)
+    (lines, selected_range, raw_spans)
 }
 
 fn render_assistant_entry(

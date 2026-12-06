@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
@@ -401,6 +403,117 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
     assert_eq!(app.input(), "hi");
     assert_eq!(app.scroll(), 3);
     assert!(app.should_quit());
+}
+
+fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
+    let mut scratch = Terminal::new(TestBackend::new(width, height)).expect("scratch terminal");
+    scratch
+        .draw(|frame| crate::render::ui::render(app, frame))
+        .expect("draw scratch frame");
+    let buf = scratch.backend().buffer();
+    for y in 0..height {
+        let mut text = String::new();
+        let mut col_starts = Vec::with_capacity(usize::from(width));
+        for x in 0..width {
+            col_starts.push((text.len(), x));
+            text.push_str(buf[(x, y)].symbol());
+        }
+        if let Some(byte_idx) = text.find(needle)
+            && let Some(&(_, col)) = col_starts
+                .iter()
+                .rev()
+                .find(|&&(start, _)| start <= byte_idx)
+        {
+            return (col, y);
+        }
+    }
+    panic!("text {needle:?} not found in rendered frame");
+}
+
+#[tokio::test]
+async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
+    let mut clear_app = App::new("gemini-4-hydrogen");
+    for i in 1..=3 {
+        clear_app.submit_user_message(format!("turn-{i}"), Vec::new());
+        clear_app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+    clear_app.open_overlay(crate::input::overlay::Overlay::palette(
+        "Command Palette",
+        vec![crate::input::overlay::PaletteEntry {
+            name: "clear-screen".into(),
+            description: "Clear screen".into(),
+            shortcut: Some("Ctrl+L".into()),
+            target: crate::input::overlay::PaletteTarget::KeyAction(
+                crate::input::keymap::CommandId::ClearScreen,
+            ),
+        }],
+    ));
+    let (clear_col, clear_row) = find_rendered_text(&clear_app, 80, 14, "clear-screen");
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).expect("create test terminal");
+    let mut clear_events = Box::pin(stream::iter(vec![Ok(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: clear_col,
+        row: clear_row,
+        modifiers: KeyModifiers::NONE,
+    }))]));
+
+    run_loop(
+        &mut terminal,
+        &mut clear_app,
+        &mut clear_events,
+        |_, _| Box::pin(stream::empty()),
+        |_, _| Ok(()),
+        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+    )
+    .await
+    .expect("run_loop should dispatch ClearScreen from mouse click");
+
+    assert_eq!(clear_app.hidden_turns(), 1);
+    assert!(clear_app.overlay().is_none());
+    assert!(!clear_app.should_quit());
+
+    let mut quit_app = App::new("gemini-4-hydrogen");
+    quit_app.open_overlay(crate::input::overlay::Overlay::palette(
+        "Command Palette",
+        vec![crate::input::overlay::PaletteEntry {
+            name: "/quit".into(),
+            description: "Exit TUI".into(),
+            shortcut: None,
+            target: crate::input::overlay::PaletteTarget::SlashCommand("quit".into()),
+        }],
+    ));
+    let (quit_col, quit_row) = find_rendered_text(&quit_app, 80, 14, "/quit");
+    let mut quit_events = Box::pin(stream::iter(vec![
+        Ok(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: quit_col,
+            row: quit_row,
+            modifiers: KeyModifiers::NONE,
+        })),
+        Ok(Event::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        ))),
+    ]));
+
+    run_loop(
+        &mut terminal,
+        &mut quit_app,
+        &mut quit_events,
+        |_, _| Box::pin(stream::empty()),
+        |_, _| Ok(()),
+        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+    )
+    .await
+    .expect("run_loop should dispatch Quit from mouse click");
+
+    assert!(quit_app.should_quit());
+    assert!(quit_app.overlay().is_none());
+    assert_eq!(quit_app.input(), "");
 }
 
 #[tokio::test]

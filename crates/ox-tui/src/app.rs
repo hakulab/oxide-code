@@ -7,6 +7,7 @@ mod types;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -22,7 +23,7 @@ use tokio::sync::mpsc;
 
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
-use self::types::{ActiveOverlay, OverlayKind, PendingChord};
+use self::types::{ActiveOverlay, LastClick, OverlayKind, PendingChord};
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, ResumeState,
     RewindState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
@@ -34,6 +35,7 @@ use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
+use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
@@ -123,6 +125,8 @@ pub struct App {
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    hit_map: RefCell<HitMap>,
+    last_click: Option<LastClick>,
     should_quit: bool,
 }
 
@@ -182,6 +186,8 @@ impl App {
             subagents: Vec::new(),
             hint_engine,
             plugin_hint_rx: None,
+            hit_map: RefCell::new(HitMap::default()),
+            last_click: None,
             should_quit: false,
         }
     }
@@ -331,7 +337,7 @@ impl App {
         self
     }
 
-    /// Configures whether the terminal runner enables mouse capture for wheel scrolling.
+    /// Configures whether the terminal runner enables mouse capture for clicks and wheel scrolling.
     #[must_use]
     pub const fn with_mouse_capture(mut self, enabled: bool) -> Self {
         self.tui_config.input.mouse.capture = enabled;
@@ -492,6 +498,18 @@ impl App {
         &self.transcript.markdown_caches
     }
 
+    pub(crate) fn take_hit_map(&self) -> HitMap {
+        mem::take(&mut *self.hit_map.borrow_mut())
+    }
+
+    pub(crate) fn set_hit_map(&self, hit_map: HitMap) {
+        *self.hit_map.borrow_mut() = hit_map;
+    }
+
+    pub(crate) const fn hit_map(&self) -> &RefCell<HitMap> {
+        &self.hit_map
+    }
+
     /// Returns the cumulative token usage across turns.
     pub const fn usage(&self) -> Usage {
         self.usage.usage
@@ -576,7 +594,7 @@ impl App {
     // Chrome, statusline, overlay, hints, and subagents
     // -------------------------------------------------------------------------
 
-    /// Returns `true` when terminal mouse capture is enabled for wheel scrolling.
+    /// Returns `true` when terminal mouse capture is enabled for clicks and wheel scrolling.
     pub const fn mouse_capture(&self) -> bool {
         self.tui_config.input.mouse.capture
     }
@@ -729,6 +747,7 @@ impl App {
     }
 
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
+        self.last_click = None;
         self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 

@@ -33,8 +33,21 @@ pub(super) fn fit_hint_bar(
     max_width: usize,
     ascii: bool,
 ) -> Line<'static> {
+    fit_hint_bar_with_rects(prefix, items, separator, hint_style, max_width, ascii).0
+}
+
+/// Fits a hint bar like [`fit_hint_bar`] and returns `(item_index, x_offset, width)` display
+/// column spans for each included item.
+pub(super) fn fit_hint_bar_with_rects(
+    prefix: Option<(&str, Style)>,
+    items: &[HintItem<'_>],
+    separator: &str,
+    hint_style: Style,
+    max_width: usize,
+    ascii: bool,
+) -> (Line<'static>, Vec<(usize, u16, u16)>) {
     if max_width == 0 {
-        return Line::default();
+        return (Line::default(), Vec::new());
     }
 
     let mut spans = Vec::new();
@@ -66,20 +79,38 @@ pub(super) fn fit_hint_bar(
         }
     }
 
+    let mut item_rects = Vec::with_capacity(included_count);
     if included_count > 0 {
-        let joined = items
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, item)| included[idx].then_some(item.text))
-            .collect::<Vec<_>>()
-            .join(separator);
-        if has_prefix {
+        let mut col = if has_prefix {
             spans.push(Span::styled(separator.to_owned(), hint_style));
+            spans[0].width() + sep_width
+        } else {
+            0
+        };
+        let mut joined = String::new();
+        let mut emitted = 0usize;
+        for (idx, item) in items.iter().enumerate() {
+            if !included[idx] {
+                continue;
+            }
+            if emitted > 0 {
+                joined.push_str(separator);
+                col += sep_width;
+            }
+            let item_w = item.text.width();
+            item_rects.push((
+                idx,
+                u16::try_from(col).unwrap_or(u16::MAX),
+                u16::try_from(item_w).unwrap_or(u16::MAX),
+            ));
+            joined.push_str(item.text);
+            col += item_w;
+            emitted += 1;
         }
         spans.push(Span::styled(joined, hint_style));
     }
 
-    Line::from(spans)
+    (Line::from(spans), item_rects)
 }
 
 #[cfg(test)]

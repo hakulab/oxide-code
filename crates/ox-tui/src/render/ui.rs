@@ -16,14 +16,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
+use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
 use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState, SubagentStatus};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::render::statusline::render_statusline;
+use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
+use crate::render::statusline::render_statusline_with_hits;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
-
-use self::hint_bar::{HintItem, fit_hint_bar};
 
 /// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
@@ -80,6 +80,9 @@ struct LayoutPlanInputs<'a> {
 
 /// Renders the configured TUI layout slots and optional inline overlay into `frame`.
 pub fn render(app: &App, frame: &mut Frame) {
+    let mut hits = app.take_hit_map();
+    hits.clear();
+
     let ctx = RenderCtx {
         width: frame.area().width,
         theme: app.theme(),
@@ -87,7 +90,8 @@ pub fn render(app: &App, frame: &mut Frame) {
     };
     let config = app.tui_config();
     if let Some(mode) = app.fullscreen() {
-        render_fullscreen(app, mode, ctx, config, frame);
+        render_fullscreen(app, mode, ctx, config, frame, &mut hits);
+        app.set_hit_map(hits);
         return;
     }
     let ascii = config.glyphs.is_ascii();
@@ -128,7 +132,7 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                transcript::render_transcript(app, ctx, config, frame, area);
+                transcript::render_transcript(app, ctx, config, frame, area, &mut hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
@@ -140,11 +144,12 @@ pub fn render(app: &App, frame: &mut Frame) {
                     ascii,
                     frame,
                     area,
+                    &mut hits,
                 );
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_statusline(app, ctx, frame, area);
+                render_statusline_with_hits(app, ctx, frame, area, &mut hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
@@ -160,13 +165,14 @@ pub fn render(app: &App, frame: &mut Frame) {
                         ascii,
                         frame,
                         area,
+                        &mut hits,
                     );
                 }
             }
 
             ResolvedSlot::CompletionPopup => {
                 if let Some(trigger) = completion {
-                    render_completion_popup(trigger, ctx, config, frame, area);
+                    render_completion_popup(trigger, ctx, config, frame, area, &mut hits);
                 }
             }
 
@@ -179,6 +185,8 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
         }
     }
+
+    app.set_hit_map(hits);
 }
 
 fn render_fullscreen(
@@ -187,17 +195,35 @@ fn render_fullscreen(
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     frame: &mut Frame,
+    hits: &mut HitMap,
 ) {
     let [content_area, footer_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
     match mode {
         FullscreenMode::Rewind(state) => {
-            transcript::render_rewind_transcript(app, state, ctx, config, frame, content_area);
-            render_rewind_footer(state, ctx, config, frame, footer_area);
+            transcript::render_rewind_transcript(
+                app,
+                state,
+                ctx,
+                config,
+                frame,
+                content_area,
+                hits,
+            );
+            render_rewind_footer(state, ctx, config, frame, footer_area, hits);
         }
 
         FullscreenMode::Resume(state) => {
-            resume::render_resume(app, state, ctx, config, frame, content_area, footer_area);
+            resume::render_resume(
+                app,
+                state,
+                ctx,
+                config,
+                frame,
+                content_area,
+                footer_area,
+                hits,
+            );
         }
     }
 }
@@ -208,6 +234,7 @@ fn render_rewind_footer(
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let inner = inset_horizontal(area, config.layout.padding_x);
     let selected = state.selected_turn + 1;
@@ -221,7 +248,15 @@ fn render_rewind_footer(
         HintItem::new("f fork", 3),
         HintItem::new("Esc cancel", 1),
     ];
-    let line = fit_hint_bar(
+    let actions = [
+        None,
+        None,
+        Some(RewindFooterAction::ToggleExpand),
+        Some(RewindFooterAction::Rewind),
+        Some(RewindFooterAction::Fork),
+        Some(RewindFooterAction::Cancel),
+    ];
+    let (line, item_rects) = fit_hint_bar_with_rects(
         Some((&prefix, ctx.theme.overlay.title)),
         &items,
         &config.glyphs.status_separator,
@@ -229,6 +264,13 @@ fn render_rewind_footer(
         usize::from(inner.width),
         config.glyphs.is_ascii(),
     );
+    for (item_idx, x_off, width) in item_rects {
+        if let Some(action) = actions.get(item_idx).copied().flatten() {
+            let rect =
+                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
+            hits.push(rect, HitTarget::RewindAction(action));
+        }
+    }
     frame.render_widget(Paragraph::new(line), inner);
 }
 
@@ -436,7 +478,9 @@ fn render_completion_popup(
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
+    hits.push(area, HitTarget::CompletionPopup);
     let inner = inset_horizontal(area, config.layout.padding_x);
     let range = visible_window(
         trigger.candidates.len(),
@@ -477,6 +521,15 @@ fn render_completion_popup(
         .iter()
         .enumerate()
         .map(|(offset, candidate)| {
+            if offset < usize::from(inner.height) {
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+                hits.push(
+                    Rect::new(inner.x, y, inner.width, 1),
+                    HitTarget::CompletionRow(start + offset),
+                );
+            }
             let is_selected = start + offset == trigger.selected;
             let row_style = if is_selected {
                 ctx.theme.overlay.selected

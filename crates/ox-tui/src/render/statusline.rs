@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, AppStatus};
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::{RenderCtx, Theme};
 
@@ -189,7 +190,25 @@ impl<'a> StatusContext<'a> {
 
 /// Renders the statusline for `app` into `area`.
 pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let line = build_statusline(app, ctx, area.width);
+    let mut unused_hits = HitMap::default();
+    render_statusline_with_hits(app, ctx, frame, area, &mut unused_hits);
+}
+
+pub(crate) fn render_statusline_with_hits(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let (line, hit_spans) = build_statusline_with_hits(app, ctx, area.width);
+    if area.height > 0 {
+        for span in hit_spans {
+            let rect = Rect::new(area.x.saturating_add(span.col), area.y, span.width, 1)
+                .intersection(area);
+            hits.push(rect, span.target);
+        }
+    }
     let uses_external = app.statusline().command.is_some() && app.external_statusline().is_some();
     let bar_style = if !uses_external && app.statusline().style == StatusLineStyle::Pill {
         pill::track_style(ctx.theme)
@@ -203,11 +222,19 @@ pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area:
 /// Builds a single Ratatui [`Line`] for the current statusline mode and state.
 #[must_use]
 pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'static> {
+    build_statusline_with_hits(app, ctx, width).0
+}
+
+fn build_statusline_with_hits(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    width: u16,
+) -> (Line<'static>, Vec<StatusHitSpan>) {
     let status_ctx = StatusContext::from_app(app, ctx, width);
     if app.statusline().command.is_some()
         && let Some(raw) = status_ctx.external_output
     {
-        return parse_ansi_line(raw);
+        return (parse_ansi_line(raw), Vec::new());
     }
     render_segment_statusline(app.statusline(), &status_ctx, ctx.theme)
 }
@@ -216,12 +243,19 @@ fn render_segment_statusline(
     config: &StatusLineConfig,
     ctx: &StatusContext<'_>,
     theme: &Theme,
-) -> Line<'static> {
+) -> (Line<'static>, Vec<StatusHitSpan>) {
     match config.style {
         StatusLineStyle::Pill => pill::render_pill_bar(config, ctx, theme),
         StatusLineStyle::Plain => plain::render_plain_bar(config, ctx, theme),
         StatusLineStyle::Powerline => powerline::render_powerline_bar(config, ctx, theme),
     }
+}
+
+#[derive(Clone, Copy)]
+struct StatusHitSpan {
+    col: u16,
+    width: u16,
+    target: HitTarget,
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +273,7 @@ struct SegmentSlot<T> {
     overhead: usize,
     can_truncate: bool,
     drop_priority: u8,
+    interactive: Option<HitTarget>,
     payload: T,
 }
 
@@ -259,6 +294,16 @@ const fn segment_drop_priority(segment: &StatusSegment) -> u8 {
         StatusSegment::Model => 0,
         StatusSegment::Context | StatusSegment::Status | StatusSegment::Command(_) => 1,
         StatusSegment::Expanded => 2,
+    }
+}
+
+const fn segment_interactive(segment: &StatusSegment) -> Option<HitTarget> {
+    match segment {
+        StatusSegment::Expanded => Some(HitTarget::StatuslineToggleExpand),
+        StatusSegment::Model
+        | StatusSegment::Context
+        | StatusSegment::Status
+        | StatusSegment::Command(_) => None,
     }
 }
 
@@ -408,11 +453,11 @@ fn append_right_aligned(
     spans: &mut Vec<Span<'static>>,
     right_spans: Vec<Span<'static>>,
     opts: RightAlignOpts,
-) {
-    if right_spans.is_empty() {
-        return;
-    }
+) -> usize {
     let left_width: usize = spans.iter().map(Span::width).sum();
+    if right_spans.is_empty() {
+        return left_width;
+    }
     let right_width: usize = right_spans.iter().map(Span::width).sum();
     let total = usize::from(opts.width);
     let pad = total
@@ -428,6 +473,14 @@ fn append_right_aligned(
         });
     }
     spans.extend(right_spans);
+    left_width.saturating_add(gap_len)
+}
+
+fn shift_hit_spans(spans: &mut [StatusHitSpan], offset: usize) {
+    let offset_u16 = u16::try_from(offset).unwrap_or(u16::MAX);
+    for span in spans {
+        span.col = span.col.saturating_add(offset_u16);
+    }
 }
 
 fn context_tier_style(pct: u64, thresholds: ContextThresholds, theme: &Theme) -> Style {

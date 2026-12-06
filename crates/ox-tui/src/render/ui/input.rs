@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{ASCII_BORDER_SET, inset_horizontal};
 use crate::app::{App, PendingAttachment};
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiInputConfig};
 use crate::style::theme::RenderCtx;
@@ -19,18 +20,70 @@ fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
 }
 
+fn attachment_chip_text_with_ranges(
+    attachments: &[PendingAttachment],
+    glyph: &str,
+) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::new();
+    let mut ranges = Vec::with_capacity(attachments.len());
+    for (idx, att) in attachments.iter().enumerate() {
+        if idx > 0 {
+            text.push(' ');
+        }
+        let start = text.len();
+        if glyph.is_empty() {
+            text.push_str(&att.label);
+        } else {
+            text.push_str(glyph);
+            text.push(' ');
+            text.push_str(&att.label);
+        }
+        ranges.push((start, text.len()));
+    }
+    (text, ranges)
+}
+
 fn attachment_chip_text(attachments: &[PendingAttachment], glyph: &str) -> String {
-    attachments
-        .iter()
-        .map(|att| {
-            if glyph.is_empty() {
-                att.label.clone()
-            } else {
-                format!("{glyph} {}", att.label)
+    attachment_chip_text_with_ranges(attachments, glyph).0
+}
+
+fn record_attachment_chip_hits(
+    attachments: &[PendingAttachment],
+    glyph: &str,
+    content_area: Rect,
+    hits: &mut HitMap,
+) {
+    if attachments.is_empty() || content_area.width == 0 || content_area.height == 0 {
+        return;
+    }
+    let (full_text, chip_ranges) = attachment_chip_text_with_ranges(attachments, glyph);
+    let wrapped_ranges = wrap_raw_line_ranges(&full_text, usize::from(content_area.width));
+    for (row_idx, &(row_start, row_end)) in wrapped_ranges.iter().enumerate() {
+        if row_idx >= usize::from(content_area.height) {
+            break;
+        }
+        let y = content_area
+            .y
+            .saturating_add(u16::try_from(row_idx).unwrap_or(u16::MAX));
+        for (chip_idx, &(chip_start, chip_end)) in chip_ranges.iter().enumerate() {
+            let ov_start = chip_start.max(row_start);
+            let ov_end = chip_end.min(row_end);
+            if ov_start < ov_end {
+                let x_off = full_text[row_start..ov_start].width();
+                let width = full_text[ov_start..ov_end].width();
+                let rect = Rect::new(
+                    content_area
+                        .x
+                        .saturating_add(u16::try_from(x_off).unwrap_or(u16::MAX)),
+                    y,
+                    u16::try_from(width).unwrap_or(u16::MAX),
+                    1,
+                )
+                .intersection(content_area);
+                hits.push(rect, HitTarget::AttachmentChip(chip_idx));
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+        }
+    }
 }
 
 fn attachment_chip_rows(
@@ -176,6 +229,10 @@ fn build_input_lines(
     (wrap_lines(&raw_lines, content_width), chip_rows)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "input renderer takes app state, config, frame, area, and hit map"
+)]
 pub(super) fn render_input(
     app: &App,
     ctx: RenderCtx<'_>,
@@ -184,6 +241,7 @@ pub(super) fn render_input(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let focused = app.overlay().is_none() && !app.is_busy();
     let border_style = if focused {
@@ -212,6 +270,12 @@ pub(super) fn render_input(
         prompt_style,
         &continuation_pad,
         content_width,
+    );
+    record_attachment_chip_hits(
+        app.pending_attachments(),
+        attachment_glyph,
+        content_area,
+        hits,
     );
     frame.render_widget(Paragraph::new(lines), content_area);
 

@@ -1,5 +1,7 @@
 //! Fullscreen searchable `/resume` session picker state and key handling.
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::message::{Message, Role};
 use ox_core::session::SessionSummary;
@@ -24,6 +26,7 @@ impl ResumeState {
             show_preview: false,
             preview_session_id: None,
             preview_lines: Vec::new(),
+            preview_scroll: Cell::new(0),
             confirm_delete: None,
             renaming: None,
             notice: None,
@@ -96,6 +99,7 @@ impl App {
             return;
         }
         self.overlay = None;
+        self.last_click = None;
         self.composer.active_trigger = None;
         self.composer.cached_trigger_files = None;
         let state = ResumeState::new(sessions, self.session.cwd.as_deref());
@@ -130,7 +134,6 @@ impl App {
 
     pub(super) fn handle_resume_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         let cwd = self.session.cwd.clone();
-        let active_session_id = self.session.session_id.clone();
 
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
             return None;
@@ -171,55 +174,33 @@ impl App {
             }
 
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                state.all_projects = !state.all_projects;
-                state.selected = 0;
-                self.refresh_resume_preview();
+                self.toggle_resume_scope();
                 None
             }
 
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
-                state.show_preview = !state.show_preview;
-                self.refresh_resume_preview();
+                self.toggle_resume_preview();
                 None
             }
 
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let target_id = state
-                    .selected_session(cwd.as_deref())
-                    .map(|session| session.id.clone())?;
-                self.fullscreen = None;
-                Some(AppAction::SwitchSession(target_id))
-            }
+            (KeyCode::Enter, KeyModifiers::NONE) => self.confirm_resume_selected(),
 
-            (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
-                let target_id = state
-                    .selected_session(cwd.as_deref())
-                    .map(|session| session.id.clone())?;
-                self.fullscreen = None;
-                Some(AppAction::ForkSession(target_id))
-            }
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => self.fork_resume_selected(),
 
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
-                if let Some(session) = state.selected_session(cwd.as_deref()) {
-                    state.renaming = Some((session.id.clone(), session.title.clone()));
-                }
+                self.start_resume_rename();
                 None
             }
 
             (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
-                if let Some(session) = state.selected_session(cwd.as_deref()) {
-                    if active_session_id.as_deref() == Some(session.id.as_str()) {
-                        state.notice = Some("Cannot delete the active session.".to_owned());
-                    } else {
-                        state.confirm_delete = Some(session.id.clone());
-                    }
-                }
+                self.request_resume_delete();
                 None
             }
 
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 if state.query.is_empty() {
                     self.fullscreen = None;
+                    self.last_click = None;
                 } else {
                     state.query.clear();
                     state.selected = 0;
@@ -250,7 +231,116 @@ impl App {
         }
     }
 
-    fn move_resume_selection(&mut self, delta: isize, filtered_len: usize) {
+    pub(super) fn confirm_resume_selected(&mut self) -> Option<AppAction> {
+        let cwd = self.session.cwd.as_deref();
+        let target_id = match self.fullscreen.as_ref() {
+            Some(FullscreenMode::Resume(state)) => state
+                .selected_session(cwd)
+                .map(|session| session.id.clone()),
+            _ => None,
+        }?;
+        self.fullscreen = None;
+        self.last_click = None;
+        Some(AppAction::SwitchSession(target_id))
+    }
+
+    pub(super) fn toggle_resume_scope(&mut self) {
+        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
+            state.all_projects = !state.all_projects;
+            state.selected = 0;
+            state.notice = None;
+        }
+        self.refresh_resume_preview();
+    }
+
+    pub(super) fn toggle_resume_preview(&mut self) {
+        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
+            state.show_preview = !state.show_preview;
+            state.notice = None;
+        }
+        self.refresh_resume_preview();
+    }
+
+    pub(super) fn fork_resume_selected(&mut self) -> Option<AppAction> {
+        let cwd = self.session.cwd.as_deref();
+        let target_id = match self.fullscreen.as_ref() {
+            Some(FullscreenMode::Resume(state)) => state
+                .selected_session(cwd)
+                .map(|session| session.id.clone()),
+            _ => None,
+        }?;
+        self.fullscreen = None;
+        self.last_click = None;
+        Some(AppAction::ForkSession(target_id))
+    }
+
+    pub(super) fn start_resume_rename(&mut self) {
+        let cwd = self.session.cwd.as_deref();
+        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut()
+            && let Some((id, title)) = state
+                .selected_session(cwd)
+                .map(|session| (session.id.clone(), session.title.clone()))
+        {
+            state.notice = None;
+            state.renaming = Some((id, title));
+        }
+    }
+
+    pub(super) fn request_resume_delete(&mut self) {
+        let cwd = self.session.cwd.as_deref();
+        let active_session_id = self.session.session_id.as_deref();
+        if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut()
+            && let Some(id) = state
+                .selected_session(cwd)
+                .map(|session| session.id.clone())
+        {
+            if active_session_id == Some(id.as_str()) {
+                state.notice = Some("Cannot delete the active session.".to_owned());
+            } else {
+                state.notice = None;
+                state.confirm_delete = Some(id);
+            }
+        }
+    }
+
+    pub(super) fn confirm_resume_delete(&mut self, confirmed: bool) {
+        let cwd = self.session.cwd.clone();
+        let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
+            return;
+        };
+        if !confirmed {
+            state.confirm_delete = None;
+            return;
+        }
+        let Some(id) = state.confirm_delete.take() else {
+            return;
+        };
+        if let Some(store) = self.session.session_store.clone() {
+            let result = store
+                .lock()
+                .map_err(|_| "session store lock poisoned".to_owned())
+                .and_then(|guard| guard.delete_session(&id).map_err(|err| err.to_string()));
+            if let Err(err) = result {
+                state.notice = Some(format!("Delete failed: {err}"));
+                return;
+            }
+        }
+        state.sessions.retain(|s| s.id != id);
+        let remaining = state.filtered_sessions(cwd.as_deref()).len();
+        if remaining == 0 {
+            state.selected = 0;
+        } else {
+            state.selected = state.selected.min(remaining - 1);
+        }
+        if state.preview_session_id.as_deref() == Some(id.as_str()) {
+            state.preview_session_id = None;
+            state.preview_lines.clear();
+            state.preview_scroll.set(0);
+        }
+        self.refresh_resume_preview();
+    }
+
+    pub(super) fn move_resume_selection(&mut self, delta: isize, filtered_len: usize) {
         if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
             if filtered_len == 0 {
                 state.selected = 0;
@@ -322,41 +412,14 @@ impl App {
     }
 
     fn handle_resume_delete_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        let cwd = self.session.cwd.clone();
-        let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
-            return None;
-        };
-
         match (key.code, key.modifiers) {
             (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                let id = state.confirm_delete.take()?;
-                if let Some(store) = self.session.session_store.clone() {
-                    let result = store
-                        .lock()
-                        .map_err(|_| "session store lock poisoned".to_owned())
-                        .and_then(|guard| guard.delete_session(&id).map_err(|err| err.to_string()));
-                    if let Err(err) = result {
-                        state.notice = Some(format!("Delete failed: {err}"));
-                        return None;
-                    }
-                }
-                state.sessions.retain(|s| s.id != id);
-                let remaining = state.filtered_sessions(cwd.as_deref()).len();
-                if remaining == 0 {
-                    state.selected = 0;
-                } else {
-                    state.selected = state.selected.min(remaining - 1);
-                }
-                if state.preview_session_id.as_deref() == Some(id.as_str()) {
-                    state.preview_session_id = None;
-                    state.preview_lines.clear();
-                }
-                self.refresh_resume_preview();
+                self.confirm_resume_delete(true);
             }
 
             (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Esc, KeyModifiers::NONE) => {
-                state.confirm_delete = None;
+                self.confirm_resume_delete(false);
             }
 
             _ => {}
@@ -365,7 +428,7 @@ impl App {
         None
     }
 
-    fn refresh_resume_preview(&mut self) {
+    pub(super) fn refresh_resume_preview(&mut self) {
         let cwd = self.session.cwd.clone();
         let store = self.session.session_store.clone();
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
@@ -382,6 +445,7 @@ impl App {
 
         state.preview_session_id.clone_from(&selected_id);
         state.preview_lines.clear();
+        state.preview_scroll.set(0);
 
         let (Some(id), Some(store)) = (selected_id, store) else {
             return;
