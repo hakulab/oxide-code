@@ -108,7 +108,9 @@ By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database p
 
 `ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log` (falling back to `~/.local/state/ox/logs/ox.log`), rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common credential patterns (`sk-...`, `AIza...`, `Bearer ...`, `Authorization`, `x-api-key`, `x-goog-api-key`) are redacted before log lines are written.
 
-| Variable        | Default                                                             | Description                                                                                        |
-| --------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `OX_LOG`        | `warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info` | Log filter directive (takes precedence over `RUST_LOG`)                                            |
-| `OX_LOG_STDERR` | Unset                                                               | Mirror scrubbed logs to stderr in non-TUI modes (`1`, `true`, `yes`, or `on`); ignored in TUI mode |
+| Variable        | Description                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------- |
+| `OX_LOG`        | Log filter directive (overrides `RUST_LOG`, defaults to `info` for `ox` crates and `warn` elsewhere) |
+| `OX_LOG_STDERR` | Set to `1` to mirror scrubbed logs to stderr in non-TUI modes (ignored in TUI mode)                  |
+
+When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is `warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info`.

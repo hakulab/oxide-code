@@ -1769,6 +1769,7 @@ dependencies = [
  "ox-acp",
  "ox-core",
  "ox-tui",
+ "regex",
  "serde_json",
  "tempfile",
  "tokio",
