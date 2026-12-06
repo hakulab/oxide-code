@@ -351,6 +351,28 @@ impl Stream for ReceiverStream {
     }
 }
 
+async fn run_loop(
+    ctx: RunContext,
+    config: AgentConfig,
+    messages: Vec<Message>,
+    steering: Option<SteeringReceiver>,
+    external_cancel: Option<CancellationToken>,
+) {
+    LoopState {
+        ctx,
+        config,
+        messages,
+        steering,
+        external_cancel,
+        active_deferred_tools: BTreeMap::new(),
+        turns: 0,
+        loaded_skills: HashSet::new(),
+        last_context_fill: 0,
+    }
+    .run()
+    .await;
+}
+
 enum StepOutcome {
     Continue,
     Finished,
@@ -513,28 +535,6 @@ impl LoopState {
 
         StepOutcome::Continue
     }
-}
-
-async fn run_loop(
-    ctx: RunContext,
-    config: AgentConfig,
-    messages: Vec<Message>,
-    steering: Option<SteeringReceiver>,
-    external_cancel: Option<CancellationToken>,
-) {
-    LoopState {
-        ctx,
-        config,
-        messages,
-        steering,
-        external_cancel,
-        active_deferred_tools: BTreeMap::new(),
-        turns: 0,
-        loaded_skills: HashSet::new(),
-        last_context_fill: 0,
-    }
-    .run()
-    .await;
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {

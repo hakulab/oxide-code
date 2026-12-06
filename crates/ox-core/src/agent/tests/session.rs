@@ -7,6 +7,32 @@ use crate::message::Message;
 use crate::session::{SessionError, SessionStore};
 
 #[test]
+fn agent_set_history_and_append_session_message() {
+    let dir = tempdir().expect("create tempdir");
+    let mut agent = empty_agent(dir.path());
+
+    agent.set_history(vec![Message::user("hello")]);
+    assert_eq!(agent.history(), &[Message::user("hello")]);
+    agent
+        .append_session_message(&Message::assistant("no-op"))
+        .expect("no-op without session");
+
+    let store = seeded_session_store("session-1", "Append", &[], None);
+
+    let agent = agent.with_session(Arc::clone(&store), "session-1");
+    agent
+        .append_session_message(&Message::user("persisted"))
+        .expect("append to session");
+    let loaded = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-1")
+        .expect("load messages");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].message, Message::user("persisted"));
+}
+
+#[test]
 fn agent_rewind_to_user_message_preserves_history_on_storage_error() {
     let dir = tempdir().expect("create tempdir");
     let history = vec![
@@ -79,6 +105,32 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
 }
 
 #[test]
+fn agent_rewind_to_user_message_preserves_history_when_sqlite_fails() {
+    let dir = tempdir().expect("create tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let history = vec![
+        Message::user("turn 0"),
+        Message::assistant("reply 0"),
+        Message::user("turn 1"),
+    ];
+
+    let mut agent = empty_agent(dir.path())
+        .with_session(store, "missing-session")
+        .with_history(history.clone());
+
+    let sqlite_err = agent
+        .rewind_to_user_message(0)
+        .expect_err("missing session in store");
+    assert!(matches!(
+        sqlite_err,
+        SessionError::NotFound { id } if id == "missing-session"
+    ));
+    assert_eq!(agent.history(), history.as_slice());
+}
+
+#[test]
 fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
     let dir = tempdir().expect("create tempdir");
     let history = vec![
@@ -125,58 +177,6 @@ fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
             .len(),
         0
     );
-}
-
-#[test]
-fn agent_rewind_to_user_message_preserves_history_when_sqlite_fails() {
-    let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    let history = vec![
-        Message::user("turn 0"),
-        Message::assistant("reply 0"),
-        Message::user("turn 1"),
-    ];
-
-    let mut agent = empty_agent(dir.path())
-        .with_session(store, "missing-session")
-        .with_history(history.clone());
-
-    let sqlite_err = agent
-        .rewind_to_user_message(0)
-        .expect_err("missing session in store");
-    assert!(matches!(
-        sqlite_err,
-        SessionError::NotFound { id } if id == "missing-session"
-    ));
-    assert_eq!(agent.history(), history.as_slice());
-}
-
-#[test]
-fn agent_set_history_and_append_session_message() {
-    let dir = tempdir().expect("create tempdir");
-    let mut agent = empty_agent(dir.path());
-
-    agent.set_history(vec![Message::user("hello")]);
-    assert_eq!(agent.history(), &[Message::user("hello")]);
-    agent
-        .append_session_message(&Message::assistant("no-op"))
-        .expect("no-op without session");
-
-    let store = seeded_session_store("session-1", "Append", &[], None);
-
-    let agent = agent.with_session(Arc::clone(&store), "session-1");
-    agent
-        .append_session_message(&Message::user("persisted"))
-        .expect("append to session");
-    let loaded = store
-        .lock()
-        .expect("lock store")
-        .load_messages("session-1")
-        .expect("load messages");
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].message, Message::user("persisted"));
 }
 
 #[test]

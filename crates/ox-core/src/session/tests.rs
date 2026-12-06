@@ -63,6 +63,34 @@ fn list_sessions_orders_by_updated_at_desc() {
 }
 
 #[test]
+fn list_session_summaries_returns_counts_and_recency_order() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-empty", "Empty Session", "model-a", "/work/a")
+        .expect("create empty");
+    store
+        .create_session("s-busy", "Busy Session", "model-b", "/work/b")
+        .expect("create busy");
+    store
+        .append_message("s-busy", &Message::user("hello"))
+        .expect("append u1");
+    store
+        .append_message("s-busy", &Message::assistant("world"))
+        .expect("append a1");
+
+    let summaries = store.list_session_summaries().expect("list summaries");
+    assert_eq!(summaries.len(), 2);
+    let busy = summaries.iter().find(|s| s.id == "s-busy").expect("busy");
+    assert_eq!(busy.title, "Busy Session");
+    assert_eq!(busy.model, "model-b");
+    assert_eq!(busy.working_dir, "/work/b");
+    assert_eq!(busy.message_count, 2);
+
+    let empty = summaries.iter().find(|s| s.id == "s-empty").expect("empty");
+    assert_eq!(empty.message_count, 0);
+}
+
+#[test]
 fn append_and_load_messages_preserves_order_and_blocks() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -839,34 +867,6 @@ fn compaction_persistence_rewind_and_fork() {
     // Rewind to user turn 0 (seq 0) invalidates compaction (up_to_seq 1 >= 0).
     store.rewind_to_user_turn("s1", 0).expect("rewind to u0");
     assert!(store.latest_compaction("s1").unwrap().is_none());
-}
-
-#[test]
-fn list_session_summaries_returns_counts_and_recency_order() {
-    let store = SessionStore::open_in_memory().expect("open in-memory store");
-    store
-        .create_session("s-empty", "Empty Session", "model-a", "/work/a")
-        .expect("create empty");
-    store
-        .create_session("s-busy", "Busy Session", "model-b", "/work/b")
-        .expect("create busy");
-    store
-        .append_message("s-busy", &Message::user("hello"))
-        .expect("append u1");
-    store
-        .append_message("s-busy", &Message::assistant("world"))
-        .expect("append a1");
-
-    let summaries = store.list_session_summaries().expect("list summaries");
-    assert_eq!(summaries.len(), 2);
-    let busy = summaries.iter().find(|s| s.id == "s-busy").expect("busy");
-    assert_eq!(busy.title, "Busy Session");
-    assert_eq!(busy.model, "model-b");
-    assert_eq!(busy.working_dir, "/work/b");
-    assert_eq!(busy.message_count, 2);
-
-    let empty = summaries.iter().find(|s| s.id == "s-empty").expect("empty");
-    assert_eq!(empty.message_count, 0);
 }
 
 #[test]

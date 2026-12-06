@@ -64,41 +64,6 @@ fn load_live_target() -> LiveTarget {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
-async fn live_text_completion() {
-    let target = load_live_target();
-    let req = Request {
-        model: target.model,
-        system: None,
-        messages: vec![Message::user("Reply with exactly: pong")],
-        tools: Vec::new(),
-        max_output_tokens: Some(512),
-        reasoning_effort: None,
-    };
-
-    let mut stream = target.wire.stream(req).await.expect("stream should open");
-    let mut text = String::new();
-    let mut done = false;
-
-    while let Some(event) = stream.next().await {
-        match event.expect("stream event should succeed") {
-            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
-            ResponseEvent::Done(_) => done = true,
-            ResponseEvent::ReasoningDelta { .. }
-            | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
-        }
-    }
-
-    assert!(done, "stream should emit Done");
-    assert!(
-        text.to_lowercase().contains("pong"),
-        "expected reply containing `pong`, got: {text:?}"
-    );
-}
-
 fn push_coalesced_event(
     assistant_blocks: &mut Vec<ContentBlock>,
     tool_call_id: &mut Option<String>,
@@ -153,6 +118,41 @@ fn push_coalesced_event(
 
         ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
     }
+}
+
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_text_completion() {
+    let target = load_live_target();
+    let req = Request {
+        model: target.model,
+        system: None,
+        messages: vec![Message::user("Reply with exactly: pong")],
+        tools: Vec::new(),
+        max_output_tokens: Some(512),
+        reasoning_effort: None,
+    };
+
+    let mut stream = target.wire.stream(req).await.expect("stream should open");
+    let mut text = String::new();
+    let mut done = false;
+
+    while let Some(event) = stream.next().await {
+        match event.expect("stream event should succeed") {
+            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
+            ResponseEvent::Done(_) => done = true,
+            ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::RedactedReasoning(_)
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(done, "stream should emit Done");
+    assert!(
+        text.to_lowercase().contains("pong"),
+        "expected reply containing `pong`, got: {text:?}"
+    );
 }
 
 #[tokio::test]

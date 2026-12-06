@@ -28,6 +28,28 @@ fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> Plugi
     }
 }
 
+async fn permission_plugin(
+    name: &str,
+    on_error: HookErrorPolicy,
+    reply: ScriptedReply,
+) -> Arc<PluginClient> {
+    let manifest = hook_plugin_manifest(
+        name,
+        vec![PluginHookSubscription {
+            event: HookEvent::PermissionRequest,
+            matcher: Some("mcp__*".into()),
+            on_error,
+        }],
+    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| reply.clone())
+            .connect()
+            .await
+            .expect("connect permission plugin"),
+    )
+}
+
 #[test]
 fn hook_config_matches_event_and_tool_name() {
     let any_tool = sh_hook(HookEvent::PreToolUse, None, "exit 0");
@@ -103,78 +125,6 @@ fn hook_input_constructors_populate_expected_fields() {
 
     let subagent_stop = HookInput::subagent_stop("/tmp");
     assert_eq!(subagent_stop.event, HookEvent::SubagentStop);
-}
-
-#[tokio::test]
-async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
-    let dir = tempdir().expect("create tempdir");
-    let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);
-
-    // No-opinion hook falls through to a decisive allow hook matched by mcp__* glob.
-    let allow_runner = HookRunner::new(vec![
-        sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
-        sh_hook(
-            HookEvent::PermissionRequest,
-            Some("mcp__*"),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
-        ),
-    ]);
-    assert_eq!(
-        allow_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Allow,
-            reason: Some("safe read".into()),
-        })
-    );
-
-    // Ask decision short-circuits.
-    let ask_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some("mcp__*"),
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
-    )]);
-    assert_eq!(
-        ask_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Ask,
-            reason: Some("confirm".into()),
-        })
-    );
-
-    // Exit code 2 maps to Deny.
-    let exit2_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some("mcp__*"),
-        "printf 'blocked by policy\\n' >&2; exit 2",
-    )]);
-    assert_eq!(
-        exit2_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some("blocked by policy".into()),
-        })
-    );
-
-    // on_error = block maps error to Deny, while on_error = allow falls through to None.
-    let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
-    fail_closed.on_error = HookErrorPolicy::Block;
-    assert!(matches!(
-        HookRunner::new(vec![fail_closed])
-            .evaluate_permission(&input)
-            .await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some(_),
-        })
-    ));
-
-    let fail_open = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
-    assert_eq!(
-        HookRunner::new(vec![fail_open])
-            .evaluate_permission(&input)
-            .await,
-        None
-    );
 }
 
 #[tokio::test]
@@ -529,26 +479,76 @@ async fn runner_plugin_hooks_block_and_error_policies() {
     ));
 }
 
-async fn permission_plugin(
-    name: &str,
-    on_error: HookErrorPolicy,
-    reply: ScriptedReply,
-) -> Arc<PluginClient> {
-    let manifest = hook_plugin_manifest(
-        name,
-        vec![PluginHookSubscription {
-            event: HookEvent::PermissionRequest,
-            matcher: Some("mcp__*".into()),
-            on_error,
-        }],
+#[tokio::test]
+async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
+    let dir = tempdir().expect("create tempdir");
+    let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);
+
+    // No-opinion hook falls through to a decisive allow hook matched by mcp__* glob.
+    let allow_runner = HookRunner::new(vec![
+        sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
+        sh_hook(
+            HookEvent::PermissionRequest,
+            Some("mcp__*"),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
+        ),
+    ]);
+    assert_eq!(
+        allow_runner.evaluate_permission(&input).await,
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Allow,
+            reason: Some("safe read".into()),
+        })
     );
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("hook/invoke", move |_| reply.clone())
-            .connect()
-            .await
-            .expect("connect permission plugin"),
-    )
+
+    // Ask decision short-circuits.
+    let ask_runner = HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some("mcp__*"),
+        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
+    )]);
+    assert_eq!(
+        ask_runner.evaluate_permission(&input).await,
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Ask,
+            reason: Some("confirm".into()),
+        })
+    );
+
+    // Exit code 2 maps to Deny.
+    let exit2_runner = HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some("mcp__*"),
+        "printf 'blocked by policy\\n' >&2; exit 2",
+    )]);
+    assert_eq!(
+        exit2_runner.evaluate_permission(&input).await,
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Deny,
+            reason: Some("blocked by policy".into()),
+        })
+    );
+
+    // on_error = block maps error to Deny, while on_error = allow falls through to None.
+    let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
+    fail_closed.on_error = HookErrorPolicy::Block;
+    assert!(matches!(
+        HookRunner::new(vec![fail_closed])
+            .evaluate_permission(&input)
+            .await,
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Deny,
+            reason: Some(_),
+        })
+    ));
+
+    let fail_open = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
+    assert_eq!(
+        HookRunner::new(vec![fail_open])
+            .evaluate_permission(&input)
+            .await,
+        None
+    );
 }
 
 #[tokio::test]

@@ -15,6 +15,35 @@ use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
 use crate::tools::{ToolContext, ToolRegistry};
 
+struct DeferredEchoTool {
+    name: &'static str,
+}
+
+#[async_trait]
+impl crate::tools::Tool for DeferredEchoTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: self.name.to_owned(),
+            description: "Deferred echo tool.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "msg": { "type": "string" } },
+                "required": ["msg"]
+            }),
+            deferred: true,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        let msg = args.get("msg").and_then(Value::as_str).unwrap_or("");
+        Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
+    }
+}
+
 #[tokio::test]
 async fn single_turn_text_and_thinking() {
     let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
@@ -216,6 +245,160 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
+    let model = CatalogModel {
+        id: "text-only".into(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 4_096,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+    };
+    let manifest = PluginManifest {
+        attachment_converters: vec!["application/pdf".into()],
+        ..test_manifest("pdf-converter")
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("attachment/convert", |_| {
+                ScriptedReply::Result(serde_json::json!({
+                    "blocks": [{ "type": "text", "text": "extracted pdf text" }],
+                }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+    let resolver = Arc::new(
+        AttachmentResolver::new(AttachmentsConfig::default(), model.clone()).with_plugins(plugins),
+    );
+
+    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+        Ok(ResponseEvent::TextDelta("ok".into())),
+        Ok(ResponseEvent::Done(StopReason::EndTurn)),
+    ])]));
+    let dir = tempdir().unwrap();
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("text-only"),
+    )
+    .with_attachment_resolver(resolver);
+
+    let user_msg = Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: Some("report.pdf".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        }],
+    };
+
+    let events: Vec<_> = agent.run(vec![user_msg.clone()]).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].messages[0].content,
+        vec![ContentBlock::Text {
+            text: "extracted pdf text".into(),
+        }]
+    );
+
+    // Policy::Error emits AgentEvent::Error without calling wire.
+    let err_resolver = Arc::new(AttachmentResolver::new(
+        AttachmentsConfig {
+            policy: AttachmentPolicy::Error,
+            ..AttachmentsConfig::default()
+        },
+        model,
+    ));
+    let unused_wire = Arc::new(ScriptedWire::new(Vec::new()));
+    let err_agent = Agent::new(
+        Arc::clone(&unused_wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("text-only"),
+    )
+    .with_attachment_resolver(err_resolver);
+
+    let err_events: Vec<_> = err_agent.run(vec![user_msg]).collect().await;
+    assert!(matches!(
+        err_events.as_slice(),
+        [AgentEvent::Error(msg)] if msg.contains("application/pdf")
+    ));
+    assert_eq!(unused_wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
+async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::new(vec![
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_load".into(),
+                name: crate::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
+                arguments: json!({ "names": ["mcp__echo"] }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_echo".into(),
+                name: "mcp__echo".into(),
+                arguments: json!({ "msg": "hi" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("All done.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ]),
+    ]));
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DeferredEchoTool { name: "mcp__echo" }));
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(registry),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("mock-model"),
+    );
+
+    let events: Vec<AgentEvent> = agent.run(vec![Message::user("Use echo")]).collect().await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 3);
+
+    // Turn 1: deferred tool is omitted, `load_tool_schemas` is exposed.
+    let turn1_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(turn1_tools, vec![crate::tools::LOAD_TOOL_SCHEMAS_NAME]);
+
+    // Turn 2 & 3: `mcp__echo` schema is now active alongside `load_tool_schemas`.
+    let turn2_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        turn2_tools,
+        vec!["mcp__echo", crate::tools::LOAD_TOOL_SCHEMAS_NAME]
+    );
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolResult { name, content, is_error: false, .. }
+            if name == "mcp__echo" && content == "echo:hi"
+    )));
 }
 
 #[tokio::test]
@@ -432,187 +615,4 @@ async fn zero_max_turns_and_signature_only_reasoning() {
 
         other => panic!("expected Done event, got {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
-    let model = CatalogModel {
-        id: "text-only".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-    };
-    let manifest = PluginManifest {
-        attachment_converters: vec!["application/pdf".into()],
-        ..test_manifest("pdf-converter")
-    };
-    let plugin = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("attachment/convert", |_| {
-                ScriptedReply::Result(serde_json::json!({
-                    "blocks": [{ "type": "text", "text": "extracted pdf text" }],
-                }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
-    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
-    let resolver = Arc::new(
-        AttachmentResolver::new(AttachmentsConfig::default(), model.clone()).with_plugins(plugins),
-    );
-
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("ok".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
-    let dir = tempdir().unwrap();
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("text-only"),
-    )
-    .with_attachment_resolver(resolver);
-
-    let user_msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
-            media_type: "application/pdf".into(),
-            filename: Some("report.pdf".into()),
-            source: AttachmentSource::Base64 {
-                data: "aGVsbG8=".into(),
-            },
-        }],
-    };
-
-    let events: Vec<_> = agent.run(vec![user_msg.clone()]).collect().await;
-    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
-    let recorded = wire.recorded_requests();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(
-        recorded[0].messages[0].content,
-        vec![ContentBlock::Text {
-            text: "extracted pdf text".into(),
-        }]
-    );
-
-    // Policy::Error emits AgentEvent::Error without calling wire.
-    let err_resolver = Arc::new(AttachmentResolver::new(
-        AttachmentsConfig {
-            policy: AttachmentPolicy::Error,
-            ..AttachmentsConfig::default()
-        },
-        model,
-    ));
-    let unused_wire = Arc::new(ScriptedWire::new(Vec::new()));
-    let err_agent = Agent::new(
-        Arc::clone(&unused_wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("text-only"),
-    )
-    .with_attachment_resolver(err_resolver);
-
-    let err_events: Vec<_> = err_agent.run(vec![user_msg]).collect().await;
-    assert!(matches!(
-        err_events.as_slice(),
-        [AgentEvent::Error(msg)] if msg.contains("application/pdf")
-    ));
-    assert_eq!(unused_wire.recorded_requests().len(), 0);
-}
-
-struct DeferredEchoTool {
-    name: &'static str,
-}
-
-#[async_trait]
-impl crate::tools::Tool for DeferredEchoTool {
-    fn spec(&self) -> crate::message::ToolSpec {
-        crate::message::ToolSpec {
-            name: self.name.to_owned(),
-            description: "Deferred echo tool.".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "msg": { "type": "string" } },
-                "required": ["msg"]
-            }),
-            deferred: true,
-        }
-    }
-
-    async fn execute(
-        &self,
-        _ctx: &ToolContext,
-        args: Value,
-    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
-        let msg = args.get("msg").and_then(Value::as_str).unwrap_or("");
-        Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
-    }
-}
-
-#[tokio::test]
-async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
-    let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_load".into(),
-                name: crate::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
-                arguments: json!({ "names": ["mcp__echo"] }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_echo".into(),
-                name: "mcp__echo".into(),
-                arguments: json!({ "msg": "hi" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("All done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let mut registry = ToolRegistry::new();
-    registry.register(Arc::new(DeferredEchoTool { name: "mcp__echo" }));
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(registry),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
-
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("Use echo")]).collect().await;
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 3);
-
-    // Turn 1: deferred tool is omitted, `load_tool_schemas` is exposed.
-    let turn1_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(turn1_tools, vec![crate::tools::LOAD_TOOL_SCHEMAS_NAME]);
-
-    // Turn 2 & 3: `mcp__echo` schema is now active alongside `load_tool_schemas`.
-    let turn2_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(
-        turn2_tools,
-        vec!["mcp__echo", crate::tools::LOAD_TOOL_SCHEMAS_NAME]
-    );
-
-    assert!(events.iter().any(|e| matches!(
-        e,
-        AgentEvent::ToolResult { name, content, is_error: false, .. }
-            if name == "mcp__echo" && content == "echo:hi"
-    )));
 }

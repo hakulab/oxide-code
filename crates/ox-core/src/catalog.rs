@@ -453,6 +453,29 @@ mod tests {
     }
 
     #[test]
+    fn load_discovers_project_models_toml() {
+        let dir = TempDir::new().unwrap();
+        let project_ox = dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).unwrap();
+        std::fs::write(
+            project_ox.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "project-local-model"
+                provider_wire = "openai"
+                context_window = 16384
+                max_output_tokens = 2048
+                supports_reasoning = false
+            "#},
+        )
+        .unwrap();
+
+        let catalog = ModelCatalog::load_with_config_home(None, Some(dir.path())).unwrap();
+        assert!(catalog.get("project-local-model").is_some());
+        assert!(catalog.get("gemini-4-carbon").is_some());
+    }
+
+    #[test]
     fn load_from_ignores_missing_files_and_propagates_errors() {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("missing.toml");
@@ -481,29 +504,6 @@ mod tests {
                 .to_string()
                 .contains(&bad_toml.display().to_string())
         );
-    }
-
-    #[test]
-    fn load_discovers_project_models_toml() {
-        let dir = TempDir::new().unwrap();
-        let project_ox = dir.path().join(".ox");
-        std::fs::create_dir_all(&project_ox).unwrap();
-        std::fs::write(
-            project_ox.join("models.toml"),
-            indoc! {r#"
-                [[models]]
-                id = "project-local-model"
-                provider_wire = "openai"
-                context_window = 16384
-                max_output_tokens = 2048
-                supports_reasoning = false
-            "#},
-        )
-        .unwrap();
-
-        let catalog = ModelCatalog::load_with_config_home(None, Some(dir.path())).unwrap();
-        assert!(catalog.get("project-local-model").is_some());
-        assert!(catalog.get("gemini-4-carbon").is_some());
     }
 
     #[test]

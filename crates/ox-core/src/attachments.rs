@@ -404,6 +404,14 @@ impl AttachmentResolver {
         let max_bytes = self.effective_max_bytes();
 
         let try_plugin = match self.config.policy {
+            AttachmentPolicy::Auto => {
+                !(self.model.supports_media_type(media_type) && size_bytes <= max_bytes)
+            }
+
+            AttachmentPolicy::NativeOnly => false,
+
+            AttachmentPolicy::PluginFirst => true,
+
             AttachmentPolicy::Error => {
                 if !is_text_media_type(media_type) {
                     return Err(AttachmentError::Rejected {
@@ -413,14 +421,6 @@ impl AttachmentResolver {
                 Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
                 return Ok(vec![block.clone()]);
             }
-
-            AttachmentPolicy::NativeOnly => false,
-
-            AttachmentPolicy::Auto => {
-                !(self.model.supports_media_type(media_type) && size_bytes <= max_bytes)
-            }
-
-            AttachmentPolicy::PluginFirst => true,
         };
 
         if try_plugin
@@ -434,31 +434,6 @@ impl AttachmentResolver {
         self.ensure_supported(media_type)?;
         Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
         Ok(vec![block.clone()])
-    }
-
-    fn ensure_supported(&self, media_type: &str) -> Result<(), AttachmentError> {
-        if !self.model.supports_media_type(media_type) {
-            return Err(AttachmentError::Unsupported {
-                media_type: media_type.to_owned(),
-                model: self.model.id.clone(),
-            });
-        }
-        Ok(())
-    }
-
-    fn ensure_within_limit(
-        media_type: &str,
-        size_bytes: usize,
-        max_bytes: usize,
-    ) -> Result<(), AttachmentError> {
-        if size_bytes > max_bytes {
-            return Err(AttachmentError::TooLarge {
-                media_type: media_type.to_owned(),
-                size_bytes,
-                max_bytes,
-            });
-        }
-        Ok(())
     }
 
     async fn try_convert_with_plugin(
@@ -524,6 +499,31 @@ impl AttachmentResolver {
 
         Ok(Some(blocks))
     }
+
+    fn ensure_supported(&self, media_type: &str) -> Result<(), AttachmentError> {
+        if !self.model.supports_media_type(media_type) {
+            return Err(AttachmentError::Unsupported {
+                media_type: media_type.to_owned(),
+                model: self.model.id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn ensure_within_limit(
+        media_type: &str,
+        size_bytes: usize,
+        max_bytes: usize,
+    ) -> Result<(), AttachmentError> {
+        if size_bytes > max_bytes {
+            return Err(AttachmentError::TooLarge {
+                media_type: media_type.to_owned(),
+                size_bytes,
+                max_bytes,
+            });
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -588,6 +588,204 @@ mod tests {
     }
 
     #[test]
+    fn infer_media_type_sniffs_magic_bytes_before_extension() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        assert_eq!(
+            infer_media_type(Some(Path::new("misnamed.txt")), &png),
+            "image/png"
+        );
+        assert_eq!(
+            infer_media_type(None, &[0xFF, 0xD8, 0xFF, 0xE0]),
+            "image/jpeg"
+        );
+        assert_eq!(infer_media_type(None, b"GIF89a..."), "image/gif");
+        assert_eq!(
+            infer_media_type(None, b"RIFF\x00\x00\x00\x00WEBP"),
+            "image/webp"
+        );
+        assert_eq!(infer_media_type(None, b"%PDF-1.7\n"), "application/pdf");
+        assert_eq!(
+            infer_media_type(None, b"RIFF\x00\x00\x00\x00WAVE"),
+            "audio/wav"
+        );
+        assert_eq!(infer_media_type(None, b"ID3\x03\x00"), "audio/mpeg");
+        assert_eq!(
+            infer_media_type(None, &[0xFF, 0xFB, 0x90, 0x00]),
+            "audio/mpeg"
+        );
+        let ftyp = |brand: &[u8; 4]| {
+            let mut buf = [0, 0, 0, 0x18, b'f', b't', b'y', b'p', 0, 0, 0, 0];
+            buf[8..12].copy_from_slice(brand);
+            buf
+        };
+        assert_eq!(infer_media_type(None, &ftyp(b"isom")), "video/mp4");
+        assert_eq!(infer_media_type(None, &ftyp(b"M4A ")), "audio/mp4");
+        assert_eq!(infer_media_type(None, &ftyp(b"qt  ")), "video/quicktime");
+        assert_eq!(
+            infer_media_type(Some(Path::new("clip.bin")), &ftyp(b"\x80\x81\x82\x83")),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn infer_media_type_falls_back_to_extension_and_utf8_heuristic() {
+        assert_eq!(
+            infer_media_type(Some(Path::new("diagram.SVG")), b"<svg/>"),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            infer_media_type(Some(Path::new("notes.md")), b"# title"),
+            "text/markdown"
+        );
+        assert_eq!(
+            infer_media_type(Some(Path::new("data.unknown")), b"plain utf-8 text"),
+            "text/plain"
+        );
+        assert_eq!(
+            infer_media_type(Some(Path::new("blob.unknown")), &[0xFF, 0xFE, 0x00, 0x80]),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            infer_media_type(None, &[0x80, 0x81]),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn load_attachment_from_path_loads_file_and_rejects_oversized_or_directory() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let file = dir.path().join("hello.png");
+        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01];
+        std::fs::write(&file, png_bytes).expect("write png");
+
+        let block = load_attachment_from_path(&file, 64).expect("load valid file");
+        assert_eq!(
+            block,
+            ContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("hello.png".into()),
+                source: AttachmentSource::Base64 {
+                    data: BASE64_STANDARD.encode(png_bytes),
+                },
+            }
+        );
+
+        assert!(matches!(
+            load_attachment_from_path(&file, 4),
+            Err(AttachmentLoadError::TooLarge {
+                path: Some(ref p),
+                size_bytes: 9,
+                max_bytes: 4,
+            }) if p == &file
+        ));
+
+        assert!(matches!(
+            load_attachment_from_path(dir.path(), 64),
+            Err(AttachmentLoadError::NotAFile { ref path }) if path == dir.path()
+        ));
+
+        let missing = dir.path().join("missing.bin");
+        assert!(matches!(
+            load_attachment_from_path(&missing, 64),
+            Err(AttachmentLoadError::Io { ref path, .. }) if path == &missing
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_attachment_from_path_follows_symlink_to_file() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&target, b"hello via symlink").expect("write target");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        let block = load_attachment_from_path(&link, 64).expect("load symlinked file");
+        assert_eq!(
+            block,
+            ContentBlock::Attachment {
+                media_type: "text/plain".into(),
+                filename: Some("link.txt".into()),
+                source: AttachmentSource::Base64 {
+                    data: BASE64_STANDARD.encode(b"hello via symlink"),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn attachment_from_bytes_enforces_max_bytes() {
+        let block = attachment_from_bytes(b"hello", "text/plain", Some("a.txt".into()), 5)
+            .expect("exact limit should succeed");
+        assert_eq!(
+            block,
+            ContentBlock::Attachment {
+                media_type: "text/plain".into(),
+                filename: Some("a.txt".into()),
+                source: AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            }
+        );
+
+        assert!(matches!(
+            attachment_from_bytes(b"hello!", "text/plain", None, 5),
+            Err(AttachmentLoadError::TooLarge {
+                path: None,
+                size_bytes: 6,
+                max_bytes: 5,
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn zero_max_bytes_rejects_non_empty_attachments() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let non_empty = dir.path().join("one.txt");
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&non_empty, b"a").expect("write non-empty file");
+        std::fs::write(&empty, b"").expect("write empty file");
+
+        assert!(matches!(
+            load_attachment_from_path(&non_empty, 0),
+            Err(AttachmentLoadError::TooLarge {
+                path: Some(ref p),
+                size_bytes: 1,
+                max_bytes: 0,
+            }) if p == &non_empty
+        ));
+        assert!(load_attachment_from_path(&empty, 0).is_ok());
+
+        assert!(matches!(
+            attachment_from_bytes(b"a", "text/plain", None, 0),
+            Err(AttachmentLoadError::TooLarge {
+                path: None,
+                size_bytes: 1,
+                max_bytes: 0,
+            })
+        ));
+        assert!(attachment_from_bytes(b"", "text/plain", None, 0).is_ok());
+
+        let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+        let cfg = AttachmentsConfig {
+            policy: AttachmentPolicy::Auto,
+            max_bytes: 0,
+            converters: BTreeMap::new(),
+        };
+        let resolver = AttachmentResolver::new(cfg, model);
+
+        let img = base64_attachment("image/png", "YQ==");
+        assert!(matches!(
+            resolver.resolve_block(&img).await,
+            Err(AttachmentError::TooLarge {
+                size_bytes: 1,
+                max_bytes: 0,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn media_type_matching_handles_exact_wildcards_and_params() {
         assert!(media_type_matches("image/png", "IMAGE/PNG; charset=binary"));
         assert!(media_type_matches("video/*", "video/mp4"));
@@ -596,6 +794,17 @@ mod tests {
         assert!(!media_type_matches("image/*", "video/mp4"));
         assert!(!media_type_matches("", "image/png"));
         assert!(!media_type_matches("invalid", "image/png"));
+    }
+
+    #[test]
+    fn decoded_base64_len_handles_short_padded_and_no_padding_inputs() {
+        assert_eq!(decoded_base64_len(""), 0);
+        assert_eq!(decoded_base64_len("="), 0);
+        assert_eq!(decoded_base64_len("=="), 0);
+        assert_eq!(decoded_base64_len("aGVsbG8="), 5);
+        assert_eq!(decoded_base64_len("aGVsbG8"), 5);
+        assert_eq!(decoded_base64_len("YQ=="), 1);
+        assert_eq!(decoded_base64_len("YWI="), 2);
     }
 
     #[tokio::test]
@@ -813,17 +1022,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn decoded_base64_len_handles_short_padded_and_no_padding_inputs() {
-        assert_eq!(decoded_base64_len(""), 0);
-        assert_eq!(decoded_base64_len("="), 0);
-        assert_eq!(decoded_base64_len("=="), 0);
-        assert_eq!(decoded_base64_len("aGVsbG8="), 5);
-        assert_eq!(decoded_base64_len("aGVsbG8"), 5);
-        assert_eq!(decoded_base64_len("YQ=="), 1);
-        assert_eq!(decoded_base64_len("YWI="), 2);
-    }
-
     #[tokio::test]
     async fn wildcard_override_prefers_type_wildcard_over_catchall() {
         let model = test_model(vec![InputModality::Text], None);
@@ -972,204 +1170,6 @@ mod tests {
             Err(AttachmentError::TooLarge {
                 size_bytes: 12,
                 max_bytes: 6,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn infer_media_type_sniffs_magic_bytes_before_extension() {
-        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
-        assert_eq!(
-            infer_media_type(Some(Path::new("misnamed.txt")), &png),
-            "image/png"
-        );
-        assert_eq!(
-            infer_media_type(None, &[0xFF, 0xD8, 0xFF, 0xE0]),
-            "image/jpeg"
-        );
-        assert_eq!(infer_media_type(None, b"GIF89a..."), "image/gif");
-        assert_eq!(
-            infer_media_type(None, b"RIFF\x00\x00\x00\x00WEBP"),
-            "image/webp"
-        );
-        assert_eq!(infer_media_type(None, b"%PDF-1.7\n"), "application/pdf");
-        assert_eq!(
-            infer_media_type(None, b"RIFF\x00\x00\x00\x00WAVE"),
-            "audio/wav"
-        );
-        assert_eq!(infer_media_type(None, b"ID3\x03\x00"), "audio/mpeg");
-        assert_eq!(
-            infer_media_type(None, &[0xFF, 0xFB, 0x90, 0x00]),
-            "audio/mpeg"
-        );
-        let ftyp = |brand: &[u8; 4]| {
-            let mut buf = [0, 0, 0, 0x18, b'f', b't', b'y', b'p', 0, 0, 0, 0];
-            buf[8..12].copy_from_slice(brand);
-            buf
-        };
-        assert_eq!(infer_media_type(None, &ftyp(b"isom")), "video/mp4");
-        assert_eq!(infer_media_type(None, &ftyp(b"M4A ")), "audio/mp4");
-        assert_eq!(infer_media_type(None, &ftyp(b"qt  ")), "video/quicktime");
-        assert_eq!(
-            infer_media_type(Some(Path::new("clip.bin")), &ftyp(b"\x80\x81\x82\x83")),
-            "application/octet-stream"
-        );
-    }
-
-    #[test]
-    fn infer_media_type_falls_back_to_extension_and_utf8_heuristic() {
-        assert_eq!(
-            infer_media_type(Some(Path::new("diagram.SVG")), b"<svg/>"),
-            "image/svg+xml"
-        );
-        assert_eq!(
-            infer_media_type(Some(Path::new("notes.md")), b"# title"),
-            "text/markdown"
-        );
-        assert_eq!(
-            infer_media_type(Some(Path::new("data.unknown")), b"plain utf-8 text"),
-            "text/plain"
-        );
-        assert_eq!(
-            infer_media_type(Some(Path::new("blob.unknown")), &[0xFF, 0xFE, 0x00, 0x80]),
-            "application/octet-stream"
-        );
-        assert_eq!(
-            infer_media_type(None, &[0x80, 0x81]),
-            "application/octet-stream"
-        );
-    }
-
-    #[test]
-    fn load_attachment_from_path_loads_file_and_rejects_oversized_or_directory() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let file = dir.path().join("hello.png");
-        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01];
-        std::fs::write(&file, png_bytes).expect("write png");
-
-        let block = load_attachment_from_path(&file, 64).expect("load valid file");
-        assert_eq!(
-            block,
-            ContentBlock::Attachment {
-                media_type: "image/png".into(),
-                filename: Some("hello.png".into()),
-                source: AttachmentSource::Base64 {
-                    data: BASE64_STANDARD.encode(png_bytes),
-                },
-            }
-        );
-
-        assert!(matches!(
-            load_attachment_from_path(&file, 4),
-            Err(AttachmentLoadError::TooLarge {
-                path: Some(ref p),
-                size_bytes: 9,
-                max_bytes: 4,
-            }) if p == &file
-        ));
-
-        assert!(matches!(
-            load_attachment_from_path(dir.path(), 64),
-            Err(AttachmentLoadError::NotAFile { ref path }) if path == dir.path()
-        ));
-
-        let missing = dir.path().join("missing.bin");
-        assert!(matches!(
-            load_attachment_from_path(&missing, 64),
-            Err(AttachmentLoadError::Io { ref path, .. }) if path == &missing
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn load_attachment_from_path_follows_symlink_to_file() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let target = dir.path().join("target.txt");
-        let link = dir.path().join("link.txt");
-        std::fs::write(&target, b"hello via symlink").expect("write target");
-        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
-
-        let block = load_attachment_from_path(&link, 64).expect("load symlinked file");
-        assert_eq!(
-            block,
-            ContentBlock::Attachment {
-                media_type: "text/plain".into(),
-                filename: Some("link.txt".into()),
-                source: AttachmentSource::Base64 {
-                    data: BASE64_STANDARD.encode(b"hello via symlink"),
-                },
-            }
-        );
-    }
-
-    #[test]
-    fn attachment_from_bytes_enforces_max_bytes() {
-        let block = attachment_from_bytes(b"hello", "text/plain", Some("a.txt".into()), 5)
-            .expect("exact limit should succeed");
-        assert_eq!(
-            block,
-            ContentBlock::Attachment {
-                media_type: "text/plain".into(),
-                filename: Some("a.txt".into()),
-                source: AttachmentSource::Base64 {
-                    data: "aGVsbG8=".into(),
-                },
-            }
-        );
-
-        assert!(matches!(
-            attachment_from_bytes(b"hello!", "text/plain", None, 5),
-            Err(AttachmentLoadError::TooLarge {
-                path: None,
-                size_bytes: 6,
-                max_bytes: 5,
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn zero_max_bytes_rejects_non_empty_attachments() {
-        let dir = tempfile::TempDir::new().expect("create temp dir");
-        let non_empty = dir.path().join("one.txt");
-        let empty = dir.path().join("empty.txt");
-        std::fs::write(&non_empty, b"a").expect("write non-empty file");
-        std::fs::write(&empty, b"").expect("write empty file");
-
-        assert!(matches!(
-            load_attachment_from_path(&non_empty, 0),
-            Err(AttachmentLoadError::TooLarge {
-                path: Some(ref p),
-                size_bytes: 1,
-                max_bytes: 0,
-            }) if p == &non_empty
-        ));
-        assert!(load_attachment_from_path(&empty, 0).is_ok());
-
-        assert!(matches!(
-            attachment_from_bytes(b"a", "text/plain", None, 0),
-            Err(AttachmentLoadError::TooLarge {
-                path: None,
-                size_bytes: 1,
-                max_bytes: 0,
-            })
-        ));
-        assert!(attachment_from_bytes(b"", "text/plain", None, 0).is_ok());
-
-        let model = test_model(vec![InputModality::Text, InputModality::Image], None);
-        let cfg = AttachmentsConfig {
-            policy: AttachmentPolicy::Auto,
-            max_bytes: 0,
-            converters: BTreeMap::new(),
-        };
-        let resolver = AttachmentResolver::new(cfg, model);
-
-        let img = base64_attachment("image/png", "YQ==");
-        assert!(matches!(
-            resolver.resolve_block(&img).await,
-            Err(AttachmentError::TooLarge {
-                size_bytes: 1,
-                max_bytes: 0,
                 ..
             })
         ));

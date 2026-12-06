@@ -120,46 +120,6 @@ async fn read_bounded<R: AsyncRead + Unpin>(
     Ok(buf)
 }
 
-fn format_status_line(exit_code: Option<i32>) -> Option<String> {
-    match exit_code {
-        Some(0) => None,
-        Some(code) => Some(format!("[exit status: {code}]")),
-        None => Some("[terminated by signal]".to_owned()),
-    }
-}
-
-fn append_status_line(body: &mut String, status_line: Option<&str>) {
-    if let Some(status) = status_line {
-        if !body.is_empty() && !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(status);
-    }
-}
-
-fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
-    let mut body = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => {
-            let mut formatted = formatdoc! {"
-                stdout:
-                {stdout}
-                stderr:
-                {stderr}
-            "};
-            formatted.pop();
-            formatted
-        }
-        (false, true) => stdout.to_owned(),
-        (true, false) => format!("stderr:\n{stderr}"),
-        (true, true) => String::new(),
-    };
-
-    let status_line = format_status_line(exit_code);
-    append_status_line(&mut body, status_line.as_deref());
-
-    body
-}
-
 fn format_bounded_output(
     stdout: &str,
     stderr: &str,
@@ -206,6 +166,46 @@ fn format_bounded_output(
     append_status_line(&mut body, status_line.as_deref());
 
     body
+}
+
+fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
+    let mut body = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => {
+            let mut formatted = formatdoc! {"
+                stdout:
+                {stdout}
+                stderr:
+                {stderr}
+            "};
+            formatted.pop();
+            formatted
+        }
+        (false, true) => stdout.to_owned(),
+        (true, false) => format!("stderr:\n{stderr}"),
+        (true, true) => String::new(),
+    };
+
+    let status_line = format_status_line(exit_code);
+    append_status_line(&mut body, status_line.as_deref());
+
+    body
+}
+
+fn format_status_line(exit_code: Option<i32>) -> Option<String> {
+    match exit_code {
+        Some(0) => None,
+        Some(code) => Some(format!("[exit status: {code}]")),
+        None => Some("[terminated by signal]".to_owned()),
+    }
+}
+
+fn append_status_line(body: &mut String, status_line: Option<&str>) {
+    if let Some(status) = status_line {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(status);
+    }
 }
 
 fn truncate_utf8(input: &str, max_bytes: usize) -> String {

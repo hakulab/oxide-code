@@ -185,6 +185,39 @@ mod tests {
     }
 
     #[test]
+    fn attachment_blocks_round_trip_json() {
+        let base64_block = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("diagram.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        };
+        let blob_ref_block = ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: None,
+            source: AttachmentSource::BlobRef {
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+                size_bytes: 5,
+            },
+        };
+
+        let msg = Message {
+            role: Role::User,
+            content: vec![base64_block, blob_ref_block],
+        };
+
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"attachment""#));
+        assert!(json.contains(r#""kind":"base64""#));
+        assert!(json.contains(r#""kind":"blob_ref""#));
+        assert!(!json.contains(r#""filename":null"#));
+
+        let decoded: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, msg);
+    }
+
+    #[test]
     fn tool_spec_deserializes_from_json() {
         let raw = indoc! {r#"
             {
@@ -216,38 +249,5 @@ mod tests {
         assert!(deferred_json.contains(r#""deferred":true"#));
         let round_tripped: ToolSpec = serde_json::from_str(&deferred_json).unwrap();
         assert!(round_tripped.deferred);
-    }
-
-    #[test]
-    fn attachment_blocks_round_trip_json() {
-        let base64_block = ContentBlock::Attachment {
-            media_type: "image/png".into(),
-            filename: Some("diagram.png".into()),
-            source: AttachmentSource::Base64 {
-                data: "aGVsbG8=".into(),
-            },
-        };
-        let blob_ref_block = ContentBlock::Attachment {
-            media_type: "application/pdf".into(),
-            filename: None,
-            source: AttachmentSource::BlobRef {
-                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
-                size_bytes: 5,
-            },
-        };
-
-        let msg = Message {
-            role: Role::User,
-            content: vec![base64_block, blob_ref_block],
-        };
-
-        let json = serde_json::to_string(&msg).unwrap();
-        assert!(json.contains(r#""type":"attachment""#));
-        assert!(json.contains(r#""kind":"base64""#));
-        assert!(json.contains(r#""kind":"blob_ref""#));
-        assert!(!json.contains(r#""filename":null"#));
-
-        let decoded: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, msg);
     }
 }
