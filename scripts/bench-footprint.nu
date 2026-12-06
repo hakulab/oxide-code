@@ -9,7 +9,7 @@ const KIB_PER_MIB = 1024.0
 const COMPARE_TARGETS = ["claude" "codex" "omp"]
 
 def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
-  let found = (which $cmd)
+  let found = (which $cmd | where type == "external")
   if ($found | is-empty) {
     return null
   }
@@ -31,9 +31,15 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
       $text
       | lines
       | each {|line|
-        let parsed = ($line | parse --regex '^\s*exec\s+(?:-a\s+\S+\s+)?"([^"]+)"')
+        let parsed = (
+          $line
+          | parse --regex r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"([^"]+)"|'([^']+)'|(\S+))'#
+        )
         if ($parsed | is-not-empty) {
-          $parsed | get 0.capture0
+          let row = ($parsed | get 0)
+          [$row.capture0 $row.capture1 $row.capture2]
+          | where { ($in | is-not-empty) }
+          | get --optional 0
         } else {
           null
         }
@@ -76,7 +82,7 @@ def version-string [bin: path]: nothing -> string {
     $raw
     | lines
     | where { ($in | str trim | is-not-empty) }
-    | first
+    | get --optional 0
   )
   ($first_line | default "unknown" | str trim)
 }
@@ -185,6 +191,7 @@ def measure-pty-idle-rss [
     "    if r:"
     "        try: chunk = os.read(master, 4096)"
     "        except OSError: break"
+    "        if not chunk: break"
     "        buf.extend(chunk)"
     "        if not replied and b'\\x1b[c' in buf:"
     "            os.write(master, b'\\x1b[?0u\\x1b[?62c')"
@@ -404,6 +411,10 @@ def main [
   --criterion # Run `ox-core` and `ox-tui` Criterion benchmarks and summarize medians
   --json # Print structured JSON
 ]: nothing -> nothing {
+  if $runs < 1 {
+    error make { msg: "--runs must be at least 1" }
+  }
+
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
