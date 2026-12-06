@@ -41,6 +41,22 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
     }
 }
 
+/// Returns a minimal [`PluginManifest`] named `name` at version `"0.1.0"` with empty capabilities.
+#[cfg(test)]
+pub(crate) fn test_manifest(name: &str) -> PluginManifest {
+    PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+    }
+}
+
 /// Deterministic in-memory [`Wire`] that replays scripted turns and records requests.
 pub struct ScriptedWire {
     turns: Mutex<VecDeque<ScriptedTurn>>,

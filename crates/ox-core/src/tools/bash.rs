@@ -275,19 +275,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bash_rejects_invalid_args_and_zero_timeout() {
+    async fn bash_rejects_invalid_args() {
         let dir = tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let tool = BashTool;
 
-        let err = tool.execute(&ctx, json!({})).await.unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-
-        let err = tool
-            .execute(&ctx, json!({ "command": "true", "timeout_secs": 0 }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
+        let cases = [
+            ("missing command", json!({})),
+            (
+                "zero timeout",
+                json!({ "command": "true", "timeout_secs": 0 }),
+            ),
+            (
+                "unknown field",
+                json!({ "command": "echo hi", "extra": true }),
+            ),
+        ];
+        for (label, args) in cases {
+            let err = tool.execute(&ctx, args).await.unwrap_err();
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 
     #[tokio::test]
@@ -343,18 +350,5 @@ mod tests {
         let err_only = format_bounded_output("", &large_stderr, Some(1), 128);
         assert!(err_only.contains("tail-error"));
         assert!(err_only.ends_with("[exit status: 1]"));
-    }
-
-    #[tokio::test]
-    async fn bash_rejects_unknown_fields() {
-        let dir = tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let tool = BashTool;
-
-        let err = tool
-            .execute(&ctx, json!({ "command": "echo hi", "extra": true }))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
     }
 }

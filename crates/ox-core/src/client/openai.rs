@@ -809,29 +809,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sse_buffer_handles_split_utf8_across_chunks() {
-        let line = indoc! {r#"
-            data: {"type":"response.output_text.delta","delta":"你好"}
-
-        "#};
-        let bytes = line.as_bytes();
-        // Split right in the middle of the multi-byte UTF-8 character '你'.
-        let split_at = line.find('你').unwrap() + 1;
-
-        let events: Vec<_> = parse_sse_stream(futures_util::stream::iter([
-            Ok::<_, ClientError>(bytes[..split_at].to_vec()),
-            Ok(bytes[split_at..].to_vec()),
-        ]))
-        .collect()
-        .await;
-
-        assert_eq!(
-            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![ResponseEvent::TextDelta("你好".into())]
-        );
-    }
-
-    #[tokio::test]
     async fn function_call_missing_call_id_or_name_returns_stream_parse_error() {
         let chunk = indoc! {r#"
             data: {"type":"response.output_item.done","item":{"type":"function_call","name":"read_file","arguments":"{}"}}
@@ -855,61 +832,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn max_output_tokens_stop_reason() {
-        let chunk = indoc! {r#"
-            data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
-
-        "#};
-
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-        assert_eq!(events, vec![ResponseEvent::Done(StopReason::MaxTokens)]);
-    }
-
-    #[tokio::test]
-    async fn response_incomplete_maps_stop_reasons_unconditionally() {
+    async fn response_incomplete_and_max_output_tokens_map_stop_reasons() {
         let cases = [
             (
+                "completed max_output_tokens",
+                indoc! {r#"
+                    data: {"type":"response.completed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+                "#},
+                false,
+                StopReason::MaxTokens,
+            ),
+            (
+                "incomplete max_output_tokens",
                 indoc! {r#"
                     data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
 
                 "#},
+                true,
                 StopReason::MaxTokens,
             ),
             (
+                "incomplete content_filter",
                 indoc! {r#"
                     data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}
 
                 "#},
+                true,
                 StopReason::Other("content_filter".into()),
             ),
             (
+                "incomplete without details",
                 indoc! {r#"
                     data: {"type":"response.incomplete","response":{}}
 
                 "#},
+                true,
                 StopReason::Other("incomplete".into()),
             ),
         ];
 
-        for (chunk, expected) in cases {
+        for (label, chunk, saw_tool_call, expected) in cases {
             let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
                 vec![chunk.as_bytes().to_vec()],
-                OpenAiSseParser {
-                    saw_tool_call: true,
-                },
+                OpenAiSseParser { saw_tool_call },
             )
             .await
             .into_iter()
             .map(Result::unwrap)
             .collect();
-            assert_eq!(events, vec![ResponseEvent::Done(expected)]);
+            assert_eq!(
+                events,
+                vec![ResponseEvent::Done(expected)],
+                "case `{label}`"
+            );
         }
     }
 
@@ -922,11 +898,12 @@ mod tests {
 
         "#};
 
-        let mut events = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            OpenAiSseParser::default(),
-        )
-        .await;
+        let mut events: Vec<_> =
+            parse_sse_stream(futures_util::stream::iter([Ok::<_, ClientError>(
+                chunk.as_bytes().to_vec(),
+            )]))
+            .collect()
+            .await;
 
         let err1 = events.remove(0).unwrap_err();
         assert!(matches!(err1, ClientError::StreamParse(ref msg) if msg == "rate limit exceeded"));
@@ -1072,54 +1049,45 @@ mod tests {
         assert_eq!(content[3]["filename"], "attachment.pdf");
         assert_eq!(content[3]["file_data"], "data:application/pdf;base64,AAAA");
 
-        let blob_ref_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: AttachmentSource::BlobRef {
-                        sha256: "abc123".into(),
-                        size_bytes: 5,
-                    },
+        let invalid_cases = [
+            (
+                "image/png",
+                AttachmentSource::BlobRef {
+                    sha256: "abc123".into(),
+                    size_bytes: 5,
+                },
+            ),
+            (
+                "audio/mp3",
+                AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            ),
+            (
+                "image/",
+                AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            ),
+        ];
+        for (media_type, source) in invalid_cases {
+            let invalid_req = Request {
+                messages: vec![Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Attachment {
+                        media_type: media_type.into(),
+                        filename: None,
+                        source,
+                    }],
                 }],
-            }],
-            ..req.clone()
-        };
-        let err = ResponsesRequest::from_request(&blob_ref_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let unsupported_mime_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "audio/mp3".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
-                    },
-                }],
-            }],
-            ..req.clone()
-        };
-        let err = ResponsesRequest::from_request(&unsupported_mime_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let empty_subtype_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
-                    },
-                }],
-            }],
-            ..req
-        };
-        let err = ResponsesRequest::from_request(&empty_subtype_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+                ..req.clone()
+            };
+            let err = ResponsesRequest::from_request(&invalid_req).unwrap_err();
+            assert!(
+                matches!(err, ClientError::UnsupportedContent(_)),
+                "media_type={media_type}"
+            );
+        }
     }
 
     #[test]

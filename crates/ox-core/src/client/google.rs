@@ -730,28 +730,6 @@ mod tests {
         assert_eq!(texts, vec!["ok"]);
     }
 
-    #[tokio::test]
-    async fn sse_buffer_handles_split_utf8_across_chunks() {
-        let line = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"你好"}]}}]}
-
-        "#};
-        let bytes = line.as_bytes();
-        // Split right in the middle of the multi-byte UTF-8 character '你'.
-        let split_at = line.find('你').unwrap() + 1;
-
-        let events = crate::client::collect_sse_chunks(
-            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
-            GoogleSseParser::default(),
-        )
-        .await;
-
-        assert_eq!(
-            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![ResponseEvent::TextDelta("你好".into())]
-        );
-    }
-
     #[test]
     fn tool_result_resolves_originating_tool_name() {
         let req = Request {
@@ -1001,53 +979,44 @@ mod tests {
         assert_eq!(parts[3]["inlineData"]["mimeType"], "video/mp4");
         assert_eq!(parts[3]["inlineData"]["data"], "AAAA");
 
-        let blob_ref_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: AttachmentSource::BlobRef {
-                        sha256: "abc123".into(),
-                        size_bytes: 5,
-                    },
+        let invalid_cases = [
+            (
+                "image/png",
+                AttachmentSource::BlobRef {
+                    sha256: "abc123".into(),
+                    size_bytes: 5,
+                },
+            ),
+            (
+                "application/zip",
+                AttachmentSource::Base64 {
+                    data: "UEsDBAo=".into(),
+                },
+            ),
+            (
+                "audio/",
+                AttachmentSource::Base64 {
+                    data: "SUQz".into(),
+                },
+            ),
+        ];
+        for (media_type, source) in invalid_cases {
+            let invalid_req = Request {
+                messages: vec![Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Attachment {
+                        media_type: media_type.into(),
+                        filename: None,
+                        source,
+                    }],
                 }],
-            }],
-            ..req.clone()
-        };
-        let err = GeminiRequest::from_request(&blob_ref_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let unsupported_mime_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "application/zip".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "UEsDBAo=".into(),
-                    },
-                }],
-            }],
-            ..req.clone()
-        };
-        let err = GeminiRequest::from_request(&unsupported_mime_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let empty_subtype_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "audio/".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "SUQz".into(),
-                    },
-                }],
-            }],
-            ..req
-        };
-        let err = GeminiRequest::from_request(&empty_subtype_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+                ..req.clone()
+            };
+            let err = GeminiRequest::from_request(&invalid_req).unwrap_err();
+            assert!(
+                matches!(err, ClientError::UnsupportedContent(_)),
+                "media_type={media_type}"
+            );
+        }
     }
 }

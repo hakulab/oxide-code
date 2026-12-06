@@ -12,7 +12,7 @@ use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usa
 use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest};
-use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
@@ -448,15 +448,8 @@ async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
         max_attachment_bytes: None,
     };
     let manifest = PluginManifest {
-        name: "pdf-converter".into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
         attachment_converters: vec!["application/pdf".into()],
-        hints: Vec::new(),
-        compaction: false,
+        ..test_manifest("pdf-converter")
     };
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)

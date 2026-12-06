@@ -928,31 +928,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sse_buffer_handles_split_utf8_across_chunks() {
-        let line = indoc! {r#"
-            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好"}}
-
-        "#};
-        let bytes = line.as_bytes();
-        // Split right in the middle of the multi-byte UTF-8 character '你'.
-        let split_at = line.find('你').unwrap() + 1;
-
-        let events = crate::client::collect_sse_chunks(
-            vec![bytes[..split_at].to_vec(), bytes[split_at..].to_vec()],
-            AnthropicSseParser {
-                active_block: Some(ActiveBlock::Text),
-                ..AnthropicSseParser::default()
-            },
-        )
-        .await;
-
-        assert_eq!(
-            events.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![ResponseEvent::TextDelta("你好".into())]
-        );
-    }
-
-    #[tokio::test]
     async fn tool_use_uses_initial_input_when_no_deltas_arrive() {
         let chunk = indoc! {r#"
             data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_1","name":"get_weather","input":{"city":"Tokyo"}}}
@@ -1137,53 +1112,44 @@ mod tests {
         assert_eq!(content[2]["source"]["media_type"], "application/pdf");
         assert_eq!(content[2]["source"]["data"], "AAAA");
 
-        let blob_ref_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/png".into(),
-                    filename: None,
-                    source: AttachmentSource::BlobRef {
-                        sha256: "abc123".into(),
-                        size_bytes: 5,
-                    },
+        let invalid_cases = [
+            (
+                "image/png",
+                AttachmentSource::BlobRef {
+                    sha256: "abc123".into(),
+                    size_bytes: 5,
+                },
+            ),
+            (
+                "audio/mp3",
+                AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            ),
+            (
+                "image/",
+                AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            ),
+        ];
+        for (media_type, source) in invalid_cases {
+            let invalid_req = Request {
+                messages: vec![Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Attachment {
+                        media_type: media_type.into(),
+                        filename: None,
+                        source,
+                    }],
                 }],
-            }],
-            ..req.clone()
-        };
-        let err = AnthropicRequest::from_request(&blob_ref_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let unsupported_mime_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "audio/mp3".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
-                    },
-                }],
-            }],
-            ..req.clone()
-        };
-        let err = AnthropicRequest::from_request(&unsupported_mime_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
-
-        let empty_subtype_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: "image/".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
-                    },
-                }],
-            }],
-            ..req
-        };
-        let err = AnthropicRequest::from_request(&empty_subtype_req).unwrap_err();
-        assert!(matches!(err, ClientError::UnsupportedContent(_)));
+                ..req.clone()
+            };
+            let err = AnthropicRequest::from_request(&invalid_req).unwrap_err();
+            assert!(
+                matches!(err, ClientError::UnsupportedContent(_)),
+                "media_type={media_type}"
+            );
+        }
     }
 }

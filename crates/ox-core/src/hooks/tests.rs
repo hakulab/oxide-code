@@ -8,8 +8,8 @@ use super::{
     DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
     HookRunner, PermissionDecision, PermissionHookOutcome,
 };
-use crate::plugin::{PluginHookSubscription, PluginManifest, RpcError};
-use crate::test_support::{ScriptedPlugin, ScriptedReply};
+use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
     HookConfig {
@@ -23,15 +23,8 @@ fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig 
 
 fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
     PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: Vec::new(),
         hooks,
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
+        ..test_manifest(name)
     }
 }
 
@@ -536,156 +529,124 @@ async fn runner_plugin_hooks_block_and_error_policies() {
     ));
 }
 
-#[tokio::test]
-async fn runner_plugin_permission_request_decisions_and_fallthrough() {
-    let dir = tempdir().expect("create tempdir");
-    let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
-
-    let perm_sub = || {
+async fn permission_plugin(
+    name: &str,
+    on_error: HookErrorPolicy,
+    reply: ScriptedReply,
+) -> Arc<PluginClient> {
+    let manifest = hook_plugin_manifest(
+        name,
         vec![PluginHookSubscription {
             event: HookEvent::PermissionRequest,
             matcher: Some("mcp__*".into()),
-            on_error: HookErrorPolicy::Allow,
-        }]
-    };
-
-    let no_opinion_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest("noop", perm_sub()))
-            .on_request("hook/invoke", |_| ScriptedReply::Result(json!({})))
+            on_error,
+        }],
+    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| reply.clone())
             .connect()
             .await
-            .expect("connect noop plugin"),
-    );
-    let allow_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest("allow", perm_sub()))
-            .on_request("hook/invoke", |_| {
-                ScriptedReply::Result(json!({
-                    "hookSpecificOutput": {
-                        "permissionDecision": "allow",
-                        "permissionDecisionReason": "trusted",
-                    },
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect allow plugin"),
-    );
-    let fallthrough_runner =
-        HookRunner::new(Vec::new()).with_plugins(vec![no_opinion_plugin, allow_plugin]);
-    assert_eq!(
-        fallthrough_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Allow,
-            reason: Some("trusted".into()),
-        })
-    );
+            .expect("connect permission plugin"),
+    )
+}
 
-    let ask_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest("ask", perm_sub()))
-            .on_request("hook/invoke", |_| {
+#[tokio::test]
+async fn runner_plugin_permission_request_outcomes() {
+    let dir = tempdir().expect("create tempdir");
+    let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
+
+    let cases = [
+        (
+            "fallthrough noop to allow",
+            vec![
+                (
+                    "noop",
+                    HookErrorPolicy::Allow,
+                    ScriptedReply::Result(json!({})),
+                ),
+                (
+                    "allow",
+                    HookErrorPolicy::Allow,
+                    ScriptedReply::Result(json!({
+                        "hookSpecificOutput": {
+                            "permissionDecision": "allow",
+                            "permissionDecisionReason": "trusted",
+                        },
+                    })),
+                ),
+            ],
+            Some((PermissionDecision::Allow, "trusted")),
+        ),
+        (
+            "ask decision",
+            vec![(
+                "ask",
+                HookErrorPolicy::Allow,
                 ScriptedReply::Result(json!({
                     "hookSpecificOutput": {
                         "permissionDecision": "ask",
                         "permissionDecisionReason": "confirm write",
                     },
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect ask plugin"),
-    );
-    assert_eq!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![ask_plugin])
-            .evaluate_permission(&input)
-            .await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Ask,
-            reason: Some("confirm write".into()),
-        })
-    );
-}
+                })),
+            )],
+            Some((PermissionDecision::Ask, "confirm write")),
+        ),
+        (
+            "block decision maps to deny",
+            vec![(
+                "block-perm",
+                HookErrorPolicy::Allow,
+                ScriptedReply::Result(json!({ "block": true })),
+            )],
+            Some((PermissionDecision::Deny, "blocked by hook")),
+        ),
+        (
+            "error with block policy maps to deny",
+            vec![(
+                "err-block",
+                HookErrorPolicy::Block,
+                ScriptedReply::Error(RpcError::new(-32603, "perm boom")),
+            )],
+            Some((PermissionDecision::Deny, "perm boom")),
+        ),
+        (
+            "error with allow policy falls through to none",
+            vec![(
+                "err-allow",
+                HookErrorPolicy::Allow,
+                ScriptedReply::Error(RpcError::new(-32603, "ignored")),
+            )],
+            None,
+        ),
+    ];
 
-#[tokio::test]
-async fn runner_plugin_permission_request_block_and_error_policies() {
-    let dir = tempdir().expect("create tempdir");
-    let input = HookInput::permission_request(dir.path(), "mcp__fs__write", json!({}), None);
+    for (label, plugin_specs, expected) in cases {
+        let mut plugins = Vec::with_capacity(plugin_specs.len());
+        for (name, on_error, reply) in plugin_specs {
+            plugins.push(permission_plugin(name, on_error, reply).await);
+        }
 
-    let block_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest(
-            "block-perm",
-            vec![PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matcher: Some("mcp__*".into()),
-                on_error: HookErrorPolicy::Allow,
-            }],
-        ))
-        .on_request("hook/invoke", |_| {
-            ScriptedReply::Result(json!({ "block": true }))
-        })
-        .connect()
-        .await
-        .expect("connect block plugin"),
-    );
-    assert_eq!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![block_plugin])
+        let outcome = HookRunner::new(Vec::new())
+            .with_plugins(plugins)
             .evaluate_permission(&input)
-            .await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some("blocked by hook".into()),
-        })
-    );
+            .await;
 
-    let err_block_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest(
-            "err-block",
-            vec![PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matcher: Some("mcp__*".into()),
-                on_error: HookErrorPolicy::Block,
-            }],
-        ))
-        .on_request("hook/invoke", |_| {
-            ScriptedReply::Error(RpcError::new(-32603, "perm boom"))
-        })
-        .connect()
-        .await
-        .expect("connect err-block plugin"),
-    );
-    assert!(matches!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![err_block_plugin])
-            .evaluate_permission(&input)
-            .await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some(reason),
-        }) if reason.contains("perm boom")
-    ));
+        match expected {
+            Some((expected_decision, expected_reason_substr)) => {
+                let outcome = outcome.unwrap_or_else(|| panic!("case `{label}` expected Some"));
+                assert_eq!(outcome.decision, expected_decision, "case `{label}`");
+                assert!(
+                    outcome
+                        .reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains(expected_reason_substr)),
+                    "case `{label}` expected reason containing `{expected_reason_substr}`, got {:?}",
+                    outcome.reason
+                );
+            }
 
-    let err_allow_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest(
-            "err-allow",
-            vec![PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matcher: Some("mcp__*".into()),
-                on_error: HookErrorPolicy::Allow,
-            }],
-        ))
-        .on_request("hook/invoke", |_| {
-            ScriptedReply::Error(RpcError::new(-32603, "ignored"))
-        })
-        .connect()
-        .await
-        .expect("connect err-allow plugin"),
-    );
-    assert_eq!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![err_allow_plugin])
-            .evaluate_permission(&input)
-            .await,
-        None
-    );
+            None => assert_eq!(outcome, None, "case `{label}`"),
+        }
+    }
 }

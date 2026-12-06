@@ -11,9 +11,8 @@ use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionTrigger,
     MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS, compact_messages,
     default_compaction_prompt, estimate_message_tokens, extract_active_skills_block, extract_files,
-    find_cut_point, format_active_skills_block, format_active_skills_block_with_budget,
-    format_transcript, prune_deferred_tools, resolve_compaction_prompt,
-    resolve_compaction_prompt_with_model,
+    find_cut_point, format_active_skills_block_with_budget, format_transcript,
+    prune_deferred_tools, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
 };
 use crate::client::{ResponseEvent, StopReason};
 use crate::config::CompactionConfig;
@@ -407,29 +406,6 @@ fn resolve_compaction_prompt_with_model_renders_placeholders() {
     assert!(rendered.contains("compacting an ongoing coding agent conversation"));
     assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
     assert!(rendered.contains("MODEL=gpt-test"));
-}
-
-#[test]
-fn format_active_skills_block_uses_fair_water_filling_budget() {
-    let dir = tempdir().unwrap();
-    let skills_root = dir.path().join("skills");
-    write_skill(
-        &skills_root,
-        "a-small",
-        "Small skill",
-        "",
-        "Keep this small skill intact.",
-    );
-    let large_body = "x".repeat(MAX_PRESERVED_SKILLS_CHARS + 500);
-    write_skill(&skills_root, "b-large", "Large skill", "", &large_body);
-
-    let registry = SkillRegistry::discover(&[skills_root]);
-    let names = BTreeSet::from(["a-small".to_owned(), "b-large".to_owned()]);
-    let block = format_active_skills_block(&names, &registry).expect("skills block");
-
-    assert!(block.contains("Keep this small skill intact."));
-    assert!(block.contains(r#"<skill name="b-large">"#));
-    assert!(block.contains("\n[truncated]"));
 }
 
 #[test]

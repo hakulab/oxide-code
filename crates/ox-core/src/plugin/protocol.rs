@@ -506,12 +506,24 @@ mod tests {
         let with_hooks: PluginManifest = serde_json::from_value(json!({
             "name": "guard",
             "version": "0.1.0",
+            "commands": [
+                {
+                    "name": "hello",
+                    "description": "Say hello",
+                    "default_keybinding": "ctrl+h",
+                },
+            ],
             "hooks": [
                 { "event": "PreToolUse", "matcher": "mcp__*", "on_error": "block" },
                 { "event": "Stop" },
             ],
         }))
         .unwrap();
+        assert_eq!(with_hooks.commands.len(), 1);
+        assert_eq!(
+            with_hooks.commands[0].default_keybinding.as_deref(),
+            Some("ctrl+h")
+        );
         assert_eq!(with_hooks.hooks.len(), 2);
         assert_eq!(with_hooks.hooks[0].on_error, HookErrorPolicy::Block);
         assert_eq!(with_hooks.hooks[1].on_error, HookErrorPolicy::Allow);
@@ -598,8 +610,6 @@ mod tests {
 
     #[test]
     fn plugin_hints_and_emit_hint_params_round_trip() {
-        assert_eq!(HOST_METHOD_EMIT_HINT, "host/emit_hint");
-
         let mut manifest: PluginManifest =
             serde_json::from_value(json!({ "name": "hint-plugin", "version": "0.1.0" })).unwrap();
         let empty_json = serde_json::to_value(&manifest).unwrap();

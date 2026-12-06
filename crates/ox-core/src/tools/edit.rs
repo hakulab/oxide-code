@@ -201,49 +201,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_rejects_empty_path_or_old_text() {
+    async fn edit_rejects_invalid_args() {
         let dir = tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let edit = EditTool;
 
-        let err = edit
-            .execute(
-                &ctx,
+        let cases = [
+            (
+                "empty path",
                 json!({ "path": "", "old_text": "a", "new_text": "b" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-
-        let err = edit
-            .execute(
-                &ctx,
+            ),
+            (
+                "empty old_text",
                 json!({ "path": "items.txt", "old_text": "", "new_text": "b" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
-    }
-
-    #[tokio::test]
-    async fn edit_rejects_unknown_fields() {
-        let dir = tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let edit = EditTool;
-
-        let err = edit
-            .execute(
-                &ctx,
-                json!({
-                    "path": "items.txt",
-                    "old_text": "a",
-                    "new_text": "b",
-                    "extra": 1,
-                }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
+            ),
+            (
+                "unknown field",
+                json!({ "path": "items.txt", "old_text": "a", "new_text": "b", "extra": 1 }),
+            ),
+        ];
+        for (label, args) in cases {
+            let err = edit.execute(&ctx, args).await.unwrap_err();
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 
     #[cfg(unix)]

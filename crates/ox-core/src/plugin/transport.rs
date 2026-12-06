@@ -295,78 +295,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forward_stderr_lines_emits_warn_events_per_line() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let (mut writer, reader) = tokio::io::duplex(256);
-        writer
-            .write_all(b"first warning\nsecond warning\n")
-            .await
-            .expect("write mock stderr");
-        drop(writer);
-
-        forward_stderr_lines(reader, "demo-plugin".to_owned()).await;
-
-        let captured = events.lock().expect("lock events").clone();
-        assert_eq!(
-            captured,
-            vec![
-                RecordedEvent {
-                    level: Some(Level::WARN),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("demo-plugin".to_owned()),
-                    stderr: Some("first warning".to_owned()),
-                },
-                RecordedEvent {
-                    level: Some(Level::WARN),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("demo-plugin".to_owned()),
-                    stderr: Some("second warning".to_owned()),
-                },
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn forward_stderr_lines_survives_invalid_utf8() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let (mut writer, reader) = tokio::io::duplex(256);
-        writer
-            .write_all(b"bad \xff\xfe bytes\r\nvalid after bad\n")
-            .await
-            .expect("write mock stderr");
-        drop(writer);
-
-        forward_stderr_lines(reader, "binary-plugin".to_owned()).await;
-
+    async fn forward_stderr_lines_emits_warn_events_and_survives_invalid_utf8() {
         let replacement = char::REPLACEMENT_CHARACTER;
-        let captured = events.lock().expect("lock events").clone();
-        assert_eq!(
-            captured,
-            vec![
-                RecordedEvent {
+        let cases: [(&str, &[u8], [&str; 2]); 2] = [
+            (
+                "demo-plugin",
+                b"first warning\nsecond warning\n",
+                ["first warning", "second warning"],
+            ),
+            (
+                "binary-plugin",
+                b"bad \xff\xfe bytes\r\nvalid after bad\n",
+                [
+                    &format!("bad {replacement}{replacement} bytes"),
+                    "valid after bad",
+                ],
+            ),
+        ];
+
+        for (plugin, input, expected_lines) in cases {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = CaptureSubscriber {
+                events: Arc::clone(&events),
+            };
+            let _guard = tracing::subscriber::set_default(subscriber);
+
+            let (mut writer, reader) = tokio::io::duplex(256);
+            writer.write_all(input).await.expect("write mock stderr");
+            drop(writer);
+
+            forward_stderr_lines(reader, plugin.to_owned()).await;
+
+            let expected: Vec<RecordedEvent> = expected_lines
+                .into_iter()
+                .map(|line| RecordedEvent {
                     level: Some(Level::WARN),
                     message: Some("plugin stderr".to_owned()),
-                    plugin: Some("binary-plugin".to_owned()),
-                    stderr: Some(format!("bad {replacement}{replacement} bytes")),
-                },
-                RecordedEvent {
-                    level: Some(Level::WARN),
-                    message: Some("plugin stderr".to_owned()),
-                    plugin: Some("binary-plugin".to_owned()),
-                    stderr: Some("valid after bad".to_owned()),
-                },
-            ]
-        );
+                    plugin: Some(plugin.to_owned()),
+                    stderr: Some(line.to_owned()),
+                })
+                .collect();
+            assert_eq!(
+                *events.lock().expect("lock events"),
+                expected,
+                "plugin `{plugin}`"
+            );
+        }
     }
 
     #[tokio::test]

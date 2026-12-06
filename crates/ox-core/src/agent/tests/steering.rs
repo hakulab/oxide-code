@@ -90,135 +90,118 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
     );
 }
 
-#[tokio::test]
-async fn steering_injects_before_completion_when_turns_remain() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("First answer.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Follow-up answer.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    );
-
-    let (tx, rx) = steering_channel();
-    tx.send("Refine the answer.", SteeringMode::Queue)
-        .expect("queue pre-completion steering");
-
-    let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Initial prompt")], rx)
-        .collect()
-        .await;
-
-    assert!(events.iter().any(|event| matches!(
-        event,
-        AgentEvent::SteeringInjected {
-            content,
-            mode: SteeringMode::Queue,
-        } if content == "Refine the answer."
-    )));
-    assert!(matches!(
-        events.last(),
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 2,
-            ..
-        })
-    ));
+struct PreCompletionCase {
+    label: &'static str,
+    max_turns: Option<usize>,
+    replies: &'static [&'static str],
+    queued: &'static [&'static str],
+    expect_injected: Option<&'static str>,
+    expect_turns: usize,
 }
 
 #[tokio::test]
-async fn steering_whitespace_only_is_ignored_without_extra_turn() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("Done.".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
+async fn steering_pre_completion_cases() {
+    let cases = [
+        PreCompletionCase {
+            label: "injects before completion when turns remain",
+            max_turns: None,
+            replies: &["First answer.", "Follow-up answer."],
+            queued: &["Refine the answer."],
+            expect_injected: Some("Refine the answer."),
+            expect_turns: 2,
+        },
+        PreCompletionCase {
+            label: "whitespace-only steering is ignored without extra turn",
+            max_turns: None,
+            replies: &["Done."],
+            queued: &["   ", "\n\t"],
+            expect_injected: None,
+            expect_turns: 1,
+        },
+        PreCompletionCase {
+            label: "not injected when max_turns reached",
+            max_turns: Some(1),
+            replies: &["Final."],
+            queued: &["Follow up after limit"],
+            expect_injected: None,
+            expect_turns: 1,
+        },
+    ];
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    );
-
-    let (tx, rx) = steering_channel();
-    tx.send("   ", SteeringMode::Queue).expect("queue spaces");
-    tx.send("\n\t", SteeringMode::Queue)
-        .expect("queue newline and tab");
-
-    let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Hello")], rx)
-        .collect()
-        .await;
-
-    assert!(
-        !events
+    for case in cases {
+        let dir = tempdir().expect("create tempdir");
+        let turns = case
+            .replies
             .iter()
-            .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
-    );
-    assert_eq!(wire.recorded_requests().len(), 1);
-    assert!(matches!(
-        events.last(),
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            ..
-        })
-    ));
-}
+            .map(|text| {
+                Ok(vec![
+                    Ok(ResponseEvent::TextDelta((*text).into())),
+                    Ok(ResponseEvent::Done(StopReason::EndTurn)),
+                ])
+            })
+            .collect();
+        let wire = Arc::new(ScriptedWire::new(turns));
 
-#[tokio::test]
-async fn steering_not_injected_pre_completion_when_max_turns_reached() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("Final.".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
+        let mut config = AgentConfig::new("claude-sonnet-5-5");
+        if let Some(limit) = case.max_turns {
+            config.max_turns = limit;
+        }
+        let agent = Agent::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            config,
+        );
 
-    let mut config = AgentConfig::new("claude-sonnet-5-5");
-    config.max_turns = 1;
+        let (tx, rx) = steering_channel();
+        for msg in case.queued {
+            tx.send(*msg, SteeringMode::Queue)
+                .expect("queue steering message");
+        }
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        config,
-    );
+        let events: Vec<AgentEvent> = agent
+            .run_with_steering(vec![Message::user("Initial prompt")], rx)
+            .collect()
+            .await;
 
-    let (tx, rx) = steering_channel();
-    tx.send("Follow up after limit", SteeringMode::Queue)
-        .expect("queue steering");
+        let label = case.label;
+        match case.expect_injected {
+            Some(expected) => assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    AgentEvent::SteeringInjected {
+                        content,
+                        mode: SteeringMode::Queue,
+                    } if content == expected
+                )),
+                "case `{label}` expected SteeringInjected(`{expected}`)"
+            ),
 
-    let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Hello")], rx)
-        .collect()
-        .await;
-
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
-    );
-    assert_eq!(wire.recorded_requests().len(), 1);
-    assert!(matches!(
-        events.last(),
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            ..
-        })
-    ));
+            None => assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, AgentEvent::SteeringInjected { .. })),
+                "case `{label}` must not inject steering"
+            ),
+        }
+        assert_eq!(
+            wire.recorded_requests().len(),
+            case.expect_turns,
+            "case `{label}`"
+        );
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns,
+                    ..
+                }) if *turns == case.expect_turns
+            ),
+            "case `{label}` expected Done with {} turns",
+            case.expect_turns
+        );
+    }
 }
 
 #[tokio::test]
