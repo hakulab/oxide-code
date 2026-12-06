@@ -171,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_sse_json_rpc_extracts_matching_id() {
+    fn parse_sse_json_rpc_matches_id_or_errors_when_unmatched() {
         let sse = indoc! {r#"
             event: message
             data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
@@ -181,18 +181,8 @@ mod tests {
         "#};
         let value = parse_sse_json_rpc(sse, 2).expect("parse sse");
         assert_eq!(value["result"]["ok"], json!(true));
-    }
 
-    #[test]
-    fn parse_sse_json_rpc_returns_malformed_response_when_id_unmatched() {
-        let body = indoc! {r#"
-            event: message
-            data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
-
-            event: message
-            data: {"jsonrpc":"2.0","id":99,"result":{"ok":true}}
-        "#};
-        let err = parse_sse_json_rpc(body, 42).expect_err("unmatched response id should fail");
+        let err = parse_sse_json_rpc(sse, 42).expect_err("unmatched response id should fail");
         assert!(matches!(err, McpError::MalformedResponse));
     }
 }

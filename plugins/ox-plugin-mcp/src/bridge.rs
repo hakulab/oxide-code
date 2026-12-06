@@ -637,16 +637,12 @@ mod tests {
         assert!(!eager_tool.deferred);
         assert!(lazy_tool.deferred);
         assert_eq!(manifest.prompt_sections.len(), 1);
-        assert!(
-            manifest.prompt_sections[0]
-                .content
-                .contains("lazy_srv__search")
-        );
-        assert!(
-            !manifest.prompt_sections[0]
-                .content
-                .contains("eager_srv__ping")
-        );
+        let section = &manifest.prompt_sections[0];
+        assert_eq!(section.name, "mcp_tools");
+        assert!(section.content.contains("### lazy_srv"));
+        assert!(section.content.contains("lazy_srv__search"));
+        assert!(!section.content.contains("### eager_srv"));
+        assert!(!section.content.contains("eager_srv__ping"));
         bridge.shutdown().await;
 
         let mut eager_servers = BTreeMap::new();
@@ -776,38 +772,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_mcp_tools_prompt_section_filters_out_eager_tools() {
-        let eager_only = vec![ToolDefinition {
-            name: "eager__ping".to_owned(),
-            description: "Eager tool".to_owned(),
-            input_schema: json!({"type": "object"}),
-            deferred: false,
-        }];
-        assert!(build_mcp_tools_prompt_section(&eager_only).is_none());
-
-        let mixed = vec![
-            ToolDefinition {
-                name: "eager__ping".to_owned(),
-                description: "Eager tool".to_owned(),
-                input_schema: json!({"type": "object"}),
-                deferred: false,
-            },
-            ToolDefinition {
-                name: "lazy__search".to_owned(),
-                description: "Deferred tool".to_owned(),
-                input_schema: json!({"type": "object"}),
-                deferred: true,
-            },
-        ];
-        let section = build_mcp_tools_prompt_section(&mixed).expect("deferred section");
-        assert_eq!(section.name, "mcp_tools");
-        assert!(section.content.contains("### lazy"));
-        assert!(section.content.contains("lazy__search"));
-        assert!(!section.content.contains("eager__ping"));
-        assert!(!section.content.contains("### eager"));
-    }
-
     #[tokio::test]
     async fn serve_handles_initialize_unknown_method_and_shutdown() {
         let input = indoc! {r#"
@@ -923,6 +887,7 @@ mod tests {
             not valid json
             {"jsonrpc":"2.0","id":1,"method":"tool/call","params":{"name":"unqualified","arguments":{}}}
             {"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"missing__tool","arguments":{}}}
+            {"jsonrpc":"1.0","id":7,"method":"tools/list"}
         "#};
         let mut output = Vec::new();
         serve(input.as_bytes(), &mut output, McpConfig::default())
@@ -934,90 +899,15 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).expect("json line"))
             .collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
         assert_eq!(lines[0]["error"]["code"], json!(ox_jsonrpc::PARSE_ERROR));
         assert_eq!(lines[1]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
         assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
-    }
-
-    #[tokio::test]
-    async fn serve_connection_rejects_invalid_jsonrpc_version() {
-        let bridge = Arc::new(Mutex::new(McpBridge::new(McpConfig::default())));
-        let input = indoc! {r#"
-            {"jsonrpc":"1.0","id":7,"method":"tools/list"}
-        "#};
-        let mut output = Vec::new();
-        super::serve_connection(input.as_bytes(), &mut output, bridge, true)
-            .await
-            .expect("serve_connection should complete");
-
-        let resp: RpcResponse =
-            serde_json::from_slice(&output).expect("response should be valid JSON");
-        assert_eq!(resp.id, json!(7));
-        let err = resp.error.expect("expected JSON-RPC error");
-        assert_eq!(err.code, ox_jsonrpc::INVALID_REQUEST);
-    }
-
-    #[tokio::test]
-    async fn serve_with_socket_handles_tools_list_and_cleans_up_socket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock_path = dir.path().join("mcp.sock");
-
-        let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
-        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
-
-        let sock_for_server = sock_path.clone();
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let server_task = tokio::spawn(async move {
-            serve_with_socket_ready(
-                stdio_server,
-                stdio_out_server,
-                McpConfig::default(),
-                Some(sock_for_server),
-                Some(ready_tx),
-            )
-            .await
-        });
-
-        ready_rx.await.expect("socket listener bound");
-        let mut stream = UnixStream::connect(&sock_path)
-            .await
-            .expect("connect to Unix socket");
-
-        stream
-            .write_all(
-                indoc! {r#"
-                    {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-                "#}
-                .as_bytes(),
-            )
-            .await
-            .expect("write tools/list");
-        stream.flush().await.expect("flush");
-
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read response");
-        let resp: Value = serde_json::from_str(line.trim()).expect("parse response");
-        assert_eq!(resp["result"]["tools"], json!([]));
-
-        // Trigger clean shutdown over stdio and verify socket file removal.
-        stdio_client
-            .write_all(
-                indoc! {r#"
-                    {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
-                "#}
-                .as_bytes(),
-            )
-            .await
-            .expect("write shutdown");
-        drop(stdio_client);
-
-        server_task
-            .await
-            .expect("server task")
-            .expect("serve_with_socket succeeds");
-        assert!(!sock_path.exists(), "socket file should be removed on exit");
+        assert_eq!(lines[3]["id"], json!(7));
+        assert_eq!(
+            lines[3]["error"]["code"],
+            json!(ox_jsonrpc::INVALID_REQUEST)
+        );
     }
 
     #[tokio::test]
@@ -1122,5 +1012,6 @@ mod tests {
             .await
             .expect("server task")
             .expect("serve_with_socket succeeds");
+        assert!(!sock_path.exists(), "socket file should be removed on exit");
     }
 }

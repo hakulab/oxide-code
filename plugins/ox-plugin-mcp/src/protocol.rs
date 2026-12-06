@@ -149,24 +149,7 @@ pub fn split_command_name(qualified: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    #[test]
-    fn rpc_response_constructors_set_expected_fields() {
-        let ok = RpcResponse::ok(json!(1), json!({"status": "ok"}));
-        assert_eq!(ok.jsonrpc, "2.0");
-        assert!(ok.result.is_some());
-        assert!(ok.error.is_none());
-
-        let err = RpcResponse::err(json!(2), RpcError::method_not_found("foo"));
-        assert!(err.result.is_none());
-        assert_eq!(
-            err.error.expect("error present").code,
-            ox_jsonrpc::METHOD_NOT_FOUND
-        );
-    }
 
     #[test]
     fn qualify_and_split_tool_name_roundtrip() {

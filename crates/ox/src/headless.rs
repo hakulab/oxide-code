@@ -297,16 +297,13 @@ async fn render_agent_stream(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use async_trait::async_trait;
     use futures_util::stream;
     use indoc::{formatdoc, indoc};
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
-    use ox_core::client::{
-        ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire,
-    };
+    use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
     use ox_core::config::AttachmentsConfig;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
@@ -315,6 +312,7 @@ mod tests {
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
+    use ox_core::test_support::ScriptedWire;
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
@@ -328,10 +326,10 @@ mod tests {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
-        let wire = Arc::new(ScriptedWire::new(vec![
+        let wire = scripted_wire(vec![
             text_turn_response("First answer"),
             text_turn_response("Second answer"),
-        ]));
+        ]);
 
         let (stdout, stderr) = run_text_turn(
             &wire,
@@ -390,9 +388,7 @@ mod tests {
     #[tokio::test]
     async fn run_agent_with_io_ephemeral_mode_omits_session_output() {
         let dir = TempDir::new().expect("create temp dir");
-        let wire = Arc::new(ScriptedWire::new(vec![text_turn_response(
-            "Ephemeral answer",
-        )]));
+        let wire = scripted_wire(vec![text_turn_response("Ephemeral answer")]);
 
         let (stdout, stderr) = run_text_turn(&wire, dir.path(), "throwaway", None, None).await;
 
@@ -447,7 +443,7 @@ mod tests {
             config: serde_json::Value::Null,
         }];
 
-        let wire = Arc::new(ScriptedWire::new(vec![
+        let wire = scripted_wire(vec![
             vec![
                 ResponseEvent::ToolCall {
                     id: "call-1".into(),
@@ -458,7 +454,7 @@ mod tests {
                 ResponseEvent::Done(StopReason::ToolUse),
             ],
             text_turn_response("Plugin done"),
-        ]));
+        ]);
 
         let mut params = test_run_params(
             &wire,
@@ -528,7 +524,7 @@ mod tests {
             config: serde_json::Value::Null,
         }];
 
-        let wire = Arc::new(ScriptedWire::new(vec![
+        let wire = scripted_wire(vec![
             vec![
                 ResponseEvent::ToolCall {
                     id: "call-1".into(),
@@ -539,7 +535,7 @@ mod tests {
                 ResponseEvent::Done(StopReason::ToolUse),
             ],
             text_turn_response("All wired"),
-        ]));
+        ]);
 
         let mut params = test_run_params(
             &wire,
@@ -668,9 +664,7 @@ mod tests {
 
         let attachment =
             ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
-        let wire = Arc::new(ScriptedWire::new(vec![text_turn_response(
-            "Looks like a PNG",
-        )]));
+        let wire = scripted_wire(vec![text_turn_response("Looks like a PNG")]);
 
         let mut params = test_run_params(
             &wire,
@@ -813,35 +807,12 @@ mod tests {
         )
     }
 
-    struct ScriptedWire {
-        requests: Mutex<Vec<Request>>,
-        responses: Mutex<VecDeque<Vec<ResponseEvent>>>,
-    }
-
-    impl ScriptedWire {
-        fn new(responses: Vec<Vec<ResponseEvent>>) -> Self {
-            Self {
-                requests: Mutex::new(Vec::new()),
-                responses: Mutex::new(responses.into()),
-            }
-        }
-
-        fn recorded_requests(&self) -> Vec<Request> {
-            self.requests.lock().expect("lock requests").clone()
-        }
-    }
-
-    #[async_trait]
-    impl Wire for ScriptedWire {
-        async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-            self.requests.lock().expect("lock requests").push(req);
-            let events = self
-                .responses
-                .lock()
-                .expect("lock responses")
-                .pop_front()
-                .expect("scripted response available");
-            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
-        }
+    fn scripted_wire(responses: Vec<Vec<ResponseEvent>>) -> Arc<ScriptedWire> {
+        Arc::new(ScriptedWire::new(
+            responses
+                .into_iter()
+                .map(|events| Ok(events.into_iter().map(Ok).collect()))
+                .collect(),
+        ))
     }
 }

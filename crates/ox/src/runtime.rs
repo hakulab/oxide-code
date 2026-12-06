@@ -754,77 +754,36 @@ mod tests {
         assert_eq!(runtime.model.wire_model, "gpt-6.2");
     }
 
-    #[tokio::test]
-    async fn resolve_provider_clamps_reasoning_effort_against_project_catalog_overrides() {
-        let dir = TempDir::new().expect("tempdir");
-        let project_ox = dir.path().join(".ox");
-        std::fs::create_dir_all(&project_ox).expect("create .ox");
-        std::fs::write(
-            project_ox.join("models.toml"),
-            indoc! {r#"
-                [[models]]
-                id = "my-local-model"
-                provider_wire = "openai"
-                context_window = 32768
-                max_output_tokens = 4096
-                supports_reasoning = false
-
-                [[models]]
-                id = "my-bounded-model"
-                provider_wire = "openai"
-                context_window = 128000
-                max_output_tokens = 16384
-                supports_reasoning = true
-                supported_efforts = ["low", "medium", "high"]
-            "#},
-        )
-        .expect("write project models.toml");
-
-        let runtime = resolve_provider_with_default(ProviderLookup {
-            project_root: Some(dir.path()),
-            model_arg: Some("my-local-model"),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve non-reasoning model without effort");
-        assert_eq!(runtime.model.reasoning_effort, None);
-
-        let runtime = resolve_provider_with_default(ProviderLookup {
-            project_root: Some(dir.path()),
-            model_arg: Some("my-local-model"),
-            reasoning_effort_arg: Some(ReasoningEffort::High),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve non-reasoning model with high effort");
-        assert_eq!(runtime.model.reasoning_effort, None);
-
-        let runtime = resolve_provider_with_default(ProviderLookup {
-            project_root: Some(dir.path()),
-            model_arg: Some("my-bounded-model"),
-            reasoning_effort_arg: Some(ReasoningEffort::Xhigh),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve bounded model with clamped effort");
-        assert_eq!(runtime.model.reasoning_effort, Some(ReasoningEffort::High));
-
-        let runtime = resolve_provider_with_default(ProviderLookup {
-            project_root: Some(dir.path()),
-            model_arg: Some("my-bounded-model"),
-            reasoning_effort_arg: Some(ReasoningEffort::Medium),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve bounded model with supported effort");
-        assert_eq!(
-            runtime.model.reasoning_effort,
-            Some(ReasoningEffort::Medium)
-        );
+    async fn assert_clamped_efforts(
+        default_cfg_path: &std::path::Path,
+        project_dir: &std::path::Path,
+        cases: &[(
+            Option<&str>,
+            Option<ReasoningEffort>,
+            Option<ReasoningEffort>,
+        )],
+    ) {
+        for &(model_arg, effort_arg, expected) in cases {
+            let runtime = resolve_provider_with_default(ProviderLookup {
+                default_config_path: Some(default_cfg_path.to_path_buf()),
+                project_root: Some(project_dir),
+                model_arg,
+                reasoning_effort_arg: effort_arg,
+                ..ProviderLookup::default()
+            })
+            .await
+            .expect("catalog clamp");
+            assert_eq!(
+                runtime.model.reasoning_effort, expected,
+                "{model_arg:?} / {effort_arg:?}"
+            );
+        }
     }
 
     #[tokio::test]
     async fn resolve_provider_clamps_reasoning_effort_across_user_and_project_catalogs() {
+        use ReasoningEffort::{High, Low, Medium, Xhigh};
+
         let user_dir = TempDir::new().expect("user tempdir");
         let project_dir = TempDir::new().expect("project tempdir");
         let project_ox = project_dir.path().join(".ox");
@@ -856,6 +815,13 @@ mod tests {
             project_ox.join("models.toml"),
             indoc! {r#"
                 [[models]]
+                id = "project-plain-model"
+                provider_wire = "openai"
+                context_window = 32768
+                max_output_tokens = 4096
+                supports_reasoning = false
+
+                [[models]]
                 id = "shared-bounded-model"
                 provider_wire = "openai"
                 context_window = 128000
@@ -869,21 +835,18 @@ mod tests {
         let default_cfg_path = user_dir.path().join("config.toml");
 
         // No-config fallback path clamps against both user and project catalogs.
-        for (model_arg, expected) in [
-            ("user-bounded-model", Some(ReasoningEffort::Medium)),
-            ("shared-bounded-model", Some(ReasoningEffort::High)),
-        ] {
-            let runtime = resolve_provider_with_default(ProviderLookup {
-                default_config_path: Some(default_cfg_path.clone()),
-                project_root: Some(project_dir.path()),
-                model_arg: Some(model_arg),
-                reasoning_effort_arg: Some(ReasoningEffort::Xhigh),
-                ..ProviderLookup::default()
-            })
-            .await
-            .expect("no-config catalog clamp");
-            assert_eq!(runtime.model.reasoning_effort, expected, "{model_arg}");
-        }
+        assert_clamped_efforts(
+            &default_cfg_path,
+            project_dir.path(),
+            &[
+                (Some("project-plain-model"), None, None),
+                (Some("project-plain-model"), Some(High), None),
+                (Some("user-bounded-model"), Some(Xhigh), Some(Medium)),
+                (Some("shared-bounded-model"), Some(Xhigh), Some(High)),
+                (Some("shared-bounded-model"), Some(Medium), Some(Medium)),
+            ],
+        )
+        .await;
 
         // Config-backed path clamps both model_cfg.reasoning_effort and CLI reasoning_effort_arg.
         std::fs::write(
@@ -908,29 +871,16 @@ mod tests {
         )
         .expect("write user config.toml");
 
-        for (model_arg, effort_arg, expected) in [
-            (None, None, Some(ReasoningEffort::Medium)),
-            (Some("shared-model"), None, Some(ReasoningEffort::High)),
-            (
-                Some("user-model"),
-                Some(ReasoningEffort::Low),
-                Some(ReasoningEffort::Low),
-            ),
-        ] {
-            let runtime = resolve_provider_with_default(ProviderLookup {
-                default_config_path: Some(default_cfg_path.clone()),
-                project_root: Some(project_dir.path()),
-                model_arg,
-                reasoning_effort_arg: effort_arg,
-                ..ProviderLookup::default()
-            })
-            .await
-            .expect("config-backed catalog clamp");
-            assert_eq!(
-                runtime.model.reasoning_effort, expected,
-                "{model_arg:?} / {effort_arg:?}"
-            );
-        }
+        assert_clamped_efforts(
+            &default_cfg_path,
+            project_dir.path(),
+            &[
+                (None, None, Some(Medium)),
+                (Some("shared-model"), None, Some(High)),
+                (Some("user-model"), Some(Low), Some(Low)),
+            ],
+        )
+        .await;
     }
 
     #[tokio::test]

@@ -449,126 +449,99 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_handles_initial_compaction() {
-        let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(Some(2048)).await;
-
-        let initial_params = CompactionRpcParams {
-            messages: vec![
-                Message::user("Implement stats plugin"),
-                Message::assistant("Created ox-plugin-stats."),
-            ],
-            previous_summary: None,
-            focus: Some("Keep file paths".to_owned()),
-            hook_guidance: None,
-            trigger: "manual".to_owned(),
-            model: "claude-sonnet".to_owned(),
-        };
-        write_message(
-            &mut client_tx,
-            &Request::new(
+    async fn serve_handles_initial_and_incremental_compaction() {
+        let cases = [
+            (
+                "initial",
+                Some(2048),
                 2,
-                "compaction/compact",
-                serde_json::to_value(&initial_params).expect("params should serialize"),
+                CompactionRpcParams {
+                    messages: vec![
+                        Message::user("Implement stats plugin"),
+                        Message::assistant("Created ox-plugin-stats."),
+                    ],
+                    previous_summary: None,
+                    focus: Some("Keep file paths".to_owned()),
+                    hook_guidance: None,
+                    trigger: "manual".to_owned(),
+                    model: "claude-sonnet".to_owned(),
+                },
+                "compacting an ongoing coding agent conversation",
+                &["Implement stats plugin", "Keep file paths"][..],
+                "## Goal\nImplement stats plugin.",
             ),
-        )
-        .await
-        .expect("write initial compaction should succeed");
-
-        let host_req: Request = read_json(&mut client_rx).await;
-        assert_eq!(host_req.method, HOST_METHOD_COMPLETE);
-        let complete_params: HostCompleteParams =
-            serde_json::from_value(host_req.params.expect("host/complete params should exist"))
-                .expect("host/complete params should deserialize");
-        assert_eq!(complete_params.max_tokens, Some(2048));
-        assert!(
-            complete_params
-                .system
-                .as_deref()
-                .expect("system prompt should be set")
-                .contains("compacting an ongoing coding agent conversation")
-        );
-        assert!(complete_params.prompt.contains("Implement stats plugin"));
-        assert!(complete_params.prompt.contains("Keep file paths"));
-
-        let host_resp = Response::ok(
-            host_req.id.expect("host request should have id"),
-            serde_json::to_value(HostCompleteResult {
-                content: "## Goal\nImplement stats plugin.".to_owned(),
-            })
-            .expect("result should serialize"),
-        );
-        write_message(&mut client_tx, &host_resp)
-            .await
-            .expect("write host/complete response should succeed");
-
-        let compact_resp: Response = read_json(&mut client_rx).await;
-        let compact_result: CompactionRpcResult =
-            serde_json::from_value(compact_resp.result.expect("compaction should succeed"))
-                .expect("compaction result should deserialize");
-        assert_eq!(compact_result.summary, "## Goal\nImplement stats plugin.");
-
-        shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
-    }
-
-    #[tokio::test]
-    async fn serve_handles_incremental_compaction() {
-        let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
-
-        let incremental_params = CompactionRpcParams {
-            messages: vec![Message::user("Add tests")],
-            previous_summary: Some("## Goal\nImplement stats plugin.".to_owned()),
-            focus: None,
-            hook_guidance: Some("Preserve test names".to_owned()),
-            trigger: "auto".to_owned(),
-            model: "claude-sonnet".to_owned(),
-        };
-        write_message(
-            &mut client_tx,
-            &Request::new(
+            (
+                "incremental",
+                None,
                 3,
-                "compaction/compact",
-                serde_json::to_value(&incremental_params).expect("params should serialize"),
+                CompactionRpcParams {
+                    messages: vec![Message::user("Add tests")],
+                    previous_summary: Some("## Goal\nImplement stats plugin.".to_owned()),
+                    focus: None,
+                    hook_guidance: Some("Preserve test names".to_owned()),
+                    trigger: "auto".to_owned(),
+                    model: "claude-sonnet".to_owned(),
+                },
+                "updating an existing compaction summary",
+                &["Preserve test names"][..],
+                "## Goal\nUpdated summary.",
             ),
-        )
-        .await
-        .expect("write incremental compaction should succeed");
+        ];
 
-        let host_req: Request = read_json(&mut client_rx).await;
-        assert_eq!(host_req.method, HOST_METHOD_COMPLETE);
-        let complete_params: HostCompleteParams =
-            serde_json::from_value(host_req.params.expect("host/complete params should exist"))
-                .expect("host/complete params should deserialize");
-        assert_eq!(complete_params.max_tokens, None);
-        assert!(
-            complete_params
-                .system
-                .as_deref()
-                .expect("system prompt should be set")
-                .contains("updating an existing compaction summary")
-        );
-        assert!(complete_params.prompt.contains("Preserve test names"));
+        for (name, max_tokens, req_id, params, sys_needle, prompt_needles, summary) in cases {
+            let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(max_tokens).await;
 
-        let host_resp = Response::ok(
-            host_req.id.expect("host request should have id"),
-            serde_json::to_value(HostCompleteResult {
-                content: "## Goal\nUpdated summary.".to_owned(),
-            })
-            .expect("result should serialize"),
-        );
-        write_message(&mut client_tx, &host_resp)
+            write_message(
+                &mut client_tx,
+                &Request::new(
+                    req_id,
+                    "compaction/compact",
+                    serde_json::to_value(&params).expect("params should serialize"),
+                ),
+            )
             .await
-            .expect("write host/complete response should succeed");
+            .expect("write compaction request should succeed");
 
-        let compact_resp: Response = read_json(&mut client_rx).await;
-        let compact_result: CompactionRpcResult = serde_json::from_value(
-            compact_resp
-                .result
-                .expect("incremental compaction should succeed"),
-        )
-        .expect("compaction result should deserialize");
-        assert_eq!(compact_result.summary, "## Goal\nUpdated summary.");
+            let host_req: Request = read_json(&mut client_rx).await;
+            assert_eq!(host_req.method, HOST_METHOD_COMPLETE, "case `{name}`");
+            let complete_params: HostCompleteParams =
+                serde_json::from_value(host_req.params.expect("host/complete params should exist"))
+                    .expect("host/complete params should deserialize");
+            assert_eq!(complete_params.max_tokens, max_tokens, "case `{name}`");
+            assert!(
+                complete_params
+                    .system
+                    .as_deref()
+                    .expect("system prompt should be set")
+                    .contains(sys_needle),
+                "case `{name}` system prompt missing `{sys_needle}`"
+            );
+            for needle in prompt_needles {
+                assert!(
+                    complete_params.prompt.contains(needle),
+                    "case `{name}` prompt missing `{needle}`"
+                );
+            }
 
-        shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+            let host_resp = Response::ok(
+                host_req.id.expect("host request should have id"),
+                serde_json::to_value(HostCompleteResult {
+                    content: summary.to_owned(),
+                })
+                .expect("result should serialize"),
+            );
+            write_message(&mut client_tx, &host_resp)
+                .await
+                .expect("write host/complete response should succeed");
+
+            let compact_resp: Response = read_json(&mut client_rx).await;
+            let compact_result: CompactionRpcResult =
+                serde_json::from_value(compact_resp.result.expect("compaction should succeed"))
+                    .expect("compaction result should deserialize");
+            assert_eq!(compact_result.summary, summary, "case `{name}`");
+
+            shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+        }
     }
 
     #[tokio::test]
