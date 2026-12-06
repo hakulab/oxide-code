@@ -112,17 +112,31 @@ Opened with `/resume`.
 
 When mouse capture is enabled (the default), left-clicking and scrolling work across interactive surfaces.
 
-| Surface                  | Action                                | Behavior                                                                                                        |
-| ------------------------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Transcript               | Wheel up / down                       | Scroll transcript up or down                                                                                    |
-| Transcript               | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details                                                           |
-| Composer attachments     | Click attachment chip                 | Remove the clicked staged attachment while idle                                                                 |
-| Statusline               | Click `expanded` badge                | Toggle expanded thinking blocks and tool call details                                                           |
-| Completion popup         | Click row / click outside / wheel     | Accept the clicked candidate, dismiss the popup, or move through candidates                                     |
-| Overlays (list, palette) | Click row / click outside / wheel     | Activate the clicked item, dismiss the overlay, or move selection                                               |
-| Overlays (confirm)       | Click `[Yes]` / `[No]` / outside      | Confirm yes, confirm no, or dismiss the overlay                                                                 |
-| `/rewind`                | Click / double-click turn / footer    | Select a turn, double-click to rewind to it, click footer actions, click expandable entries, or wheel-scroll    |
-| `/resume`                | Click / double-click row / footer     | Select a session, double-click to switch, click scope badge or footer actions, or wheel-scroll list and preview |
+| Surface                  | Action                                | Behavior                                                      |
+| ------------------------ | ------------------------------------- | ------------------------------------------------------------- |
+| Transcript               | Wheel up / down                       | Scroll transcript up or down                                  |
+| Transcript               | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details         |
+| Composer attachments     | Click attachment chip                 | Remove the clicked staged attachment while idle               |
+| Statusline               | Click `expanded` badge                | Toggle expanded thinking blocks and tool call details         |
+| Completion popup         | Wheel up / down                       | Move through candidates                                       |
+| Completion popup         | Click row                             | Accept the clicked candidate                                  |
+| Completion popup         | Click outside                         | Dismiss the popup                                             |
+| Overlays (list, palette) | Wheel up / down                       | Move selection up or down                                     |
+| Overlays (list, palette) | Click row                             | Activate the clicked item                                     |
+| Overlays (confirm)       | Click `[Yes]`                         | Confirm yes                                                   |
+| Overlays (confirm)       | Click `[No]`                          | Confirm no                                                    |
+| Overlays (any)           | Click outside                         | Dismiss the active overlay                                    |
+| `/rewind`                | Wheel up / down                       | Scroll transcript up or down                                  |
+| `/rewind`                | Click turn                            | Select the clicked user turn                                  |
+| `/rewind`                | Double-click turn                     | Rewind to the clicked user turn                               |
+| `/rewind`                | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details         |
+| `/rewind`                | Click footer action                   | Run the clicked footer action                                 |
+| `/resume`                | Wheel up / down on session list       | Move selection up or down                                     |
+| `/resume`                | Wheel up / down on preview pane       | Scroll preview pane up or down                                |
+| `/resume`                | Click session row                     | Select the clicked session                                    |
+| `/resume`                | Double-click session row              | Switch to the clicked session                                 |
+| `/resume`                | Click scope badge                     | Toggle between the current working directory and all projects |
+| `/resume`                | Click footer action                   | Run the clicked footer action                                 |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under `[input.mouse]` in `config.toml` to disable mouse capture completely.
 
