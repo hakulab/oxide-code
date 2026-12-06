@@ -184,6 +184,9 @@ pub struct TuiChromePatch {
     /// Override for divider rules between entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_dividers: Option<bool>,
+    /// Override for live activity indicator visibility above the input box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_indicator: Option<bool>,
 }
 
 /// Partial override for TUI glyph and icon settings.
@@ -301,6 +304,10 @@ impl TuiConfigPatch {
             merge_opt(&mut target.tool_style, overlay_chrome.tool_style);
             merge_opt(&mut target.density, overlay_chrome.density);
             merge_opt(&mut target.show_dividers, overlay_chrome.show_dividers);
+            merge_opt(
+                &mut target.activity_indicator,
+                overlay_chrome.activity_indicator,
+            );
         }
 
         if let Some(overlay_glyphs) = overlay.glyphs {
@@ -418,6 +425,7 @@ mod tests {
             tool_style = "card"
             density = "relaxed"
             show_dividers = true
+            activity_indicator = true
         "#};
         let overlay_toml = indoc! {r##"
             [layout]
@@ -454,6 +462,7 @@ mod tests {
             tool_style = "compact"
             density = "compact"
             show_dividers = false
+            activity_indicator = false
         "##};
 
         let mut base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
@@ -482,6 +491,7 @@ mod tests {
         assert_eq!(chrome.tool_style, Some(ToolStyle::Compact));
         assert_eq!(chrome.density, Some(Density::Compact));
         assert_eq!(chrome.show_dividers, Some(false));
+        assert_eq!(chrome.activity_indicator, Some(false));
     }
 
     fn assert_merged_input(input: &TuiInputPatch) {

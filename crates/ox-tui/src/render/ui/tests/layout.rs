@@ -636,6 +636,58 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 }
 
 #[test]
+fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.activity_indicator = false;
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(4)));
+    assert!(!app.needs_spinner());
+
+    let thinking_screen = render_to_string(&app, 80, 14);
+    assert!(!thinking_screen.contains("Thinking..."));
+    assert!(!thinking_screen.contains('⣾'));
+
+    app.apply_agent_event(AgentEvent::TextDelta("working on it".into()));
+    assert!(!app.needs_spinner());
+    let streaming_screen = render_to_string(&app, 80, 14);
+    assert!(!streaming_screen.contains("Thinking..."));
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+    assert!(app.needs_spinner());
+    let tool_screen = render_to_string(&app, 80, 14);
+    assert!(!tool_screen.contains("Running bash..."));
+    assert!(tool_screen.contains("bash"));
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_1".into(),
+        name: "bash".into(),
+        content: "ok".into(),
+        is_error: false,
+    });
+    assert!(!app.needs_spinner());
+
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+    assert!(!app.needs_spinner());
+
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+    assert!(app.needs_spinner());
+}
+
+#[test]
 fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("ascii"));
     app.submit_user_message("run ascii".into(), Vec::new());

@@ -34,6 +34,7 @@ message_style = "prompt"
 tool_style = "compact"
 density = "normal"
 show_dividers = false
+activity_indicator = true
 
 [glyphs]
 accent_bar = "▎ "

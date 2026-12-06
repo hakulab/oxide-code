@@ -319,17 +319,18 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let config = inputs.config;
     let needs_transient_hint =
         inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
+    let show_activity = inputs.has_activity && config.chrome.activity_indicator;
     let extra = usize::from(inputs.overlay_height.is_some())
         + usize::from(inputs.completion.is_some())
         + usize::from(inputs.has_subagents)
         + usize::from(needs_transient_hint)
-        + usize::from(inputs.has_activity);
+        + usize::from(show_activity);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut overlay_inserted = inputs.overlay_height.is_none();
     let mut completion_inserted = inputs.completion.is_none();
     let mut subagent_inserted = !inputs.has_subagents;
     let mut hint_inserted = !needs_transient_hint;
-    let mut activity_inserted = !inputs.has_activity;
+    let mut activity_inserted = !show_activity;
 
     for &slot in &config.layout.slots {
         if slot == LayoutSlot::Input {
