@@ -22,7 +22,7 @@
     };
 
     devkit = {
-      url = "github:hakulab/devkit/v3";
+      url = "github:hakulab/devkit/v4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
