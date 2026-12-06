@@ -117,45 +117,6 @@ pub(crate) struct PreloadedAgentParams<'a> {
     pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
 }
 
-pub(crate) fn assemble_agent_with_plugins(params: PreloadedAgentParams<'_>) -> Result<Agent> {
-    let PreloadedAgentParams {
-        wire,
-        workdir,
-        mut agent_cfg,
-        tools,
-        hook_runner,
-        plugins,
-        plugin_sections,
-        skills,
-        memory_cfg,
-        trust,
-        attachment_resolver,
-    } = params;
-
-    let prompt_inputs = SystemPromptInputs {
-        explicit_system: agent_cfg.system.clone(),
-        workdir: workdir.clone(),
-        model: Some(agent_cfg.model.clone()),
-        memory_cfg,
-        skills: Arc::clone(&skills),
-        plugin_sections,
-        trust,
-    };
-    agent_cfg.system = build_system_prompt(&prompt_inputs)?;
-    let system_refresher = make_system_refresher(prompt_inputs);
-    let mut agent = attach_optional_plugins(
-        Agent::new(wire, tools, ToolContext::new(workdir), agent_cfg)
-            .with_hooks(hook_runner)
-            .with_skills(skills)
-            .with_system_refresher(system_refresher),
-        plugins,
-    );
-    if let Some(resolver) = attachment_resolver {
-        agent = agent.with_attachment_resolver(resolver);
-    }
-    Ok(agent)
-}
-
 pub(crate) async fn assemble_agent(
     params: AssembleAgentParams,
 ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
@@ -212,6 +173,45 @@ pub(crate) async fn assemble_agent(
     };
 
     Ok((agent, plugin_clients))
+}
+
+pub(crate) fn assemble_agent_with_plugins(params: PreloadedAgentParams<'_>) -> Result<Agent> {
+    let PreloadedAgentParams {
+        wire,
+        workdir,
+        mut agent_cfg,
+        tools,
+        hook_runner,
+        plugins,
+        plugin_sections,
+        skills,
+        memory_cfg,
+        trust,
+        attachment_resolver,
+    } = params;
+
+    let prompt_inputs = SystemPromptInputs {
+        explicit_system: agent_cfg.system.clone(),
+        workdir: workdir.clone(),
+        model: Some(agent_cfg.model.clone()),
+        memory_cfg,
+        skills: Arc::clone(&skills),
+        plugin_sections,
+        trust,
+    };
+    agent_cfg.system = build_system_prompt(&prompt_inputs)?;
+    let system_refresher = make_system_refresher(prompt_inputs);
+    let mut agent = attach_optional_plugins(
+        Agent::new(wire, tools, ToolContext::new(workdir), agent_cfg)
+            .with_hooks(hook_runner)
+            .with_skills(skills)
+            .with_system_refresher(system_refresher),
+        plugins,
+    );
+    if let Some(resolver) = attachment_resolver {
+        agent = agent.with_attachment_resolver(resolver);
+    }
+    Ok(agent)
 }
 
 pub(crate) fn resolve_workspace_trust(

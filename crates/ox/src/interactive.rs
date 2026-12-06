@@ -29,6 +29,50 @@ use crate::workspace::{
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
+pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
+    let ws = WorkspaceRuntime::resolve(
+        &acp,
+        WorkspaceResolveOptions {
+            clear_reasoning_effort: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let state_db_path = ox_core::state::default_state_db_path();
+    let (host_callback, hook_runner, plugins) = spawn_plugins_and_hooks(
+        &ws.workdir,
+        &ws.runtime.extensions.plugins,
+        ws.runtime.extensions.hooks.clone(),
+        state_db_path.as_deref(),
+    )
+    .await?;
+    let plugin_sections = collect_plugin_prompt_sections(&plugins, &ws.workdir).await;
+    let attachment_resolver = build_attachment_resolver(
+        ws.runtime.extensions.attachments.clone(),
+        ws.runtime.model.catalog_model.clone(),
+        &plugins,
+    );
+    let factory = AcpSessionFactory {
+        default_workdir: ws.workdir,
+        runtime: ws.runtime,
+        wire: ws.wire,
+        host_callback,
+        hook_runner,
+        plugins: plugins.clone(),
+        plugin_sections,
+        attachment_resolver,
+        explicit_system: acp.provider.system,
+        cli_reasoning_effort: acp.provider.reasoning_effort,
+        max_turns: acp.max_turns,
+        trust_flag: acp.trust,
+    };
+
+    let result = ox_acp::run_stdio(move |session_cwd| factory.create_agent(session_cwd)).await;
+
+    shutdown_plugins(&plugins).await;
+    result
+}
+
 struct AcpSessionFactory {
     default_workdir: PathBuf,
     runtime: ResolvedRuntime,
@@ -92,50 +136,6 @@ impl AcpSessionFactory {
             attachment_resolver: self.attachment_resolver.clone(),
         })
     }
-}
-
-pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(
-        &acp,
-        WorkspaceResolveOptions {
-            clear_reasoning_effort: true,
-            ..Default::default()
-        },
-    )
-    .await?;
-    let state_db_path = ox_core::state::default_state_db_path();
-    let (host_callback, hook_runner, plugins) = spawn_plugins_and_hooks(
-        &ws.workdir,
-        &ws.runtime.extensions.plugins,
-        ws.runtime.extensions.hooks.clone(),
-        state_db_path.as_deref(),
-    )
-    .await?;
-    let plugin_sections = collect_plugin_prompt_sections(&plugins, &ws.workdir).await;
-    let attachment_resolver = build_attachment_resolver(
-        ws.runtime.extensions.attachments.clone(),
-        ws.runtime.model.catalog_model.clone(),
-        &plugins,
-    );
-    let factory = AcpSessionFactory {
-        default_workdir: ws.workdir,
-        runtime: ws.runtime,
-        wire: ws.wire,
-        host_callback,
-        hook_runner,
-        plugins: plugins.clone(),
-        plugin_sections,
-        attachment_resolver,
-        explicit_system: acp.provider.system,
-        cli_reasoning_effort: acp.provider.reasoning_effort,
-        max_turns: acp.max_turns,
-        trust_flag: acp.trust,
-    };
-
-    let result = ox_acp::run_stdio(move |session_cwd| factory.create_agent(session_cwd)).await;
-
-    shutdown_plugins(&plugins).await;
-    result
 }
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
@@ -232,6 +232,19 @@ async fn build_chat_agent_with_default_config(
     Ok((agent, app, plugins))
 }
 
+fn open_state_store_gracefully() -> Option<StateStore> {
+    match StateStore::open_default() {
+        Ok(store) => Some(store),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "failed to open state store, falling back to in-memory usage tracking"
+            );
+            StateStore::open_in_memory().ok()
+        }
+    }
+}
+
 struct ChatAppParams<'a> {
     model: &'a ModelRuntime,
     tui: TuiRuntime,
@@ -314,19 +327,6 @@ fn attach_chat_session(
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
     Ok((app, agent))
-}
-
-fn open_state_store_gracefully() -> Option<StateStore> {
-    match StateStore::open_default() {
-        Ok(store) => Some(store),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "failed to open state store, falling back to in-memory usage tracking"
-            );
-            StateStore::open_in_memory().ok()
-        }
-    }
 }
 
 #[cfg(test)]

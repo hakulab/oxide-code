@@ -176,6 +176,18 @@ fn persist_run_messages(
     Ok(())
 }
 
+async fn render_agent_stream(
+    mut stream: ox_core::agent::AgentEventStream,
+    stdout: impl std::io::Write,
+    stderr: impl std::io::Write,
+) -> Result<(Vec<Message>, bool)> {
+    let mut renderer = StreamRenderer::new(stdout, stderr);
+    while let Some(event) = stream.next().await {
+        renderer.handle_event(event)?;
+    }
+    renderer.finish()
+}
+
 struct StreamRenderer<WOut, WErr> {
     stdout: WOut,
     stderr: WErr,
@@ -195,14 +207,6 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
             final_messages: None,
             compacted: false,
         }
-    }
-
-    fn ensure_newline(&mut self) -> Result<()> {
-        if self.wrote_text && !self.ends_with_newline {
-            writeln!(self.stdout)?;
-            self.ends_with_newline = true;
-        }
-        Ok(())
     }
 
     fn handle_event(&mut self, event: AgentEvent) -> Result<()> {
@@ -281,18 +285,14 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
             .context("agent stream ended unexpectedly without completing")?;
         Ok((messages, self.compacted))
     }
-}
 
-async fn render_agent_stream(
-    mut stream: ox_core::agent::AgentEventStream,
-    stdout: impl std::io::Write,
-    stderr: impl std::io::Write,
-) -> Result<(Vec<Message>, bool)> {
-    let mut renderer = StreamRenderer::new(stdout, stderr);
-    while let Some(event) = stream.next().await {
-        renderer.handle_event(event)?;
+    fn ensure_newline(&mut self) -> Result<()> {
+        if self.wrote_text && !self.ends_with_newline {
+            writeln!(self.stdout)?;
+            self.ends_with_newline = true;
+        }
+        Ok(())
     }
-    renderer.finish()
 }
 
 #[cfg(test)]
@@ -394,6 +394,42 @@ mod tests {
 
         assert_eq!(stdout, "Ephemeral answer\n");
         assert_eq!(stderr, "");
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_sends_loaded_attachments_in_user_message() {
+        let dir = TempDir::new().expect("create temp dir");
+        let img_path = dir.path().join("diagram.png");
+        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        std::fs::write(&img_path, png_bytes).expect("write png");
+
+        let attachment =
+            ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
+        let wire = scripted_wire(vec![text_turn_response("Looks like a PNG")]);
+
+        let mut params = test_run_params(
+            &wire,
+            dir.path(),
+            AgentConfig::new("gemini-4-hydrogen"),
+            "describe this image",
+            None,
+            None,
+        );
+        params.attachments = vec![attachment.clone()];
+        let (stdout, _stderr) = run_with_captured_io(params).await;
+
+        assert_eq!(stdout, "Looks like a PNG\n");
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].messages[0].content,
+            vec![
+                ContentBlock::Text {
+                    text: "describe this image".into(),
+                },
+                attachment,
+            ]
+        );
     }
 
     #[tokio::test]
@@ -625,73 +661,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn render_agent_stream_handles_error_and_unexpected_close() {
-        let (result, stdout, _stderr) = render_events(vec![
-            AgentEvent::TextDelta("partial".into()),
-            AgentEvent::Error("wire failed".into()),
-        ])
-        .await;
-        let err = result.expect_err("error event must fail");
-        assert_eq!(err.to_string(), "wire failed");
-        assert_eq!(stdout, "partial\n");
-
-        let (result, stdout, _stderr) =
-            render_events(vec![AgentEvent::TextDelta("hi\n".into())]).await;
-        let err = result.expect_err("stream closing without Done must fail");
-        assert!(err.to_string().contains("ended unexpectedly"));
-        assert_eq!(stdout, "hi\n");
-
-        let (result, stdout, stderr) = render_events(vec![
-            AgentEvent::TextDelta("ok\n".into()),
-            AgentEvent::Done {
-                reason: AgentStopReason::Completed(StopReason::EndTurn),
-                turns: 1,
-                messages: Vec::new(),
-            },
-        ])
-        .await;
-        result.expect("completed stream should succeed");
-        assert_eq!(stdout, "ok\n");
-        assert_eq!(stderr, "");
-    }
-
-    #[tokio::test]
-    async fn run_agent_with_io_sends_loaded_attachments_in_user_message() {
-        let dir = TempDir::new().expect("create temp dir");
-        let img_path = dir.path().join("diagram.png");
-        let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
-        std::fs::write(&img_path, png_bytes).expect("write png");
-
-        let attachment =
-            ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
-        let wire = scripted_wire(vec![text_turn_response("Looks like a PNG")]);
-
-        let mut params = test_run_params(
-            &wire,
-            dir.path(),
-            AgentConfig::new("gemini-4-hydrogen"),
-            "describe this image",
-            None,
-            None,
-        );
-        params.attachments = vec![attachment.clone()];
-        let (stdout, _stderr) = run_with_captured_io(params).await;
-
-        assert_eq!(stdout, "Looks like a PNG\n");
-        let requests = wire.recorded_requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].messages[0].content,
-            vec![
-                ContentBlock::Text {
-                    text: "describe this image".into(),
-                },
-                attachment,
-            ]
-        );
-    }
-
-    #[tokio::test]
     async fn render_agent_stream_reports_compaction_to_stderr() {
         let events = vec![
             AgentEvent::TextDelta("before".into()),
@@ -724,6 +693,37 @@ mod tests {
             stderr,
             "[compacted] (auto) 8 -> 3 messages (180 chars summary)\n"
         );
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_handles_error_and_unexpected_close() {
+        let (result, stdout, _stderr) = render_events(vec![
+            AgentEvent::TextDelta("partial".into()),
+            AgentEvent::Error("wire failed".into()),
+        ])
+        .await;
+        let err = result.expect_err("error event must fail");
+        assert_eq!(err.to_string(), "wire failed");
+        assert_eq!(stdout, "partial\n");
+
+        let (result, stdout, _stderr) =
+            render_events(vec![AgentEvent::TextDelta("hi\n".into())]).await;
+        let err = result.expect_err("stream closing without Done must fail");
+        assert!(err.to_string().contains("ended unexpectedly"));
+        assert_eq!(stdout, "hi\n");
+
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("ok\n".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("completed stream should succeed");
+        assert_eq!(stdout, "ok\n");
+        assert_eq!(stderr, "");
     }
 
     async fn run_text_turn(

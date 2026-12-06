@@ -47,6 +47,22 @@ fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
     "#}
 }
 
+fn list_session_ids(db_path: &std::path::Path) -> Vec<String> {
+    let output = Command::new(ox_bin())
+        .args(["sessions", "list"])
+        .arg("--session-db")
+        .arg(db_path)
+        .output()
+        .expect("list sessions");
+    assert!(output.status.success(), "sessions list failed");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|id| !id.is_empty() && *id != "ID")
+        .map(str::to_owned)
+        .collect()
+}
+
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
     let server = MockServer::start().await;
@@ -169,22 +185,6 @@ async fn run_with_attachments() {
     );
 }
 
-fn list_session_ids(db_path: &std::path::Path) -> Vec<String> {
-    let output = Command::new(ox_bin())
-        .args(["sessions", "list"])
-        .arg("--session-db")
-        .arg(db_path)
-        .output()
-        .expect("list sessions");
-    assert!(output.status.success(), "sessions list failed");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|id| !id.is_empty() && *id != "ID")
-        .map(str::to_owned)
-        .collect()
-}
-
 #[tokio::test]
 async fn run_session_lifecycle() {
     let server = MockServer::start().await;
@@ -278,6 +278,42 @@ async fn run_session_lifecycle() {
 }
 
 #[tokio::test]
+async fn run_no_session_does_not_create_session_db() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let db_path = tmp.path().join("nonexistent-sessions.db");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("ephemeral reply")))
+        .mount(&server)
+        .await;
+
+    let output = Command::new(ox_bin())
+        .args(["run", "-p", "hello", "--no-session"])
+        .arg("--session-db")
+        .arg(&db_path)
+        .arg("--config")
+        .arg(&config)
+        .arg("-C")
+        .arg(tmp.path())
+        .output()
+        .expect("run ox --no-session");
+
+    assert!(
+        output.status.success(),
+        "ox run --no-session failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !db_path.exists(),
+        "--no-session must not create session DB at {}",
+        db_path.display()
+    );
+}
+
+#[tokio::test]
 async fn run_with_hooks() {
     let server = MockServer::start().await;
     let tmp = TempDir::new().expect("create temp dir");
@@ -339,42 +375,6 @@ async fn run_with_hooks() {
     assert!(
         !tmp.path().join("forbidden.txt").exists(),
         "blocked write tool must not create file"
-    );
-}
-
-#[tokio::test]
-async fn run_no_session_does_not_create_session_db() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
-    let db_path = tmp.path().join("nonexistent-sessions.db");
-
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(sse_response(anthropic_text_sse("ephemeral reply")))
-        .mount(&server)
-        .await;
-
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "hello", "--no-session"])
-        .arg("--session-db")
-        .arg(&db_path)
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .output()
-        .expect("run ox --no-session");
-
-    assert!(
-        output.status.success(),
-        "ox run --no-session failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        !db_path.exists(),
-        "--no-session must not create session DB at {}",
-        db_path.display()
     );
 }
 

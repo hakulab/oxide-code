@@ -184,6 +184,15 @@ enum Command {
         #[command(flatten)]
         common: PromptArgs,
     },
+    /// Call and inspect MCP tools over a local Unix socket.
+    Mcp {
+        /// MCP subcommand action.
+        #[command(subcommand)]
+        action: McpCommand,
+        /// Path to the `ox-plugin-mcp` Unix domain socket.
+        #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
+        socket: Option<PathBuf>,
+    },
     /// Run the multi-turn agent with built-in tools and stream output.
     Run(RunArgs),
     /// Manage persisted conversation sessions.
@@ -194,26 +203,6 @@ enum Command {
         /// Override the SQLite session database path.
         #[arg(long, global = true)]
         session_db: Option<PathBuf>,
-    },
-    /// Call and inspect MCP tools over a local Unix socket.
-    Mcp {
-        /// MCP subcommand action.
-        #[command(subcommand)]
-        action: McpCommand,
-        /// Path to the `ox-plugin-mcp` Unix domain socket.
-        #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
-        socket: Option<PathBuf>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-enum SessionsCommand {
-    /// List persisted sessions ordered by last update time.
-    List,
-    /// Delete a persisted session and its messages.
-    Delete {
-        /// Identifier of the session to delete.
-        id: String,
     },
 }
 
@@ -234,6 +223,17 @@ enum McpCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum SessionsCommand {
+    /// List persisted sessions ordered by last update time.
+    List,
+    /// Delete a persisted session and its messages.
+    Delete {
+        /// Identifier of the session to delete.
+        id: String,
+    },
+}
+
 /// Parses CLI arguments from the process environment and dispatches the selected command.
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -242,9 +242,9 @@ pub async fn run() -> Result<()> {
         Some(
             Command::Acp(_)
             | Command::Complete { .. }
+            | Command::Mcp { .. }
             | Command::Run(_)
-            | Command::Sessions { .. }
-            | Command::Mcp { .. },
+            | Command::Sessions { .. },
         ) => logging::LogMode::Headless,
     };
     logging::init(log_mode);
@@ -256,11 +256,11 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Acp(acp)) => run_acp(acp).await,
         Some(Command::Chat(chat)) => run_chat(chat).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
+        Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
         }
-        Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         None => run_chat(cli.chat).await,
     }
 }
@@ -283,18 +283,6 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     run_complete(&*wire, req).await
 }
 
-fn run_sessions_command(
-    action: SessionsCommand,
-    session_db: Option<PathBuf>,
-    stdout: impl std::io::Write,
-) -> Result<()> {
-    let store = open_session_store(session_db)?;
-    match action {
-        SessionsCommand::List => run_sessions_list(&store, stdout),
-        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
-    }
-}
-
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
     let socket_path = resolve_socket_path(socket)?;
     match action {
@@ -310,6 +298,18 @@ async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<
             )
             .await
         }
+    }
+}
+
+fn run_sessions_command(
+    action: SessionsCommand,
+    session_db: Option<PathBuf>,
+    stdout: impl std::io::Write,
+) -> Result<()> {
+    let store = open_session_store(session_db)?;
+    match action {
+        SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
 }
 

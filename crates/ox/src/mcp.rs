@@ -15,82 +15,6 @@ pub(crate) fn resolve_socket_path(socket: Option<PathBuf>) -> Result<PathBuf> {
     })
 }
 
-/// Parses tool arguments from an inline JSON string or stdin when omitted or `-`.
-fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value> {
-    let source = match raw {
-        Some(arg) if arg != "-" => arg.to_owned(),
-
-        _ => {
-            let mut buf = String::new();
-            stdin
-                .read_to_string(&mut buf)
-                .context("failed to read JSON arguments from stdin")?;
-            buf
-        }
-    };
-
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return Ok(json!({}));
-    }
-
-    let value: Value =
-        serde_json::from_str(trimmed).context("MCP tool arguments must be valid JSON")?;
-    if !value.is_object() {
-        bail!("MCP tool arguments must be a JSON object");
-    }
-    Ok(value)
-}
-
-/// Sends a single NDJSON JSON-RPC 2.0 request and returns the `result` payload.
-async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Result<Value>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    });
-    let mut encoded = serde_json::to_string(&request)?;
-    encoded.push('\n');
-    stream
-        .write_all(encoded.as_bytes())
-        .await
-        .context("failed to write JSON-RPC request")?;
-    stream
-        .flush()
-        .await
-        .context("failed to flush JSON-RPC request")?;
-
-    let mut line = String::new();
-    let mut reader = BufReader::new(stream);
-    let read = reader
-        .read_line(&mut line)
-        .await
-        .context("failed to read JSON-RPC response")?;
-    if read == 0 {
-        bail!("MCP socket closed before sending a response");
-    }
-
-    let response: Value =
-        serde_json::from_str(line.trim()).context("invalid JSON-RPC response from MCP socket")?;
-    if let Some(err) = response.get("error") {
-        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
-        let message = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown RPC error");
-        bail!("MCP RPC error ({code}): {message}");
-    }
-
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| anyhow!("JSON-RPC response missing `result` field"))
-}
-
 /// Lists available MCP tools over the given Unix socket.
 pub(crate) async fn run_mcp_list(
     socket: &Path,
@@ -170,6 +94,82 @@ pub(crate) async fn run_mcp_call(
         stdout.flush()?;
     }
     Ok(())
+}
+
+/// Parses tool arguments from an inline JSON string or stdin when omitted or `-`.
+fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value> {
+    let source = match raw {
+        Some(arg) if arg != "-" => arg.to_owned(),
+
+        _ => {
+            let mut buf = String::new();
+            stdin
+                .read_to_string(&mut buf)
+                .context("failed to read JSON arguments from stdin")?;
+            buf
+        }
+    };
+
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+
+    let value: Value =
+        serde_json::from_str(trimmed).context("MCP tool arguments must be valid JSON")?;
+    if !value.is_object() {
+        bail!("MCP tool arguments must be a JSON object");
+    }
+    Ok(value)
+}
+
+/// Sends a single NDJSON JSON-RPC 2.0 request and returns the `result` payload.
+async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Result<Value>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params,
+    });
+    let mut encoded = serde_json::to_string(&request)?;
+    encoded.push('\n');
+    stream
+        .write_all(encoded.as_bytes())
+        .await
+        .context("failed to write JSON-RPC request")?;
+    stream
+        .flush()
+        .await
+        .context("failed to flush JSON-RPC request")?;
+
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    let read = reader
+        .read_line(&mut line)
+        .await
+        .context("failed to read JSON-RPC response")?;
+    if read == 0 {
+        bail!("MCP socket closed before sending a response");
+    }
+
+    let response: Value =
+        serde_json::from_str(line.trim()).context("invalid JSON-RPC response from MCP socket")?;
+    if let Some(err) = response.get("error") {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown RPC error");
+        bail!("MCP RPC error ({code}): {message}");
+    }
+
+    response
+        .get("result")
+        .cloned()
+        .ok_or_else(|| anyhow!("JSON-RPC response missing `result` field"))
 }
 
 #[cfg(test)]
