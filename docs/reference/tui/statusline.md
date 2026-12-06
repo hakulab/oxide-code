@@ -3,7 +3,7 @@ title: Statusline
 description: Built-in configurable statusline segments, styles, and external command mode.
 ---
 
-The `ox` TUI renders a single-row statusline at the bottom of the screen in one of two modes: built-in configurable segments (the default) or full external command replacement.
+The `ox` TUI renders a statusline at the bottom of the screen in one of two modes: single-row built-in configurable segments (the default) or external command replacement (up to four rows).
 
 ## Built-in Segment Mode
 
@@ -47,23 +47,27 @@ error_pct = 80
 
 ## External Command Mode
 
-Setting `command` on `StatusLineConfig` replaces the built-in layout with the first line of stdout from an external command:
+Setting `command` on `StatusLineConfig` replaces the built-in layout with stdout from an external command, rendering up to 4 lines (dropping empty trailing lines) and sizing the statusline slot to match. Scripts written for Claude Code statuslines, such as [hakulab/statusline](https://github.com/hakulab/statusline), work directly:
 
 ```toml
 [statusline]
 command = ["my-statusline", "--compact"]
 ```
 
-`ox` writes a JSON snapshot to the command's stdin:
+`ox` writes a JSON snapshot to the command's stdin with both native `context` fields and Claude Code-compatible `model.display_name` and `context_window` fields (`context_window` is omitted when the active model's window size is unknown):
 
 ```json
 {
   "cwd": "/path/to/repo",
   "workspace": { "current_dir": "/path/to/repo" },
-  "model": { "id": "gemini-4-hydrogen" },
+  "model": { "id": "gemini-4-hydrogen", "display_name": "Gemini 4 Hydrogen" },
   "context": { "used_tokens": 12000, "window_size": 1048576 },
+  "context_window": {
+    "context_window_size": 1048576,
+    "current_usage": { "input_tokens": 12000 }
+  },
   "status": "idle"
 }
 ```
 
-The stdout line is parsed with a built-in ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
+Each stdout line is parsed with a built-in ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.

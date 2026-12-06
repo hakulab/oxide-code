@@ -8,11 +8,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 use super::{
-    ContextInput, ContextThresholds, ModelInput, StatusLineConfig, StatusLineInput,
-    StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, parse_ansi_line,
-    render_statusline, run_statusline_command,
+    ContextInput, ContextThresholds, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusContext,
+    StatusLineConfig, StatusLineContextWindowInput, StatusLineCurrentUsageInput, StatusLineInput,
+    StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline, build_statusline_lines,
+    parse_ansi_line, parse_ansi_lines, render_statusline, run_statusline_command,
+    statusline_height,
 };
-use crate::app::App;
+use crate::app::{App, AppStatus};
 use crate::style::theme::{RenderCtx, Theme};
 
 fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
@@ -43,11 +45,15 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         workspace: WorkspaceInput {
             current_dir: "/tmp".into(),
         },
-        model: ModelInput { id: "m".into() },
+        model: ModelInput {
+            id: "m".into(),
+            display_name: None,
+        },
         context: ContextInput {
             used_tokens: 0,
             window_size: None,
         },
+        context_window: None,
         status: "idle".into(),
     }
 }
@@ -87,11 +93,18 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
         },
         model: ModelInput {
             id: "gemini-4-hydrogen".into(),
+            display_name: Some("Gemini 4 Hydrogen".into()),
         },
         context: ContextInput {
             used_tokens: 12_000,
             window_size: Some(200_000),
         },
+        context_window: Some(StatusLineContextWindowInput {
+            context_window_size: 200_000,
+            current_usage: StatusLineCurrentUsageInput {
+                input_tokens: 12_000,
+            },
+        }),
         status: "idle".into(),
     };
 
@@ -833,4 +846,132 @@ fn build_statusline_right_only_and_reclaimed_width_fit_narrow_bounds() {
         !text.contains("62%"),
         "Context should be dropped at width=12"
     );
+}
+
+#[test]
+fn statusline_input_serializes_claude_code_fields_alongside_native_context() {
+    let mut app = App::new("claude-opus-4-6")
+        .with_model_display_name("Opus 4.6")
+        .with_context_window(1_000_000)
+        .with_cwd("/tmp/repo");
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 240_000,
+        output_tokens: 10_000,
+        ..Usage::default()
+    }));
+
+    let json = serde_json::to_value(app.statusline_input()).expect("serialize statusline input");
+    assert_eq!(json["cwd"], "/tmp/repo");
+    assert_eq!(json["workspace"]["current_dir"], "/tmp/repo");
+    assert_eq!(json["model"]["id"], "claude-opus-4-6");
+    assert_eq!(json["model"]["display_name"], "Opus 4.6");
+    assert_eq!(json["context"]["used_tokens"], 250_000);
+    assert_eq!(json["context"]["window_size"], 1_000_000);
+    assert_eq!(json["context_window"]["context_window_size"], 1_000_000);
+    assert_eq!(
+        json["context_window"]["current_usage"]["input_tokens"],
+        250_000
+    );
+    assert_eq!(json["status"], "idle");
+
+    let no_window_app = App::new("claude-opus-4-6").with_cwd("/tmp/repo");
+    let no_window_json =
+        serde_json::to_value(no_window_app.statusline_input()).expect("serialize without window");
+    assert_eq!(no_window_json["model"]["display_name"], "claude-opus-4-6");
+    assert!(no_window_json.get("context_window").is_none());
+
+    let empty_display_ctx = StatusContext {
+        model: "m",
+        model_display: "",
+        cwd: Some("/tmp"),
+        used_tokens: 0,
+        context_window: None,
+        status: &AppStatus::Idle,
+        expanded: false,
+        width: 80,
+        separator: " | ",
+        ascii: false,
+        nerd: false,
+        external_output: None,
+        command_outputs: &std::collections::BTreeMap::new(),
+    };
+    let empty_display_json =
+        serde_json::to_value(empty_display_ctx.to_input()).expect("serialize empty display");
+    assert!(empty_display_json["model"].get("display_name").is_none());
+}
+
+#[test]
+fn parse_ansi_lines_and_render_statusline_support_multiline_external_output() {
+    let theme = Theme::default();
+    let parsed = parse_ansi_lines(concat!(
+        "\x1b[32m",
+        "line-1\x1b[0m\n",
+        "\x1b[1;34m",
+        "line-2\x1b[0m\nline-3\nline-4\nline-5\n\n",
+    ));
+    assert_eq!(parsed.len(), MAX_EXTERNAL_STATUSLINE_LINES);
+    assert_eq!(line_text(&parsed[0]), "line-1");
+    assert_eq!(parsed[0].spans[0].style, Style::default().fg(Color::Green));
+    assert_eq!(line_text(&parsed[1]), "line-2");
+    assert_eq!(
+        parsed[1].spans[0].style,
+        Style::default()
+            .fg(Color::Blue)
+            .add_modifier(Modifier::BOLD)
+    );
+    assert_eq!(line_text(&parsed[2]), "line-3");
+    assert_eq!(line_text(&parsed[3]), "line-4");
+
+    let trailing_trimmed = parse_ansi_lines("first\nsecond\n\n");
+    assert_eq!(trailing_trimmed.len(), 2);
+    assert_eq!(line_text(&trailing_trimmed[0]), "first");
+    assert_eq!(line_text(&trailing_trimmed[1]), "second");
+
+    // Truncating at MAX_EXTERNAL_STATUSLINE_LINES must also drop a newly exposed trailing blank line.
+    let truncated_blank = parse_ansi_lines("a\nb\nc\n\ne");
+    assert_eq!(truncated_blank.len(), 3);
+    assert_eq!(line_text(&truncated_blank[0]), "a");
+    assert_eq!(line_text(&truncated_blank[1]), "b");
+    assert_eq!(line_text(&truncated_blank[2]), "c");
+
+    let mut ext_app =
+        App::new("m").with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
+    ext_app.set_external_statusline(Some(
+        concat!("\x1b[32m", "top\x1b[0m\n", "\x1b[33m", "bot\x1b[0m\n\n").into(),
+    ));
+    assert_eq!(statusline_height(&ext_app), 2);
+    let lines = build_statusline_lines(&ext_app, render_ctx(&theme, false), 40);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(line_text(&lines[0]), "top");
+    assert_eq!(line_text(&lines[1]), "bot");
+
+    let mut term = Terminal::new(TestBackend::new(20, 2)).expect("test terminal");
+    _ = term
+        .draw(|frame| {
+            render_statusline(
+                &ext_app,
+                render_ctx(&theme, false),
+                frame,
+                Rect::new(0, 0, 20, 2),
+            );
+        })
+        .expect("draw multiline external statusline");
+    let buf = term.backend().buffer();
+    let row0: String = (0..3).map(|x| buf[(x, 0)].symbol()).collect();
+    let row1: String = (0..3).map(|x| buf[(x, 1)].symbol()).collect();
+    assert_eq!(row0, "top");
+    assert_eq!(row1, "bot");
+
+    // Empty external output still reserves 1 row and renders a single empty line.
+    ext_app.set_external_statusline(Some(String::new()));
+    assert_eq!(statusline_height(&ext_app), 1);
+    assert_eq!(
+        build_statusline_lines(&ext_app, render_ctx(&theme, false), 40).len(),
+        1
+    );
+
+    // Built-in styles always stay at height 1 even if stale external output is present.
+    let mut builtin_app = App::new("m");
+    builtin_app.set_external_statusline(Some("a\nb\nc".into()));
+    assert_eq!(statusline_height(&builtin_app), 1);
 }

@@ -23,6 +23,9 @@ mod pill;
 mod plain;
 mod powerline;
 
+/// Maximum number of lines rendered from an external `statusline.command`.
+pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
+
 /// Workspace metadata passed to external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInput {
@@ -35,6 +38,9 @@ pub struct WorkspaceInput {
 pub struct ModelInput {
     /// Active model identifier.
     pub id: String,
+    /// Human-friendly model display name compatible with Claude Code statusline scripts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// Context window usage passed to external statusline commands.
@@ -44,6 +50,22 @@ pub struct ContextInput {
     pub used_tokens: u64,
     /// Maximum context window size in tokens, when known.
     pub window_size: Option<u64>,
+}
+
+/// Token usage snapshot inside [`StatusLineContextWindowInput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLineCurrentUsageInput {
+    /// Latest-turn context tokens used.
+    pub input_tokens: u64,
+}
+
+/// Context window usage compatible with Claude Code statusline scripts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLineContextWindowInput {
+    /// Maximum context window size in tokens.
+    pub context_window_size: u64,
+    /// Latest-turn token usage inside the active context window.
+    pub current_usage: StatusLineCurrentUsageInput,
 }
 
 /// JSON payload written to stdin of external statusline commands.
@@ -57,6 +79,9 @@ pub struct StatusLineInput {
     pub model: ModelInput,
     /// Context usage details.
     pub context: ContextInput,
+    /// Context window details compatible with Claude Code statusline scripts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<StatusLineContextWindowInput>,
     /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
     pub status: String,
 }
@@ -173,19 +198,45 @@ impl<'a> StatusContext<'a> {
             AppStatus::Streaming => "streaming".to_owned(),
             AppStatus::RunningTool(name) => format!("tool:{name}"),
         };
+        let display_name = (!self.model_display.is_empty()).then(|| self.model_display.to_owned());
+        let context_window =
+            self.context_window
+                .map(|context_window_size| StatusLineContextWindowInput {
+                    context_window_size,
+                    current_usage: StatusLineCurrentUsageInput {
+                        input_tokens: self.used_tokens,
+                    },
+                });
         StatusLineInput {
             cwd: cwd.clone(),
             workspace: WorkspaceInput { current_dir: cwd },
             model: ModelInput {
                 id: self.model.to_owned(),
+                display_name,
             },
             context: ContextInput {
                 used_tokens: self.used_tokens,
                 window_size: self.context_window,
             },
+            context_window,
             status,
         }
     }
+}
+
+/// Computes the vertical row height required for the active statusline mode.
+///
+/// Built-in single-line styles always return `1`. Active external `statusline.command` output
+/// sizes to its line count, clamped to `1..=MAX_EXTERNAL_STATUSLINE_LINES`.
+#[must_use]
+pub(crate) fn statusline_height(app: &App) -> u16 {
+    if app.statusline().command.is_some()
+        && let Some(raw) = app.external_statusline()
+    {
+        let count = split_external_lines(raw).len().max(1);
+        return u16::try_from(count).unwrap_or(1);
+    }
+    1
 }
 
 /// Renders the statusline for `app` into `area`.
@@ -201,7 +252,7 @@ pub(crate) fn render_statusline_with_hits(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let (line, hit_spans) = build_statusline_with_hits(app, ctx, area.width);
+    let (lines, hit_spans) = build_statusline_lines_with_hits(app, ctx, area.width);
     if area.height > 0 {
         for span in hit_spans {
             let rect = Rect::new(area.x.saturating_add(span.col), area.y, span.width, 1)
@@ -215,28 +266,48 @@ pub(crate) fn render_statusline_with_hits(
     } else {
         ctx.theme.chrome.status_bar
     };
-    let widget = Paragraph::new(line).style(bar_style);
+    let widget = Paragraph::new(lines).style(bar_style);
     frame.render_widget(widget, area);
 }
 
 /// Builds a single Ratatui [`Line`] for the current statusline mode and state.
+///
+/// For multi-line external command output, returns the first line. Use [`build_statusline_lines`]
+/// to inspect all rendered lines.
 #[must_use]
 pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'static> {
-    build_statusline_with_hits(app, ctx, width).0
+    build_statusline_lines_with_hits(app, ctx, width)
+        .0
+        .into_iter()
+        .next()
+        .unwrap_or_default()
 }
 
-fn build_statusline_with_hits(
+/// Builds all Ratatui [`Line`]s for the current statusline mode and state.
+#[must_use]
+pub fn build_statusline_lines(app: &App, ctx: RenderCtx<'_>, width: u16) -> Vec<Line<'static>> {
+    build_statusline_lines_with_hits(app, ctx, width).0
+}
+
+fn build_statusline_lines_with_hits(
     app: &App,
     ctx: RenderCtx<'_>,
     width: u16,
-) -> (Line<'static>, Vec<StatusHitSpan>) {
+) -> (Vec<Line<'static>>, Vec<StatusHitSpan>) {
     let status_ctx = StatusContext::from_app(app, ctx, width);
     if app.statusline().command.is_some()
         && let Some(raw) = status_ctx.external_output
     {
-        return (parse_ansi_line(raw), Vec::new());
+        let lines = parse_ansi_lines(raw);
+        let lines = if lines.is_empty() {
+            vec![Line::default()]
+        } else {
+            lines
+        };
+        return (lines, Vec::new());
     }
-    render_segment_statusline(app.statusline(), &status_ctx, ctx.theme)
+    let (line, hits) = render_segment_statusline(app.statusline(), &status_ctx, ctx.theme);
+    (vec![line], hits)
 }
 
 fn render_segment_statusline(
@@ -509,6 +580,22 @@ fn format_tokens_k(tokens: u64) -> String {
     }
 }
 
+fn split_external_lines(input: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = input.lines().collect();
+    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn parse_single_ansi_line(line: &str) -> Line<'static> {
+    ansi_to_tui::IntoText::into_text(&line)
+        .ok()
+        .and_then(|text| text.lines.into_iter().next())
+        .unwrap_or_else(|| Line::raw(line.to_owned()))
+}
+
 /// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
 ///
 /// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard SGR
@@ -516,10 +603,18 @@ fn format_tokens_k(tokens: u64) -> String {
 #[must_use]
 pub fn parse_ansi_line(input: &str) -> Line<'static> {
     let first_line = input.lines().next().unwrap_or_default();
-    ansi_to_tui::IntoText::into_text(&first_line)
-        .ok()
-        .and_then(|text| text.lines.into_iter().next())
-        .unwrap_or_else(|| Line::raw(first_line.to_owned()))
+    parse_single_ansi_line(first_line)
+}
+
+/// Parses up to [`MAX_EXTERNAL_STATUSLINE_LINES`] ANSI SGR-styled lines into Ratatui [`Line`]s.
+///
+/// Drops empty trailing lines and falls back to raw text per line if ANSI parsing fails.
+#[must_use]
+pub fn parse_ansi_lines(input: &str) -> Vec<Line<'static>> {
+    split_external_lines(input)
+        .into_iter()
+        .map(parse_single_ansi_line)
+        .collect()
 }
 
 #[cfg(test)]
