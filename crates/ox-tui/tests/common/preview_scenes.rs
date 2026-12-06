@@ -358,7 +358,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-thinking-collapse".to_owned(),
             title: "Collapse multi-line thinking blocks".to_owned(),
-            model: "claude-sonnet-4-5".to_owned(),
+            model: "claude-sonnet-5-5".to_owned(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: Some("s-overlay-polish".to_owned()),
             created_at: now - 2 * 86_400_000,
@@ -380,7 +380,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-devkit-flake".to_owned(),
             title: "Update Nix flake inputs".to_owned(),
-            model: "claude-sonnet-4-5".to_owned(),
+            model: "claude-sonnet-5-5".to_owned(),
             working_dir: "/repo/devkit".to_owned(),
             parent_session_id: None,
             created_at: now - 6 * 86_400_000,
