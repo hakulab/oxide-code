@@ -713,6 +713,7 @@ fn bind_default_undo_redo(bindings: &mut HashMap<KeySequence, CommandId>) {
         ),
         CommandId::Undo,
     );
+    insert_chord(bindings, KeyChord::alt('z'), CommandId::Undo);
     insert_chord(
         bindings,
         KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
@@ -720,21 +721,15 @@ fn bind_default_undo_redo(bindings: &mut HashMap<KeySequence, CommandId>) {
     );
     insert_chord(
         bindings,
+        KeyChord::new(KeyCode::Char('z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        CommandId::Redo,
+    );
+    insert_chord(
+        bindings,
         KeyChord::new(
             KeyCode::Char('z'),
             KeyModifiers::SUPER | KeyModifiers::SHIFT,
         ),
-        CommandId::Redo,
-    );
-    insert_chord(bindings, KeyChord::alt('_'), CommandId::Redo);
-    insert_chord(
-        bindings,
-        KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        CommandId::Redo,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::new(KeyCode::Char('-'), KeyModifiers::ALT | KeyModifiers::SHIFT),
         CommandId::Redo,
     );
 }

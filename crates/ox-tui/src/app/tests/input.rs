@@ -273,14 +273,14 @@ fn undo_and_redo_chords_restore_and_reapply_input_edits() {
     assert_eq!(app.input(), "hello ");
 
     app.handle_key(KeyEvent::new(
-        KeyCode::Char('_'),
+        KeyCode::Char('Z'),
         KeyModifiers::ALT | KeyModifiers::SHIFT,
     ));
     assert_eq!(app.input(), "hello world");
 
     app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
     assert_eq!(app.input(), "hello ");
-    app.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT));
     assert_eq!(app.input(), "hello world");
 
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SUPER));
