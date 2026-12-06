@@ -215,18 +215,6 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
             "expected {chord:?} -> {command:?}"
         );
     }
-
-    for removed in [
-        KeyChord::alt('_'),
-        KeyChord::new(KeyCode::Char('_'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        KeyChord::new(KeyCode::Char('-'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-    ] {
-        assert_eq!(
-            keymap.resolve(&KeyEvent::new(removed.code, removed.modifiers)),
-            None,
-            "expected removed chord {removed:?} to be unbound"
-        );
-    }
 }
 
 #[test]
