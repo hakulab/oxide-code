@@ -229,66 +229,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_tools_and_plugins_registers_subagent_and_load_skill_tools() {
-        let dir = TempDir::new().expect("create temp dir");
-        let skill_dir = dir.path().join(".ox").join("skills").join("helper");
-        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            indoc! {"
-                ---
-                name: helper
-                description: Helper skill
-                ---
-                Help body.
-            "},
-        )
-        .expect("write SKILL.md");
-
-        let skills = discover_skills(dir.path(), TrustDecision::Allowed);
-        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-        let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
-            workdir: dir.path(),
-            plugins: &[],
-            skills: &skills,
-            wire: &wire,
-            wire_model: "gemini-4-hydrogen",
-            max_turns: DEFAULT_MAX_TURNS,
-            hooks: Vec::new(),
-            state_db_path: None,
-            hint_tx: None,
-        })
-        .await
-        .expect("build tools");
-
-        assert!(plugins.is_empty());
-        assert!(tools.get("invoke_subagent").is_some());
-        assert!(tools.get("load_skill").is_some());
-    }
-
-    #[tokio::test]
-    async fn build_tools_and_plugins_omits_load_skill_when_registry_is_empty() {
-        let dir = TempDir::new().expect("create temp dir");
-        let empty_skills = Arc::new(ox_core::skills::SkillRegistry::default());
+    async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
         let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
 
-        let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
-            workdir: dir.path(),
-            plugins: &[],
-            skills: &empty_skills,
-            wire: &wire,
-            wire_model: "gemini-4-hydrogen",
-            max_turns: DEFAULT_MAX_TURNS,
-            hooks: Vec::new(),
-            state_db_path: None,
-            hint_tx: None,
-        })
-        .await
-        .expect("build tools");
+        for has_skills in [false, true] {
+            let dir = TempDir::new().expect("create temp dir");
+            let skills = if has_skills {
+                let skill_dir = dir.path().join(".ox").join("skills").join("helper");
+                std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+                std::fs::write(
+                    skill_dir.join("SKILL.md"),
+                    indoc! {"
+                        ---
+                        name: helper
+                        description: Helper skill
+                        ---
+                        Help body.
+                    "},
+                )
+                .expect("write SKILL.md");
+                discover_skills(dir.path(), TrustDecision::Allowed)
+            } else {
+                Arc::new(ox_core::skills::SkillRegistry::default())
+            };
 
-        assert!(plugins.is_empty());
-        assert!(tools.get("invoke_subagent").is_some());
-        assert!(tools.get("load_skill").is_none());
+            let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
+                workdir: dir.path(),
+                plugins: &[],
+                skills: &skills,
+                wire: &wire,
+                wire_model: "gemini-4-hydrogen",
+                max_turns: DEFAULT_MAX_TURNS,
+                hooks: Vec::new(),
+                state_db_path: None,
+                hint_tx: None,
+            })
+            .await
+            .expect("build tools");
+
+            assert!(plugins.is_empty(), "has_skills={has_skills}");
+            assert!(
+                tools.get("invoke_subagent").is_some(),
+                "has_skills={has_skills}"
+            );
+            assert_eq!(
+                tools.get("load_skill").is_some(),
+                has_skills,
+                "has_skills={has_skills}"
+            );
+        }
     }
 
     #[tokio::test]

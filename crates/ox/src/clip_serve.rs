@@ -346,44 +346,24 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn handle_connection_rejects_unsupported_command() {
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("cmd.sock");
-        let listener = bind_clipboard_listener(&sock).expect("bind listener");
-
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept");
-            handle_connection(stream, || async {
-                Ok(Ok(ClipboardContent::Text("unused".into())))
-            })
-            .await
-            .expect("handle unsupported");
-        });
-
-        let mut client = tokio::net::UnixStream::connect(&sock)
-            .await
-            .expect("connect");
-        client.write_all(b"SET foo\n").await.expect("write");
-        client.flush().await.expect("flush");
-
-        let mut resp = String::new();
-        BufReader::new(&mut client)
-            .read_line(&mut resp)
-            .await
-            .expect("read resp");
-        assert!(resp.contains("unsupported command"));
-
-        server.await.expect("server");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn bind_clipboard_listener_replaces_stale_socket_and_handles_edge_connections() {
         use std::os::unix::net::UnixListener as StdUnixListener;
 
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        async fn send_clip_request(sock: &Path, payload: &[u8]) -> String {
+            let mut client = tokio::net::UnixStream::connect(sock)
+                .await
+                .expect("connect");
+            client.write_all(payload).await.expect("write payload");
+            client.flush().await.expect("flush payload");
+            let mut resp = String::new();
+            BufReader::new(&mut client)
+                .read_line(&mut resp)
+                .await
+                .expect("read resp");
+            resp
+        }
 
         assert!(!default_socket_path().as_os_str().is_empty());
 
@@ -401,6 +381,13 @@ mod tests {
             })
             .await
             .expect("handle eof");
+
+            let (stream, _) = listener.accept().await.expect("accept unsupported");
+            handle_connection(stream, || async {
+                Ok(Ok(ClipboardContent::Text("unused".into())))
+            })
+            .await
+            .expect("handle unsupported");
 
             let (stream, _) = listener.accept().await.expect("accept err");
             handle_connection(stream, || async {
@@ -431,44 +418,22 @@ mod tests {
             .expect("connect eof");
         drop(eof_client);
 
-        let mut err_client = tokio::net::UnixStream::connect(&sock)
-            .await
-            .expect("connect err");
-        err_client.write_all(b"GET\n").await.expect("write GET");
-        err_client.flush().await.expect("flush GET");
-        let mut resp = String::new();
-        BufReader::new(&mut err_client)
-            .read_line(&mut resp)
-            .await
-            .expect("read err resp");
-        assert!(resp.contains("clipboard read failed"));
-
-        let mut panic_client = tokio::net::UnixStream::connect(&sock)
-            .await
-            .expect("connect panic");
-        panic_client.write_all(b"GET\n").await.expect("write GET");
-        panic_client.flush().await.expect("flush GET");
-        let mut panic_resp = String::new();
-        BufReader::new(&mut panic_client)
-            .read_line(&mut panic_resp)
-            .await
-            .expect("read panic resp");
-        assert!(panic_resp.contains("clipboard task failed"));
-
-        let mut long_client = tokio::net::UnixStream::connect(&sock)
-            .await
-            .expect("connect long");
-        long_client
-            .write_all(&[b'A'; 128])
-            .await
-            .expect("write long");
-        long_client.flush().await.expect("flush long");
-        let mut long_resp = String::new();
-        BufReader::new(&mut long_client)
-            .read_line(&mut long_resp)
-            .await
-            .expect("read long resp");
-        assert!(long_resp.contains("unsupported command"));
+        for (label, payload, expected) in [
+            (
+                "unsupported",
+                b"SET foo\n".as_slice(),
+                "unsupported command",
+            ),
+            ("read err", b"GET\n".as_slice(), "clipboard read failed"),
+            ("join err", b"GET\n".as_slice(), "clipboard task failed"),
+            ("oversized", [b'A'; 128].as_slice(), "unsupported command"),
+        ] {
+            let resp = send_clip_request(&sock, payload).await;
+            assert!(
+                resp.contains(expected),
+                "case `{label}`: expected `{expected}` in `{resp}`"
+            );
+        }
 
         server.await.expect("server");
     }

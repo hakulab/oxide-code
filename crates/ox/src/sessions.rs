@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_session_resumes_from_compaction_boundary() {
+    fn prepare_session_resume_and_fork_respect_compaction_boundary() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
         let workdir = Path::new("/tmp/workspace");
 
@@ -595,79 +595,24 @@ mod tests {
             .record_compaction(&created.id, stored[1].seq, summary, "manual")
             .expect("record compaction");
 
-        let mut stderr = Vec::new();
-        let resumed = prepare_session(
-            &store,
-            &SessionMode::Resume(created.id.clone()),
-            &session_ctx(workdir, "turn 3"),
-            &mut stderr,
-        )
-        .expect("resume compacted session");
+        let expected = vec![
+            Message::user(summary),
+            Message::user("turn 2"),
+            Message::assistant("reply 2"),
+        ];
 
-        assert_eq!(
-            resumed.prior_messages,
-            vec![
-                Message::user(summary),
-                Message::user("turn 2"),
-                Message::assistant("reply 2"),
-            ]
-        );
-    }
+        for (label, mode, expect_same_id) in [
+            ("resume", SessionMode::Resume(created.id.clone()), true),
+            ("fork", SessionMode::Fork(created.id.clone()), false),
+        ] {
+            let mut stderr = Vec::new();
+            let prepared =
+                prepare_session(&store, &mode, &session_ctx(workdir, "turn 3"), &mut stderr)
+                    .expect("prepare compacted session");
 
-    #[test]
-    fn prepare_session_fork_respects_compaction_boundary() {
-        let store = SessionStore::open_in_memory().expect("in-memory session store");
-        let workdir = Path::new("/tmp/project");
-        let mut stderr = Vec::new();
-
-        let created = prepare_session(
-            &store,
-            &SessionMode::New,
-            &session_ctx(workdir, "initial task"),
-            &mut stderr,
-        )
-        .expect("create session");
-
-        persist_new_messages(
-            &store,
-            &created.id,
-            &[
-                Message::user("turn 1"),
-                Message::assistant("reply 1"),
-                Message::user("turn 2"),
-                Message::assistant("reply 2"),
-            ],
-        )
-        .expect("persist messages");
-
-        let summary = indoc! {"
-            <compaction-summary>
-            Compacted turn 1
-            </compaction-summary>"
-        };
-        let stored = store.load_messages(&created.id).expect("load messages");
-        store
-            .record_compaction(&created.id, stored[1].seq, summary, "manual")
-            .expect("record compaction");
-
-        let mut stderr = Vec::new();
-        let forked = prepare_session(
-            &store,
-            &SessionMode::Fork(created.id.clone()),
-            &session_ctx(workdir, "turn 3"),
-            &mut stderr,
-        )
-        .expect("fork compacted session");
-
-        assert_ne!(forked.id, created.id);
-        assert_eq!(
-            forked.prior_messages,
-            vec![
-                Message::user(summary),
-                Message::user("turn 2"),
-                Message::assistant("reply 2"),
-            ]
-        );
+            assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
+            assert_eq!(prepared.prior_messages, expected, "mode `{label}`");
+        }
     }
 
     #[test]

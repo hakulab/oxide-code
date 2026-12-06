@@ -541,45 +541,25 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         inner.set_hint_sender(tx);
 
-        let empty_id = scoped
-            .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
-                json!({ "id": "  ", "text": "Run /diff" }),
-            )
-            .await
-            .expect("emit_hint empty id");
-        assert_eq!(empty_id["accepted"], false);
-        assert_eq!(empty_id["reason"], "invalid hint");
-
-        let empty_text = scoped
-            .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
-                json!({ "id": "diff", "text": "   \n\t " }),
-            )
-            .await
-            .expect("emit_hint empty text");
-        assert_eq!(empty_text["accepted"], false);
-        assert_eq!(empty_text["reason"], "invalid hint");
-
-        let control_id = scoped
-            .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+        for (label, params) in [
+            ("empty id", json!({ "id": "  ", "text": "Run /diff" })),
+            ("empty text", json!({ "id": "diff", "text": "   \n\t " })),
+            (
+                "control id",
                 json!({ "id": "bad\nid", "text": "Run /diff" }),
-            )
-            .await
-            .expect("emit_hint control id");
-        assert_eq!(control_id["accepted"], false);
-        assert_eq!(control_id["reason"], "invalid hint");
-
-        let ansi_only_text = scoped
-            .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+            ),
+            (
+                "ansi-only text",
                 json!({ "id": "diff", "text": "\x1b[31m\x1b[0m" }),
-            )
-            .await
-            .expect("emit_hint ansi-only text");
-        assert_eq!(ansi_only_text["accepted"], false);
-        assert_eq!(ansi_only_text["reason"], "invalid hint");
+            ),
+        ] {
+            let rejected = scoped
+                .handle_request(ox_core::plugin::HOST_METHOD_EMIT_HINT, params)
+                .await
+                .expect("emit_hint invalid");
+            assert_eq!(rejected["accepted"], false, "case `{label}`");
+            assert_eq!(rejected["reason"], "invalid hint", "case `{label}`");
+        }
         assert!(rx.try_recv().is_err());
 
         // Valid hint is forwarded with the scoped plugin name.

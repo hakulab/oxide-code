@@ -696,28 +696,14 @@ mod tests {
         title_fg: "#cac4d0",
     };
 
-    #[test]
-    fn renders_box_drawing_as_vectors_and_text_as_tspans() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 5, 2));
-        let border_style = Style::default().fg(Color::Rgb(0x49, 0x45, 0x4f));
-        buf.set_string(0, 0, "┌───┐", border_style);
-        buf.set_string(0, 1, "│", border_style);
-        buf.set_string(1, 1, "ok", Style::default().add_modifier(Modifier::BOLD));
-        buf.set_string(4, 1, "│", border_style);
-
-        let svg = render_buffer_to_svg(
-            &buf,
+    fn render(buf: &Buffer, title: &str) -> String {
+        render_buffer_to_svg(
+            buf,
             &SvgOptions {
-                title: "demo".to_owned(),
+                title: title.to_owned(),
                 canvas: TEST_CANVAS,
             },
-        );
-
-        assert!(svg.contains(r#"aria-label="demo""#));
-        assert!(svg.contains(r##"fill="#49454f""##));
-        assert!(svg.contains(r#"font-weight="bold">ok</tspan>"#));
-        assert!(!svg.contains("┌"));
-        assert!(!svg.contains("│"));
+        )
     }
 
     #[test]
@@ -728,13 +714,7 @@ mod tests {
             .add_modifier(Modifier::DIM);
         buf.set_string(0, 0, "│─┌┐└┘├┤┬┴┼▎", dim_style);
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "glyphs".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "glyphs");
 
         assert!(svg.contains(r##"fill="#aabbcc" fill-opacity="0.6""##));
         for glyph in ["│", "─", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "▎"]
@@ -766,13 +746,7 @@ mod tests {
         );
         buf.set_string(4, 1, "dm", Style::default().add_modifier(Modifier::DIM));
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "styles".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "styles");
 
         assert!(svg.contains(r##"width="16.0" height="18" fill="#223344""##));
         // REVERSED swaps fg and bg.
@@ -815,13 +789,7 @@ mod tests {
             buf.set_string(col, 0, "x", Style::default().fg(color));
         }
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "colors".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "colors");
 
         assert!(svg.contains(r##"fill="#e06c75""##));
         assert!(svg.contains(r##"fill="#000000""##));
@@ -836,13 +804,7 @@ mod tests {
         buf.set_string(0, 0, r#"<&>"'界a"#, Style::default());
         buf[(8, 0)].set_symbol("");
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: r#"A & B <C> "D" 'E'"#.to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, r#"A & B <C> "D" 'E'"#);
 
         assert!(svg.contains(r#"aria-label="A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;""#));
         assert!(svg.contains("&lt;&amp;&gt;&quot;&#39;界a</tspan>"));
@@ -870,13 +832,7 @@ mod tests {
         buf.set_string(14, 0, "│", Style::default());
         buf.set_string(15, 0, "end", Style::default());
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "tspan-spacing".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "tspan-spacing");
 
         // Every run anchors to its cell column, and multi-column runs set textLength.
         assert!(svg.contains(
@@ -902,13 +858,7 @@ mod tests {
             Style::default().add_modifier(Modifier::UNDERLINED),
         );
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "underlined-spaces".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "underlined-spaces");
 
         assert!(svg.contains(r#"text-decoration="underline">   </tspan>"#));
     }
@@ -919,13 +869,7 @@ mod tests {
         let style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
         buf.set_string(0, 0, "\u{e0b0}\u{e0b2}\u{e0b4}\u{e0b6}", style);
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "powerline-pill-caps".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "powerline-pill-caps");
 
         assert_eq!(svg.matches("<path ").count(), 4);
         assert!(svg.contains(
@@ -934,40 +878,15 @@ mod tests {
         assert!(svg.contains(
             r##"<path d="M 32.50 46.00 L 32.00 46.00 L 24.00 55.00 L 32.00 64.00 L 32.50 64.00 Z" fill="#b4befe"/>"##
         ));
-        assert!(svg.contains(r##"fill="#b4befe""##));
+        assert!(svg.contains(
+            r##"<path d="M 31.50 46.00 L 32.00 46.00 A 8.00 9.00 0 0 1 32.00 64.00 L 31.50 64.00 Z" fill="#b4befe"/>"##
+        ));
+        assert!(svg.contains(
+            r##"<path d="M 48.50 46.00 L 48.00 46.00 A 8.00 9.00 0 0 0 48.00 64.00 L 48.50 64.00 Z" fill="#b4befe"/>"##
+        ));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
         }
-    }
-
-    #[test]
-    fn renders_pill_caps_as_overlapping_vector_paths() {
-        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
-        let cap_style = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
-        let body_style = Style::default()
-            .fg(Color::Rgb(0x1e, 0x1e, 0x2e))
-            .bg(Color::Rgb(0xb4, 0xbe, 0xfe));
-        buf.set_string(0, 0, "\u{e0b6}", cap_style);
-        buf.set_string(1, 0, "ok", body_style);
-        buf.set_string(3, 0, "\u{e0b4}", cap_style);
-
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "pill-caps".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
-
-        assert_eq!(svg.matches("<path ").count(), 2);
-        assert!(svg.contains(
-            r##"<path d="M 24.50 46.00 L 24.00 46.00 A 8.00 9.00 0 0 0 24.00 64.00 L 24.50 64.00 Z" fill="#b4befe"/>"##
-        ));
-        assert!(svg.contains(
-            r##"<path d="M 39.50 46.00 L 40.00 46.00 A 8.00 9.00 0 0 1 40.00 64.00 L 39.50 64.00 Z" fill="#b4befe"/>"##
-        ));
-        assert!(!svg.contains('\u{e0b6}'));
-        assert!(!svg.contains('\u{e0b4}'));
     }
 
     #[test]
@@ -979,13 +898,7 @@ mod tests {
         buf.set_string(4, 1, "│", border);
         buf.set_string(0, 2, "└───┘", border);
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "coalesced-box".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "coalesced-box");
 
         // Top and bottom borders each coalesce into one horizontal rect (width = 4 * 8.0 + 1.2 = 33.20).
         assert_eq!(
@@ -1008,13 +921,7 @@ mod tests {
         buf.set_string(0, 0, "╭──╮", style);
         buf.set_string(0, 1, "╰──╯", style.add_modifier(Modifier::DIM));
 
-        let svg = render_buffer_to_svg(
-            &buf,
-            &SvgOptions {
-                title: "rounded-box".to_owned(),
-                canvas: TEST_CANVAS,
-            },
-        );
+        let svg = render(&buf, "rounded-box");
 
         assert_eq!(svg.matches("<path ").count(), 4);
         assert!(svg.contains(r##"stroke="#b4befe" stroke-width="1.20"/>"##));
