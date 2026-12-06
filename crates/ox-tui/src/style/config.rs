@@ -213,7 +213,7 @@ impl TuiGlyphsConfig {
     /// Returns `true` when `tool_running` matches one of the built-in preset defaults.
     #[must_use]
     pub(crate) fn is_default_tool_running(&self) -> bool {
-        matches!(self.tool_running.as_str(), "⋯" | "..." | "\u{f110}")
+        matches!(self.tool_running.as_str(), "⋯" | "...")
     }
 }
 
@@ -587,38 +587,44 @@ mod tests {
         assert!(load_builtin_tui_preset("unknown").is_none());
 
         let cases = [
-            ("default", "❯ ", "▎ ", "▸", " · ", 0, Density::Normal),
-            ("ascii", "> ", "| ", ">", " | ", 0, Density::Normal),
-            (" ASCII ", "> ", "| ", ">", " | ", 0, Density::Normal),
+            ("default", "❯ ", "▎ ", "▸", "▾", " · ", 0, Density::Normal),
+            ("ascii", "> ", "| ", ">", "v", " | ", 0, Density::Normal),
+            (" ASCII ", "> ", "| ", ">", "v", " | ", 0, Density::Normal),
             (
                 "nerd",
                 "❯ ",
                 "▎ ",
-                "\u{f054}",
+                "\u{f196}",
+                "\u{f147}",
                 " \u{e0b1} ",
                 0,
                 Density::Normal,
             ),
-            ("compact", "❯ ", "▎ ", "▸", " · ", 0, Density::Compact),
+            ("compact", "❯ ", "▎ ", "▸", "▾", " · ", 0, Density::Compact),
         ];
 
-        for (name, prompt, accent_bar, tool_collapsed, sep, padding_x, density) in cases {
+        for (name, prompt, accent_bar, tool_collapsed, tool_expanded, sep, padding_x, density) in
+            cases
+        {
             let patch = load_builtin_tui_preset(name).expect("built-in preset should load");
             let resolved = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
             assert_eq!(resolved.input.prompt, prompt, "{name}");
             assert_eq!(resolved.glyphs.accent_bar, accent_bar, "{name}");
             assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
+            assert_eq!(resolved.glyphs.tool_expanded, tool_expanded, "{name}");
             assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
             assert!(resolved.glyphs.is_default_tool_running(), "{name}");
             assert_eq!(resolved.layout.padding_x, padding_x, "{name}");
             assert_eq!(resolved.chrome.density, density, "{name}");
         }
 
-        let custom = TuiGlyphsConfig {
-            tool_running: "*".into(),
-            ..TuiGlyphsConfig::default()
-        };
-        assert!(!custom.is_default_tool_running());
+        for custom_glyph in ["*", "\u{f110}"] {
+            let custom = TuiGlyphsConfig {
+                tool_running: custom_glyph.into(),
+                ..TuiGlyphsConfig::default()
+            };
+            assert!(!custom.is_default_tool_running(), "{custom_glyph}");
+        }
     }
 
     #[test]

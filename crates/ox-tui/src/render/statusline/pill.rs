@@ -251,13 +251,8 @@ fn render_pill_expanded(
 ) -> Option<(String, Option<Color>, Style)> {
     let bar_style = track_style(theme);
     ctx.expanded.then(|| {
-        let label = if ctx.ascii {
-            "expanded".to_owned()
-        } else {
-            "▾ expanded".to_owned()
-        };
         let (bg, style) = pill_body_style(theme.chrome.border.fg, bar_style.fg, false, bar_style);
-        (label, bg, style)
+        ("expanded".to_owned(), bg, style)
     })
 }
 

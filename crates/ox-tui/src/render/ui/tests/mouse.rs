@@ -363,7 +363,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     type_text(&mut app, "/quit");
     let buf = render_buffer(&app, 100, 20);
-    let (quit_col, quit_row) = find_text(&buf, "> /quit");
+    let (quit_col, quit_row) = find_text(&buf, ">  /quit");
 
     let quit_action = app.handle_mouse(left_click(quit_col, quit_row));
 

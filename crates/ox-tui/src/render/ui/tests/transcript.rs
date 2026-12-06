@@ -542,7 +542,7 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
 }
 
 #[test]
-fn render_running_tool_call_animates_spinner_for_default_and_ascii_presets() {
+fn render_running_tool_call_animates_spinner_for_builtin_presets() {
     let mut app = App::new("gemini-4-hydrogen");
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -558,6 +558,25 @@ fn render_running_tool_call_animates_spinner_for_default_and_ascii_presets() {
             "expected `{expected}` in:\n{screen}"
         );
         app.tick_spinner();
+    }
+
+    let nerd_patch = load_builtin_tui_preset("nerd").expect("nerd preset");
+    let nerd_cfg = resolve_tui_config(None, Some(&nerd_patch), &TuiConfigPatch::default());
+    let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(nerd_cfg);
+    nerd_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_nerd".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+
+    for expected_frame in ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "⣾"] {
+        let screen = render_to_string(&nerd_app, 80, 14);
+        let expected = format!("\u{f196} {expected_frame} bash");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        nerd_app.tick_spinner();
     }
 
     let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");

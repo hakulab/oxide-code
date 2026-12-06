@@ -1,11 +1,13 @@
 use crossterm::event::KeyCode;
 use unicode_width::UnicodeWidthStr as _;
 
+use ox_core::config::TuiConfigPatch;
+
 use super::{key, render_buffer, render_to_string, row_text, type_text};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 fn candidate(
     label: &str,
@@ -30,14 +32,15 @@ fn render_displays_inline_overlays_between_transcript_and_input() {
     ));
     let select_screen = render_to_string(&app, 90, 16);
     assert!(select_screen.contains("Model (Enter select, Esc cancel)"));
-    assert!(select_screen.contains("⌕ Type to filter..."));
+    assert!(select_screen.contains("⌕  Type to filter..."));
     assert!(select_screen.contains("────"));
-    assert!(select_screen.contains("> gemini-4-hydrogen"));
+    assert!(select_screen.contains(">  gemini-4-hydrogen"));
+    assert!(select_screen.contains("   gpt-6.2"));
 
     type_text(&mut app, "gpt");
     let filtered_select = render_to_string(&app, 90, 16);
-    assert!(filtered_select.contains("⌕ gpt"));
-    assert!(filtered_select.contains("> gpt-6.2"));
+    assert!(filtered_select.contains("⌕  gpt"));
+    assert!(filtered_select.contains(">  gpt-6.2"));
 
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
     let confirm_screen = render_to_string(&app, 90, 16);
@@ -107,7 +110,7 @@ fn render_select_overlay_slides_window_past_visible_limit() {
     }
 
     let screen = render_to_string(&app, 90, 20);
-    assert!(screen.contains("> option-7"));
+    assert!(screen.contains(">  option-7"));
     assert!(!screen.contains("option-0"));
 }
 
@@ -124,12 +127,12 @@ fn render_palette_overlay_and_markdown_help_entry() {
     app.open_palette();
     let palette_rendered = render_to_string(&app, 90, 24);
     assert!(palette_rendered.contains("Command Palette"));
-    assert!(palette_rendered.contains("⌕ Type to filter..."));
+    assert!(palette_rendered.contains("⌕  Type to filter..."));
     assert!(palette_rendered.contains("────"));
 
     type_text(&mut app, "zzzz-no-match");
     let empty_rendered = render_to_string(&app, 90, 24);
-    assert!(empty_rendered.contains("⌕ zzzz-no-match"));
+    assert!(empty_rendered.contains("⌕  zzzz-no-match"));
     assert!(empty_rendered.contains("(no matching commands)"));
 }
 
@@ -146,8 +149,8 @@ fn render_overlay_and_completion_align_description_column() {
         AlignCase {
             name: "palette",
             setup: App::open_palette,
-            selected_prefix: "│ > ",
-            unselected_prefix: "│   ",
+            selected_prefix: "│ >  ",
+            unselected_prefix: "│    ",
         },
         AlignCase {
             name: "completion",
@@ -359,6 +362,92 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
         unselected_cell_style.bg, selected_style.bg,
         "unselected row source_tag should not use overlay.selected bg"
     );
+}
+
+#[test]
+fn render_overlays_align_search_query_with_list_items_across_presets() {
+    for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
+    {
+        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+
+        let mut select_app = App::new("gemini-4-hydrogen").with_tui_config(cfg.clone());
+        select_app.open_overlay(Overlay::select(
+            "Model",
+            vec!["alpha-model".into(), "beta-model".into()],
+        ));
+        let select_buf = render_buffer(&select_app, 90, 16);
+        let query_row = (0..select_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&select_buf, y);
+                row.contains("Type to filter...").then_some(row)
+            })
+            .expect("select search row");
+        assert!(
+            query_row.contains(&format!("{expected_prefix}Type to filter...")),
+            "{preset}: expected {expected_prefix:?} before placeholder in `{query_row}`"
+        );
+        let item_row = (0..select_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&select_buf, y);
+                row.contains("alpha-model").then_some(row)
+            })
+            .expect("select item row");
+        let query_col = query_row[..query_row.find("Type to filter...").expect("query")].width();
+        let item_col = item_row[..item_row.find("alpha-model").expect("item")].width();
+        assert_eq!(
+            query_col, item_col,
+            "{preset}: select query col ({query_col}) should match item col ({item_col})\n{query_row}\n{item_row}"
+        );
+
+        let mut palette_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        palette_app.open_palette();
+        let palette_buf = render_buffer(&palette_app, 90, 24);
+        let (palette_query_y, palette_query_row) = (0..palette_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&palette_buf, y);
+                row.contains("Type to filter...").then_some((y, row))
+            })
+            .expect("palette search row");
+        let palette_item_row = row_text(&palette_buf, palette_query_y + 2);
+        let palette_query_col = palette_query_row
+            [..palette_query_row.find("Type to filter...").expect("query")]
+            .width();
+        let after_marker = palette_item_row.find('>').expect("palette selected marker") + 1;
+        let item_start = after_marker
+            + palette_item_row[after_marker..]
+                .find(|ch: char| ch != ' ')
+                .expect("palette item text");
+        let palette_item_col = palette_item_row[..item_start].width();
+        assert_eq!(
+            palette_query_col, palette_item_col,
+            "{preset}: palette query col ({palette_query_col}) should match item col ({palette_item_col})\n{palette_query_row}\n{palette_item_row}"
+        );
+    }
+}
+
+#[test]
+fn render_completion_popup_renders_top_divider_above_candidates() {
+    for (preset, divider) in [("default", "────"), ("ascii", "----")] {
+        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        type_text(&mut app, "/he");
+
+        let buf = render_buffer(&app, 90, 24);
+        let item_y = (0..buf.area.height)
+            .find(|&y| row_text(&buf, y).contains("> /help"))
+            .expect("completion row");
+        assert!(
+            item_y > 0,
+            "{preset}: completion row must leave room for top divider"
+        );
+        let divider_row = row_text(&buf, item_y - 1);
+        assert!(
+            divider_row.contains(divider),
+            "{preset}: expected top divider `{divider}` directly above completion row, got `{divider_row}`"
+        );
+    }
 }
 
 #[test]

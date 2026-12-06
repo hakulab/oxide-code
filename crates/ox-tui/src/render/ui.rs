@@ -37,6 +37,14 @@ const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     horizontal_bottom: "-",
 };
 
+pub(super) fn search_icon_prefix(search_icon: &str) -> String {
+    if search_icon.is_ascii() {
+        format!("{search_icon} ")
+    } else {
+        format!("{search_icon}  ")
+    }
+}
+
 pub(super) fn bordered_block<'a>(
     borders: Borders,
     rounded: bool,
@@ -376,7 +384,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
 
     let overlay_h = inputs.overlay_height.unwrap_or(0);
     let completion_h = inputs.completion.map_or(0, |t| {
-        u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS)).unwrap_or(u16::MAX)
+        u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS) + 1).unwrap_or(u16::MAX)
     });
     let constraints = slots
         .iter()
@@ -526,7 +534,10 @@ fn render_completion_popup(
     hits: &mut HitMap,
 ) {
     hits.push(area, HitTarget::CompletionPopup);
-    let inner = inset_horizontal(area, config.layout.padding_x);
+    let ascii = config.glyphs.is_ascii();
+    let block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
+    let inner = inset_horizontal(block.inner(area), config.layout.padding_x);
+    frame.render_widget(block, area);
     let range = visible_window(
         trigger.candidates.len(),
         trigger.selected,
@@ -559,7 +570,7 @@ fn render_completion_popup(
         inner_width: usize::from(inner.width),
         show_source_tag,
         nerd,
-        ascii: config.glyphs.is_ascii(),
+        ascii,
     };
 
     let lines: Vec<Line<'static>> = visible

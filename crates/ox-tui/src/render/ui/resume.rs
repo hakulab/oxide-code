@@ -9,7 +9,7 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar_with_rects};
-use super::{bordered_block, inset_horizontal, visible_window};
+use super::{bordered_block, inset_horizontal, search_icon_prefix, visible_window};
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::markdown::render_markdown_with_base_style;
@@ -111,7 +111,7 @@ fn render_search_bar(
         "[Current Folder]"
     };
     let count_text = format!(" ({shown}/{total})");
-    let icon_prefix = format!("{} ", view.config.glyphs.search);
+    let icon_prefix = search_icon_prefix(&view.config.glyphs.search);
     let is_empty = view.state.query.is_empty();
     let full_query = if is_empty {
         "Search sessions by title, id, model, or path..."
