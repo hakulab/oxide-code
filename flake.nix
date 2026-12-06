@@ -226,6 +226,11 @@
 
             env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
           };
+
+          website-deploy = pkgs.mkShell {
+            name = "oxide-code-website-deploy";
+            packages = builtins.attrValues dk.nodeToolchain;
+          };
         };
 
         # ------------------------------------------------------------------------------------------

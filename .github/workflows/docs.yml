@@ -17,10 +17,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: docs-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   build:
     name: Build & Check
@@ -85,77 +81,33 @@ jobs:
     name: Deploy Preview
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs: [build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Nix
-        uses: hakulab/devkit/.github/actions/setup-nix@v3
-
-      - name: Install dependencies
-        run: nix develop -c pnpm --dir website install --frozen-lockfile
-
-      - name: Download built site
-        uses: actions/download-artifact@v8
-        with:
-          name: website-dist
-          path: website/dist
-
-      - name: Deploy PR preview
-        id: workers
-        uses: hakulab/devkit/.github/actions/workers@v3
-        with:
-          directory: website
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Require a preview deployment
-        if: steps.workers.outputs.applied != 'true'
-        run: exit 1
+    uses: hakulab/devkit/.github/workflows/workers-preview.yml@v3
+    with:
+      directory: website
+      dev-shell: website-deploy
+      artifact-name: website-dist
+      artifact-path: website/dist
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
   deploy-production:
     name: Deploy Production
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Nix
-        uses: hakulab/devkit/.github/actions/setup-nix@v3
-
-      - name: Install dependencies
-        run: nix develop -c pnpm --dir website install --frozen-lockfile
-
-      - name: Download built site
-        uses: actions/download-artifact@v8
-        with:
-          name: website-dist
-          path: website/dist
-
-      - name: Deploy production
-        id: workers
-        uses: hakulab/devkit/.github/actions/workers@v3
-        with:
-          directory: website
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Require a branch deployment
-        if: steps.workers.outputs.applied != 'true'
-        run: exit 1
+    permissions:
+      contents: read
+    uses: hakulab/devkit/.github/workflows/workers-deploy.yml@v3
+    with:
+      directory: website
+      dev-shell: website-deploy
+      artifact-name: website-dist
+      artifact-path: website/dist
+      concurrency-group: docs-production
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

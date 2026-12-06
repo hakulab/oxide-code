@@ -1,0 +1,20 @@
+name: Docs Preview Cleanup
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cleanup:
+    name: Cleanup Preview
+    uses: hakulab/devkit/.github/workflows/workers-cleanup.yml@v3
+    with:
+      directory: website
+      dev-shell: website-deploy
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
