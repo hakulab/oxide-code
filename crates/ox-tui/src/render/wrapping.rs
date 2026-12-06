@@ -92,6 +92,50 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
 
 /// Wraps a styled Ratatui [`Line`] into owned visual lines according to `options`.
 pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
+    let mut is_empty = true;
+    let mut can_fast_path = options.width > 0;
+    let mut line_width = 0usize;
+    let mut last_char: Option<char> = None;
+
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        if text.is_empty() {
+            continue;
+        }
+        is_empty = false;
+        if can_fast_path {
+            if text.bytes().any(|b| b < b' ') {
+                can_fast_path = false;
+            } else {
+                line_width = line_width.saturating_add(text.width());
+                last_char = text.chars().next_back();
+            }
+        }
+    }
+
+    if options.width == 0 || is_empty {
+        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+        push_cloned_spans(&options.initial_indent, &mut row_spans);
+        push_cloned_spans(&line.spans, &mut row_spans);
+        return vec![build_line(row_spans, line)];
+    }
+
+    let initial_width = spans_width(&options.initial_indent);
+    // Match `textwrap::wrap` by falling back when trailing whitespace would be trimmed.
+    if can_fast_path
+        && !last_char.is_some_and(char::is_whitespace)
+        && initial_width.saturating_add(line_width) <= options.width
+    {
+        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+        push_cloned_spans(&options.initial_indent, &mut row_spans);
+        for span in &line.spans {
+            if !span.content.is_empty() {
+                row_spans.push(Span::styled(span.content.as_ref().to_owned(), span.style));
+            }
+        }
+        return vec![build_line(row_spans, line)];
+    }
+
     let mut full_text = String::new();
     let mut span_bounds: Vec<(usize, usize, Style)> = Vec::with_capacity(line.spans.len());
 
@@ -104,13 +148,7 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
         }
     }
 
-    if options.width == 0 || full_text.is_empty() {
-        let mut row_spans = clone_spans_owned(&options.initial_indent);
-        row_spans.extend(clone_spans_owned(&line.spans));
-        return vec![build_line(row_spans, line)];
-    }
-
-    let initial_pad = " ".repeat(spans_width(&options.initial_indent));
+    let initial_pad = " ".repeat(initial_width);
     let subsequent_pad = " ".repeat(spans_width(&options.subsequent_indent));
     let tw_options = Options::new(options.width)
         .initial_indent(&initial_pad)
@@ -131,7 +169,8 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
             } else {
                 &options.subsequent_indent
             };
-            let mut row_spans = clone_spans_owned(prefix);
+            let mut row_spans = Vec::with_capacity(prefix.len() + 1);
+            push_cloned_spans(prefix, &mut row_spans);
             slice_styled_spans(&full_text, &span_bounds, start, end, &mut row_spans);
             build_line(row_spans, line)
         })
@@ -191,11 +230,12 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.as_ref().width()).sum()
 }
 
-fn clone_spans_owned(spans: &[Span<'_>]) -> Vec<Span<'static>> {
-    spans
-        .iter()
-        .map(|s| Span::styled(s.content.as_ref().to_owned(), s.style))
-        .collect()
+fn push_cloned_spans(spans: &[Span<'_>], out: &mut Vec<Span<'static>>) {
+    out.extend(
+        spans
+            .iter()
+            .map(|s| Span::styled(s.content.as_ref().to_owned(), s.style)),
+    );
 }
 
 fn slice_styled_spans(
@@ -333,6 +373,56 @@ mod tests {
         let zero_rows = wrap_line(&Line::from("hello world"), &WrapOptions::new(0));
         assert_eq!(zero_rows.len(), 1);
         assert_eq!(line_text(&zero_rows[0]), "hello world");
+    }
+
+    #[test]
+    fn wrap_line_fast_path_matches_textwrap_for_fitting_indented_and_trailing_space_lines() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let accent = Style::default().fg(Color::Cyan);
+        let line_style = Style::default().bg(Color::Black);
+        let gutter = vec![Span::styled("▎ ", accent)];
+
+        let cases = [
+            (
+                "short styled line",
+                Line::from(vec![
+                    Span::styled("alpha", bold),
+                    Span::raw(""),
+                    Span::styled(" beta", accent),
+                ])
+                .style(line_style)
+                .alignment(Alignment::Center),
+                WrapOptions::new(20),
+                vec!["alpha beta"],
+            ),
+            (
+                "exact width with indent",
+                Line::from(Span::styled("12345678", bold)),
+                WrapOptions::new(10).initial_indent(gutter.clone()),
+                vec!["▎ 12345678"],
+            ),
+            (
+                "trailing spaces trimmed like textwrap",
+                Line::from(Span::styled("hello   ", bold)),
+                WrapOptions::new(20).initial_indent(gutter.clone()),
+                vec!["▎ hello"],
+            ),
+            (
+                "embedded newline splits like textwrap",
+                Line::from(Span::styled("one\ntwo", bold)),
+                WrapOptions::new(20).initial_indent(gutter),
+                vec!["▎ one", "two"],
+            ),
+        ];
+
+        for (name, line, options, expected) in cases {
+            let wrapped = wrap_line(&line, &options);
+            let texts: Vec<String> = wrapped.iter().map(line_text).collect();
+
+            assert_eq!(texts, expected, "{name}");
+            assert_eq!(wrapped[0].style, line.style, "{name}: line style");
+            assert_eq!(wrapped[0].alignment, line.alignment, "{name}: alignment");
+        }
     }
 
     #[test]

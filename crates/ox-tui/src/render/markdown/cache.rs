@@ -9,12 +9,14 @@ use crate::style::theme::Theme;
 /// Incremental Markdown block cache for streaming assistant responses.
 ///
 /// Caches rendered lines for closed top-level blocks (blank-line boundaries outside open fenced
-/// code blocks and plain paragraph lines without inline syntax delimiters) so each streaming update
-/// only re-parses the trailing unclosed block.
+/// code blocks and plain paragraph lines without inline syntax delimiters) and the trailing
+/// unclosed block so unchanged frames skip re-parsing and syntax highlighting.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
     cached_prefix: String,
     cached_lines: Vec<Line<'static>>,
+    cached_tail: String,
+    cached_tail_lines: Vec<Line<'static>>,
     theme: Option<Theme>,
     first_prefix: Option<(String, Style)>,
     width: Option<u16>,
@@ -27,6 +29,8 @@ impl MarkdownCache {
         Self {
             cached_prefix: String::new(),
             cached_lines: Vec::new(),
+            cached_tail: String::new(),
+            cached_tail_lines: Vec::new(),
             theme: None,
             first_prefix: None,
             width: None,
@@ -38,6 +42,8 @@ impl MarkdownCache {
     pub fn clear(&mut self) {
         self.cached_prefix.clear();
         self.cached_lines.clear();
+        self.cached_tail.clear();
+        self.cached_tail_lines.clear();
         self.theme = None;
         self.first_prefix = None;
         self.width = None;
@@ -94,6 +100,7 @@ pub fn render_markdown_incremental_with_options(
         _ => true,
     };
 
+    let mut cache_reset = false;
     if cache.theme.as_ref() != Some(theme)
         || cache.width != width
         || cache.ascii != ascii
@@ -105,9 +112,14 @@ pub fn render_markdown_incremental_with_options(
         cache.first_prefix = first_prefix.map(|(prefix, style)| (prefix.to_owned(), style));
         cache.width = width;
         cache.ascii = ascii;
+        cache_reset = true;
     }
 
     let remaining = &text[cache.cached_prefix.len()..];
+    if !cache_reset && remaining == cache.cached_tail {
+        return assemble_lines(&cache.cached_lines, &cache.cached_tail_lines);
+    }
+
     let newly_closed = complete_blocks_len(remaining);
     if newly_closed > 0 {
         let block_prefix = if cache.cached_lines.is_empty() {
@@ -133,10 +145,20 @@ pub fn render_markdown_incremental_with_options(
         None
     };
     let tail_lines = render_markdown_with_options(tail, tail_prefix, theme, width, ascii);
+    cache.cached_tail.clear();
+    cache.cached_tail.push_str(tail);
+    cache.cached_tail_lines = tail_lines;
 
-    let mut out = Vec::with_capacity(cache.cached_lines.len() + tail_lines.len());
-    out.extend(cache.cached_lines.iter().cloned());
-    out.extend(tail_lines);
+    assemble_lines(&cache.cached_lines, &cache.cached_tail_lines)
+}
+
+fn assemble_lines(
+    cached_lines: &[Line<'static>],
+    tail_lines: &[Line<'static>],
+) -> Vec<Line<'static>> {
+    let mut out = Vec::with_capacity(cached_lines.len() + tail_lines.len());
+    out.extend(cached_lines.iter().cloned());
+    out.extend(tail_lines.iter().cloned());
     out
 }
 

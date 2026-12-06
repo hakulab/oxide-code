@@ -279,6 +279,44 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
 }
 
 #[test]
+fn render_markdown_incremental_reuses_unchanged_trailing_code_block_and_commits_on_append() {
+    let theme = Theme::default();
+    let prefix = Some(("ox> ", theme.message.assistant_prefix));
+    let initial = indoc! {r#"
+        Intro paragraph.
+
+        ```rust
+        fn main() {
+            println!("hi");
+        }
+        ```"#
+    };
+    let mut cache = MarkdownCache::new();
+
+    let first = render_markdown_incremental(&mut cache, initial, prefix, &theme);
+    let second = render_markdown_incremental(&mut cache, initial, prefix, &theme);
+
+    let expected_initial = render_markdown(initial, prefix, &theme);
+    assert_eq!(first, expected_initial);
+    assert_eq!(second, expected_initial);
+    assert_eq!(cache.cached_len(), "Intro paragraph.\n\n".len());
+
+    let appended = format!("{initial}\n\nAfter code.");
+    let third = render_markdown_incremental(&mut cache, &appended, prefix, &theme);
+    let fourth = render_markdown_incremental(&mut cache, &appended, prefix, &theme);
+
+    let expected_appended = render_markdown(&appended, prefix, &theme);
+    assert_eq!(third, expected_appended);
+    assert_eq!(fourth, expected_appended);
+    assert_eq!(cache.cached_len(), initial.len() + "\n\n".len());
+
+    let edited_tail = format!("{initial}\n\nUpdated tail.");
+    let fifth = render_markdown_incremental(&mut cache, &edited_tail, prefix, &theme);
+
+    assert_eq!(fifth, render_markdown(&edited_tail, prefix, &theme));
+}
+
+#[test]
 fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
     assert_eq!(complete_blocks_len("no newline yet"), 0);
     assert_eq!(complete_blocks_len("line 1\nline 2"), "line 1\n".len());
