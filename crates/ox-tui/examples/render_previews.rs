@@ -31,11 +31,14 @@ fn main() {
         }
         fs::write(&out_path, svg).expect("static preview SVG must be writable");
     }
+    let static_manifest = previews.sha256_manifest();
+    fs::write(tmp_root.join("previews.sha256"), &static_manifest)
+        .expect("previews.sha256 must be writable");
     println!(
         "Wrote {} static preview SVGs to {} ({} checksums)",
         previews.previews.len(),
         static_dir.display(),
-        previews.sha256_manifest().lines().count()
+        static_manifest.lines().count()
     );
 
     if demo_dir.exists() {
@@ -49,10 +52,12 @@ fn main() {
     }
     fs::write(demo_dir.join("manifest.txt"), &demo.manifest)
         .expect("manifest.txt must be writable");
+    let demo_sha = demo.sha256();
+    fs::write(tmp_root.join("ox-demo.sha256"), &demo_sha).expect("ox-demo.sha256 must be writable");
     println!(
         "Wrote {} demo SVG frames to {} (sha256: {})",
         demo.frames.len(),
         demo_dir.display(),
-        demo.sha256().trim()
+        demo_sha.trim()
     );
 }

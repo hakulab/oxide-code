@@ -53,7 +53,7 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
         guard
             .append_message(
                 "session-1",
-                &ox_core::message::Message::assistant("preview reply"),
+                &ox_core::message::Message::assistant("preview `reply`"),
             )
             .unwrap();
     }
@@ -74,6 +74,8 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     assert!(wide.contains("Refactor TUI"));
     assert!(wide.contains("[current]"));
     assert!(wide.contains("preview hello"));
+    assert!(wide.contains("preview reply"));
+    assert!(!wide.contains('`'));
     assert!(wide.contains("Enter resume"));
 
     // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.

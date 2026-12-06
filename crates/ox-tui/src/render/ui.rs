@@ -13,7 +13,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
@@ -36,6 +36,26 @@ const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     horizontal_top: "-",
     horizontal_bottom: "-",
 };
+
+pub(super) fn bordered_block<'a>(
+    borders: Borders,
+    rounded: bool,
+    border_style: Style,
+    ascii: bool,
+    padding_x: u16,
+) -> Block<'a> {
+    let mut block = Block::default().borders(borders).border_style(border_style);
+    if padding_x > 0 {
+        block = block.padding(Padding::horizontal(padding_x));
+    }
+    if ascii {
+        block.border_set(ASCII_BORDER_SET)
+    } else if rounded {
+        block.border_type(BorderType::Rounded)
+    } else {
+        block
+    }
+}
 
 /// Default keybinding hint items when the `hints` layout slot is enabled.
 const HINT_ITEMS: &[HintItem<'static>] = &[

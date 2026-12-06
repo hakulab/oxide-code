@@ -4,10 +4,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{ASCII_BORDER_SET, visible_window};
+use super::{bordered_block, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::render_markdown_with_base_style;
@@ -20,8 +20,7 @@ const MAX_OVERLAY_ITEMS: u16 = 6;
 /// Maximum visible wrapped message rows inside a confirm overlay.
 const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
 
-/// Horizontal padding inside overlay borders (2 cells balances ~2:1 monospace cell aspect ratio).
-const OVERLAY_HORIZONTAL_PADDING: u16 = 2;
+const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
 
 /// Total horizontal columns occupied by overlay borders (2) plus left/right padding.
 const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
@@ -571,13 +570,12 @@ fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) 
 }
 
 fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'a> {
-    let block = Block::bordered()
-        .title(title)
-        .border_style(border_style)
-        .padding(Padding::horizontal(OVERLAY_HORIZONTAL_PADDING));
-    if ascii {
-        block.border_set(ASCII_BORDER_SET)
-    } else {
-        block.border_type(BorderType::Rounded)
-    }
+    bordered_block(
+        Borders::ALL,
+        true,
+        border_style,
+        ascii,
+        OVERLAY_HORIZONTAL_PADDING,
+    )
+    .title(title)
 }

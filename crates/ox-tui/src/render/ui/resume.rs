@@ -5,13 +5,14 @@ use ox_core::state::now_millis;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar_with_rects};
-use super::{ASCII_BORDER_SET, inset_horizontal, visible_window};
+use super::{bordered_block, inset_horizontal, visible_window};
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
+use crate::render::markdown::render_markdown_with_base_style;
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
@@ -319,15 +320,16 @@ fn render_preview_pane(
 ) {
     hits.push(area, HitTarget::ResumePreviewPane);
     let inner = if with_left_border {
-        let mut block = Block::default()
-            .borders(Borders::LEFT)
-            .border_style(view.render.theme.chrome.muted);
-        if view.config.glyphs.is_ascii() {
-            block = block.border_set(ASCII_BORDER_SET);
-        }
+        let block = bordered_block(
+            Borders::LEFT,
+            false,
+            view.render.theme.chrome.border,
+            view.config.glyphs.is_ascii(),
+            1,
+        );
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        inset_horizontal(inner, 1)
+        inner
     } else {
         inset_horizontal(area, view.config.layout.padding_x)
     };
@@ -366,13 +368,39 @@ fn render_preview_pane(
             view.render.theme.chrome.muted,
         )));
     } else {
+        let width_opt = (inner.width > 0).then_some(inner.width);
+        let ascii = view.config.glyphs.is_ascii();
         for line in &view.state.preview_lines {
-            let style = if line.starts_with("You: ") {
-                view.render.theme.overlay.title
+            if line.is_empty() {
+                lines.push(Line::default());
+                continue;
+            }
+            let (prefix, body, base_style) = if let Some(rest) = line.strip_prefix("You: ") {
+                ("You: ", rest, view.render.theme.overlay.title)
+            } else if let Some(rest) = line.strip_prefix("Assistant: ") {
+                ("Assistant: ", rest, view.render.theme.chrome.muted)
+            } else if let Some(rest) = line.strip_prefix("  ") {
+                ("  ", rest, view.render.theme.chrome.muted)
             } else {
-                view.render.theme.chrome.muted
+                ("", line.as_str(), view.render.theme.chrome.muted)
             };
-            lines.push(Line::from(Span::styled(line.clone(), style)));
+            let mut rendered = render_markdown_with_base_style(
+                body,
+                base_style,
+                view.render.theme,
+                width_opt,
+                ascii,
+            );
+            if !prefix.is_empty() {
+                if let Some(first) = rendered.first_mut() {
+                    first
+                        .spans
+                        .insert(0, Span::styled(prefix.to_owned(), base_style));
+                } else {
+                    rendered.push(Line::from(Span::styled(prefix.to_owned(), base_style)));
+                }
+            }
+            lines.extend(rendered);
         }
     }
 

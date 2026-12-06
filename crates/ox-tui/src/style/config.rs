@@ -542,7 +542,7 @@ mod tests {
                 LayoutSlot::Statusline,
             ]
         );
-        assert_eq!(cfg.layout.padding_x, 1);
+        assert_eq!(cfg.layout.padding_x, 0);
         assert_eq!(cfg.input.border, InputBorderStyle::TopBottom);
         assert_eq!(cfg.input.prompt, "❯ ");
         assert_eq!(cfg.input.placeholder, "Ask anything... (/help)");
@@ -581,16 +581,16 @@ mod tests {
         assert!(load_builtin_tui_preset("unknown").is_none());
 
         let cases = [
-            ("default", "❯ ", "▎ ", "▸", " · ", 1, Density::Normal),
-            ("ascii", "> ", "| ", ">", " | ", 1, Density::Normal),
-            (" ASCII ", "> ", "| ", ">", " | ", 1, Density::Normal),
+            ("default", "❯ ", "▎ ", "▸", " · ", 0, Density::Normal),
+            ("ascii", "> ", "| ", ">", " | ", 0, Density::Normal),
+            (" ASCII ", "> ", "| ", ">", " | ", 0, Density::Normal),
             (
                 "nerd",
                 "❯ ",
                 "▎ ",
                 "\u{f054}",
                 " \u{e0b1} ",
-                1,
+                0,
                 Density::Normal,
             ),
             ("compact", "❯ ", "▎ ", "▸", " · ", 0, Density::Compact),

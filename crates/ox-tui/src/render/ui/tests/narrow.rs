@@ -37,7 +37,7 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
             &[],
         ),
         (
-            100,
+            98,
             &[
                 "Rewind [turn 2/2]",
                 "↑/↓ turn",
@@ -84,7 +84,7 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
             &["Rewind [turn 2/2]"],
             &["Enter", "Esc", "↑/↓", "f fork"],
         ),
-        (14, &["Rewind [tur…"], &["Enter", "Esc"]),
+        (14, &["Rewind [turn …"], &["Enter", "Esc"]),
     ];
 
     for &(width, must_contain, must_omit) in cases {
@@ -168,9 +168,10 @@ fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
                 "Tab scope",
                 "Enter resume",
                 "Ctrl+E preview",
+                "Ctrl+F fork",
                 "Esc close",
             ],
-            &["Ctrl+D", "Ctrl+R", "Ctrl+F"],
+            &["Ctrl+D", "Ctrl+R"],
         ),
         (
             60,
@@ -179,8 +180,8 @@ fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
         ),
         (
             50,
-            &["↑/↓ select", "Enter resume", "Esc close"],
-            &["Tab", "Ctrl+E", "Ctrl+D"],
+            &["↑/↓ select", "Tab scope", "Enter resume", "Esc close"],
+            &["Ctrl+E", "Ctrl+D"],
         ),
         (
             40,

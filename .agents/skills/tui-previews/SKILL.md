@@ -17,7 +17,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
    ./scripts/render-previews.sh
    ```
 
-   This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and updates the deterministic SHA-256 manifests.
+   This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and writes the matching SHA-256 manifests only after every `.webp` succeeds. Always regenerate the `.webp` previews, `ox-demo.webp`, and both `.sha256` files together via `./scripts/render-previews.sh`, and never update `.sha256` manifests alone.
 
 3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/tui/statusline-styles.webp`) and check:
 
@@ -29,7 +29,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
 
 4. **Iterate until clean**. Adjust `ox-tui` rendering, `ox-tui-svg` geometry, or the preview scene, then repeat steps 2 and 3.
 
-5. **Verify CI SHA-256 parity** without `OX_UPDATE_TUI_PREVIEWS` (runs without Maple Mono NF installed):
+5. **Verify CI SHA-256 parity** (runs without Maple Mono NF installed):
 
    ```bash
    cargo test -p ox-tui --test tui_previews
