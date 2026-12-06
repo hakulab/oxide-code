@@ -5,7 +5,7 @@ use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use futures_util::{StreamExt as _, stream};
-use indoc::{indoc, writedoc};
+use indoc::{formatdoc, indoc, writedoc};
 use ox_core::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ClientError, anthropic, openai};
@@ -213,11 +213,20 @@ fn sample_prior_summary() -> String {
         _ = writeln!(modified, "crates/ox-core/src/modified_{idx}.rs");
         _ = writeln!(read, "crates/ox-core/src/read_{idx}.rs");
     }
-    format!(
-        "{SUMMARY_OPEN_TAG}\n## Goal\nRefactor streaming parsers.\n\n\
-         <modified-files>\n{modified}</modified-files>\n\n\
-         <read-files>\n{read}</read-files>\n{SUMMARY_CLOSE_TAG}"
-    )
+    formatdoc! {"
+        {SUMMARY_OPEN_TAG}
+        ## Goal
+        Refactor streaming parsers.
+
+        <modified-files>
+        {modified}</modified-files>
+
+        <read-files>
+        {read}</read-files>
+        {SUMMARY_CLOSE_TAG}
+    "}
+    .trim_end()
+    .to_owned()
 }
 
 fn sample_catalog_toml() -> String {
@@ -249,28 +258,28 @@ fn sample_catalog_toml() -> String {
 fn sample_openai_sse_payload() -> String {
     let mut payload = String::new();
     for idx in 0..48 {
-        _ = writeln!(
+        _ = writedoc!(
             payload,
-            "event: response.output_text.delta\n\
-             data: {{\"type\":\"response.output_text.delta\",\"delta\":\"token chunk {idx} with markdown `code` and prose. \"}}\n"
+            r#"
+                event: response.output_text.delta
+                data: {{"type":"response.output_text.delta","delta":"token chunk {idx} with markdown `code` and prose. "}}
+
+            "#
         );
     }
-    _ = writeln!(
-        payload,
-        "event: response.reasoning_summary_text.delta\n\
-         data: {{\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Checking invariants before tool call.\"}}\n"
-    );
-    _ = writeln!(
-        payload,
-        "event: response.output_item.done\n\
-         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{{\\\"path\\\":\\\"Cargo.toml\\\"}}\"}}}}\n"
-    );
-    _ = writeln!(
-        payload,
-        "event: response.completed\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\",\"usage\":{{\"input_tokens\":1200,\"output_tokens\":240}}}}}}\n"
-    );
-    payload.push_str("data: [DONE]\n\n");
+    payload.push_str(indoc! {r#"
+        event: response.reasoning_summary_text.delta
+        data: {"type":"response.reasoning_summary_text.delta","delta":"Checking invariants before tool call."}
+
+        event: response.output_item.done
+        data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"read","arguments":"{\"path\":\"Cargo.toml\"}"}}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1200,"output_tokens":240}}}
+
+        data: [DONE]
+
+    "#});
     payload
 }
 
@@ -284,10 +293,13 @@ fn sample_anthropic_sse_payload() -> String {
 
     "#});
     for idx in 0..48 {
-        _ = writeln!(
+        _ = writedoc!(
             payload,
-            "event: content_block_delta\n\
-             data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"token chunk {idx} with markdown `code` and prose. \"}}}}\n"
+            r#"
+                event: content_block_delta
+                data: {{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"token chunk {idx} with markdown `code` and prose. "}}}}
+
+            "#
         );
     }
     payload.push_str(indoc! {r#"
