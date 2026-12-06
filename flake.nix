@@ -72,6 +72,11 @@
               "-p"
               "ox"
             ];
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [
+              pkgs.aws-lc
+              pkgs.sqlite
+            ];
             meta = {
               description = "Minimal Rust core AI coding agent harness";
               homepage = "https://github.com/hakulab/oxide-code";
@@ -106,6 +111,8 @@
               "-p"
               "ox-plugin-mcp"
             ];
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.aws-lc ];
             meta = {
               description = "MCP bridge plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
@@ -123,6 +130,8 @@
               "-p"
               "ox-plugin-stats"
             ];
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
             meta = {
               description = "Usage statistics (/stats) plugin for oxide-code";
               homepage = "https://github.com/hakulab/oxide-code";
