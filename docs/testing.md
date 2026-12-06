@@ -22,7 +22,7 @@ In-module `#[cfg(test)]` tests cover:
 Integration tests under `tests/*.rs` run with zero external network access and exercise cross-crate, OS-process, and wire-serialization boundaries:
 
 - `crates/ox/tests/cli_run.rs`: invokes `ox run` and `ox sessions` against a local `wiremock` server, covering tool round-trips, `-a` / `--attach` multimodal payloads, session lifecycle (`--continue`, `--fork`, `list`, `delete`), and `--trust` command hooks.
-- `crates/ox/tests/cli_acp.rs`: drives `ox acp` over real child process stdin/stdout NDJSON against `wiremock`, covering `initialize`, `session/new`, `session/prompt`, `session/cancel`, and `shutdown`.
+- `crates/ox/tests/cli_acp.rs`: drives `ox acp` over real child process stdin / stdout NDJSON against `wiremock`, covering `initialize`, `session/new`, `session/prompt`, `session/cancel`, and `shutdown`.
 - `crates/ox-core/tests/plugin_subprocess.rs`: exercises `PluginClient::spawn` against real POSIX shell subprocesses, covering `env` forwarding, `tool/call`, `shutdown`, unexpected exit, and timeout cleanup.
 - `plugins/ox-plugin-mcp/tests/mcp_bridge.rs`: launches `ox-plugin-mcp` via `PluginClient::spawn` against a local Streamable HTTP MCP `wiremock` server.
 

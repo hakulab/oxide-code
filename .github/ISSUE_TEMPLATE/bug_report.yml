@@ -16,8 +16,8 @@ body:
     id: environment
     attributes:
       label: OS and terminal
-      description: Operating system, architecture, and terminal emulator (include tmux/zellij if used).
-      placeholder: macOS 15.4 (arm64), Ghostty 1.1
+      description: Operating system, architecture, and terminal emulator (include tmux / zellij if used).
+      placeholder: macOS 27.2 (arm64), Ghostty 1.4
     validations:
       required: true
 
