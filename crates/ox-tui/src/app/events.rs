@@ -229,23 +229,10 @@ impl App {
 
     /// Replaces conversation history and rebuilds transcript entries from `messages`.
     pub fn replace_messages(&mut self, messages: Vec<Message>) {
-        self.transcript.entries.clear();
+        self.transcript.entries = messages_to_transcript_entries(&messages);
         self.transcript.visible_start = 0;
         self.transcript.hidden_turns = 0;
         self.transcript.scroll = 0;
-        for msg in &messages {
-            let text = message_text(msg);
-            if text.is_empty() {
-                continue;
-            }
-            match msg.role {
-                Role::User => self.transcript.entries.push(TranscriptEntry::User(text)),
-                Role::Assistant => self
-                    .transcript
-                    .entries
-                    .push(TranscriptEntry::Assistant(text)),
-            }
-        }
         self.transcript.messages = messages;
     }
 
@@ -438,6 +425,21 @@ pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) 
         Some(name) => format!("[{media_type}: {name}]"),
         None => format!("[{media_type}]"),
     }
+}
+
+pub(super) fn messages_to_transcript_entries(messages: &[Message]) -> Vec<TranscriptEntry> {
+    let mut entries = Vec::new();
+    for msg in messages {
+        let text = message_text(msg);
+        if text.is_empty() {
+            continue;
+        }
+        match msg.role {
+            Role::User => entries.push(TranscriptEntry::User(text)),
+            Role::Assistant => entries.push(TranscriptEntry::Assistant(text)),
+        }
+    }
+    entries
 }
 
 pub(super) fn message_text(message: &Message) -> String {

@@ -317,7 +317,6 @@ fn render_rewind_footer(
     let (line, item_rects) = fit_hint_bar_with_rects(
         Some((&prefix, ctx.theme.overlay.title)),
         &items,
-        &config.glyphs.status_separator,
         ctx.theme.chrome.muted,
         usize::from(inner.width),
         config.glyphs.is_ascii(),
@@ -739,14 +738,7 @@ fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut F
         );
         frame.render_widget(Paragraph::new(lines), inner);
     } else {
-        let line = fit_hint_bar(
-            None,
-            HINT_ITEMS,
-            &config.glyphs.status_separator,
-            ctx.theme.chrome.muted,
-            inner_width,
-            ascii,
-        );
+        let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, inner_width, ascii);
         frame.render_widget(Paragraph::new(line), inner);
     }
 }

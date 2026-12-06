@@ -104,7 +104,7 @@ Opened with `/resume`.
 | `Enter`               | Switch to the highlighted session                                                                   |
 | `Ctrl+F`              | Fork the highlighted session                                                                        |
 | `Ctrl+R`              | Rename the highlighted session inline (`Enter` to save, `Esc` to cancel)                            |
-| `Ctrl+D`              | Delete the highlighted non-active session after confirmation (`y` to delete, `n` / `Esc` to cancel) |
+| `Ctrl+D` / `Delete`   | Delete the highlighted non-active session after confirmation (`y` to delete, `n` / `Esc` to cancel) |
 | Typing / `Backspace`  | Filter sessions by title, ID, model, or working directory                                           |
 | `Esc`                 | Clear the active search query, or close the picker when the query is empty                          |
 

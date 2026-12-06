@@ -534,7 +534,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
     let selected_beta = resume_state(&app).selected;
 
     let buf = render_buffer(&app, 120, 14);
-    let (preview_col, preview_row) = find_text(&buf, "You: beta preview line");
+    let (preview_col, preview_row) = find_text(&buf, "beta preview line");
     let (list_col, list_row) = find_text(&buf, "Alpha Session");
 
     assert_eq!(

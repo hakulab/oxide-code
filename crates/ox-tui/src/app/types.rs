@@ -220,10 +220,10 @@ pub struct ResumeState {
     pub all_projects: bool,
     /// Whether the preview pane is toggled on for narrow terminals (`< 100` cols).
     pub show_preview: bool,
-    /// Identifier of the session whose preview is currently cached in [`Self::preview_lines`].
+    /// Identifier of the session whose preview is currently cached in [`Self::preview_entries`].
     pub preview_session_id: Option<String>,
-    /// Pre-formatted recent message lines for the currently selected session.
-    pub preview_lines: Vec<String>,
+    /// Recent transcript entries cached for the currently selected session.
+    pub preview_entries: Vec<TranscriptEntry>,
     /// Vertical scroll offset in lines from the top of the preview pane (`0` = top).
     pub preview_scroll: Cell<u16>,
     /// Number of session rows visible in the list viewport, updated on each render.

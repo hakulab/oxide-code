@@ -204,9 +204,14 @@ fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
         let rendered = render_to_string(&app, width, 12);
         let rows: Vec<&str> = rendered.lines().collect();
         let search_row = rows[0];
-        let title_row = rows[1];
-        let meta_row = rows[2];
+        let divider_row = rows[1];
+        let title_row = rows[2];
+        let meta_row = rows[3];
         let footer = rows.last().expect("resume footer row");
+        assert!(
+            divider_row.contains('─'),
+            "width={width}: expected horizontal divider in `{divider_row}`"
+        );
         assert_row_tokens("footer", width, footer, must_contain, must_omit);
 
         if width >= 40 {

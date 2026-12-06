@@ -67,15 +67,21 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Wide terminal (>= 100 cols): shows both list and preview side by side.
+    // Wide terminal (>= 100 cols): shows both list and preview side by side with transcript
+    // formatting, dot separators, and horizontal dividers.
     let wide = render_to_string(&app, 110, 16);
     assert!(wide.contains("[Current Folder]"));
     assert!(wide.contains("Refactor TUI"));
     assert!(wide.contains("[current]"));
     assert!(wide.contains("preview hello"));
     assert!(wide.contains("preview reply"));
+    assert!(!wide.contains("You: "));
+    assert!(!wide.contains("Assistant: "));
     assert!(!wide.contains('`'));
     assert!(wide.contains("Enter resume"));
+    assert!(wide.contains(" · "));
+    assert!(wide.contains('┬'));
+    assert!(wide.contains('┴'));
 
     // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
     let narrow_list = render_to_string(&app, 80, 16);
@@ -127,6 +133,8 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(wide.contains("[fork]"));
     assert!(wide.contains("1 msg"));
     assert!(wide.contains("…/c/ox"));
+    assert!(wide.contains(" | "));
+    assert!(wide.contains("---+---"));
 
     // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
     type_text(&mut app, "s-empty");
@@ -140,11 +148,11 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(narrow_empty_preview.contains("No messages in this session yet."));
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
 
-    // Rename footer.
+    // Rename footer (ASCII preset uses `|` separator).
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     let rename_screen = render_to_string(&app, 100, 16);
     assert!(rename_screen.contains("Rename: Empty Session_"));
-    assert!(rename_screen.contains("(Enter save · Esc cancel)"));
+    assert!(rename_screen.contains("(Enter save | Esc cancel)"));
     app.handle_key(key(KeyCode::Esc));
 
     // Delete-confirm footer (on non-active session).
@@ -200,35 +208,35 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(short_page, 3);
+    assert_eq!(short_page, 2);
 
     app.handle_key(key(KeyCode::PageDown));
     let selected_after_short = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_short, 3);
+    assert_eq!(selected_after_short, 2);
 
     _ = render_to_string(&app, 100, 20);
     let tall_page = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(tall_page, 9);
+    assert_eq!(tall_page, 8);
 
     app.handle_key(key(KeyCode::PageDown));
     let selected_after_tall = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_tall, 12);
+    assert_eq!(selected_after_tall, 10);
 
     app.handle_key(key(KeyCode::PageUp));
     let selected_after_up = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_up, 3);
+    assert_eq!(selected_after_up, 2);
 }
 
 #[test]
@@ -264,8 +272,8 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
             search_row.contains(&format!("{expected_prefix}Search sessions")),
             "{preset}: expected {expected_prefix:?} before placeholder in `{search_row}`"
         );
-        let title_row = row_text(&buf, 1);
-        let meta_row = row_text(&buf, 2);
+        let title_row = row_text(&buf, 2);
+        let meta_row = row_text(&buf, 3);
 
         let query_col = search_row[..search_row.find("Search sessions").expect("search")].width();
         let title_col = title_row[..title_row
@@ -284,4 +292,42 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
             "{preset}: search query col ({query_col}) should match metadata col ({meta_col})\n{search_row}\n{meta_row}"
         );
     }
+}
+
+#[test]
+fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s-short", "Short Viewport", "claude-sonnet", "/work/ox")
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/work/ox")
+        .with_session_store(store);
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+
+    // Heights 1..=4 leave content_area.height < 4, so horizontal dividers are omitted without panicking.
+    for height in 1..=4 {
+        let rendered = render_to_string(&app, 110, height);
+        assert!(
+            !rendered.contains('─') && !rendered.contains('┬') && !rendered.contains('┴'),
+            "height={height}: expected dividers omitted:\n{rendered}"
+        );
+    }
+
+    // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
+    let rendered_5 = render_to_string(&app, 110, 5);
+    assert!(rendered_5.contains('┬'), "height=5:\n{rendered_5}");
+    assert!(rendered_5.contains('┴'), "height=5:\n{rendered_5}");
+    assert!(
+        rendered_5.contains("Short Viewport"),
+        "height=5:\n{rendered_5}"
+    );
 }
