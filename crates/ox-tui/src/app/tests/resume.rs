@@ -259,12 +259,13 @@ fn resume_picker_rename_delete_cancel_and_fork() {
         orig_title
     );
 
-    // Ctrl+D delete cancel via 'n' and via Esc.
     app.handle_key(ctrl('d'));
+    assert_eq!(resume_state(&app).confirm_delete.as_deref(), Some("s-7"));
     app.handle_key(key(KeyCode::Char('n')));
     assert!(resume_state(&app).confirm_delete.is_none());
 
-    app.handle_key(ctrl('d'));
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(resume_state(&app).confirm_delete.as_deref(), Some("s-7"));
     app.handle_key(key(KeyCode::Esc));
     assert!(resume_state(&app).confirm_delete.is_none());
 

@@ -195,7 +195,7 @@ impl App {
                 None
             }
 
-            (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
+            (KeyCode::Char('d'), KeyModifiers::CONTROL) | (KeyCode::Delete, KeyModifiers::NONE) => {
                 self.request_resume_delete();
                 None
             }
