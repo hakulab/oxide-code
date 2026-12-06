@@ -291,8 +291,12 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
         .position(|r| r.contains("reviewer") && r.contains("checking diff"))
         .expect("subagent strip row");
     assert!(rows[strip_row].contains("tester (waiting)"));
-    assert!(rows[strip_row].contains(&app.tui_config().glyphs.tool_running));
+    assert!(rows[strip_row].contains("⣾ reviewer: checking diff"));
     assert!(rows[strip_row].contains(&app.tui_config().glyphs.status_separator));
+
+    app.tick_spinner();
+    let ticked_screen = render_to_string(&app, 80, 12);
+    assert!(ticked_screen.contains("⣽ reviewer: checking diff"));
 
     let input_row = rows
         .iter()
@@ -593,7 +597,7 @@ fn render_aligns_transcript_input_and_pill_plain_statusline_on_col_1() {
             .expect("activity indicator row");
         let activity_col = activity_row
             .chars()
-            .position(|c| c == '⠋')
+            .position(|c| c == '⣾')
             .expect("activity spinner glyph");
         assert_eq!(activity_col, 1, "{style:?}: activity spinner at col 1");
 
@@ -656,7 +660,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let mut app = App::new("gemini-4-hydrogen");
     let idle_screen = render_to_string(&app, 80, 14);
     assert!(!idle_screen.contains("Thinking..."));
-    assert!(!idle_screen.contains('⠋'));
+    assert!(!idle_screen.contains('⣾'));
 
     app.submit_user_message("check status".into(), Vec::new());
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(4)));
@@ -665,7 +669,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let rows: Vec<&str> = thinking_screen.lines().collect();
     let activity_y = rows
         .iter()
-        .position(|r| r.contains("⠋ Thinking... (4s)"))
+        .position(|r| r.contains("⣾ Thinking... (4s)"))
         .expect("activity row while thinking");
     assert!(!thinking_screen.contains("Esc to interrupt"));
     let input_top_rule_y = rows
@@ -673,18 +677,18 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         .position(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
         .expect("input top border row");
     assert_eq!(activity_y + 1, input_top_rule_y);
-    assert_eq!(rows[activity_y].chars().position(|c| c == '⠋'), Some(1));
+    assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(1));
 
     let status_row = rows.last().expect("statusline row");
     assert!(!status_row.contains("thinking"));
 
     app.tick_spinner();
     let ticked_screen = render_to_string(&app, 80, 14);
-    assert!(ticked_screen.contains("⠙ Thinking... (4s)"));
+    assert!(ticked_screen.contains("⣽ Thinking... (4s)"));
 
     app.apply_agent_event(AgentEvent::TextDelta("working on it".into()));
     let streaming_screen = render_to_string(&app, 80, 14);
-    assert!(streaming_screen.contains("⠙ Thinking... (4s)"));
+    assert!(streaming_screen.contains("⣽ Thinking... (4s)"));
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -692,11 +696,11 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         arguments: serde_json::json!({ "command": "cargo test" }),
     });
     let tool_screen = render_to_string(&app, 80, 14);
-    assert!(tool_screen.contains("⠙ Running bash... (4s)"));
+    assert!(tool_screen.contains("⣽ Running bash... (4s)"));
 
     app.set_turn_started_at(None);
     let no_elapsed_screen = render_to_string(&app, 80, 14);
-    assert!(no_elapsed_screen.contains("⠙ Running bash..."));
+    assert!(no_elapsed_screen.contains("⣽ Running bash..."));
     assert!(!no_elapsed_screen.contains("Running bash... ("));
 
     for width in [0_u16, 1, 2, 10] {

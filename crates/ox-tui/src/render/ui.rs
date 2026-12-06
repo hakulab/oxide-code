@@ -17,7 +17,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
-use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState, SubagentStatus};
+use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::render_statusline_with_hits;
@@ -52,8 +52,26 @@ const MAX_HINT_ROWS: u16 = 2;
 /// Maximum visible candidate rows in the non-blocking completion popup.
 const MAX_COMPLETION_ROWS: usize = 8;
 
-const UNICODE_SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const BRAILLE_SPINNER_FRAMES: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 const ASCII_SPINNER_FRAMES: &[&str] = &["|", "/", "-", "\\"];
+
+pub(super) fn spinner_frame(app: &App) -> &'static str {
+    let frames = if app.tui_config().glyphs.is_ascii() {
+        ASCII_SPINNER_FRAMES
+    } else {
+        BRAILLE_SPINNER_FRAMES
+    };
+    frames[app.spinner_tick() % frames.len()]
+}
+
+pub(super) fn running_tool_glyph(app: &App) -> &str {
+    let glyphs = &app.tui_config().glyphs;
+    if glyphs.is_default_tool_running() {
+        spinner_frame(app)
+    } else {
+        glyphs.tool_running.as_str()
+    }
+}
 
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
 /// strip, transient contextual hint, and live activity indicator.
@@ -177,7 +195,7 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::SubagentStrip => {
-                render_subagent_strip(app.subagents(), ctx, config, frame, area);
+                render_subagent_strip(app, ctx, config, frame, area);
             }
 
             ResolvedSlot::ActivityIndicator => {
@@ -687,7 +705,7 @@ fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut F
 }
 
 fn render_subagent_strip(
-    subagents: &[SubagentStatus],
+    app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     frame: &mut Frame,
@@ -697,10 +715,10 @@ fn render_subagent_strip(
     let inner_width = usize::from(inner.width);
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
-    let running_glyph = &config.glyphs.tool_running;
+    let running_glyph = running_tool_glyph(app);
     let mut spans = Vec::new();
 
-    for (idx, subagent) in subagents.iter().enumerate() {
+    for (idx, subagent) in app.subagents().iter().enumerate() {
         if idx > 0 {
             spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
         }
@@ -752,12 +770,7 @@ fn render_activity_indicator(
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => format!("Running {name}..."),
     };
-    let frames = if ascii {
-        ASCII_SPINNER_FRAMES
-    } else {
-        UNICODE_SPINNER_FRAMES
-    };
-    let spinner = frames[app.spinner_tick() % frames.len()];
+    let spinner = spinner_frame(app);
     let inner = inset_horizontal(area, config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let spinner_prefix = format!("{spinner} ");

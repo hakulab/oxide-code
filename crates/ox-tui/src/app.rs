@@ -614,6 +614,16 @@ impl App {
         !matches!(self.status, AppStatus::Idle)
     }
 
+    /// Returns `true` while an agent turn or any subagent is actively running.
+    #[must_use]
+    pub fn needs_spinner(&self) -> bool {
+        self.is_busy()
+            || self
+                .subagents
+                .iter()
+                .any(|s| matches!(s.state, SubagentState::Running(_)))
+    }
+
     /// Returns the timestamp when the active agent turn started, if any.
     pub const fn turn_started_at(&self) -> Option<Instant> {
         self.turn_started_at

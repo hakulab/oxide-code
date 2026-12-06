@@ -156,7 +156,8 @@ pub struct TuiGlyphsConfig {
     pub tool_ok: String,
     /// Status icon for failed tool calls.
     pub tool_error: String,
-    /// Status icon for running tool calls.
+    /// Status icon for running tool calls and subagents (built-in presets animate a Braille /
+    /// ASCII spinner, while a custom value renders statically).
     pub tool_running: String,
     /// Separator placed between statusline and header segments.
     pub status_separator: String,
@@ -205,6 +206,12 @@ impl TuiGlyphsConfig {
             || has_pua(&self.status_separator)
             || has_pua(&self.attachment)
             || has_pua(&self.search)
+    }
+
+    /// Returns `true` when `tool_running` matches one of the built-in preset defaults.
+    #[must_use]
+    pub(crate) fn is_default_tool_running(&self) -> bool {
+        matches!(self.tool_running.as_str(), "⋯" | "..." | "\u{f110}")
     }
 }
 
@@ -596,9 +603,16 @@ mod tests {
             assert_eq!(resolved.glyphs.accent_bar, accent_bar, "{name}");
             assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
             assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
+            assert!(resolved.glyphs.is_default_tool_running(), "{name}");
             assert_eq!(resolved.layout.padding_x, padding_x, "{name}");
             assert_eq!(resolved.chrome.density, density, "{name}");
         }
+
+        let custom = TuiGlyphsConfig {
+            tool_running: "*".into(),
+            ..TuiGlyphsConfig::default()
+        };
+        assert!(!custom.is_default_tool_running());
     }
 
     #[test]

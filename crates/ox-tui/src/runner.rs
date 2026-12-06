@@ -311,7 +311,7 @@ where
     tokio::pin!(redraw_timer);
 
     loop {
-        sync_spinner_interval(app.is_busy(), &mut spinner_tick);
+        sync_spinner_interval(app.needs_spinner(), &mut spinner_tick);
 
         if needs_redraw {
             refresher.poll_refresh(app);
@@ -862,15 +862,15 @@ fn drain_agent_events(
     immediate
 }
 
-fn sync_spinner_interval(is_busy: bool, spinner_tick: &mut Option<tokio::time::Interval>) {
-    if is_busy && spinner_tick.is_none() {
+fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::Interval>) {
+    if active && spinner_tick.is_none() {
         let mut interval = tokio::time::interval_at(
             Instant::now() + SPINNER_TICK_INTERVAL,
             SPINNER_TICK_INTERVAL,
         );
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         *spinner_tick = Some(interval);
-    } else if !is_busy && spinner_tick.is_some() {
+    } else if !active && spinner_tick.is_some() {
         *spinner_tick = None;
     }
 }

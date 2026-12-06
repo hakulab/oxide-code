@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{ASCII_BORDER_SET, inset_horizontal};
+use super::{ASCII_BORDER_SET, inset_horizontal, running_tool_glyph};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
@@ -21,6 +21,7 @@ use crate::style::theme::RenderCtx;
 struct TranscriptCtx<'a> {
     render: RenderCtx<'a>,
     config: &'a TuiConfig,
+    running_glyph: &'a str,
     inner_width: u16,
     ascii: bool,
 }
@@ -54,7 +55,7 @@ struct PreparedTranscript<'a> {
 }
 
 fn prepare_transcript_frame<'a>(
-    app: &App,
+    app: &'a App,
     ctx: RenderCtx<'a>,
     config: &'a TuiConfig,
     area: Rect,
@@ -84,6 +85,7 @@ fn prepare_transcript_frame<'a>(
         ctx: TranscriptCtx {
             render: ctx,
             config,
+            running_glyph: running_tool_glyph(app),
             inner_width,
             ascii,
         },
@@ -530,7 +532,7 @@ fn render_tool_call(
         glyphs.tool_collapsed.as_str()
     };
     let (icon, header_style, body) = match status {
-        ToolCallStatus::Running => (glyphs.tool_running.as_str(), theme.tool.running, None),
+        ToolCallStatus::Running => (ctx.running_glyph, theme.tool.running, None),
         ToolCallStatus::Ok(output) => (
             glyphs.tool_ok.as_str(),
             theme.tool.ok,
