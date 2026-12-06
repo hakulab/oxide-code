@@ -1,10 +1,18 @@
 use std::sync::{Arc, Mutex};
 
+use futures_util::StreamExt as _;
 use tempfile::tempdir;
 
+use super::super::{Agent, AgentConfig, AgentEvent};
 use super::{empty_agent, seeded_session_store};
-use crate::message::Message;
+use crate::attachments::AttachmentResolver;
+use crate::catalog::{CatalogModel, InputModality};
+use crate::client::{ResponseEvent, StopReason, Wire};
+use crate::config::{AttachmentsConfig, ProviderWire};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::session::{SessionError, SessionStore};
+use crate::test_support::ScriptedWire;
+use crate::tools::{ToolContext, ToolRegistry};
 
 #[test]
 fn agent_set_history_and_append_session_message() {
@@ -283,4 +291,115 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
         SessionError::NotFound { ref id } if id == "no-such-session"
     ));
     assert_eq!(agent.history(), loaded.as_slice());
+}
+
+#[tokio::test]
+async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
+    let dir = tempdir().expect("create tempdir");
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("diagram.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "iVBORw0KGgo=".into(),
+        },
+    };
+    let attachment_msg = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "inspect diagram".into(),
+            },
+            attachment.clone(),
+        ],
+    };
+    let store = seeded_session_store("s1", "First", &[Message::user("u1")], None);
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session("s2", "With attachment", "mock-model", "/work")
+            .expect("create s2");
+        guard
+            .append_message("s2", &attachment_msg)
+            .expect("append attachment msg");
+        guard
+            .append_message("s2", &Message::assistant("looks good"))
+            .expect("append assistant reply");
+        guard
+            .append_message("s2", &Message::user("follow up"))
+            .expect("append second user turn");
+
+        let raw = guard.load_messages("s2").expect("load raw s2 messages");
+        assert!(matches!(
+            &raw[0].message.content[1],
+            ContentBlock::Attachment {
+                source: AttachmentSource::BlobRef { .. },
+                ..
+            }
+        ));
+    }
+
+    let ok_turn = || {
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("ok".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])
+    };
+    let wire = Arc::new(ScriptedWire::new(vec![ok_turn(), ok_turn(), ok_turn()]));
+    let model = CatalogModel {
+        id: "vision-model".into(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 4_096,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text, InputModality::Image],
+        max_attachment_bytes: None,
+    };
+    let resolver = Arc::new(AttachmentResolver::new(AttachmentsConfig::default(), model));
+    let mut agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("vision-model"),
+    )
+    .with_attachment_resolver(resolver)
+    .with_session(Arc::clone(&store), "s1")
+    .with_history(vec![Message::user("u1")]);
+
+    let switched = agent.switch_session("s2").expect("switch to s2");
+    assert_eq!(switched[0].content[1], attachment);
+    assert_eq!(agent.history()[0].content[1], attachment);
+
+    let mut next_turn = agent.history().to_vec();
+    next_turn.push(Message::user("after switch"));
+    let events: Vec<_> = agent.run(next_turn).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+
+    let fork_id = agent
+        .fork_session(None)
+        .expect("fork session")
+        .expect("fork id");
+    assert_ne!(fork_id, "s2");
+    assert_eq!(agent.history()[0].content[1], attachment);
+
+    let mut next_turn = agent.history().to_vec();
+    next_turn.push(Message::user("after fork"));
+    let events: Vec<_> = agent.run(next_turn).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+
+    let deleted = agent.rewind_to_user_message(0).expect("rewind to turn 0");
+    assert_eq!(deleted, 2);
+    assert_eq!(agent.history()[0].content[1], attachment);
+
+    let mut next_turn = agent.history().to_vec();
+    next_turn.push(Message::user("after rewind"));
+    let events: Vec<_> = agent.run(next_turn).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 3);
+    for request in &recorded {
+        assert_eq!(request.messages[0].content[1], attachment);
+    }
 }
