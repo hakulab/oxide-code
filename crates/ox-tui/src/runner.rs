@@ -732,9 +732,18 @@ fn copy_and_report(app: &mut App, text: &str) {
 }
 
 fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
+    spawn_clipboard_paste_with(tx, crate::clipboard::read_clipboard);
+}
+
+fn spawn_clipboard_paste_with<F>(
+    tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>,
+    read_clipboard: F,
+) where
+    F: FnOnce() -> anyhow::Result<crate::clipboard::ClipboardContent> + Send + 'static,
+{
     let tx = tx.clone();
     tokio::spawn(async move {
-        let outcome = match tokio::task::spawn_blocking(crate::clipboard::read_clipboard).await {
+        let outcome = match tokio::task::spawn_blocking(read_clipboard).await {
             Ok(Ok(content)) => Ok(content),
             Ok(Err(err)) => Err(format!("{err:#}")),
             Err(err) => Err(err.to_string()),
