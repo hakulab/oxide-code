@@ -165,7 +165,7 @@ fn nerd_preset_renders_nerd_font_tool_and_status_glyphs() {
     assert!(screen.contains("read"));
     assert!(screen.contains("gemini-4-hydrogen"));
     assert!(
-        screen.contains("\u{f054} \u{f00c} read"),
+        screen.contains("\u{f196} \u{f00c} read"),
         "expected Nerd Font tool glyphs in screen:\n{screen}"
     );
     assert!(

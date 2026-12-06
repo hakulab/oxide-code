@@ -173,7 +173,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
         render_ctx(&theme, true),
         80,
     ));
-    assert!(default_busy.contains("▾ expanded"));
+    assert!(default_busy.contains("expanded"));
     assert!(!default_busy.contains("thinking"));
 
     default_app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -195,7 +195,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
 
     app.submit_user_message("hi".into(), Vec::new());
     let thinking_text = line_text(&build_statusline(&app, render_ctx(&theme, true), 80));
-    assert!(thinking_text.contains("▾ expanded"));
+    assert!(thinking_text.contains("expanded"));
     assert!(thinking_text.contains("◌ thinking"));
 
     app.apply_agent_event(AgentEvent::TextDelta("hello".into()));
@@ -751,7 +751,7 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     let text = line_text(&line);
     assert!(text.starts_with("\u{e0b6}gemini-4\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◕ 62%\u{e0b4}"));
-    assert!(text.contains("\u{e0b6}▾ expanded\u{e0b4}"));
+    assert!(text.contains("\u{e0b6}expanded\u{e0b4}"));
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
     assert_eq!(line.width(), 80);
 
@@ -897,7 +897,7 @@ fn build_statusline_applies_theme_and_segment_colors_in_pill_style() {
     let expanded_span = line
         .spans
         .iter()
-        .find(|s| s.content.as_ref() == "▾ expanded")
+        .find(|s| s.content.as_ref() == "expanded")
         .expect("pill expanded span");
     assert_eq!(expanded_span.style.bg, Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
     assert_eq!(expanded_span.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));

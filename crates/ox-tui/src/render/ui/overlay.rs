@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, visible_window};
+use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::render_markdown_with_base_style;
@@ -124,7 +124,8 @@ fn search_bar_lines(
     search_icon: &str,
     ascii: bool,
 ) -> Vec<Line<'static>> {
-    let query_budget = inner_width.saturating_sub(search_icon.width() + 1);
+    let icon_prefix = search_icon_prefix(search_icon);
+    let query_budget = inner_width.saturating_sub(icon_prefix.width());
     let query_span = if query.is_empty() {
         Span::styled(
             truncate_to_width(placeholder, query_budget, ascii),
@@ -141,7 +142,7 @@ fn search_bar_lines(
 
     vec![
         Line::from(vec![
-            Span::styled(format!("{search_icon} "), ctx.theme.chrome.border_focused),
+            Span::styled(icon_prefix, ctx.theme.chrome.border_focused),
             query_span,
         ]),
         Line::from(Span::styled(divider, ctx.theme.chrome.border)),
@@ -231,21 +232,23 @@ fn render_select_overlay(
         let clamped_selected = view.selected.min(view.items.len().saturating_sub(1));
         let range = visible_window(view.items.len(), clamped_selected, max_visible);
         let start = range.start;
+        let gutter_width = search_icon_prefix(search_icon).width();
         for (offset, item) in view.items[range].iter().enumerate() {
             let is_selected = start + offset == clamped_selected;
-            let prefix = if is_selected { "> " } else { "  " };
+            let prefix = list_item_prefix(is_selected, gutter_width);
+            let prefix_w = prefix.width();
             let style = if is_selected {
                 ctx.theme.overlay.selected
             } else {
                 ctx.theme.overlay.item
             };
-            let row_text = if inner_width > 2 {
+            let row_text = if inner_width > prefix_w {
                 format!(
                     "{prefix}{}",
-                    truncate_to_width(item, inner_width - 2, ascii)
+                    truncate_to_width(item, inner_width - prefix_w, ascii)
                 )
             } else {
-                truncate_to_width(prefix, inner_width, ascii)
+                truncate_to_width(&prefix, inner_width, ascii)
             };
             lines.push(Line::from(Span::styled(row_text, style)));
 
@@ -427,9 +430,10 @@ fn render_palette_overlay(
             .map(|entry| entry.name.width())
             .max()
             .unwrap_or(0);
+        let gutter_width = search_icon_prefix(search_icon).width();
         for (offset, entry) in visible.iter().enumerate() {
             let is_selected = start + offset == clamped_selected;
-            let prefix = if is_selected { "> " } else { "  " };
+            let prefix = list_item_prefix(is_selected, gutter_width);
             let name_style = if is_selected {
                 ctx.theme.overlay.selected
             } else {
@@ -442,7 +446,7 @@ fn render_palette_overlay(
             };
             lines.push(fit_palette_row(
                 entry,
-                prefix,
+                &prefix,
                 name_col_width,
                 inner_width,
                 name_style,
@@ -475,11 +479,12 @@ fn fit_palette_row(
     detail_style: Style,
     ascii: bool,
 ) -> Line<'static> {
+    let prefix_w = prefix.width();
     let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
     let shortcut_w = shortcut_text
         .as_deref()
         .map_or(0, unicode_width::UnicodeWidthStr::width);
-    let full_width = 2 + name_col_width + 2 + entry.description.width() + shortcut_w;
+    let full_width = prefix_w + name_col_width + 2 + entry.description.width() + shortcut_w;
 
     if full_width <= inner_width {
         let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
@@ -496,13 +501,13 @@ fn fit_palette_row(
     if inner_width == 0 {
         return Line::default();
     }
-    if inner_width <= 2 {
+    if inner_width <= prefix_w {
         return Line::from(Span::styled(
             truncate_to_width(prefix, inner_width, ascii),
             name_style,
         ));
     }
-    let name_budget = inner_width - 2;
+    let name_budget = inner_width - prefix_w;
     if entry.name.width() >= name_budget {
         return Line::from(Span::styled(
             format!(
@@ -519,7 +524,7 @@ fn fit_palette_row(
         entry.name.width()
     };
     let pad = " ".repeat(col_width.saturating_sub(entry.name.width()));
-    let remaining = inner_width.saturating_sub(2 + col_width);
+    let remaining = inner_width.saturating_sub(prefix_w + col_width);
     if remaining <= 2 {
         return Line::from(Span::styled(format!("{prefix}{}", entry.name), name_style));
     }

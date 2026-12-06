@@ -1,8 +1,11 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthStr as _;
 
-use super::{key, render_to_string, type_text};
+use ox_core::config::TuiConfigPatch;
+
+use super::{key, render_buffer, render_to_string, row_text, type_text};
 use crate::app::App;
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
@@ -226,4 +229,59 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
         _ => panic!("expected FullscreenMode::Resume"),
     };
     assert_eq!(selected_after_up, 3);
+}
+
+#[test]
+fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets() {
+    for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
+    {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-first", "First Session", "claude-sonnet", "/work/ox")
+                .expect("create first session");
+            guard
+                .create_session("s-second", "Second Session", "claude-sonnet", "/work/ox")
+                .expect("create second session");
+        }
+
+        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let mut app = App::new("claude-sonnet")
+            .with_cwd("/work/ox")
+            .with_tui_config(cfg)
+            .with_session_store(store);
+
+        type_text(&mut app, "/resume");
+        app.handle_key(key(KeyCode::Enter));
+
+        let buf = render_buffer(&app, 110, 14);
+        let search_row = row_text(&buf, 0);
+        assert!(
+            search_row.contains(&format!("{expected_prefix}Search sessions")),
+            "{preset}: expected {expected_prefix:?} before placeholder in `{search_row}`"
+        );
+        let title_row = row_text(&buf, 1);
+        let meta_row = row_text(&buf, 2);
+
+        let query_col = search_row[..search_row.find("Search sessions").expect("search")].width();
+        let title_col = title_row[..title_row
+            .find("First Session")
+            .or_else(|| title_row.find("Second Session"))
+            .expect("session title")]
+            .width();
+        let meta_col = meta_row[..meta_row.find("just now").expect("session metadata")].width();
+
+        assert_eq!(
+            query_col, title_col,
+            "{preset}: search query col ({query_col}) should match session title col ({title_col})\n{search_row}\n{title_row}"
+        );
+        assert_eq!(
+            query_col, meta_col,
+            "{preset}: search query col ({query_col}) should match metadata col ({meta_col})\n{search_row}\n{meta_row}"
+        );
+    }
 }
