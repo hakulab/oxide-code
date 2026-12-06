@@ -10,7 +10,7 @@ The `ox` TUI renders a statusline at the bottom of the screen in one of two mode
 By default, the statusline renders rounded pill badges split into left and right groups:
 
 - **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
-- **Right**: `expanded` when tool details are expanded (`Ctrl+O`). The transient `status` segment is omitted by default so the statusline stays stable during turns while the live activity spinner above the input box reports progress, and can be re-enabled by adding `"status"` to `right`.
+- **Right**: `expanded` when tool details are expanded (`Ctrl+O`).
 
 `StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `style`, `left`, and `right` fields so callers can choose a layout style and reorder or customize the bar.
 
