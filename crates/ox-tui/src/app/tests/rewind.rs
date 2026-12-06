@@ -171,3 +171,102 @@ fn fullscreen_rewind_navigation_scroll_expand_and_fork() {
     assert!(app.fullscreen().is_none());
     assert_eq!(app.input(), "second turn");
 }
+
+#[test]
+fn fullscreen_rewind_honors_custom_viewport_keybindings_and_unbinding() {
+    let custom_cfg: ox_core::config::KeybindingsConfig = toml::from_str(
+        r#"
+        "scroll-up" = "Alt+K"
+        "scroll-down" = "Alt+J"
+        "page-up" = "Ctrl+B"
+        "page-down" = "Ctrl+F"
+        "toggle-expand" = "Ctrl+T"
+        "#,
+    )
+    .expect("parse custom keybindings");
+    let custom_keymap = crate::Keymap::from_config(&custom_cfg).expect("build custom keymap");
+
+    let mut app = App::new("gemini-4-hydrogen").with_keymap(custom_keymap);
+    app.set_viewport_height(24);
+    app.replace_messages(vec![
+        Message::user("first turn"),
+        Message::assistant("reply 1"),
+        Message::user("second turn"),
+        Message::assistant("reply 2"),
+    ]);
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    let rewind_state = |a: &App| match a.fullscreen() {
+        Some(FullscreenMode::Rewind(s)) => (
+            s.selected_turn,
+            s.scroll.get(),
+            s.needs_scroll_to_selected.get(),
+        ),
+        _ => panic!("expected fullscreen rewind"),
+    };
+    assert_eq!(rewind_state(&app), (1, 0, true));
+
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    app.handle_key(key(KeyCode::PageUp));
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert_eq!(rewind_state(&app), (1, 0, true));
+    assert!(!app.expanded());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+    assert_eq!(rewind_state(&app), (1, 1, false));
+    app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+    assert_eq!(rewind_state(&app), (1, 0, false));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    assert_eq!(rewind_state(&app), (1, 22, false));
+    app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    assert_eq!(rewind_state(&app), (1, 0, false));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+    assert!(app.expanded());
+
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(rewind_state(&app), (0, 0, true));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.fullscreen().is_none());
+    assert!(!app.expanded());
+
+    let unbound_cfg: ox_core::config::KeybindingsConfig = toml::from_str(
+        r#"
+        "scroll-up" = []
+        "scroll-down" = []
+        "page-up" = []
+        "page-down" = []
+        "toggle-expand" = []
+        "#,
+    )
+    .expect("parse unbound keybindings");
+    let unbound_keymap = crate::Keymap::from_config(&unbound_cfg).expect("build unbound keymap");
+
+    let mut unbound_app = App::new("gemini-4-hydrogen").with_keymap(unbound_keymap);
+    unbound_app.set_viewport_height(24);
+    unbound_app.replace_messages(vec![
+        Message::user("first turn"),
+        Message::assistant("reply 1"),
+        Message::user("second turn"),
+        Message::assistant("reply 2"),
+    ]);
+
+    type_text(&mut unbound_app, "/rewind");
+    assert_eq!(unbound_app.handle_key(key(KeyCode::Enter)), None);
+
+    unbound_app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    unbound_app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    unbound_app.handle_key(key(KeyCode::PageUp));
+    unbound_app.handle_key(key(KeyCode::PageDown));
+    unbound_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert_eq!(rewind_state(&unbound_app), (1, 0, true));
+    assert!(!unbound_app.expanded());
+
+    unbound_app.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(rewind_state(&unbound_app).0, 0);
+    unbound_app.handle_key(key(KeyCode::Esc));
+    assert!(unbound_app.fullscreen().is_none());
+}

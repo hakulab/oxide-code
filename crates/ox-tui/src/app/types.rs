@@ -226,6 +226,8 @@ pub struct ResumeState {
     pub preview_lines: Vec<String>,
     /// Vertical scroll offset in lines from the top of the preview pane (`0` = top).
     pub preview_scroll: Cell<u16>,
+    /// Number of session rows visible in the list viewport, updated on each render.
+    pub list_page_size: Cell<usize>,
     /// Session identifier awaiting inline `y/n` delete confirmation, if any.
     pub confirm_delete: Option<String>,
     /// Active inline rename `(session_id, draft_title)`, if any.

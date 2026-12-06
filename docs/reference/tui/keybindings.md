@@ -81,18 +81,15 @@ The command palette and text input overlays support standard readline editing ch
 
 ### Rewind Mode
 
-Opened with `/rewind [--no-prefill]` or `Esc Esc`.
+Opened with `/rewind [--no-prefill]` or `Esc Esc`. Transcript scrolling and expand toggling (`scroll-up`, `scroll-down`, `page-up`, `page-down`, and `toggle-expand`) follow your configured global bindings.
 
-| Key                       | Behavior                                                                                        |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| `Up`, `k`, `Shift+Tab`    | Select the previous user turn                                                                   |
-| `Down`, `j`, `Tab`        | Select the next user turn                                                                       |
-| `Shift+Up` / `Shift+Down` | Scroll the transcript up or down by 1 line                                                      |
-| `PageUp` / `PageDown`     | Scroll the transcript up or down by one page                                                    |
-| `Ctrl+O`                  | Toggle expanded thinking blocks and tool call details (follows your configured `toggle-expand`) |
-| `Enter`                   | Rewind to the selected user turn (prefills composer unless `--no-prefill`)                      |
-| `f`                       | Fork from the selected user turn (prefills composer unless `--no-prefill`)                      |
-| `Esc`                     | Exit rewind mode without modifying the session                                                  |
+| Key                    | Behavior                                                                   |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `Up`, `k`, `Shift+Tab` | Select the previous user turn                                              |
+| `Down`, `j`, `Tab`     | Select the next user turn                                                  |
+| `Enter`                | Rewind to the selected user turn (prefills composer unless `--no-prefill`) |
+| `f`                    | Fork from the selected user turn (prefills composer unless `--no-prefill`) |
+| `Esc`                  | Exit rewind mode without modifying the session                             |
 
 ### Session Picker
 
@@ -101,7 +98,7 @@ Opened with `/resume`.
 | Key                   | Behavior                                                                                            |
 | --------------------- | --------------------------------------------------------------------------------------------------- |
 | `Up` / `Down`         | Move selection up or down by 1 session                                                              |
-| `PageUp` / `PageDown` | Jump up or down by 5 sessions                                                                       |
+| `PageUp` / `PageDown` | Jump up or down by one page                                                                         |
 | `Tab`                 | Toggle between the current working directory and all projects                                       |
 | `Ctrl+E`              | Toggle the conversation preview pane                                                                |
 | `Enter`               | Switch to the highlighted session                                                                   |
@@ -141,4 +138,4 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, except `toggle-expand` in rewind mode which follows its configured binding.
+Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, while transcript viewport actions in rewind mode (`scroll-up`, `scroll-down`, `page-up`, `page-down`, and `toggle-expand`) follow their configured global bindings.

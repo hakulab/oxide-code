@@ -325,3 +325,55 @@ fn resume_picker_rename_delete_cancel_and_fork() {
     );
     assert!(app.fullscreen().is_none());
 }
+
+#[test]
+fn resume_picker_page_navigation_uses_list_page_size() {
+    let store = Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        for idx in 1..=15 {
+            guard
+                .create_session(
+                    &format!("s-{idx:02}"),
+                    &format!("Session {idx}"),
+                    "claude-sonnet",
+                    "/repo/ox",
+                )
+                .unwrap();
+        }
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/repo/ox")
+        .with_session_store(store);
+
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.list_page_size.get(), 5);
+
+    state.list_page_size.set(8);
+    app.handle_key(key(KeyCode::PageDown));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 8);
+
+    app.handle_key(key(KeyCode::PageUp));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 0);
+
+    state.list_page_size.set(0);
+    app.handle_key(key(KeyCode::PageDown));
+    let Some(FullscreenMode::Resume(state)) = app.fullscreen() else {
+        panic!("expected FullscreenMode::Resume");
+    };
+    assert_eq!(state.selected, 1);
+}

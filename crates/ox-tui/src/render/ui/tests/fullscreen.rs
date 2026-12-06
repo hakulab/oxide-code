@@ -175,3 +175,67 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(empty_wide.contains("No session selected."));
     assert_ne!(fork_id, "");
 }
+
+#[test]
+fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        for idx in 1..=20 {
+            guard
+                .create_session(
+                    &format!("s-{idx:02}"),
+                    &format!("Session {idx}"),
+                    "claude-sonnet",
+                    "/work/ox",
+                )
+                .unwrap();
+        }
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/work/ox")
+        .with_session_store(store);
+
+    for ch in "/resume".chars() {
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    _ = render_to_string(&app, 100, 8);
+    let short_page = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
+        _ => panic!("expected FullscreenMode::Resume"),
+    };
+    assert_eq!(short_page, 3);
+
+    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    let selected_after_short = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
+        _ => panic!("expected FullscreenMode::Resume"),
+    };
+    assert_eq!(selected_after_short, 3);
+
+    _ = render_to_string(&app, 100, 20);
+    let tall_page = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
+        _ => panic!("expected FullscreenMode::Resume"),
+    };
+    assert_eq!(tall_page, 9);
+
+    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    let selected_after_tall = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
+        _ => panic!("expected FullscreenMode::Resume"),
+    };
+    assert_eq!(selected_after_tall, 12);
+
+    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    let selected_after_up = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
+        _ => panic!("expected FullscreenMode::Resume"),
+    };
+    assert_eq!(selected_after_up, 3);
+}

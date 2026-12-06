@@ -620,8 +620,9 @@ impl App {
     }
 
     fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
-        if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
-            self.transcript.expanded = !self.transcript.expanded;
+        if let Some(command) = self.keymap.resolve(&key)
+            && self.execute_transcript_viewport_command(command)
+        {
             return None;
         }
 
@@ -643,40 +644,6 @@ impl App {
                 None
             }
 
-            (KeyCode::Up, KeyModifiers::SHIFT) => {
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_add(1));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::Down, KeyModifiers::SHIFT) => {
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_sub(1));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::PageUp, KeyModifiers::NONE) => {
-                let step = self.page_scroll_step();
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_add(step));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            (KeyCode::PageDown, KeyModifiers::NONE) => {
-                let step = self.page_scroll_step();
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_sub(step));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
             (KeyCode::Enter, KeyModifiers::NONE) => self.confirm_rewind(),
 
             (KeyCode::Char('f'), KeyModifiers::NONE) => self.fork_rewind(),
@@ -687,6 +654,42 @@ impl App {
             }
 
             _ => None,
+        }
+    }
+
+    fn execute_transcript_viewport_command(&mut self, command: CommandId) -> bool {
+        match command {
+            CommandId::ToggleExpand => {
+                self.transcript.expanded = !self.transcript.expanded;
+            }
+            CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),
+            CommandId::ScrollDown => self.adjust_active_transcript_scroll(1, false),
+            CommandId::PageUp => {
+                let step = self.page_scroll_step();
+                self.adjust_active_transcript_scroll(step, true);
+            }
+            CommandId::PageDown => {
+                let step = self.page_scroll_step();
+                self.adjust_active_transcript_scroll(step, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn adjust_active_transcript_scroll(&mut self, lines: u16, up: bool) {
+        let apply = |current: u16| {
+            if up {
+                current.saturating_add(lines)
+            } else {
+                current.saturating_sub(lines)
+            }
+        };
+        if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+            state.scroll.set(apply(state.scroll.get()));
+            state.needs_scroll_to_selected.set(false);
+        } else {
+            self.transcript.scroll = apply(self.transcript.scroll);
         }
     }
 
@@ -941,8 +944,12 @@ impl App {
                 }
                 None
             }
-            CommandId::ToggleExpand => {
-                self.transcript.expanded = !self.transcript.expanded;
+            CommandId::ToggleExpand
+            | CommandId::ScrollUp
+            | CommandId::ScrollDown
+            | CommandId::PageUp
+            | CommandId::PageDown => {
+                self.execute_transcript_viewport_command(command);
                 None
             }
             CommandId::ClearScreen => {
@@ -959,24 +966,6 @@ impl App {
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
             CommandId::OpenRewind => {
                 self.open_rewind_picker(true);
-                None
-            }
-            CommandId::ScrollUp => {
-                self.transcript.scroll = self.transcript.scroll.saturating_add(1);
-                None
-            }
-            CommandId::ScrollDown => {
-                self.transcript.scroll = self.transcript.scroll.saturating_sub(1);
-                None
-            }
-            CommandId::PageUp => {
-                let step = self.page_scroll_step();
-                self.transcript.scroll = self.transcript.scroll.saturating_add(step);
-                None
-            }
-            CommandId::PageDown => {
-                let step = self.page_scroll_step();
-                self.transcript.scroll = self.transcript.scroll.saturating_sub(step);
                 None
             }
             other => {

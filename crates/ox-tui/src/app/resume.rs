@@ -11,8 +11,8 @@ use super::{App, AppAction, FullscreenMode, ResumeState, message_text};
 /// Number of recent active messages loaded for the `/resume` preview pane.
 const RESUME_PREVIEW_LIMIT: usize = 12;
 
-/// Number of rows jumped by `PageUp` / `PageDown` in `/resume`.
-const RESUME_PAGE_STEP: usize = 5;
+/// Default number of rows jumped by `PageUp` / `PageDown` in `/resume` before the first render.
+const DEFAULT_RESUME_PAGE_SIZE: usize = 5;
 
 impl ResumeState {
     /// Creates a new [`ResumeState`] scoped to `cwd` when known, or all projects otherwise.
@@ -27,6 +27,7 @@ impl ResumeState {
             preview_session_id: None,
             preview_lines: Vec::new(),
             preview_scroll: Cell::new(0),
+            list_page_size: Cell::new(DEFAULT_RESUME_PAGE_SIZE),
             confirm_delete: None,
             renaming: None,
             notice: None,
@@ -164,12 +165,14 @@ impl App {
             }
 
             (KeyCode::PageUp, KeyModifiers::NONE) => {
-                self.move_resume_selection(-RESUME_PAGE_STEP.cast_signed(), filtered_len);
+                let step = state.list_page_size.get().max(1);
+                self.move_resume_selection(-step.cast_signed(), filtered_len);
                 None
             }
 
             (KeyCode::PageDown, KeyModifiers::NONE) => {
-                self.move_resume_selection(RESUME_PAGE_STEP.cast_signed(), filtered_len);
+                let step = state.list_page_size.get().max(1);
+                self.move_resume_selection(step.cast_signed(), filtered_len);
                 None
             }
 
