@@ -151,19 +151,6 @@ fn render_horizontal_divider(
     );
 }
 
-fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
-    let badge_rect = Rect::new(
-        inner
-            .x
-            .saturating_add(u16::try_from(badge_col).unwrap_or(u16::MAX)),
-        inner.y,
-        u16::try_from(badge.width()).unwrap_or(u16::MAX),
-        1,
-    )
-    .intersection(inner);
-    hits.push(badge_rect, HitTarget::ResumeScopeToggle);
-}
-
 fn render_search_bar(
     view: ResumeRenderCtx<'_>,
     shown: usize,
@@ -265,6 +252,19 @@ fn render_search_bar(
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
+    let badge_rect = Rect::new(
+        inner
+            .x
+            .saturating_add(u16::try_from(badge_col).unwrap_or(u16::MAX)),
+        inner.y,
+        u16::try_from(badge.width()).unwrap_or(u16::MAX),
+        1,
+    )
+    .intersection(inner);
+    hits.push(badge_rect, HitTarget::ResumeScopeToggle);
 }
 
 fn render_session_list(
@@ -479,37 +479,6 @@ fn render_preview_pane(
     frame.render_widget(Paragraph::new(wrapped).scroll((clamped, 0)), inner);
 }
 
-fn render_resume_delete_prompt(
-    view: ResumeRenderCtx<'_>,
-    id: &str,
-    frame: &mut Frame,
-    inner: Rect,
-    hits: &mut HitMap,
-) {
-    let prompt = format!("Delete session {id}? [y/N]");
-    let rendered = truncate_to_width(
-        &prompt,
-        usize::from(inner.width),
-        view.config.glyphs.is_ascii(),
-    );
-    if rendered.ends_with("[y/N]") {
-        let suffix_col = rendered.width().saturating_sub("[y/N]".width());
-        let base_x = inner
-            .x
-            .saturating_add(u16::try_from(suffix_col).unwrap_or(u16::MAX));
-        hits.push(
-            Rect::new(base_x, inner.y, 2, 1).intersection(inner),
-            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(true)),
-        );
-        hits.push(
-            Rect::new(base_x.saturating_add(3), inner.y, 2, 1).intersection(inner),
-            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(false)),
-        );
-    }
-    let line = Line::from(Span::styled(rendered, view.render.theme.overlay.selected));
-    frame.render_widget(Paragraph::new(line), inner);
-}
-
 fn render_resume_footer(
     view: ResumeRenderCtx<'_>,
     body_width: u16,
@@ -529,7 +498,8 @@ fn render_resume_footer(
     if let Some((_, draft)) = &view.state.renaming {
         let prefix = "Rename: ";
         let draft_text = format!("{draft}_");
-        let suffix = "  (Enter save · Esc cancel)";
+        let sep = hint_separator(ascii);
+        let suffix = format!("  (Enter save{sep}Esc cancel)");
         let full_w = prefix.width() + draft_text.width() + suffix.width();
         let line = if full_w <= inner_width {
             Line::from(vec![
@@ -606,6 +576,37 @@ fn render_resume_footer(
             hits.push(rect, HitTarget::ResumeAction(action));
         }
     }
+    frame.render_widget(Paragraph::new(line), inner);
+}
+
+fn render_resume_delete_prompt(
+    view: ResumeRenderCtx<'_>,
+    id: &str,
+    frame: &mut Frame,
+    inner: Rect,
+    hits: &mut HitMap,
+) {
+    let prompt = format!("Delete session {id}? [y/N]");
+    let rendered = truncate_to_width(
+        &prompt,
+        usize::from(inner.width),
+        view.config.glyphs.is_ascii(),
+    );
+    if rendered.ends_with("[y/N]") {
+        let suffix_col = rendered.width().saturating_sub("[y/N]".width());
+        let base_x = inner
+            .x
+            .saturating_add(u16::try_from(suffix_col).unwrap_or(u16::MAX));
+        hits.push(
+            Rect::new(base_x, inner.y, 2, 1).intersection(inner),
+            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(true)),
+        );
+        hits.push(
+            Rect::new(base_x.saturating_add(3), inner.y, 2, 1).intersection(inner),
+            HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(false)),
+        );
+    }
+    let line = Line::from(Span::styled(rendered, view.render.theme.overlay.selected));
     frame.render_widget(Paragraph::new(line), inner);
 }
 

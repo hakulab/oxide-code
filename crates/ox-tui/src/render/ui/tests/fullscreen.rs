@@ -148,11 +148,11 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(narrow_empty_preview.contains("No messages in this session yet."));
     app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
 
-    // Rename footer.
+    // Rename footer (ASCII preset uses `|` separator).
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     let rename_screen = render_to_string(&app, 100, 16);
     assert!(rename_screen.contains("Rename: Empty Session_"));
-    assert!(rename_screen.contains("(Enter save · Esc cancel)"));
+    assert!(rename_screen.contains("(Enter save | Esc cancel)"));
     app.handle_key(key(KeyCode::Esc));
 
     // Delete-confirm footer (on non-active session).
@@ -272,8 +272,8 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
             search_row.contains(&format!("{expected_prefix}Search sessions")),
             "{preset}: expected {expected_prefix:?} before placeholder in `{search_row}`"
         );
-        let title_row = row_text(&buf, 1);
-        let meta_row = row_text(&buf, 2);
+        let title_row = row_text(&buf, 2);
+        let meta_row = row_text(&buf, 3);
 
         let query_col = search_row[..search_row.find("Search sessions").expect("search")].width();
         let title_col = title_row[..title_row
@@ -292,4 +292,42 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
             "{preset}: search query col ({query_col}) should match metadata col ({meta_col})\n{search_row}\n{meta_row}"
         );
     }
+}
+
+#[test]
+fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("s-short", "Short Viewport", "claude-sonnet", "/work/ox")
+            .unwrap();
+    }
+
+    let mut app = App::new("claude-sonnet")
+        .with_cwd("/work/ox")
+        .with_session_store(store);
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+
+    // Heights 1..=4 leave content_area.height < 4, so horizontal dividers are omitted without panicking.
+    for height in 1..=4 {
+        let rendered = render_to_string(&app, 110, height);
+        assert!(
+            !rendered.contains('─') && !rendered.contains('┬') && !rendered.contains('┴'),
+            "height={height}: expected dividers omitted:\n{rendered}"
+        );
+    }
+
+    // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
+    let rendered_5 = render_to_string(&app, 110, 5);
+    assert!(rendered_5.contains('┬'), "height=5:\n{rendered_5}");
+    assert!(rendered_5.contains('┴'), "height=5:\n{rendered_5}");
+    assert!(
+        rendered_5.contains("Short Viewport"),
+        "height=5:\n{rendered_5}"
+    );
 }
