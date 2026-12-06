@@ -4,9 +4,9 @@ use std::path::Path;
 
 use anyhow::Result;
 pub use ox_core::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch, TuiConfigPatch,
-    TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch, TuiPastePatch,
-    TuiTriggerPatch,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
+    TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
+    TuiPastePatch, TuiTriggerPatch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -158,9 +158,13 @@ pub struct TuiGlyphsConfig {
     pub tool_ok: String,
     /// Status icon for failed tool calls.
     pub tool_error: String,
-    /// Status icon for running tool calls and subagents (built-in presets animate a Braille /
-    /// ASCII spinner, while a custom value renders statically).
-    pub tool_running: String,
+    /// Spinner glyph or ordered animation frames used by the activity indicator and inherited by
+    /// running tool calls and subagents.
+    pub spinner: GlyphFrames,
+    /// Optional override for running tool calls and subagents (inherits [`Self::spinner`] when
+    /// unset or empty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_running: Option<GlyphFrames>,
     /// Separator placed between statusline and header segments.
     pub status_separator: String,
     /// Icon prefix rendered before pending attachment chips.
@@ -184,7 +188,8 @@ impl TuiGlyphsConfig {
             && self.tool_expanded.is_ascii()
             && self.tool_ok.is_ascii()
             && self.tool_error.is_ascii()
-            && self.tool_running.is_ascii()
+            && self.spinner.is_ascii()
+            && self.tool_running.as_ref().is_none_or(GlyphFrames::is_ascii)
             && self.status_separator.is_ascii()
             && self.attachment.is_ascii()
             && self.search.is_ascii()
@@ -199,21 +204,39 @@ impl TuiGlyphsConfig {
                 .any(|cp| matches!(cp, 0xE000..=0xF8FF | 0x000F_0000..=0x000F_FFFD))
         }
 
+        fn has_pua_frames(frames: &GlyphFrames) -> bool {
+            match frames {
+                GlyphFrames::Single(frame) => has_pua(frame),
+                GlyphFrames::Frames(list) => list.iter().any(|frame| has_pua(frame)),
+            }
+        }
+
         has_pua(&self.accent_bar)
             || has_pua(&self.tool_collapsed)
             || has_pua(&self.tool_expanded)
             || has_pua(&self.tool_ok)
             || has_pua(&self.tool_error)
-            || has_pua(&self.tool_running)
+            || has_pua_frames(&self.spinner)
+            || self.tool_running.as_ref().is_some_and(has_pua_frames)
             || has_pua(&self.status_separator)
             || has_pua(&self.attachment)
             || has_pua(&self.search)
     }
 
-    /// Returns `true` when `tool_running` matches one of the built-in preset defaults.
+    /// Returns the spinner glyph for `tick`, falling back to `"..."` when `spinner` is empty.
     #[must_use]
-    pub(crate) fn is_default_tool_running(&self) -> bool {
-        matches!(self.tool_running.as_str(), "⋯" | "...")
+    pub fn spinner_frame(&self, tick: usize) -> &str {
+        self.spinner.frame(tick).unwrap_or("...")
+    }
+
+    /// Returns the running tool / subagent glyph for `tick`, inheriting [`Self::spinner_frame`]
+    /// when `tool_running` is unset or empty.
+    #[must_use]
+    pub fn tool_running_frame(&self, tick: usize) -> &str {
+        self.tool_running
+            .as_ref()
+            .and_then(|frames| frames.frame(tick))
+            .unwrap_or_else(|| self.spinner_frame(tick))
     }
 }
 
@@ -313,8 +336,11 @@ impl TuiConfig {
             if let Some(tool_error) = &glyphs.tool_error {
                 self.glyphs.tool_error.clone_from(tool_error);
             }
+            if let Some(spinner) = &glyphs.spinner {
+                self.glyphs.spinner.clone_from(spinner);
+            }
             if let Some(tool_running) = &glyphs.tool_running {
-                self.glyphs.tool_running.clone_from(tool_running);
+                self.glyphs.tool_running = Some(tool_running.clone());
             }
             if let Some(status_separator) = &glyphs.status_separator {
                 self.glyphs.status_separator.clone_from(status_separator);
@@ -517,10 +543,10 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig, TuiConfig,
-        TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
-        builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
-        load_tui_preset_from_toml, resolve_tui_config,
+        Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle,
+        TuiChromeConfig, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig,
+        TuiInputConfig, TuiLayoutConfig, builtin_tui_preset_names, load_builtin_tui_preset,
+        load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
     };
 
     #[test]
@@ -574,7 +600,20 @@ mod tests {
         assert_eq!(cfg.glyphs.tool_expanded, "▾");
         assert_eq!(cfg.glyphs.tool_ok, "✓");
         assert_eq!(cfg.glyphs.tool_error, "✗");
-        assert_eq!(cfg.glyphs.tool_running, "⋯");
+        assert_eq!(
+            cfg.glyphs.spinner,
+            GlyphFrames::Frames(vec![
+                "⣾".into(),
+                "⣽".into(),
+                "⣻".into(),
+                "⢿".into(),
+                "⡿".into(),
+                "⣟".into(),
+                "⣯".into(),
+                "⣷".into(),
+            ])
+        );
+        assert_eq!(cfg.glyphs.tool_running, None);
         assert_eq!(cfg.glyphs.status_separator, " · ");
     }
 
@@ -613,17 +652,98 @@ mod tests {
             assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
             assert_eq!(resolved.glyphs.tool_expanded, tool_expanded, "{name}");
             assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
-            assert!(resolved.glyphs.is_default_tool_running(), "{name}");
+            assert_eq!(resolved.glyphs.tool_running, None, "{name}");
+            assert_eq!(
+                resolved.glyphs.tool_running_frame(0),
+                resolved.glyphs.spinner_frame(0),
+                "{name}"
+            );
             assert_eq!(resolved.layout.padding_x, padding_x, "{name}");
             assert_eq!(resolved.chrome.density, density, "{name}");
         }
+    }
 
-        for custom_glyph in ["*", "\u{f110}"] {
-            let custom = TuiGlyphsConfig {
-                tool_running: custom_glyph.into(),
-                ..TuiGlyphsConfig::default()
-            };
-            assert!(!custom.is_default_tool_running(), "{custom_glyph}");
+    #[test]
+    fn glyph_frames_parsing_cycling_and_fallbacks() {
+        let single_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [glyphs]
+            spinner = "*"
+            tool_running = "⏳"
+        "#})
+        .expect("single-string glyph frames should parse");
+        let single = resolve_tui_config(None, None, &single_patch);
+        assert_eq!(single.glyphs.spinner, GlyphFrames::Single("*".into()));
+        assert_eq!(
+            single.glyphs.tool_running,
+            Some(GlyphFrames::Single("⏳".into()))
+        );
+        for tick in 0..4 {
+            assert_eq!(single.glyphs.spinner_frame(tick), "*");
+            assert_eq!(single.glyphs.tool_running_frame(tick), "⏳");
+        }
+
+        let array_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [glyphs]
+            spinner = [".", "..", "..."]
+            tool_running = ["◐", "◓", "◑", "◒"]
+        "#})
+        .expect("array glyph frames should parse");
+        let array = resolve_tui_config(None, None, &array_patch);
+        for (tick, expected) in [".", "..", "...", "."].into_iter().enumerate() {
+            assert_eq!(array.glyphs.spinner_frame(tick), expected);
+        }
+        for (tick, expected) in ["◐", "◓", "◑", "◒", "◐"].into_iter().enumerate() {
+            assert_eq!(array.glyphs.tool_running_frame(tick), expected);
+        }
+
+        for empty in [
+            GlyphFrames::Single(String::new()),
+            GlyphFrames::Frames(Vec::new()),
+            GlyphFrames::Frames(vec![String::new(), String::new()]),
+        ] {
+            assert!(empty.is_empty());
+            assert_eq!(empty.frame(0), None);
+        }
+
+        let empty_patch: TuiConfigPatch = toml::from_str(indoc! {r"
+            [glyphs]
+            spinner = []
+            tool_running = []
+        "})
+        .expect("empty glyph frame arrays should parse");
+        let fallback = resolve_tui_config(None, None, &empty_patch);
+        assert_eq!(fallback.glyphs.spinner_frame(0), "...");
+        assert_eq!(fallback.glyphs.tool_running_frame(0), "...");
+
+        let inherit_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [glyphs]
+            spinner = ["a", "b"]
+            tool_running = ""
+        "#})
+        .expect("empty tool_running override should parse");
+        let inherited = resolve_tui_config(None, None, &inherit_patch);
+        assert_eq!(inherited.glyphs.tool_running_frame(0), "a");
+        assert_eq!(inherited.glyphs.tool_running_frame(1), "b");
+
+        let nerd_patch = load_builtin_tui_preset("nerd").expect("nerd preset");
+        let nerd = resolve_tui_config(None, Some(&nerd_patch), &TuiConfigPatch::default());
+        assert!(nerd.glyphs.is_nerd());
+        assert!(!nerd.glyphs.is_ascii());
+        let expected_nerd = [
+            "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+        ];
+        for (tick, expected) in expected_nerd.into_iter().enumerate() {
+            assert_eq!(nerd.glyphs.spinner_frame(tick), expected);
+            assert_eq!(nerd.glyphs.tool_running_frame(tick), expected);
+        }
+
+        let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
+        let ascii = resolve_tui_config(None, Some(&ascii_patch), &TuiConfigPatch::default());
+        assert!(ascii.glyphs.is_ascii());
+        assert!(!ascii.glyphs.is_nerd());
+        for (tick, expected) in ["|", "/", "-", "\\", "|"].into_iter().enumerate() {
+            assert_eq!(ascii.glyphs.spinner_frame(tick), expected);
+            assert_eq!(ascii.glyphs.tool_running_frame(tick), expected);
         }
     }
 

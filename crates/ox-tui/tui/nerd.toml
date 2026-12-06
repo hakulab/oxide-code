@@ -6,6 +6,7 @@ tool_collapsed = "\uf196"
 tool_expanded = "\uf147"
 tool_ok = "\uf00c"
 tool_error = "\uf00d"
+spinner = ["\uee06", "\uee07", "\uee08", "\uee09", "\uee0a", "\uee0b"]
 status_separator = " \ue0b1 "
 attachment = "\uf0c6"
 search = "\uf002"

@@ -60,9 +60,36 @@ fn static_webp_previews_are_up_to_date() {
 #[test]
 fn demo_webp_frames_are_up_to_date() {
     let demo_dir = workspace_root().join("docs/assets/demo");
-    let actual = demo_frames::render_demo_frames().sha256();
+    let demo = demo_frames::render_demo_frames();
+    let actual = demo.sha256();
 
     assert_checksum(&demo_dir.join("ox-demo.sha256"), &actual);
+
+    let nerd_frames = [
+        "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}",
+    ];
+    let busy_frames: Vec<&str> = demo
+        .frames
+        .iter()
+        .map(|(_, svg)| svg.as_str())
+        .filter(|svg| svg.contains("Thinking...") || svg.contains("Running "))
+        .collect();
+    assert!(
+        busy_frames.len() >= nerd_frames.len(),
+        "expected animated busy frames, got {}",
+        busy_frames.len()
+    );
+    for (idx, expected_glyph) in nerd_frames.iter().enumerate() {
+        assert!(
+            busy_frames[idx].contains(expected_glyph),
+            "expected busy frame {idx} to contain {expected_glyph:?}"
+        );
+    }
+    assert!(
+        busy_frames.iter().any(|svg| svg.contains("(0s)"))
+            && busy_frames.iter().any(|svg| svg.contains("(9s)")),
+        "expected elapsed turn seconds to advance from (0s) to (9s) across busy demo frames"
+    );
 
     let webp_path = demo_dir.join("ox-demo.webp");
     assert!(

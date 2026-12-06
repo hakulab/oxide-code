@@ -89,27 +89,6 @@ const MAX_HINT_ROWS: u16 = 2;
 /// Maximum visible candidate rows in the non-blocking completion popup.
 const MAX_COMPLETION_ROWS: usize = 8;
 
-const BRAILLE_SPINNER_FRAMES: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
-const ASCII_SPINNER_FRAMES: &[&str] = &["|", "/", "-", "\\"];
-
-pub(super) fn spinner_frame(app: &App) -> &'static str {
-    let frames = if app.tui_config().glyphs.is_ascii() {
-        ASCII_SPINNER_FRAMES
-    } else {
-        BRAILLE_SPINNER_FRAMES
-    };
-    frames[app.spinner_tick() % frames.len()]
-}
-
-pub(super) fn running_tool_glyph(app: &App) -> &str {
-    let glyphs = &app.tui_config().glyphs;
-    if glyphs.is_default_tool_running() {
-        spinner_frame(app)
-    } else {
-        glyphs.tool_running.as_str()
-    }
-}
-
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
 /// strip, transient contextual hint, and live activity indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,7 +726,7 @@ fn render_subagent_strip(
     let inner_width = usize::from(inner.width);
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
-    let running_glyph = running_tool_glyph(app);
+    let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
     let mut spans = Vec::new();
 
     for (idx, subagent) in app.subagents().iter().enumerate() {
@@ -802,7 +781,7 @@ fn render_activity_indicator(
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => format!("Running {name}..."),
     };
-    let spinner = spinner_frame(app);
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
     let inner = inset_horizontal(area, config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let spinner_prefix = format!("{spinner} ");

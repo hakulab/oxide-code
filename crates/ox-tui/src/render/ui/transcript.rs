@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, inset_horizontal, running_tool_glyph};
+use super::{bordered_block, inset_horizontal};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
@@ -82,7 +82,7 @@ fn prepare_transcript_frame<'a>(
         ctx: TranscriptCtx {
             render: ctx,
             config,
-            running_glyph: running_tool_glyph(app),
+            running_glyph: config.glyphs.tool_running_frame(app.spinner_tick()),
             inner_width,
             ascii,
         },
@@ -253,7 +253,7 @@ pub(super) fn render_preview_entries(
             ..render
         },
         config,
-        running_glyph: &config.glyphs.tool_running,
+        running_glyph: config.glyphs.tool_running_frame(0),
         inner_width,
         ascii: config.glyphs.is_ascii(),
     };

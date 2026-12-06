@@ -5,8 +5,8 @@ use ox_core::client::{StopReason, Usage};
 use super::{key, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
-    Density, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
-    resolve_tui_config,
+    Density, GlyphFrames, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
+    load_builtin_tui_preset, resolve_tui_config,
 };
 
 #[test]
@@ -569,7 +569,9 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
         arguments: serde_json::json!({ "command": "cargo test" }),
     });
 
-    for expected_frame in ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "⣾"] {
+    for expected_frame in [
+        "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+    ] {
         let screen = render_to_string(&nerd_app, 80, 14);
         let expected = format!("\u{f196} {expected_frame} bash");
         assert!(
@@ -602,7 +604,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
 #[test]
 fn render_custom_tool_running_glyph_stays_static_across_ticks() {
     let mut cfg = TuiConfig::default();
-    cfg.glyphs.tool_running = "*".into();
+    cfg.glyphs.tool_running = Some(GlyphFrames::Single("*".into()));
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -621,6 +623,48 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
         assert!(
             screen.contains("* reviewer: checking diff"),
             "screen:\n{screen}"
+        );
+        app.tick_spinner();
+    }
+}
+
+#[test]
+fn render_custom_tool_running_frames_animate_independently_of_spinner() {
+    let mut cfg = TuiConfig::default();
+    cfg.glyphs.spinner = GlyphFrames::Frames(vec!["a".into(), "b".into()]);
+    cfg.glyphs.tool_running = Some(GlyphFrames::Frames(vec![
+        "◐".into(),
+        "◓".into(),
+        "◑".into(),
+        "◒".into(),
+    ]));
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+
+    for (expected_spinner, expected_tool) in
+        [("a", "◐"), ("b", "◓"), ("a", "◑"), ("b", "◒"), ("a", "◐")]
+    {
+        let screen = render_to_string(&app, 80, 14);
+        assert!(
+            screen.contains(&format!("{expected_spinner} Running bash...")),
+            "expected activity spinner `{expected_spinner}` in:\n{screen}"
+        );
+        assert!(
+            screen.contains(&format!("▸ {expected_tool} bash")),
+            "expected tool spinner `{expected_tool}` in:\n{screen}"
+        );
+        assert!(
+            screen.contains(&format!("{expected_tool} reviewer: checking diff")),
+            "expected subagent spinner `{expected_tool}` in:\n{screen}"
         );
         app.tick_spinner();
     }
