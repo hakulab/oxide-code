@@ -744,9 +744,7 @@ fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
     assert!(app.active_hint().is_some());
 
     // Activate a completion trigger: Esc closes the trigger without dismissing the active hint.
-    for ch in "/he".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
+    type_text(&mut app, "/he");
     assert!(app.active_trigger().is_some());
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),

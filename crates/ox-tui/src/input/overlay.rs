@@ -516,10 +516,7 @@ mod tests {
 
     use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
     use crate::input::keymap::CommandId;
-
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
+    use crate::test_support::key;
 
     #[test]
     fn select_filters_navigates_and_picks_item() {

@@ -8,12 +8,10 @@ use super::{
     render_markdown_incremental,
 };
 use crate::style::theme::Theme;
+use crate::test_support::line_text;
 
 fn rendered_lines(lines: &[Line<'_>]) -> Vec<String> {
-    lines
-        .iter()
-        .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
-        .collect()
+    lines.iter().map(line_text).collect()
 }
 
 #[test]

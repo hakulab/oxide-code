@@ -21,6 +21,7 @@ use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchr
 use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 use crate::render::statusline::{StatusLineConfig, StatusSegment};
+use crate::test_support::buffer_text;
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -782,13 +783,13 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
         ]
     );
     assert!(
-        terminal.backend().buffer_text().contains(&expected),
+        buffer_text(terminal.backend().inner.buffer()).contains(&expected),
         "final rendered buffer must contain full coalesced response"
     );
     assert!(
-        terminal.backend().draw_count() <= 10,
+        terminal.backend().draw_count <= 10,
         "burst of 64 streaming deltas should coalesce into far fewer draws, got {}",
-        terminal.backend().draw_count()
+        terminal.backend().draw_count
     );
 }
 
@@ -923,7 +924,7 @@ where
     drop(agent_tx);
 
     loop_res.expect("run_loop should exit cleanly on EOF");
-    terminal.backend().buffer_text()
+    buffer_text(terminal.backend().inner.buffer())
 }
 
 #[tokio::test(start_paused = true)]

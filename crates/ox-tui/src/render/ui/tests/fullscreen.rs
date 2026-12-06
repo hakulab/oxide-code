@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::render_to_string;
+use super::{key, render_to_string, type_text};
 use crate::app::App;
 use crate::style::config::TuiConfig;
 
@@ -13,10 +13,8 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
         ox_core::message::Message::assistant("second answer"),
     ]);
 
-    for ch in "/rewind".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/rewind");
+    app.handle_key(key(KeyCode::Enter));
 
     let rendered = render_to_string(&app, 104, 16);
     assert!(rendered.contains("first prompt"));
@@ -29,7 +27,7 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
     assert!(rendered.contains("Esc cancel"));
     assert!(!rendered.contains("gemini-4-hydrogen"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Up));
     let rendered_prev = render_to_string(&app, 104, 16);
     assert!(rendered_prev.contains("Rewind [turn 1/2]"));
 }
@@ -63,10 +61,8 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
         .with_session_id("session-1")
         .with_session_store(store);
 
-    for ch in "/resume".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
 
     // Wide terminal (>= 100 cols): shows both list and preview side by side.
     let wide = render_to_string(&app, 110, 16);
@@ -119,10 +115,8 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
         .with_session_id("s-active")
         .with_session_store(store);
 
-    for ch in "/resume".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
 
     // Wide layout with ASCII border, untitled session, fork badge, and shortened path.
     let wide = render_to_string(&app, 110, 16);
@@ -132,9 +126,7 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(wide.contains("…/c/ox"));
 
     // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
-    for ch in "s-empty".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
+    type_text(&mut app, "s-empty");
     let wide_empty = render_to_string(&app, 110, 16);
     assert!(wide_empty.contains("No messages in this session yet."));
 
@@ -150,27 +142,23 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     let rename_screen = render_to_string(&app, 100, 16);
     assert!(rename_screen.contains("Rename: Empty Session_"));
     assert!(rename_screen.contains("(Enter save · Esc cancel)"));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Esc));
 
     // Delete-confirm footer (on non-active session).
     app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     let delete_screen = render_to_string(&app, 100, 16);
     assert!(delete_screen.contains("Delete session s-empty? [y/N]"));
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Esc));
 
     // Clear query, then filter to s-active for the notice footer.
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    for ch in "s-active".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
+    app.handle_key(key(KeyCode::Esc));
+    type_text(&mut app, "s-active");
     app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     let notice_screen = render_to_string(&app, 100, 16);
     assert!(notice_screen.contains("Cannot delete the active session."));
 
     // Empty filtered list in both narrow and wide layouts.
-    for ch in "zzz-no-match".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
+    type_text(&mut app, "zzz-no-match");
     let empty_wide = render_to_string(&app, 110, 16);
     assert!(empty_wide.contains("No matching sessions."));
     assert!(empty_wide.contains("Press Tab to search all projects."));
@@ -201,10 +189,8 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
         .with_cwd("/work/ox")
         .with_session_store(store);
 
-    for ch in "/resume".chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
 
     _ = render_to_string(&app, 100, 8);
     let short_page = match app.fullscreen() {
@@ -213,7 +199,7 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
     };
     assert_eq!(short_page, 3);
 
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::PageDown));
     let selected_after_short = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
@@ -227,14 +213,14 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
     };
     assert_eq!(tall_page, 9);
 
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::PageDown));
     let selected_after_tall = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
     assert_eq!(selected_after_tall, 12);
 
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::PageUp));
     let selected_after_up = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),

@@ -116,14 +116,10 @@ pub(super) fn fit_hint_bar_with_rects(
 #[cfg(test)]
 mod tests {
     use ratatui::style::Style;
-    use ratatui::text::Line;
     use unicode_width::UnicodeWidthStr as _;
 
     use super::{HintItem, fit_hint_bar};
-
-    fn line_text(line: &Line<'_>) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
+    use crate::test_support::line_text;
 
     #[test]
     fn fit_hint_bar_drops_lower_priority_items_and_preserves_display_order() {

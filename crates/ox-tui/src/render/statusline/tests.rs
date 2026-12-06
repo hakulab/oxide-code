@@ -6,7 +6,6 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
 
 use super::{
     ContextInput, ContextThresholds, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusContext,
@@ -20,6 +19,7 @@ use crate::style::config::{
     TuiConfig, TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config,
 };
 use crate::style::theme::{RenderCtx, Theme};
+use crate::test_support::line_text;
 
 fn render_ctx(theme: &Theme, expanded: bool) -> RenderCtx<'_> {
     RenderCtx {
@@ -42,10 +42,6 @@ fn render_statusline_buf(app: &App, theme: &Theme, width: u16) -> Buffer {
         })
         .expect("draw statusline");
     term.backend().buffer().clone()
-}
-
-fn line_text(line: &Line<'_>) -> String {
-    line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
 fn context_span_text_and_style(app: &App, theme: &Theme) -> (String, Style) {

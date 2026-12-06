@@ -9,11 +9,12 @@ use ox_core::session::SessionStore;
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
-use super::{key, render_buffer, row_string, type_text};
+use super::{key, render_buffer, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::{StatusLineConfig, StatusLineStyle};
 use crate::style::config::{ToolStyle, TuiConfig};
+use crate::test_support::buffer_text;
 
 fn resume_state(app: &App) -> &ResumeState {
     match app.fullscreen() {
@@ -38,13 +39,6 @@ fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
         row,
         modifiers: KeyModifiers::NONE,
     }
-}
-
-fn buffer_to_string(buf: &Buffer) -> String {
-    (0..buf.area.height)
-        .map(|y| row_string(buf, y))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
@@ -75,7 +69,7 @@ fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
     try_find_text(buf, needle).unwrap_or_else(|| {
         panic!(
             "text {needle:?} not found in rendered buffer:\n{}",
-            buffer_to_string(buf)
+            buffer_text(buf)
         )
     })
 }
@@ -928,7 +922,7 @@ fn statusline_expanded_indicator_toggles_across_styles_and_noop_when_dropped_at_
         assert!(
             try_find_text(&narrow_buf, "expanded").is_none(),
             "{label}: narrow width should drop expanded segment:\n{}",
-            buffer_to_string(&narrow_buf)
+            buffer_text(&narrow_buf)
         );
         let status_row = narrow_buf.area.height - 1;
         for col in 0..narrow_buf.area.width {

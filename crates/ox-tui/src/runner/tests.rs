@@ -10,6 +10,8 @@ use ox_core::client::{
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
+use crate::test_support::buffer_text;
+
 macro_rules! delegate_test_backend_methods {
     () => {
         type Error = std::io::Error;
@@ -69,18 +71,6 @@ mod sessions;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn buffer_text(backend: &TestBackend) -> String {
-    let buf = backend.buffer();
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// [`TestBackend`] wrapper that sends `Ctrl+C` once the rendered buffer satisfies `predicate`.
 struct QuitOnRenderBackend<P> {
     inner: TestBackend,
@@ -103,14 +93,6 @@ impl<P: Fn(&str) -> bool> QuitOnRenderBackend<P> {
             draw_count: 0,
         }
     }
-
-    const fn draw_count(&self) -> usize {
-        self.draw_count
-    }
-
-    fn buffer_text(&self) -> String {
-        buffer_text(&self.inner)
-    }
 }
 
 impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
@@ -120,7 +102,7 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
         let Ok(()) = self.inner.flush();
         self.draw_count += 1;
         if self.quit_tx.is_some()
-            && (self.predicate)(&self.buffer_text())
+            && (self.predicate)(&buffer_text(self.inner.buffer()))
             && let Some(tx) = self.quit_tx.take()
         {
             _ = tx.send(Ok(Event::Key(KeyEvent::new(
@@ -147,10 +129,6 @@ impl SnapshotBackend {
             frames_tx,
         }
     }
-
-    fn buffer_text(&self) -> String {
-        buffer_text(&self.inner)
-    }
 }
 
 impl Backend for SnapshotBackend {
@@ -158,7 +136,7 @@ impl Backend for SnapshotBackend {
 
     fn flush(&mut self) -> Result<(), Self::Error> {
         let Ok(()) = self.inner.flush();
-        _ = self.frames_tx.send(self.buffer_text());
+        _ = self.frames_tx.send(buffer_text(self.inner.buffer()));
         Ok(())
     }
 }
