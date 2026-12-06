@@ -614,10 +614,19 @@ impl App {
         !matches!(self.status, AppStatus::Idle)
     }
 
-    /// Returns `true` while an agent turn or any subagent is actively running.
+    /// Returns `true` while a visible spinner animation should tick.
     #[must_use]
     pub fn needs_spinner(&self) -> bool {
-        self.is_busy()
+        (self.is_busy() && self.tui_config.chrome.activity_indicator)
+            || self.visible_entries().iter().any(|entry| {
+                matches!(
+                    entry,
+                    TranscriptEntry::ToolCall {
+                        status: ToolCallStatus::Running,
+                        ..
+                    }
+                )
+            })
             || self
                 .subagents
                 .iter()

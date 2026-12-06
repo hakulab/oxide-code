@@ -134,6 +134,8 @@ pub struct TuiChromeConfig {
     pub density: Density,
     /// Whether to draw horizontal divider rules between transcript entries.
     pub show_dividers: bool,
+    /// Whether to show the live activity indicator row above the input box while busy.
+    pub activity_indicator: bool,
 }
 
 impl Default for TuiChromeConfig {
@@ -289,6 +291,9 @@ impl TuiConfig {
             }
             if let Some(show_dividers) = chrome.show_dividers {
                 self.chrome.show_dividers = show_dividers;
+            }
+            if let Some(activity_indicator) = chrome.activity_indicator {
+                self.chrome.activity_indicator = activity_indicator;
             }
         }
 
@@ -563,6 +568,7 @@ mod tests {
         assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);
         assert_eq!(cfg.chrome.density, Density::Normal);
         assert!(!cfg.chrome.show_dividers);
+        assert!(cfg.chrome.activity_indicator);
         assert_eq!(cfg.glyphs.accent_bar, "▎ ");
         assert_eq!(cfg.glyphs.tool_collapsed, "▸");
         assert_eq!(cfg.glyphs.tool_expanded, "▾");
@@ -634,6 +640,9 @@ mod tests {
             [input]
             border = "none"
 
+            [chrome]
+            activity_indicator = false
+
             [glyphs]
             tool_ok = "OK"
         "#};
@@ -664,6 +673,7 @@ mod tests {
         assert_eq!(resolved.chrome.density, Density::Compact);
         // Layer 4 (user [tui.*]): overrides preset and theme.
         assert_eq!(resolved.input.border, InputBorderStyle::None);
+        assert!(!resolved.chrome.activity_indicator);
         assert_eq!(resolved.glyphs.tool_ok, "OK");
     }
 
