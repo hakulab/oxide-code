@@ -1,23 +1,15 @@
-//! Clipboard copy (OSC 52) and SSH-aware clipboard read (local OS tools and `OX_CLIPBOARD_SOCK`).
+//! Clipboard copy (OSC 52) and SSH-aware local OS clipboard read.
 
 use std::env;
 use std::io::{self, Write};
-use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ox_core::attachments::infer_media_type;
-use serde::{Deserialize, Serialize};
-
-/// Environment variable pointing to a forwarded Unix domain socket serving `ox clip-serve`.
-pub const CLIPBOARD_SOCK_ENV: &str = "OX_CLIPBOARD_SOCK";
 
 /// Raw payload size threshold (75 KiB) above which some terminals truncate OSC 52 writes.
 pub const OSC52_LARGE_PAYLOAD_BYTES: usize = 75 * 1024;
-
-/// Maximum payload size accepted over `OX_CLIPBOARD_SOCK` regardless of caller limit (64 MiB).
-pub const MAX_CLIPBOARD_SOCKET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Terminal multiplexer wrapping mode for OSC 52 passthrough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +33,7 @@ pub struct CopySummary {
     pub exceeds_limit: bool,
 }
 
-/// Content read from a local OS clipboard or an `OX_CLIPBOARD_SOCK` bridge.
+/// Content read from the local OS clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardContent {
     /// Validated image payload with its MIME media type (for example `image/png`).
@@ -53,17 +45,6 @@ pub enum ClipboardContent {
     },
     /// UTF-8 plain text.
     Text(String),
-}
-
-/// JSON header line sent by `ox clip-serve` in response to `GET\n`.
-#[derive(Debug, Serialize, Deserialize)]
-struct ClipboardSocketHeader {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mime: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    len: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
 }
 
 /// Returns `true` when `SSH_CONNECTION` is set and non-empty.
@@ -167,155 +148,23 @@ pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<Cop
     })
 }
 
-/// Encodes an `ox clip-serve` protocol response (1-line JSON header + exact raw payload bytes).
-pub fn write_clipboard_socket_response<W: Write>(
-    writer: &mut W,
-    result: std::result::Result<&ClipboardContent, &str>,
-) -> io::Result<()> {
-    match result {
-        Ok(ClipboardContent::Image { media_type, bytes }) => {
-            let header = ClipboardSocketHeader {
-                mime: Some(media_type.clone()),
-                len: Some(bytes.len()),
-                error: None,
-            };
-            let line = serde_json::to_string(&header)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
-            writer.write_all(bytes)?;
-            writer.flush()
-        }
-
-        Ok(ClipboardContent::Text(text)) => {
-            let bytes = text.as_bytes();
-            let header = ClipboardSocketHeader {
-                mime: Some("text/plain".to_owned()),
-                len: Some(bytes.len()),
-                error: None,
-            };
-            let line = serde_json::to_string(&header)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
-            writer.write_all(bytes)?;
-            writer.flush()
-        }
-
-        Err(message) => {
-            let header = ClipboardSocketHeader {
-                mime: None,
-                len: None,
-                error: Some(message.to_owned()),
-            };
-            let line = serde_json::to_string(&header)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
-            writer.flush()
-        }
-    }
-}
-
-/// Reads clipboard content from `OX_CLIPBOARD_SOCK` (when set) or local OS clipboard tools (when
-/// not in an SSH session).
-pub fn read_clipboard(max_bytes: usize) -> Result<ClipboardContent> {
-    let sock_env = env::var(CLIPBOARD_SOCK_ENV).ok();
-    read_clipboard_with(
-        sock_env.as_deref(),
-        is_ssh_session(),
-        max_bytes,
-        read_local_clipboard,
-    )
+/// Reads clipboard content from local OS clipboard tools when not in an SSH session.
+pub fn read_clipboard() -> Result<ClipboardContent> {
+    read_clipboard_with(is_ssh_session(), read_local_clipboard)
 }
 
 fn read_clipboard_with(
-    sock_env: Option<&str>,
     is_ssh: bool,
-    max_bytes: usize,
     local_reader: impl FnOnce() -> Result<ClipboardContent>,
 ) -> Result<ClipboardContent> {
-    if let Some(sock) = sock_env.map(str::trim).filter(|sock| !sock.is_empty()) {
-        return read_clipboard_from_socket(Path::new(sock), max_bytes);
-    }
-
     if is_ssh {
         bail!(
-            "local clipboard read is disabled in SSH sessions. Forward your workstation \
-             clipboard with `ox clip-serve` and `OX_CLIPBOARD_SOCK`, or paste a \
-             `data:image/...;base64,...` URI"
+            "clipboard paste is unavailable in SSH sessions. Paste text directly through your \
+             terminal, pass an image file path, or paste a `data:image/...;base64,...` URI"
         );
     }
 
     local_reader()
-}
-
-/// Reads clipboard content from an `ox clip-serve` Unix domain socket.
-#[cfg(unix)]
-pub fn read_clipboard_from_socket(path: &Path, max_bytes: usize) -> Result<ClipboardContent> {
-    use std::io::{BufRead as _, BufReader, Read as _};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
-    const MAX_HEADER_LINE_BYTES: u64 = 4096;
-
-    let mut stream = UnixStream::connect(path)
-        .with_context(|| format!("failed to connect to clipboard socket {}", path.display()))?;
-    let timeout = Duration::from_secs(5);
-    _ = stream.set_read_timeout(Some(timeout));
-    _ = stream.set_write_timeout(Some(timeout));
-
-    stream
-        .write_all(b"GET\n")
-        .context("failed to send GET to clipboard socket")?;
-    stream
-        .flush()
-        .context("failed to flush clipboard socket request")?;
-
-    let mut reader = BufReader::new(stream);
-    let mut header_line = String::new();
-    let read = reader
-        .by_ref()
-        .take(MAX_HEADER_LINE_BYTES)
-        .read_line(&mut header_line)
-        .context("failed to read clipboard socket header")?;
-    if read == 0 {
-        bail!("clipboard socket closed before sending a response");
-    }
-    if !header_line.ends_with('\n') {
-        bail!("clipboard socket header exceeded {MAX_HEADER_LINE_BYTES} bytes or was truncated");
-    }
-
-    let header: ClipboardSocketHeader = serde_json::from_str(header_line.trim())
-        .context("invalid JSON header from clipboard socket")?;
-    if let Some(err) = header.error {
-        bail!("{err}");
-    }
-
-    let mime = header
-        .mime
-        .ok_or_else(|| anyhow::anyhow!("clipboard socket header missing `mime` field"))?;
-    let len = header
-        .len
-        .ok_or_else(|| anyhow::anyhow!("clipboard socket header missing `len` field"))?;
-
-    let effective_limit = max_bytes.min(MAX_CLIPBOARD_SOCKET_BYTES);
-    if len > effective_limit {
-        bail!("clipboard payload ({len} bytes) exceeds max size ({effective_limit} bytes)");
-    }
-
-    let mut payload = vec![0u8; len];
-    reader
-        .read_exact(&mut payload)
-        .context("failed to read clipboard payload bytes")?;
-
-    decode_clipboard_payload(&mime, payload)
-}
-
-/// Reads clipboard content from an `ox clip-serve` Unix domain socket.
-#[cfg(not(unix))]
-pub fn read_clipboard_from_socket(_path: &Path, _max_bytes: usize) -> Result<ClipboardContent> {
-    bail!("`OX_CLIPBOARD_SOCK` Unix sockets are only supported on Unix platforms")
 }
 
 fn decode_clipboard_payload(mime: &str, bytes: Vec<u8>) -> Result<ClipboardContent> {
@@ -748,179 +597,19 @@ mod tests {
         assert!(written.contains("]52;c;\x07"));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn clipboard_socket_round_trip_image_text_and_errors() {
-        use std::io::{BufRead as _, BufReader};
-        use std::os::unix::net::UnixListener;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("ox-clip.sock");
-        let listener = UnixListener::bind(&sock).expect("bind unix socket");
-
-        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-body".to_vec();
-        let expected_png = png_bytes.clone();
-
-        let server = std::thread::spawn(move || {
-            let responses = [
-                Ok(ClipboardContent::Image {
-                    media_type: "image/png".into(),
-                    bytes: png_bytes,
-                }),
-                Ok(ClipboardContent::Text("hello from workstation".into())),
-                Err("clipboard is empty".to_owned()),
-            ];
-
-            for response in responses {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("read GET");
-                assert_eq!(line, "GET\n");
-                match &response {
-                    Ok(content) => {
-                        write_clipboard_socket_response(&mut stream, Ok(content))
-                            .expect("write content");
-                    }
-                    Err(msg) => {
-                        write_clipboard_socket_response(&mut stream, Err(msg.as_str()))
-                            .expect("write error");
-                    }
-                }
-            }
-        });
-
-        let img = read_clipboard_from_socket(&sock, 1024 * 1024).expect("read image");
-        assert_eq!(
-            img,
-            ClipboardContent::Image {
-                media_type: "image/png".into(),
-                bytes: expected_png,
-            }
-        );
-
-        let txt = read_clipboard_from_socket(&sock, 1024 * 1024).expect("read text");
-        assert_eq!(txt, ClipboardContent::Text("hello from workstation".into()));
-
-        let err = read_clipboard_from_socket(&sock, 1024 * 1024).expect_err("server error");
-        assert!(err.to_string().contains("clipboard is empty"));
-
-        server.join().expect("server thread");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn clipboard_socket_rejects_oversized_mismatched_magic_and_unsupported_mime() {
-        use std::io::{BufRead as _, BufReader};
-        use std::os::unix::net::UnixListener;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("ox-clip-edge.sock");
-        let listener = UnixListener::bind(&sock).expect("bind unix socket");
-
-        let server = std::thread::spawn(move || {
-            let raw_responses: [&[u8]; 3] = [
-                b"{\"mime\":\"image/png\",\"len\":99999}\n",
-                b"{\"mime\":\"image/png\",\"len\":5}\nhello",
-                b"{\"mime\":\"application/octet-stream\",\"len\":3}\nabc",
-            ];
-
-            for raw in raw_responses {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("read GET");
-                stream.write_all(raw).expect("write raw response");
-                stream.flush().expect("flush raw response");
-            }
-        });
-
-        let err = read_clipboard_from_socket(&sock, 64).expect_err("oversized len");
-        assert!(err.to_string().contains("exceeds max size"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("mismatched magic");
-        assert!(err.to_string().contains("unrecognized magic bytes"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("unsupported mime");
-        assert!(err.to_string().contains("unsupported clipboard MIME type"));
-
-        server.join().expect("server thread");
-    }
-
-    #[test]
-    fn read_clipboard_with_dispatches_socket_ssh_and_local() {
-        let local = read_clipboard_with(None, false, 1024, || {
-            Ok(ClipboardContent::Text("local".into()))
-        })
-        .expect("local read");
+    fn read_clipboard_with_dispatches_ssh_and_local() {
+        let local = read_clipboard_with(false, || Ok(ClipboardContent::Text("local".into())))
+            .expect("local read");
         assert_eq!(local, ClipboardContent::Text("local".into()));
 
-        let ssh_err = read_clipboard_with(Some("  "), true, 1024, || {
-            Ok(ClipboardContent::Text("unreachable".into()))
-        })
-        .expect_err("ssh without socket should fail");
-        assert!(ssh_err.to_string().contains("OX_CLIPBOARD_SOCK"));
-
-        let missing_sock = read_clipboard_with(
-            Some("/nonexistent/ox-clip-does-not-exist.sock"),
-            true,
-            1024,
-            || Ok(ClipboardContent::Text("unreachable".into())),
-        )
-        .expect_err("missing socket should fail");
-        assert!(
-            missing_sock
-                .to_string()
-                .contains("failed to connect to clipboard socket")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn clipboard_socket_rejects_eof_truncated_invalid_json_and_missing_fields() {
-        use std::io::{BufRead as _, BufReader};
-        use std::os::unix::net::UnixListener;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("ox-clip-malformed.sock");
-        let listener = UnixListener::bind(&sock).expect("bind unix socket");
-
-        let server = std::thread::spawn(move || {
-            let responses: [&[u8]; 5] = [
-                b"",
-                b"{\"mime\":\"text/plain\",\"len\":1}",
-                b"not-json\n",
-                b"{\"len\":3}\n",
-                b"{\"mime\":\"text/plain\"}\n",
-            ];
-            for raw in responses {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("read GET");
-                if !raw.is_empty() {
-                    stream.write_all(raw).expect("write");
-                    stream.flush().expect("flush");
-                }
-            }
-        });
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("eof");
-        assert!(err.to_string().contains("closed before sending"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("truncated");
-        assert!(err.to_string().contains("truncated"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("invalid json");
-        assert!(err.to_string().contains("invalid JSON header"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("missing mime");
-        assert!(err.to_string().contains("missing `mime`"));
-
-        let err = read_clipboard_from_socket(&sock, 1024).expect_err("missing len");
-        assert!(err.to_string().contains("missing `len`"));
-
-        server.join().expect("server thread");
+        let ssh_err =
+            read_clipboard_with(true, || Ok(ClipboardContent::Text("unreachable".into())))
+                .expect_err("ssh should fail");
+        let msg = ssh_err.to_string();
+        assert!(msg.contains("SSH"));
+        assert!(!msg.contains("OX_CLIPBOARD_SOCK"));
+        assert!(!msg.contains("clip-serve"));
     }
 
     #[test]

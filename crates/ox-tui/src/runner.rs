@@ -522,7 +522,7 @@ where
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
 
         AppAction::PasteClipboard => {
-            spawn_clipboard_paste(ctx.app, &ctx.background_tx.clipboard_paste);
+            spawn_clipboard_paste(&ctx.background_tx.clipboard_paste);
         }
 
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
@@ -731,18 +731,14 @@ fn copy_and_report(app: &mut App, text: &str) {
     copy_and_report_to(app, &mut io::stdout(), text);
 }
 
-fn spawn_clipboard_paste(app: &App, tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
-    let max_bytes = app.attachment_max_bytes();
+fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
     let tx = tx.clone();
     tokio::spawn(async move {
-        let outcome =
-            match tokio::task::spawn_blocking(move || crate::clipboard::read_clipboard(max_bytes))
-                .await
-            {
-                Ok(Ok(content)) => Ok(content),
-                Ok(Err(err)) => Err(format!("{err:#}")),
-                Err(err) => Err(err.to_string()),
-            };
+        let outcome = match tokio::task::spawn_blocking(crate::clipboard::read_clipboard).await {
+            Ok(Ok(content)) => Ok(content),
+            Ok(Err(err)) => Err(format!("{err:#}")),
+            Err(err) => Err(err.to_string()),
+        };
         _ = tx.send(outcome);
     });
 }

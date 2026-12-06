@@ -39,18 +39,18 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ### Editing, Undo, and Clipboard
 
-| Key                                                  | Action Name          | Description                                                                                 |
-| ---------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
-| `Backspace`                                          | `backspace`          | Delete character before the cursor                                                          |
-| `Delete`                                             | `delete`             | Delete character at the cursor                                                              |
-| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace`          | `kill-word-left`     | Kill the word before the cursor                                                             |
-| `Ctrl+Delete`, `Alt+Delete`                          | `kill-word-right`    | Kill the word after the cursor                                                              |
-| `Ctrl+U`, `Cmd+Backspace`                            | `kill-to-line-start` | Kill text to the start of the current line                                                  |
-| `Ctrl+K`                                             | `kill-to-line-end`   | Kill text to the end of the current line                                                    |
-| `Ctrl+Y`                                             | `yank`               | Yank the most recently killed text at the cursor                                            |
-| `Ctrl+_`, `Ctrl+Shift+-`, `Cmd+Z`                    | `undo`               | Undo last input edit                                                                        |
-| `Cmd+Shift+Z`, `Alt+_`, `Alt+Shift+_`, `Alt+Shift+-` | `redo`               | Redo last undone input edit                                                                 |
-| `Ctrl+V`, `Alt+V`                                    | `paste-clipboard`    | Paste an image or text from `OX_CLIPBOARD_SOCK` (`ox clip-serve`) or the local OS clipboard |
+| Key                                                  | Action Name          | Description                                        |
+| ---------------------------------------------------- | -------------------- | -------------------------------------------------- |
+| `Backspace`                                          | `backspace`          | Delete character before the cursor                 |
+| `Delete`                                             | `delete`             | Delete character at the cursor                     |
+| `Ctrl+Backspace`, `Ctrl+W`, `Alt+Backspace`          | `kill-word-left`     | Kill the word before the cursor                    |
+| `Ctrl+Delete`, `Alt+Delete`                          | `kill-word-right`    | Kill the word after the cursor                     |
+| `Ctrl+U`, `Cmd+Backspace`                            | `kill-to-line-start` | Kill text to the start of the current line         |
+| `Ctrl+K`                                             | `kill-to-line-end`   | Kill text to the end of the current line           |
+| `Ctrl+Y`                                             | `yank`               | Yank the most recently killed text at the cursor   |
+| `Ctrl+_`, `Ctrl+Shift+-`, `Cmd+Z`                    | `undo`               | Undo last input edit                               |
+| `Cmd+Shift+Z`, `Alt+_`, `Alt+Shift+_`, `Alt+Shift+-` | `redo`               | Redo last undone input edit                        |
+| `Ctrl+V`, `Alt+V`                                    | `paste-clipboard`    | Paste an image or text from the local OS clipboard |
 
 ### History and Submission
 

@@ -351,7 +351,7 @@ pub enum CommandId {
     Undo,
     /// Redo the last undone edit to the input buffer.
     Redo,
-    /// Paste an image or text from the clipboard (or `OX_CLIPBOARD_SOCK`).
+    /// Paste an image or text from the local OS clipboard.
     PasteClipboard,
     /// Move up a line in multi-line input or recall the previous prompt from history.
     HistoryPrev,
