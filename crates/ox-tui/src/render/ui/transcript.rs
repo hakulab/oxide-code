@@ -236,6 +236,32 @@ pub(super) fn render_rewind_transcript(
     frame.render_widget(widget, prepared.render_area);
 }
 
+/// Renders `entries` as styled transcript lines for a read-only preview surface.
+pub(super) fn render_preview_entries(
+    entries: &[TranscriptEntry],
+    render: RenderCtx<'_>,
+    config: &TuiConfig,
+    inner_width: u16,
+) -> Vec<Line<'static>> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let ctx = TranscriptCtx {
+        render: RenderCtx {
+            width: inner_width,
+            expanded: false,
+            ..render
+        },
+        config,
+        running_glyph: &config.glyphs.tool_running,
+        inner_width,
+        ascii: config.glyphs.is_ascii(),
+    };
+    let mut caches = Vec::new();
+    let (lines, _, _) = build_transcript_lines(entries, 0, None, ctx, &mut caches);
+    lines
+}
+
 fn build_transcript_lines(
     entries: &[TranscriptEntry],
     hidden_turns: usize,

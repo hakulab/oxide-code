@@ -215,11 +215,10 @@ fn render_input_border_styles_and_cursor_positioning() {
 }
 
 #[test]
-fn render_uses_configured_prompt_and_status_separator_for_prompt_style_and_hints() {
+fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.message_style = MessageStyle::Prompt;
     cfg.input.prompt = ">> ".into();
-    cfg.glyphs.status_separator = " | ".into();
     cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
@@ -229,8 +228,20 @@ fn render_uses_configured_prompt_and_status_separator_for_prompt_style_and_hints
     assert!(screen.contains(">> line one"), "screen:\n{screen}");
     assert!(screen.contains("   line two"), "screen:\n{screen}");
     assert!(
-        screen.contains("Enter send | Shift+Enter newline | Ctrl+O expand"),
+        screen.contains("Enter send · Shift+Enter newline · Ctrl+O expand"),
         "screen:\n{screen}"
+    );
+
+    let mut ascii_cfg = TuiConfig::default();
+    let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+    ascii_cfg.apply(&ascii_patch);
+    ascii_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
+
+    let ascii_app = App::new("gemini-4-hydrogen").with_tui_config(ascii_cfg);
+    let ascii_screen = render_to_string(&ascii_app, 90, 12);
+    assert!(
+        ascii_screen.contains("Enter send | Shift+Enter newline | Ctrl+O expand"),
+        "screen:\n{ascii_screen}"
     );
 }
 

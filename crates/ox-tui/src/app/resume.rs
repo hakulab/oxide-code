@@ -3,10 +3,10 @@
 use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::message::{Message, Role};
 use ox_core::session::SessionSummary;
 
-use super::{App, AppAction, FullscreenMode, ResumeState, message_text};
+use super::events::messages_to_transcript_entries;
+use super::{App, AppAction, FullscreenMode, ResumeState};
 
 /// Number of recent active messages loaded for the `/resume` preview pane.
 const RESUME_PREVIEW_LIMIT: usize = 12;
@@ -25,7 +25,7 @@ impl ResumeState {
             all_projects: cwd.is_none(),
             show_preview: false,
             preview_session_id: None,
-            preview_lines: Vec::new(),
+            preview_entries: Vec::new(),
             preview_scroll: Cell::new(0),
             list_page_size: Cell::new(DEFAULT_RESUME_PAGE_SIZE),
             confirm_delete: None,
@@ -337,7 +337,7 @@ impl App {
         }
         if state.preview_session_id.as_deref() == Some(id.as_str()) {
             state.preview_session_id = None;
-            state.preview_lines.clear();
+            state.preview_entries.clear();
             state.preview_scroll.set(0);
         }
         self.refresh_resume_preview();
@@ -447,7 +447,7 @@ impl App {
         }
 
         state.preview_session_id.clone_from(&selected_id);
-        state.preview_lines.clear();
+        state.preview_entries.clear();
         state.preview_scroll.set(0);
 
         let (Some(id), Some(store)) = (selected_id, store) else {
@@ -460,32 +460,6 @@ impl App {
             return;
         };
 
-        state.preview_lines = format_preview_messages(&messages);
+        state.preview_entries = messages_to_transcript_entries(&messages);
     }
-}
-
-fn format_preview_messages(messages: &[Message]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for msg in messages {
-        let text = message_text(msg);
-        if text.is_empty() {
-            continue;
-        }
-        let prefix = match msg.role {
-            Role::User => "You: ",
-            Role::Assistant => "Assistant: ",
-        };
-        let mut msg_lines = text.lines();
-        if let Some(first) = msg_lines.next() {
-            lines.push(format!("{prefix}{first}"));
-            for cont in msg_lines {
-                lines.push(format!("  {cont}"));
-            }
-            lines.push(String::new());
-        }
-    }
-    if lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
-    lines
 }

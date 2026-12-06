@@ -67,15 +67,21 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Wide terminal (>= 100 cols): shows both list and preview side by side.
+    // Wide terminal (>= 100 cols): shows both list and preview side by side with transcript
+    // formatting, dot separators, and horizontal dividers.
     let wide = render_to_string(&app, 110, 16);
     assert!(wide.contains("[Current Folder]"));
     assert!(wide.contains("Refactor TUI"));
     assert!(wide.contains("[current]"));
     assert!(wide.contains("preview hello"));
     assert!(wide.contains("preview reply"));
+    assert!(!wide.contains("You: "));
+    assert!(!wide.contains("Assistant: "));
     assert!(!wide.contains('`'));
     assert!(wide.contains("Enter resume"));
+    assert!(wide.contains(" · "));
+    assert!(wide.contains('┬'));
+    assert!(wide.contains('┴'));
 
     // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
     let narrow_list = render_to_string(&app, 80, 16);
@@ -127,6 +133,8 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     assert!(wide.contains("[fork]"));
     assert!(wide.contains("1 msg"));
     assert!(wide.contains("…/c/ox"));
+    assert!(wide.contains(" | "));
+    assert!(wide.contains("---+---"));
 
     // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
     type_text(&mut app, "s-empty");
@@ -200,35 +208,35 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(short_page, 3);
+    assert_eq!(short_page, 2);
 
     app.handle_key(key(KeyCode::PageDown));
     let selected_after_short = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_short, 3);
+    assert_eq!(selected_after_short, 2);
 
     _ = render_to_string(&app, 100, 20);
     let tall_page = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(tall_page, 9);
+    assert_eq!(tall_page, 8);
 
     app.handle_key(key(KeyCode::PageDown));
     let selected_after_tall = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_tall, 12);
+    assert_eq!(selected_after_tall, 10);
 
     app.handle_key(key(KeyCode::PageUp));
     let selected_after_up = match app.fullscreen() {
         Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
         _ => panic!("expected FullscreenMode::Resume"),
     };
-    assert_eq!(selected_after_up, 3);
+    assert_eq!(selected_after_up, 2);
 }
 
 #[test]

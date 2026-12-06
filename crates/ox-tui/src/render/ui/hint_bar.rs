@@ -19,21 +19,25 @@ impl<'a> HintItem<'a> {
     }
 }
 
+/// Separator placed between adjacent items in hint bars and metadata rows.
+pub(super) const fn hint_separator(ascii: bool) -> &'static str {
+    if ascii { " | " } else { " · " }
+}
+
 /// Fits an optional leading prefix span and as many prioritized hint items as cleanly fit within
 /// `max_width` display columns.
 ///
 /// The prefix is always shown (truncated with `…` or `...` if it alone exceeds `max_width`).
 /// Remaining items are selected in ascending `priority` order (ties broken by slice order) and
-/// emitted in their original slice order, separated by `separator`.
+/// emitted in their original slice order, separated by [`hint_separator`].
 pub(super) fn fit_hint_bar(
     prefix: Option<(&str, Style)>,
     items: &[HintItem<'_>],
-    separator: &str,
     hint_style: Style,
     max_width: usize,
     ascii: bool,
 ) -> Line<'static> {
-    fit_hint_bar_with_rects(prefix, items, separator, hint_style, max_width, ascii).0
+    fit_hint_bar_with_rects(prefix, items, hint_style, max_width, ascii).0
 }
 
 /// Fits a hint bar like [`fit_hint_bar`] and returns `(item_index, x_offset, width)` display
@@ -41,7 +45,6 @@ pub(super) fn fit_hint_bar(
 pub(super) fn fit_hint_bar_with_rects(
     prefix: Option<(&str, Style)>,
     items: &[HintItem<'_>],
-    separator: &str,
     hint_style: Style,
     max_width: usize,
     ascii: bool,
@@ -50,6 +53,7 @@ pub(super) fn fit_hint_bar_with_rects(
         return (Line::default(), Vec::new());
     }
 
+    let separator = hint_separator(ascii);
     let mut spans = Vec::new();
     let mut used = 0usize;
     let has_prefix = if let Some((prefix_text, prefix_style)) = prefix {
@@ -150,7 +154,7 @@ mod tests {
         ];
 
         for (width, expected) in cases {
-            let line = fit_hint_bar(prefix, &items, " · ", Style::default(), width, false);
+            let line = fit_hint_bar(prefix, &items, Style::default(), width, false);
             let actual = line_text(&line);
             assert_eq!(actual, expected, "width={width}");
             assert!(actual.width() <= width, "width={width}, actual={actual:?}");
@@ -180,7 +184,7 @@ mod tests {
         ];
 
         for (width, expected) in cases {
-            let line = fit_hint_bar(None, &items, " | ", Style::default(), width, true);
+            let line = fit_hint_bar(None, &items, Style::default(), width, true);
             let actual = line_text(&line);
             assert_eq!(actual, expected, "width={width}");
             assert!(actual.width() <= width, "width={width}, actual={actual:?}");

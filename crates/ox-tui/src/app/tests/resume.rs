@@ -176,18 +176,16 @@ fn resume_picker_paging_and_preview_formatting() {
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-    // Filter to s-7 so preview deterministically loads its multi-line messages.
+    // Filter to s-7 so preview deterministically loads its multi-line messages as transcript entries.
     type_text(&mut app, "s-7");
     let state = resume_state(&app);
-    assert!(state.preview_lines.iter().any(|l| l == "You: line one"));
-    assert!(state.preview_lines.iter().any(|l| l == "  line two"));
-    assert!(
-        state
-            .preview_lines
-            .iter()
-            .any(|l| l == "Assistant: reply one")
+    assert_eq!(
+        state.preview_entries,
+        vec![
+            TranscriptEntry::User("line one\nline two".into()),
+            TranscriptEntry::Assistant("reply one\nreply two".into()),
+        ]
     );
-    assert!(state.preview_lines.iter().any(|l| l == "  reply two"));
 
     // Clear query to restore all 7 sessions before paging.
     app.handle_key(key(KeyCode::Esc));

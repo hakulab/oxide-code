@@ -8,13 +8,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar_with_rects};
+use super::hint_bar::{HintItem, fit_hint_bar_with_rects, hint_separator};
+use super::transcript::render_preview_entries;
 use super::{
     bordered_block, inset_horizontal, list_item_prefix, search_icon_prefix, visible_window,
 };
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
-use crate::render::markdown::render_markdown_with_base_style;
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
@@ -51,8 +51,20 @@ pub(super) fn render_resume(
         render: ctx,
         config,
     };
-    let [search_area, body_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content_area);
+    let (search_area, top_divider, body_area, bottom_divider) = if content_area.height >= 4 {
+        let [search, top, body, bottom] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(content_area);
+        (search, Some(top), body, Some(bottom))
+    } else {
+        let [search, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content_area);
+        (search, None, body, None)
+    };
 
     let filtered = state.filtered_sessions(app.cwd());
     let selected_idx = if filtered.is_empty() {
@@ -64,19 +76,79 @@ pub(super) fn render_resume(
 
     render_search_bar(view, filtered.len(), frame, search_area, hits);
 
-    if body_area.width >= WIDE_SPLIT_MIN_WIDTH {
+    let junction_x = if body_area.width >= WIDE_SPLIT_MIN_WIDTH {
         let [list_area, preview_area] =
             Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
                 .areas(body_area);
         render_session_list(view, &filtered, selected_idx, frame, list_area, hits);
         render_preview_pane(view, selected_session, true, frame, preview_area, hits);
+        Some(preview_area.x)
     } else if state.show_preview {
         render_preview_pane(view, selected_session, false, frame, body_area, hits);
+        None
     } else {
         render_session_list(view, &filtered, selected_idx, frame, body_area, hits);
+        None
+    };
+
+    if let Some(area) = top_divider {
+        render_horizontal_divider(view, junction_x, true, frame, area);
+    }
+    if let Some(area) = bottom_divider {
+        render_horizontal_divider(view, junction_x, false, frame, area);
     }
 
     render_resume_footer(view, body_area.width, frame, footer_area, hits);
+}
+
+fn render_horizontal_divider(
+    view: ResumeRenderCtx<'_>,
+    junction_x: Option<u16>,
+    top: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let inner = inset_horizontal(area, view.config.layout.padding_x);
+    let inner_width = usize::from(inner.width);
+    if inner_width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let ascii = view.config.glyphs.is_ascii();
+    let rule = if ascii { '-' } else { '─' };
+    let junction = if ascii {
+        '+'
+    } else if top {
+        '┬'
+    } else {
+        '┴'
+    };
+
+    let split_col = junction_x
+        .filter(|&x| x >= inner.x && x < inner.x.saturating_add(inner.width))
+        .map(|x| usize::from(x - inner.x));
+
+    let text: String = if let Some(col) = split_col {
+        let mut s = String::with_capacity(inner_width * rule.len_utf8());
+        for _ in 0..col {
+            s.push(rule);
+        }
+        s.push(junction);
+        for _ in (col + 1)..inner_width {
+            s.push(rule);
+        }
+        s
+    } else {
+        std::iter::repeat_n(rule, inner_width).collect()
+    };
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            text,
+            view.render.theme.chrome.border,
+        ))),
+        inner,
+    );
 }
 
 fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
@@ -226,7 +298,7 @@ fn render_session_list(
 
     let range = visible_window(filtered.len(), selected_idx, max_rows);
     let now = now_millis();
-    let sep = &view.config.glyphs.status_separator;
+    let sep = hint_separator(ascii);
     let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
     let meta_indent = list_item_prefix(false, gutter_width);
     let mut lines = Vec::with_capacity(range.len() * 2);
@@ -384,46 +456,18 @@ fn render_preview_pane(
         Line::from(""),
     ];
 
-    if view.state.preview_lines.is_empty() {
+    if view.state.preview_entries.is_empty() {
         lines.push(Line::from(Span::styled(
             "No messages in this session yet.",
             view.render.theme.chrome.muted,
         )));
     } else {
-        let width_opt = (inner.width > 0).then_some(inner.width);
-        let ascii = view.config.glyphs.is_ascii();
-        for line in &view.state.preview_lines {
-            if line.is_empty() {
-                lines.push(Line::default());
-                continue;
-            }
-            let (prefix, body, base_style) = if let Some(rest) = line.strip_prefix("You: ") {
-                ("You: ", rest, view.render.theme.overlay.title)
-            } else if let Some(rest) = line.strip_prefix("Assistant: ") {
-                ("Assistant: ", rest, view.render.theme.chrome.muted)
-            } else if let Some(rest) = line.strip_prefix("  ") {
-                ("  ", rest, view.render.theme.chrome.muted)
-            } else {
-                ("", line.as_str(), view.render.theme.chrome.muted)
-            };
-            let mut rendered = render_markdown_with_base_style(
-                body,
-                base_style,
-                view.render.theme,
-                width_opt,
-                ascii,
-            );
-            if !prefix.is_empty() {
-                if let Some(first) = rendered.first_mut() {
-                    first
-                        .spans
-                        .insert(0, Span::styled(prefix.to_owned(), base_style));
-                } else {
-                    rendered.push(Line::from(Span::styled(prefix.to_owned(), base_style)));
-                }
-            }
-            lines.extend(rendered);
-        }
+        lines.extend(render_preview_entries(
+            &view.state.preview_entries,
+            view.render,
+            view.config,
+            inner.width,
+        ));
     }
 
     let wrapped = wrap_lines(&lines, usize::from(inner.width));
@@ -551,7 +595,6 @@ fn render_resume_footer(
     let (line, item_rects) = fit_hint_bar_with_rects(
         None,
         &items,
-        &view.config.glyphs.status_separator,
         view.render.theme.chrome.muted,
         inner_width,
         ascii,
