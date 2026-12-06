@@ -339,8 +339,8 @@ mod tests {
         ] {
             harness.send_rpc(id, method, params).await?;
             let resp = harness.read().await?;
-            assert_eq!(resp["id"], id, "method `{method}`");
-            assert_eq!(resp["error"]["code"], expected_code, "method `{method}`");
+            assert_eq!(resp["id"], id, "id {id} ({method})");
+            assert_eq!(resp["error"]["code"], expected_code, "id {id} ({method})");
         }
 
         let session_id = harness.new_session(9).await?;
