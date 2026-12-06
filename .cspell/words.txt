@@ -22,6 +22,7 @@ libiconv
 libwebp
 magick
 Menlo
+MSVC
 nixfmt
 nixos
 nixpkgs
@@ -47,7 +48,9 @@ ssize
 stdenv
 substituters
 syntect
+taiki
 taplo
+tomllib
 tspan
 unpoisoned
 usize
