@@ -167,33 +167,18 @@ fn read_clipboard_with(
     local_reader()
 }
 
-fn decode_clipboard_payload(mime: &str, bytes: Vec<u8>) -> Result<ClipboardContent> {
-    let base_mime = mime
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if base_mime.starts_with("image/") {
-        let sniffed = infer_media_type(None, &bytes);
-        if !matches!(
-            sniffed.as_str(),
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-        ) {
-            bail!("clipboard image payload has unrecognized magic bytes (declared {base_mime})");
-        }
-        return Ok(ClipboardContent::Image {
-            media_type: sniffed,
-            bytes,
-        });
+fn decode_clipboard_image(declared_mime: &str, bytes: Vec<u8>) -> Result<ClipboardContent> {
+    let sniffed = infer_media_type(None, &bytes);
+    if !matches!(
+        sniffed.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        bail!("clipboard image payload has unrecognized magic bytes (declared {declared_mime})");
     }
-
-    if base_mime.starts_with("text/") {
-        let text = String::from_utf8(bytes).context("clipboard text payload is not valid UTF-8")?;
-        return Ok(ClipboardContent::Text(text));
-    }
-
-    bail!("unsupported clipboard MIME type `{mime}`")
+    Ok(ClipboardContent::Image {
+        media_type: sniffed,
+        bytes,
+    })
 }
 
 /// Reads an image or plain text from the host OS clipboard using standard OS CLI tools.
@@ -306,7 +291,7 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
         return Ok(None);
     }
 
-    Ok(Some(decode_clipboard_payload(&declared, bytes)?))
+    Ok(Some(decode_clipboard_image(&declared, bytes)?))
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -382,7 +367,7 @@ fn read_wayland_clipboard_with(
         let (ok, stdout) = run("wl-paste", &["--no-newline", "--type", mime])
             .context("failed to invoke `wl-paste` for image")?;
         if ok && !stdout.is_empty() {
-            return Ok(Some(decode_clipboard_payload(mime, stdout)?));
+            return Ok(Some(decode_clipboard_image(mime, stdout)?));
         }
     }
 
@@ -410,7 +395,7 @@ fn read_x11_clipboard_with(
         let (ok, stdout) = run("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
             .context("failed to invoke `xclip` for image")?;
         if ok && !stdout.is_empty() {
-            return Ok(Some(decode_clipboard_payload(mime, stdout)?));
+            return Ok(Some(decode_clipboard_image(mime, stdout)?));
         }
     }
 
@@ -447,7 +432,7 @@ fn read_powershell_clipboard_with(
             let bytes = STANDARD
                 .decode(&b64)
                 .context("invalid base64 image from powershell.exe")?;
-            return decode_clipboard_payload("image/png", bytes);
+            return decode_clipboard_image("image/png", bytes);
         }
     }
 
@@ -608,8 +593,23 @@ mod tests {
                 .expect_err("ssh should fail");
         let msg = ssh_err.to_string();
         assert!(msg.contains("SSH"));
-        assert!(!msg.contains("OX_CLIPBOARD_SOCK"));
-        assert!(!msg.contains("clip-serve"));
+        assert!(msg.contains("data:image/...;base64,..."));
+    }
+
+    #[test]
+    fn decode_clipboard_image_sniffs_valid_images_and_rejects_invalid_magic() {
+        let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+        assert_eq!(
+            decode_clipboard_image("image/png", png.clone()).expect("valid png"),
+            ClipboardContent::Image {
+                media_type: "image/png".into(),
+                bytes: png,
+            }
+        );
+
+        let err = decode_clipboard_image("image/png", b"not-an-image".to_vec())
+            .expect_err("invalid magic bytes must fail");
+        assert!(err.to_string().contains("unrecognized magic bytes"));
     }
 
     #[test]
