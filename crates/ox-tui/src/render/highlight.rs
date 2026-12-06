@@ -70,14 +70,14 @@ impl HighlightToken {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct ActiveSyntax {
     parse_state: ParseState,
     scope_stack: ScopeStack,
 }
 
 /// Cross-line parser state carried across lines of a single fenced code block.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct HighlightState {
     active: Option<ActiveSyntax>,
     line_buf: String,

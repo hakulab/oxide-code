@@ -384,7 +384,7 @@ mod tests {
 
         let cases = [
             (
-                "short styled line",
+                "short styled line omits empty spans",
                 Line::from(vec![
                     Span::styled("alpha", bold),
                     Span::raw(""),
@@ -393,35 +393,57 @@ mod tests {
                 .style(line_style)
                 .alignment(Alignment::Center),
                 WrapOptions::new(20),
-                vec!["alpha beta"],
+                vec![vec![("alpha", bold), (" beta", accent)]],
             ),
             (
                 "exact width with indent",
                 Line::from(Span::styled("12345678", bold)),
                 WrapOptions::new(10).initial_indent(gutter.clone()),
-                vec!["▎ 12345678"],
+                vec![vec![("▎ ", accent), ("12345678", bold)]],
+            ),
+            (
+                "exact width cjk with indent",
+                Line::from(Span::styled("你好世界", bold)),
+                WrapOptions::new(10).initial_indent(gutter.clone()),
+                vec![vec![("▎ ", accent), ("你好世界", bold)]],
             ),
             (
                 "trailing spaces trimmed like textwrap",
                 Line::from(Span::styled("hello   ", bold)),
                 WrapOptions::new(20).initial_indent(gutter.clone()),
-                vec!["▎ hello"],
+                vec![vec![("▎ ", accent), ("hello", bold)]],
+            ),
+            (
+                "tab control char falls back to textwrap",
+                Line::from(Span::styled("a\tb", bold)),
+                WrapOptions::new(20).initial_indent(gutter.clone()),
+                vec![vec![("▎ ", accent), ("a\tb", bold)]],
             ),
             (
                 "embedded newline splits like textwrap",
                 Line::from(Span::styled("one\ntwo", bold)),
                 WrapOptions::new(20).initial_indent(gutter),
-                vec!["▎ one", "two"],
+                vec![vec![("▎ ", accent), ("one", bold)], vec![("two", bold)]],
             ),
         ];
 
-        for (name, line, options, expected) in cases {
+        for (name, line, options, expected_rows) in cases {
             let wrapped = wrap_line(&line, &options);
-            let texts: Vec<String> = wrapped.iter().map(line_text).collect();
+            let actual_rows: Vec<Vec<(&str, Style)>> = wrapped
+                .iter()
+                .map(|row| {
+                    row.spans
+                        .iter()
+                        .map(|span| (span.content.as_ref(), span.style))
+                        .collect()
+                })
+                .collect();
 
-            assert_eq!(texts, expected, "{name}");
-            assert_eq!(wrapped[0].style, line.style, "{name}: line style");
-            assert_eq!(wrapped[0].alignment, line.alignment, "{name}: alignment");
+            assert_eq!(actual_rows, expected_rows, "{name}");
+            for row in &wrapped {
+                assert_eq!(row.style, line.style, "{name}: line style");
+                assert_eq!(row.alignment, line.alignment, "{name}: alignment");
+            }
         }
     }
 
