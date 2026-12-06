@@ -7,6 +7,8 @@ mod input;
 mod render;
 mod runner;
 mod style;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod transcript;
 
 pub use app::{

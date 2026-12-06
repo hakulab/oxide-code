@@ -1,7 +1,7 @@
 use crossterm::event::KeyCode;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{key, render_buffer, render_to_string, row_string, type_text};
+use super::{key, render_buffer, render_to_string, row_text, type_text};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
@@ -61,9 +61,9 @@ fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
     let buf = render_buffer(&app, 90, 16);
 
     let msg_y = (0..buf.area.height)
-        .find(|&y| row_string(&buf, y).contains("Allow bash to run"))
+        .find(|&y| row_text(&buf, y).contains("Allow bash to run"))
         .expect("rendered confirm message row");
-    let msg_line = row_string(&buf, msg_y);
+    let msg_line = row_text(&buf, msg_y);
     assert!(
         !msg_line.contains('`'),
         "confirm message should not show raw backticks:\n{msg_line}"
@@ -314,9 +314,9 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     let muted_style = app.theme().chrome.muted;
 
     let selected_y = (0..buf.area.height)
-        .find(|&y| row_string(&buf, y).contains("> [cmd]"))
+        .find(|&y| row_text(&buf, y).contains("> [cmd]"))
         .expect("selected completion row");
-    let selected_line = row_string(&buf, selected_y);
+    let selected_line = row_text(&buf, selected_y);
     let tag = "[cmd]";
     let tag_x = u16::try_from(selected_line.find(tag).expect("source tag on selected row"))
         .expect("column fits in u16");
@@ -339,11 +339,11 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
 
     let unselected_y = (0..buf.area.height)
         .find(|&y| {
-            let line = row_string(&buf, y);
+            let line = row_text(&buf, y);
             line.contains("  [skill]") && !line.contains("> [skill]")
         })
         .expect("unselected completion row");
-    let unselected_line = row_string(&buf, unselected_y);
+    let unselected_line = row_text(&buf, unselected_y);
     let unselected_tag_x = u16::try_from(
         unselected_line
             .find("[skill]")

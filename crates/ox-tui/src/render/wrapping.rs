@@ -235,10 +235,7 @@ mod tests {
     use ratatui::text::{Line, Span};
 
     use super::{WrapOptions, truncate_to_width, wrap_line, wrap_lines, wrap_raw_line_ranges};
-
-    fn line_text(line: &Line<'_>) -> String {
-        line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
+    use crate::test_support::line_text;
 
     #[test]
     fn wrap_raw_line_ranges_handles_ascii_words_and_mid_word_breaks() {
