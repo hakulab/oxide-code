@@ -3,9 +3,14 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+#[cfg(any(unix, test))]
+use anyhow::Context as _;
+use anyhow::{Result, anyhow, bail};
+#[cfg(any(unix, test))]
 use serde_json::{Value, json};
+#[cfg(any(unix, test))]
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 /// Resolves the MCP Unix socket path from `--socket` or `OX_MCP_SOCK`.
@@ -16,6 +21,7 @@ pub(crate) fn resolve_socket_path(socket: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 /// Lists available MCP tools over the given Unix socket.
+#[cfg(unix)]
 pub(crate) async fn run_mcp_list(
     socket: &Path,
     json_output: bool,
@@ -51,7 +57,22 @@ pub(crate) async fn run_mcp_list(
     Ok(())
 }
 
+/// Returns an error on non-Unix platforms where Unix domain sockets are unavailable.
+#[cfg(not(unix))]
+#[expect(clippy::unused_async, reason = "matches the async Unix signature")]
+pub(crate) async fn run_mcp_list(
+    socket: &Path,
+    _json_output: bool,
+    _stdout: impl Write,
+) -> Result<()> {
+    bail!(
+        "Unix domain sockets are not supported on this platform: {}",
+        socket.display()
+    )
+}
+
 /// Calls a single MCP tool over the given Unix socket and writes its output to `stdout`.
+#[cfg(unix)]
 pub(crate) async fn run_mcp_call(
     socket: &Path,
     tool: &str,
@@ -96,7 +117,24 @@ pub(crate) async fn run_mcp_call(
     Ok(())
 }
 
+/// Returns an error on non-Unix platforms where Unix domain sockets are unavailable.
+#[cfg(not(unix))]
+#[expect(clippy::unused_async, reason = "matches the async Unix signature")]
+pub(crate) async fn run_mcp_call(
+    socket: &Path,
+    _tool: &str,
+    _arguments: Option<&str>,
+    _stdin: impl Read,
+    _stdout: impl Write,
+) -> Result<()> {
+    bail!(
+        "Unix domain sockets are not supported on this platform: {}",
+        socket.display()
+    )
+}
+
 /// Parses tool arguments from an inline JSON string or stdin when omitted or `-`.
+#[cfg(any(unix, test))]
 fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value> {
     let source = match raw {
         Some(arg) if arg != "-" => arg.to_owned(),
@@ -124,6 +162,7 @@ fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value
 }
 
 /// Sends a single NDJSON JSON-RPC 2.0 request and returns the `result` payload.
+#[cfg(any(unix, test))]
 async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Result<Value>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -175,6 +214,7 @@ where
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    #[cfg(unix)]
     use tokio::net::UnixListener;
 
     use super::*;
@@ -260,6 +300,7 @@ mod tests {
         server_task.await.expect("server");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn run_mcp_list_and_call_work_over_unix_socket() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -338,5 +379,20 @@ mod tests {
         assert!(err.to_string().contains("tool failed"));
 
         server_task.await.expect("server");
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn run_mcp_commands_report_unsupported_on_non_unix() {
+        let sock = Path::new("mcp.sock");
+        let list_err = run_mcp_list(sock, false, Vec::new())
+            .await
+            .expect_err("list should fail on non-Unix");
+        assert!(list_err.to_string().contains("not supported"));
+
+        let call_err = run_mcp_call(sock, "demo__echo", Some("{}"), &b""[..], Vec::new())
+            .await
+            .expect_err("call should fail on non-Unix");
+        assert!(call_err.to_string().contains("not supported"));
     }
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,8 +13,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::Mutex;
+#[cfg(unix)]
+use tokio::sync::oneshot;
 
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
@@ -386,7 +390,9 @@ where
 ///
 /// The socket file permissions are restricted to `0o600` after binding. Callers should place
 /// `listen_path` inside a private directory with `0o700` permissions so other local users cannot
-/// connect between `bind` and `chmod`.
+/// connect between `bind` and `chmod`. On non-Unix platforms, passing `Some(_)` returns
+/// [`std::io::ErrorKind::Unsupported`].
+#[cfg(unix)]
 pub async fn serve_with_socket<R, W>(
     reader: R,
     writer: W,
@@ -400,6 +406,36 @@ where
     serve_with_socket_ready(reader, writer, config, listen_path, None).await
 }
 
+/// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio, rejecting Unix socket paths on non-Unix
+/// platforms.
+#[cfg(not(unix))]
+pub async fn serve_with_socket<R, W>(
+    reader: R,
+    writer: W,
+    config: McpConfig,
+    listen_path: Option<PathBuf>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if let Some(path) = listen_path {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "Unix domain sockets are not supported on this platform: {}",
+                path.display()
+            ),
+        ));
+    }
+
+    let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
+    let stdio_result = serve_connection(reader, writer, Arc::clone(&bridge), true).await;
+    bridge.lock().await.shutdown().await;
+    stdio_result
+}
+
+#[cfg(unix)]
 async fn serve_with_socket_ready<R, W>(
     reader: R,
     writer: W,
@@ -468,12 +504,14 @@ where
     Ok(())
 }
 
+#[cfg(unix)]
 struct UnixSocketServer {
     _guard: SocketGuard,
     accept_task: tokio::task::JoinHandle<()>,
     tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
 }
 
+#[cfg(unix)]
 impl UnixSocketServer {
     fn start(
         path: PathBuf,
@@ -535,8 +573,10 @@ impl UnixSocketServer {
 }
 
 /// Removes a Unix domain socket file when dropped.
+#[cfg(unix)]
 struct SocketGuard(PathBuf);
 
+#[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.0);
@@ -546,7 +586,9 @@ impl Drop for SocketGuard {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    #[cfg(unix)]
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    #[cfg(unix)]
     use tokio::net::UnixStream;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -910,6 +952,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn serve_with_socket_rejects_socket_shutdown_and_sets_permissions() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1013,5 +1056,21 @@ mod tests {
             .expect("server task")
             .expect("serve_with_socket succeeds");
         assert!(!sock_path.exists(), "socket file should be removed on exit");
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn serve_with_socket_rejects_listen_path_on_non_unix() {
+        let (stdio_server, _stdio_client) = tokio::io::duplex(64);
+        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(64);
+        let err = serve_with_socket(
+            stdio_server,
+            stdio_out_server,
+            McpConfig::default(),
+            Some(PathBuf::from("mcp.sock")),
+        )
+        .await
+        .expect_err("Unix sockets should be rejected on non-Unix platforms");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
     }
 }

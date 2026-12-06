@@ -1,5 +1,7 @@
 //! End-to-end Unix socket integration test for `ox-plugin-mcp --listen` and `ox mcp`.
 
+#![cfg(unix)]
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
