@@ -831,9 +831,9 @@ impl SessionStore {
     ) -> Result<String, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let new_id = fork_session_in_tx(&tx, source_id, up_to_seq, now)?;
+        let record = fork_session_in_tx(&tx, source_id, up_to_seq, now)?;
         tx.commit()?;
-        Ok(new_id)
+        Ok(record.id)
     }
 
     /// Creates a new session forked from `session_id` up to and including `up_to_seq` and returns
@@ -845,17 +845,7 @@ impl SessionStore {
     ) -> Result<SessionRecord, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let new_id = fork_session_in_tx(&tx, session_id, Some(up_to_seq), now)?;
-        let record = tx.query_row(
-            indoc! {"
-                SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                       created_at, updated_at
-                FROM sessions
-                WHERE id = ?1
-            "},
-            params![new_id],
-            row_to_session,
-        )?;
+        let record = fork_session_in_tx(&tx, session_id, Some(up_to_seq), now)?;
         tx.commit()?;
         Ok(record)
     }
@@ -882,9 +872,9 @@ impl SessionStore {
             });
         }
         let target_seq = resolve_user_turn_seq(&tx, source_id, user_turn_index)?;
-        let new_id = fork_session_in_tx(&tx, source_id, Some(target_seq), now)?;
+        let record = fork_session_in_tx(&tx, source_id, Some(target_seq), now)?;
         tx.commit()?;
-        Ok(new_id)
+        Ok(record.id)
     }
 
     fn initialize(mut conn: Connection) -> Result<Self, SessionError> {
@@ -994,7 +984,7 @@ fn fork_session_in_tx(
     source_id: &str,
     up_to_seq: Option<i64>,
     now: i64,
-) -> Result<String, SessionError> {
+) -> Result<SessionRecord, SessionError> {
     let source: Option<(String, String, String)> = tx
         .query_row(
             "SELECT title, model, working_dir FROM sessions WHERE id = ?1",
@@ -1059,7 +1049,16 @@ fn fork_session_in_tx(
         )?;
     }
 
-    Ok(new_id)
+    Ok(SessionRecord {
+        id: new_id,
+        title,
+        model,
+        working_dir,
+        parent_session_id: Some(source_id.to_owned()),
+        forked_from_seq: effective_seq,
+        created_at: now,
+        updated_at: now,
+    })
 }
 
 fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {

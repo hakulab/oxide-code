@@ -197,6 +197,18 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
         })
     );
 
+    let special_id = r#"s&"1"<2>"#;
+    let escaped = attach_archive_pointer(&format!("{plain}\n"), special_id, 0, 3);
+    assert!(escaped.contains(r#"session="s&amp;&quot;1&quot;&lt;2&gt;""#));
+    assert_eq!(
+        parse_compaction_summary(&escaped),
+        Some(CompactionSummaryView {
+            summary: "## Goal\nShip compaction epochs.".to_owned(),
+            archived_session_id: Some(special_id.to_owned()),
+            archived_seq_range: Some((0, 3)),
+        })
+    );
+
     let dot_dot = indoc! {r#"
         <compaction-summary>
         Summary body

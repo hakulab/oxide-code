@@ -260,46 +260,41 @@ pub(crate) fn run_sessions_show(
     args: &SessionShowArgs,
     mut stdout: impl Write,
 ) -> Result<()> {
+    let id = &args.id;
     let session = store
-        .get_session(&args.id)
-        .with_context(|| format!("failed to load session {}", args.id))?;
+        .get_session(id)
+        .with_context(|| format!("failed to load session {id}"))?;
     if session.is_none() {
-        bail!("session not found: {}", args.id);
+        bail!("session not found: {id}");
     }
 
     let messages = if args.full {
         store
-            .load_messages(&args.id)
-            .with_context(|| format!("failed to load messages for session {}", args.id))?
+            .load_messages(id)
+            .with_context(|| format!("failed to load messages for session {id}"))?
             .into_iter()
             .map(|stored| stored.message)
             .collect()
     } else if let Some(epoch_num) = args.epoch {
         let epochs = store
-            .list_session_epochs(&args.id)
-            .with_context(|| format!("failed to list epochs for session {}", args.id))?;
+            .list_session_epochs(id)
+            .with_context(|| format!("failed to list epochs for session {id}"))?;
         if epochs.is_empty() {
-            bail!("session {} has no epochs", args.id);
+            bail!("session {id} has no epochs");
         }
         let Some(epoch) = epochs.iter().find(|e| e.epoch_index == epoch_num) else {
-            bail!(
-                "invalid epoch {epoch_num} for session {} (available: 1..={})",
-                args.id,
-                epochs.len()
-            );
+            let available = epochs.len();
+            bail!("invalid epoch {epoch_num} for session {id} (available: 1..={available})");
         };
         store
-            .load_epoch_messages(&args.id, epoch.start_seq, epoch.end_seq)
+            .load_epoch_messages(id, epoch.start_seq, epoch.end_seq)
             .with_context(|| {
-                format!(
-                    "failed to load epoch {epoch_num} messages for session {}",
-                    args.id
-                )
+                format!("failed to load epoch {epoch_num} messages for session {id}")
             })?
     } else {
         store
-            .load_active_messages(&args.id)
-            .with_context(|| format!("failed to load active messages for session {}", args.id))?
+            .load_active_messages(id)
+            .with_context(|| format!("failed to load active messages for session {id}"))?
     };
 
     let needle = args.grep.as_deref().map(str::to_lowercase);

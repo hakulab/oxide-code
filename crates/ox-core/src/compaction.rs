@@ -744,14 +744,29 @@ pub(crate) fn attach_archive_pointer(
     start_seq: i64,
     end_seq: i64,
 ) -> String {
+    let escaped_id = escape_xml_attr(session_id);
     let pointer = format!(
-        r#"<archived-transcript session="{session_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {session_id} --full" />"#
+        r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
     );
-    let Some(prefix) = summary.strip_suffix(SUMMARY_CLOSE_TAG) else {
+    let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
         return format!("{summary}\n\n{pointer}");
     };
     let prefix = prefix.trim_end();
     format!("{prefix}\n\n{pointer}\n{SUMMARY_CLOSE_TAG}")
+}
+
+fn escape_xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn format_xml_block(tag: &str, body: &str) -> String {
@@ -782,14 +797,14 @@ struct ArchivedTranscriptPointer {
 }
 
 fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptPointer> {
-    let start = text.find(ARCHIVED_TRANSCRIPT_PREFIX)?;
+    let start = text.rfind(ARCHIVED_TRANSCRIPT_PREFIX)?;
     let rest = &text[start..];
     let close_offset = rest.find("/>")?;
     let end = start + close_offset + 2;
     let tag = &text[start..end];
 
-    let session_id = extract_xml_attr(tag, "session").map(ToOwned::to_owned);
-    let seq_range = extract_xml_attr(tag, "seq").and_then(parse_seq_range);
+    let session_id = extract_xml_attr(tag, "session");
+    let seq_range = extract_xml_attr(tag, "seq").and_then(|raw| parse_seq_range(&raw));
     Some(ArchivedTranscriptPointer {
         start,
         end,
@@ -798,12 +813,43 @@ fn extract_archived_transcript_pointer(text: &str) -> Option<ArchivedTranscriptP
     })
 }
 
-fn extract_xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
     let marker = format!(r#"{name}=""#);
     let start = tag.find(&marker)? + marker.len();
     let end = tag[start..].find('"')? + start;
     let value = &tag[start..end];
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() {
+        None
+    } else {
+        Some(unescape_xml_attr(value))
+    }
+}
+
+fn unescape_xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {

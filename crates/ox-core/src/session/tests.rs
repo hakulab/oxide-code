@@ -1006,6 +1006,22 @@ fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
     );
     assert!(multi[2].is_current);
     assert_eq!(multi[2].first_user_preview.as_deref(), Some("third task"));
+
+    store
+        .record_compaction(
+            "s-epochs",
+            3,
+            "<compaction-summary>\nSummary two revised\n</compaction-summary>",
+            "manual",
+        )
+        .unwrap();
+
+    let deduped = store.list_session_epochs("s-epochs").unwrap();
+    assert_eq!(deduped.len(), 3);
+    assert_eq!(
+        deduped[1].summary_preview.as_deref(),
+        Some("Summary two revised")
+    );
 }
 
 #[test]
