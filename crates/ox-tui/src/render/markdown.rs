@@ -16,7 +16,7 @@ pub use self::cache::{
 use self::links::push_autolinked_spans;
 pub use self::links::{Hyperlink, extract_links, format_osc8};
 use self::table::{ParsedTable, render_table};
-use crate::render::highlight::{HighlightState, highlight_code_line};
+use crate::render::highlight::HighlightState;
 use crate::style::theme::Theme;
 
 /// Horizontal rule glyph repeated for Markdown thematic breaks.
@@ -169,7 +169,6 @@ struct ListState {
 
 struct CodeBlockState {
     lang: String,
-    highlight_state: HighlightState,
     buffer: String,
 }
 
@@ -504,13 +503,12 @@ impl<'a> MarkdownRenderer<'a> {
         self.push_line(spans);
         self.code_block = Some(CodeBlockState {
             lang,
-            highlight_state: HighlightState::default(),
             buffer: String::new(),
         });
     }
 
     fn finish_code_block(&mut self) {
-        let Some(mut code_block) = self.code_block.take() else {
+        let Some(code_block) = self.code_block.take() else {
             return;
         };
         let body = code_block
@@ -519,15 +517,11 @@ impl<'a> MarkdownRenderer<'a> {
             .unwrap_or(&code_block.buffer);
         if !body.is_empty() {
             let gutter = self.code_block_gutter_span();
+            let mut highlight_state = HighlightState::for_lang(&code_block.lang);
             for raw_line in body.split('\n') {
                 let mut spans = self.blockquote_prefix_spans();
                 spans.push(gutter.clone());
-                spans.extend(highlight_code_line(
-                    raw_line,
-                    &code_block.lang,
-                    &mut code_block.highlight_state,
-                    self.theme,
-                ));
+                spans.extend(highlight_state.highlight_line(raw_line, self.theme));
                 self.push_line(spans);
             }
         }

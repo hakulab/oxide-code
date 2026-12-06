@@ -70,75 +70,76 @@ impl HighlightToken {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct ActiveSyntax {
-    name: String,
     parse_state: ParseState,
     scope_stack: ScopeStack,
 }
 
 /// Cross-line parser state carried across lines of a single fenced code block.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct HighlightState {
     active: Option<ActiveSyntax>,
+    line_buf: String,
 }
 
-/// Highlights a single line of a fenced code block using `lang` and cross-line `state`.
-///
-/// Falls back to a single `theme.markdown.code_block` span when `lang` is empty, unrecognized, or
-/// the line exceeds `MAX_HIGHLIGHT_LINE_BYTES`.
-pub(crate) fn highlight_code_line(
-    line: &str,
-    lang: &str,
-    state: &mut HighlightState,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    if line.is_empty() || line.len() > MAX_HIGHLIGHT_LINE_BYTES {
-        return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
-    }
-
-    let Some(syntax) = find_syntax(lang) else {
-        return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
-    };
-
-    let active = match state.active.as_mut() {
-        Some(active) if active.name == syntax.name => active,
-        _ => state.active.insert(ActiveSyntax {
-            name: syntax.name.clone(),
+impl HighlightState {
+    /// Initializes syntax highlighting state for the fence language tag `lang`.
+    pub(crate) fn for_lang(lang: &str) -> Self {
+        let active = find_syntax(lang).map(|syntax| ActiveSyntax {
             parse_state: ParseState::new(syntax),
             scope_stack: ScopeStack::new(),
-        }),
-    };
-
-    let mut owned = String::with_capacity(line.len() + 1);
-    owned.push_str(line);
-    if !owned.ends_with('\n') {
-        owned.push('\n');
-    }
-
-    let Ok(ops) = active.parse_state.parse_line(&owned, &SYNTAX_SET) else {
-        return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
-    };
-
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut pos = 0;
-
-    for (offset, op) in ops {
-        let clamped = offset.min(line.len());
-        if clamped > pos {
-            let token = classify_scope(&active.scope_stack);
-            push_span(&mut spans, &line[pos..clamped], token.style(theme));
-            pos = clamped;
+        });
+        Self {
+            active,
+            line_buf: String::new(),
         }
-        _ = active.scope_stack.apply(&op);
     }
 
-    if pos < line.len() {
-        let token = classify_scope(&active.scope_stack);
-        push_span(&mut spans, &line[pos..], token.style(theme));
-    }
+    /// Highlights a single line of the code block using this state.
+    ///
+    /// Falls back to a single `theme.markdown.code_block` span when no syntax is active, `line` is
+    /// empty, or `line` exceeds `MAX_HIGHLIGHT_LINE_BYTES`.
+    pub(crate) fn highlight_line(&mut self, line: &str, theme: &Theme) -> Vec<Span<'static>> {
+        if line.is_empty() || line.len() > MAX_HIGHLIGHT_LINE_BYTES {
+            return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
+        }
 
-    spans
+        let Some(active) = self.active.as_mut() else {
+            return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
+        };
+
+        self.line_buf.clear();
+        self.line_buf.reserve(line.len() + 1);
+        self.line_buf.push_str(line);
+        if !self.line_buf.ends_with('\n') {
+            self.line_buf.push('\n');
+        }
+
+        let Ok(ops) = active.parse_state.parse_line(&self.line_buf, &SYNTAX_SET) else {
+            return vec![Span::styled(line.to_owned(), theme.markdown.code_block)];
+        };
+
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut pos = 0;
+
+        for (offset, op) in ops {
+            let clamped = offset.min(line.len());
+            if clamped > pos {
+                let token = classify_scope(&active.scope_stack);
+                push_span(&mut spans, &line[pos..clamped], token.style(theme));
+                pos = clamped;
+            }
+            _ = active.scope_stack.apply(&op);
+        }
+
+        if pos < line.len() {
+            let token = classify_scope(&active.scope_stack);
+            push_span(&mut spans, &line[pos..], token.style(theme));
+        }
+
+        spans
+    }
 }
 
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
@@ -193,20 +194,16 @@ fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
 
 #[cfg(test)]
 mod tests {
-    use super::{HighlightState, MAX_HIGHLIGHT_LINE_BYTES, highlight_code_line};
+    use super::{HighlightState, MAX_HIGHLIGHT_LINE_BYTES};
     use crate::style::theme::Theme;
 
     #[test]
     fn highlights_rust_keywords_types_strings_numbers_comments_and_lifetimes() {
         let theme = Theme::default();
-        let mut state = HighlightState::default();
+        let mut rust_state = HighlightState::for_lang("rust");
 
-        let spans = highlight_code_line(
-            "fn parse<'a>(n: usize) -> Result<String> { // ok",
-            "rust",
-            &mut state,
-            &theme,
-        );
+        let spans =
+            rust_state.highlight_line("fn parse<'a>(n: usize) -> Result<String> { // ok", &theme);
         assert!(
             spans
                 .iter()
@@ -229,12 +226,9 @@ mod tests {
         );
         assert!(!spans.iter().any(|s| s.style == theme.code.string));
 
-        let char_spans = highlight_code_line(
-            r#"let c = 'x'; let s = "hi"; let n = 42;"#,
-            "rs",
-            &mut state,
-            &theme,
-        );
+        let mut rs_state = HighlightState::for_lang("rs");
+        let char_spans =
+            rs_state.highlight_line(r#"let c = 'x'; let s = "hi"; let n = 42;"#, &theme);
         assert!(
             char_spans
                 .iter()
@@ -255,16 +249,16 @@ mod tests {
     #[test]
     fn tracks_multiline_block_comments_across_lines() {
         let theme = Theme::default();
-        let mut state = HighlightState::default();
+        let mut state = HighlightState::for_lang("rust");
 
-        let line1 = highlight_code_line("let x = 1; /* start", "rust", &mut state, &theme);
+        let line1 = state.highlight_line("let x = 1; /* start", &theme);
         assert_eq!(line1.last().map(|s| s.style), Some(theme.code.comment));
 
-        let line2 = highlight_code_line("still comment", "rust", &mut state, &theme);
+        let line2 = state.highlight_line("still comment", &theme);
         assert_eq!(line2.len(), 1);
         assert_eq!(line2[0].style, theme.code.comment);
 
-        let line3 = highlight_code_line("end */ return x;", "rust", &mut state, &theme);
+        let line3 = state.highlight_line("end */ return x;", &theme);
         assert_eq!(line3[0].content, "end */");
         assert_eq!(line3[0].style, theme.code.comment);
         assert!(
@@ -277,10 +271,10 @@ mod tests {
     #[test]
     fn falls_back_to_plain_code_block_for_unknown_or_empty_language() {
         let theme = Theme::default();
-        let mut state = HighlightState::default();
 
         for lang in ["", "unknown-lang"] {
-            let spans = highlight_code_line("fn main() {}", lang, &mut state, &theme);
+            let mut state = HighlightState::for_lang(lang);
+            let spans = state.highlight_line("fn main() {}", &theme);
             assert_eq!(spans.len(), 1);
             assert_eq!(spans[0].content, "fn main() {}");
             assert_eq!(spans[0].style, theme.markdown.code_block);
@@ -290,10 +284,10 @@ mod tests {
     #[test]
     fn bypasses_highlighting_for_lines_exceeding_max_bytes() {
         let theme = Theme::default();
-        let mut state = HighlightState::default();
+        let mut state = HighlightState::for_lang("rust");
         let long_line = format!(r#"let x = "{}";"#, "a".repeat(MAX_HIGHLIGHT_LINE_BYTES));
 
-        let spans = highlight_code_line(&long_line, "rust", &mut state, &theme);
+        let spans = state.highlight_line(&long_line, &theme);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].content, long_line);
         assert_eq!(spans[0].style, theme.markdown.code_block);
@@ -356,8 +350,8 @@ mod tests {
         ];
 
         for (lang, line, keyword, comment, string_lit) in cases {
-            let mut state = HighlightState::default();
-            let spans = highlight_code_line(line, lang, &mut state, &theme);
+            let mut state = HighlightState::for_lang(lang);
+            let spans = state.highlight_line(line, &theme);
 
             if let Some(keyword) = keyword {
                 assert!(
@@ -389,14 +383,9 @@ mod tests {
     #[test]
     fn handles_info_string_attributes_and_multibyte_utf8() {
         let theme = Theme::default();
-        let mut state = HighlightState::default();
+        let mut state = HighlightState::for_lang("rust,no_run");
 
-        let spans = highlight_code_line(
-            r#"fn greet() { let s = "你好"; // 注释"#,
-            "rust,no_run",
-            &mut state,
-            &theme,
-        );
+        let spans = state.highlight_line(r#"fn greet() { let s = "你好"; // 注释"#, &theme);
         assert!(
             spans
                 .iter()
