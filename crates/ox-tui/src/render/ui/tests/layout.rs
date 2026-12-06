@@ -734,3 +734,62 @@ fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
         app.tick_spinner();
     }
 }
+
+#[test]
+fn render_sizes_statusline_slot_for_multiline_external_command_output() {
+    use crate::render::statusline::StatusLineConfig;
+
+    let mut app = App::new("gemini-4-hydrogen")
+        .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
+
+    // Two-line ANSI external statusline allocates 2 bottom rows and renders both lines.
+    app.set_external_statusline(Some(
+        concat!(
+            "\x1b[32m",
+            "ext-row-1\x1b[0m\n",
+            "\x1b[34m",
+            "ext-row-2\x1b[0m\n\n",
+        )
+        .into(),
+    ));
+    let screen_two = render_to_string(&app, 60, 12);
+    let rows_two: Vec<&str> = screen_two.lines().collect();
+    assert_eq!(rows_two.len(), 12);
+    assert!(
+        rows_two[10].starts_with("ext-row-1"),
+        "row 10: {:?}",
+        rows_two[10]
+    );
+    assert!(
+        rows_two[11].starts_with("ext-row-2"),
+        "row 11: {:?}",
+        rows_two[11]
+    );
+
+    // Output exceeding 4 lines caps the statusline slot height at 4 rows.
+    app.set_external_statusline(Some("line-1\nline-2\nline-3\nline-4\nline-5\n\n".into()));
+    let screen_capped = render_to_string(&app, 60, 14);
+    let rows_capped: Vec<&str> = screen_capped.lines().collect();
+    assert_eq!(rows_capped.len(), 14);
+    assert!(
+        rows_capped[10].starts_with("line-1"),
+        "row 10: {:?}",
+        rows_capped[10]
+    );
+    assert!(
+        rows_capped[11].starts_with("line-2"),
+        "row 11: {:?}",
+        rows_capped[11]
+    );
+    assert!(
+        rows_capped[12].starts_with("line-3"),
+        "row 12: {:?}",
+        rows_capped[12]
+    );
+    assert!(
+        rows_capped[13].starts_with("line-4"),
+        "row 13: {:?}",
+        rows_capped[13]
+    );
+    assert!(!screen_capped.contains("line-5"));
+}

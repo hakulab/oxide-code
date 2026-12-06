@@ -20,7 +20,7 @@ use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
 use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
-use crate::render::statusline::render_statusline_with_hits;
+use crate::render::statusline::{render_statusline_with_hits, statusline_height};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -114,6 +114,7 @@ struct LayoutPlanInputs<'a> {
     hint_height: u16,
     has_activity: bool,
     input_height: u16,
+    statusline_height: u16,
 }
 
 /// Renders the configured TUI layout slots and optional inline overlay into `frame`.
@@ -141,6 +142,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         frame.area().width,
     );
     let hint_height = compute_hint_height(app, config, frame.area().width);
+    let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
     } else {
@@ -160,6 +162,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         hint_height,
         has_activity: app.is_busy(),
         input_height,
+        statusline_height,
     });
     let areas = Layout::vertical(constraints).split(frame.area());
 
@@ -379,7 +382,10 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         .map(|slot| match slot {
             ResolvedSlot::Configured(LayoutSlot::Transcript) => Constraint::Min(3),
             ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
-            ResolvedSlot::Configured(LayoutSlot::Header | LayoutSlot::Statusline)
+            ResolvedSlot::Configured(LayoutSlot::Statusline) => {
+                Constraint::Length(inputs.statusline_height)
+            }
+            ResolvedSlot::Configured(LayoutSlot::Header)
             | ResolvedSlot::SubagentStrip
             | ResolvedSlot::ActivityIndicator => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
