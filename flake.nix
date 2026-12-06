@@ -171,6 +171,7 @@
             taplo.enable = true;
 
             # Shell
+            nu-check.enable = true;
             shellcheck.enable = true;
             shfmt.enable = true;
           };
@@ -200,6 +201,7 @@
 
             packages = [
               rustToolchain
+              dk.nushell
             ]
             ++ builtins.attrValues dk.nodeToolchain
             ++ (with pkgs; [

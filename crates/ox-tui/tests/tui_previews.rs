@@ -23,13 +23,13 @@ fn assert_checksum(path: &Path, actual: &str) {
     let expected = fs::read_to_string(path).unwrap_or_else(|err| {
         panic!(
             "missing preview checksum at {path_display} ({err}). Run \
-             `./scripts/render-previews.sh` to regenerate WebP previews and checksums together"
+             `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
         )
     });
     assert_eq!(
         actual, expected,
         "preview intermediate-SVG checksum out of date at {path_display}. Run \
-         `./scripts/render-previews.sh` to regenerate WebP previews and checksums together"
+         `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
     );
 }
 
@@ -51,7 +51,7 @@ fn static_webp_previews_are_up_to_date() {
         let webp_path = assets_dir.join(&rel_webp);
         assert!(
             webp_path.is_file(),
-            "missing rendered WebP preview at {}. Run `./scripts/render-previews.sh`",
+            "missing rendered WebP preview at {}. Run `./scripts/render-previews.nu`",
             webp_path.display()
         );
     }
@@ -67,7 +67,7 @@ fn demo_webp_frames_are_up_to_date() {
     let webp_path = demo_dir.join("ox-demo.webp");
     assert!(
         webp_path.is_file(),
-        "missing rendered animated demo at {}. Run `./scripts/render-previews.sh`",
+        "missing rendered animated demo at {}. Run `./scripts/render-previews.nu`",
         webp_path.display()
     );
 }

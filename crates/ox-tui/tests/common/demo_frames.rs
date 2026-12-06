@@ -119,6 +119,7 @@ fn base_app() -> App {
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
+    // Scene 1: Initial composer with rounded pill statusline (26% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 52_000,
         output_tokens: 0,
@@ -130,6 +131,7 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
+    // Scene 2: Character-by-character typing with `@` file completion.
     type_input(
         app,
         recorder,
@@ -137,6 +139,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         "Fix timeout handling in @crates/ox-core/",
     );
 
+    // Open the `@` file trigger popup on the first match.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -147,6 +150,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 1100);
 
+    // Move selection to `crates/ox-core/src/plugin.rs`.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -157,6 +161,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 650);
 
+    // Accept the file path and type the rest of the prompt.
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
@@ -167,6 +172,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
 }
 
 fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
+    // Scene 3: Submit prompt, stream thinking, load `rust` skill, edit `plugin.rs`, and test.
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
@@ -178,6 +184,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
     ));
     recorder.capture(app, 1300);
 
+    // Auto-load the `rust` skill before inspecting the Rust source file.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".to_owned(),
         name: "load_skill".to_owned(),
@@ -185,6 +192,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
     });
     recorder.capture(app, 1500);
 
+    // Finish skill load and read `crates/ox-core/src/plugin.rs`.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_1".to_owned(),
         name: "load_skill".to_owned(),
@@ -200,6 +208,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
     });
     recorder.capture(app, 1600);
 
+    // Edit `crates/ox-core/src/plugin.rs` to add timeout handling.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_2".to_owned(),
         name: "read".to_owned(),
@@ -213,6 +222,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
     });
     recorder.capture(app, 1500);
 
+    // Run the targeted `cargo test` check.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_3".to_owned(),
         name: "edit".to_owned(),
@@ -226,6 +236,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
     });
     recorder.capture(app, 1600);
 
+    // Hold on the passing test output.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_4".to_owned(),
         name: "bash".to_owned(),
@@ -238,6 +249,7 @@ fn record_scene_3_skill_and_tools(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorder) {
+    // Scene 4: Stream Markdown summary and update context usage (26% -> 32%).
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
@@ -281,6 +293,7 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
     });
     recorder.capture(app, 2800);
 
+    // Type `/s` and open slash-command completion.
     app.set_input("/".to_owned());
     recorder.capture(app, 80);
 
@@ -295,10 +308,12 @@ fn record_scene_4_summary_and_command(app: &mut App, recorder: &mut FrameRecorde
     }));
     recorder.capture(app, 1400);
 
+    // Accept `/stats` from the completion popup.
     app.set_active_trigger(None);
     app.set_input("/stats".to_owned());
     recorder.capture(app, 500);
 
+    // Execute `/stats` to render the session usage table.
     app.set_input(String::new());
     app.push_markdown_message(indoc! {"
         ## Usage Statistics (All time)
