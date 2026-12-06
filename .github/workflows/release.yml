@@ -134,7 +134,8 @@ jobs:
           else
             expected=$(
               cargo metadata --no-deps --format-version 1 |
-                jq -r '.packages[] | select(.name == "ox") | .version'
+                jq -r '.packages[] | select(.name == "ox") | .version' |
+                tr -d '\r'
             )
           fi
 
@@ -191,8 +192,9 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: |
-            release-assets/*.tar.gz
-            release-assets/*.zip
+            release-assets/oxide-code-x86_64-unknown-linux-gnu.tar.gz
+            release-assets/oxide-code-aarch64-apple-darwin.tar.gz
+            release-assets/oxide-code-x86_64-pc-windows-msvc.zip
 
       - name: Publish release
         uses: hakulab/devkit/.github/actions/publish-release@v3
