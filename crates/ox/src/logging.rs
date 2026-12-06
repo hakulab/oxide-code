@@ -1,5 +1,6 @@
 //! Structured rotating file logging with secret scrubbing for `ox`.
 
+use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -7,9 +8,10 @@ use std::io::{self, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use ox_core::xdg;
+use regex::Regex;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -28,9 +30,6 @@ const DEFAULT_LOG_FILTER: &str =
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Number of rotated log backups retained (`ox.log.1`..`ox.log.3`).
 const MAX_ROTATED_FILES: usize = 3;
-
-const REDACTED: &str = "[REDACTED]";
-const MIN_PREFIXED_KEY_SUFFIX_LEN: usize = 8;
 
 /// Execution mode used to select logging destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,215 +304,69 @@ fn rename_if_exists(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+// Matches quoted or unquoted `Authorization` header values, including optional auth schemes.
+static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?ix)
+        (?P<head>(?:^|[^A-Za-z0-9_-])authorization["']?[\ \t]*[:=][\ \t]*)
+        (?:
+            (?P<dq>")[^"\r\n]+
+          | (?P<sq>')[^'\r\n]+
+          | (?:(?:bearer|basic|token|digest|apikey)[\ \t]+)?(?:(?-i:\[REDACTED\])|[^\s,;"'\}\]\)]+)
+        )
+        "#,
+    )
+    .expect("valid auth header regex")
+});
+
+// Matches quoted or unquoted `x-api-key` and `x-goog-api-key` header values.
+static API_KEY_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?ix)
+        (?P<head>(?:^|[^A-Za-z0-9_-])x-(?:goog-)?api-key["']?[\ \t]*[:=][\ \t]*)
+        (?:
+            (?P<dq>")[^"\r\n]+
+          | (?P<sq>')[^'\r\n]+
+          | (?-i:\[REDACTED\])
+          | [^\s,;"'\}\]\)]+
+        )
+        "#,
+    )
+    .expect("valid api key header regex")
+});
+
+// Matches standalone `Bearer <token>` values without double-redacting `[REDACTED]`.
+static BEARER_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?ix)
+        (?P<head>(?:^|[^A-Za-z0-9_-])bearer[\ \t]+)
+        (?:(?-i:\[REDACTED\])|[^\s,;"'\}\]\)]+)
+        "#,
+    )
+    .expect("valid bearer token regex")
+});
+
+// Matches `sk-...` and `AIza...` keys with at least 8 key characters after the prefix.
+static PREFIXED_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<pre>^|[^A-Za-z0-9_-])(?:sk-|AIza)[A-Za-z0-9_-]{8,}")
+        .expect("valid prefixed key regex")
+});
+
 /// Redacts common secret patterns (`x-api-key`, `x-goog-api-key`, `Authorization`, `Bearer ...`,
 /// `sk-...`, `AIza...`) from a log line.
-fn scrub_secrets(input: &str) -> String {
-    let pass1 = scrub_named_headers(input);
-    let pass2 = scrub_bearer_tokens(&pass1);
-    scrub_prefixed_keys(&pass2)
-}
-
-fn scrub_named_headers(input: &str) -> String {
-    const HEADERS: &[(&str, bool)] = &[
-        ("authorization", true),
-        ("x-api-key", false),
-        ("x-goog-api-key", false),
-    ];
-
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched = None;
-        for &(header, allow_scheme) in HEADERS {
-            if matches_ascii_ignore_case_at(bytes, i, header) && is_boundary_before(bytes, i) {
-                matched = Some((header.len(), allow_scheme));
-                break;
-            }
-        }
-
-        let Some((header_len, allow_scheme)) = matched else {
-            i += 1;
-            continue;
-        };
-
-        let mut pos = i + header_len;
-        if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
-            pos += 1;
-        }
-        pos = skip_horizontal_ws(bytes, pos);
-        if pos >= bytes.len() || !matches!(bytes[pos], b':' | b'=') {
-            i += 1;
-            continue;
-        }
-        pos += 1;
-        pos = skip_horizontal_ws(bytes, pos);
-        if pos >= bytes.len() {
-            break;
-        }
-
-        if matches!(bytes[pos], b'"' | b'\'') {
-            let quote = bytes[pos];
-            let val_start = pos + 1;
-            let mut val_end = val_start;
-            while val_end < bytes.len()
-                && bytes[val_end] != quote
-                && bytes[val_end] != b'\n'
-                && bytes[val_end] != b'\r'
-            {
-                val_end += 1;
-            }
-            if val_end > val_start {
-                out.push_str(&input[cursor..val_start]);
-                out.push_str(REDACTED);
-                cursor = val_end;
-                i = val_end;
-                continue;
-            }
-        } else {
-            let val_start = pos;
-            let mut val_end = scan_value_token_end(bytes, val_start);
-            if allow_scheme && val_end > val_start {
-                let first_token = &input[val_start..val_end];
-                if is_auth_scheme(first_token) {
-                    let after_ws = skip_horizontal_ws(bytes, val_end);
-                    let second_end = scan_value_token_end(bytes, after_ws);
-                    if second_end > after_ws {
-                        val_end = second_end;
-                    }
-                }
-            }
-            if val_end > val_start {
-                out.push_str(&input[cursor..val_start]);
-                out.push_str(REDACTED);
-                cursor = val_end;
-                i = val_end;
-                continue;
-            }
-        }
-
-        i += 1;
-    }
-
-    out.push_str(&input[cursor..]);
-    out
-}
-
-fn scrub_bearer_tokens(input: &str) -> String {
-    const BEARER: &str = "bearer";
-
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if matches_ascii_ignore_case_at(bytes, i, BEARER) && is_boundary_before(bytes, i) {
-            let after_word = i + BEARER.len();
-            let val_start = skip_horizontal_ws(bytes, after_word);
-            if val_start > after_word {
-                let val_end = scan_value_token_end(bytes, val_start);
-                if val_end > val_start && &input[val_start..val_end] != REDACTED {
-                    out.push_str(&input[cursor..val_start]);
-                    out.push_str(REDACTED);
-                    cursor = val_end;
-                    i = val_end;
-                    continue;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    out.push_str(&input[cursor..]);
-    out
-}
-
-fn scrub_prefixed_keys(input: &str) -> String {
-    const PREFIXES: &[&str] = &["sk-", "AIza"];
-
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched_prefix = None;
-        for &prefix in PREFIXES {
-            if bytes[i..].starts_with(prefix.as_bytes()) && is_boundary_before(bytes, i) {
-                matched_prefix = Some(prefix.len());
-                break;
-            }
-        }
-
-        let Some(prefix_len) = matched_prefix else {
-            i += 1;
-            continue;
-        };
-
-        let suffix_start = i + prefix_len;
-        let mut end = suffix_start;
-        while end < bytes.len() && is_key_char(bytes[end]) {
-            end += 1;
-        }
-
-        if end - suffix_start >= MIN_PREFIXED_KEY_SUFFIX_LEN {
-            out.push_str(&input[cursor..i]);
-            out.push_str(REDACTED);
-            cursor = end;
-            i = end;
-        } else {
-            i += 1;
+fn scrub_secrets(input: &str) -> Cow<'_, str> {
+    let mut scrubbed = Cow::Borrowed(input);
+    for (pattern, replacement) in [
+        (&*AUTH_HEADER_RE, "${head}${dq}${sq}[REDACTED]"),
+        (&*API_KEY_HEADER_RE, "${head}${dq}${sq}[REDACTED]"),
+        (&*BEARER_TOKEN_RE, "${head}[REDACTED]"),
+        (&*PREFIXED_KEY_RE, "${pre}[REDACTED]"),
+    ] {
+        if let Cow::Owned(updated) = pattern.replace_all(&scrubbed, replacement) {
+            scrubbed = Cow::Owned(updated);
         }
     }
-
-    out.push_str(&input[cursor..]);
-    out
-}
-
-fn matches_ascii_ignore_case_at(haystack: &[u8], pos: usize, needle: &str) -> bool {
-    let needle_bytes = needle.as_bytes();
-    haystack
-        .get(pos..pos + needle_bytes.len())
-        .is_some_and(|slice| slice.eq_ignore_ascii_case(needle_bytes))
-}
-
-fn is_boundary_before(bytes: &[u8], pos: usize) -> bool {
-    pos == 0 || {
-        let prev = bytes[pos - 1];
-        !prev.is_ascii_alphanumeric() && prev != b'_' && prev != b'-'
-    }
-}
-
-fn skip_horizontal_ws(bytes: &[u8], mut pos: usize) -> usize {
-    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
-        pos += 1;
-    }
-    pos
-}
-
-fn scan_value_token_end(bytes: &[u8], mut pos: usize) -> usize {
-    while pos < bytes.len() && !is_value_delimiter(bytes[pos]) {
-        pos += 1;
-    }
-    pos
-}
-
-fn is_value_delimiter(byte: u8) -> bool {
-    byte.is_ascii_whitespace() || matches!(byte, b',' | b';' | b'"' | b'\'' | b'}' | b']' | b')')
-}
-
-fn is_key_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-}
-
-fn is_auth_scheme(token: &str) -> bool {
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "bearer" | "basic" | "token" | "digest" | "apikey"
-    )
+    scrubbed
 }
 
 #[cfg(test)]

@@ -58,6 +58,7 @@ ox-tui = { path = "crates/ox-tui" }
 ox-tui-svg = { path = "crates/ox-tui-svg" }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
