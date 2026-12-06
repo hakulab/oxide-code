@@ -61,26 +61,6 @@ const COMPACTION_SECTIONS: &str = indoc! {"
     Explicit user requirements, conventions, or pitfalls to preserve."
 };
 
-fn default_compaction_prompt(is_incremental: bool) -> String {
-    if is_incremental {
-        formatdoc! {"
-            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
-        "}
-    } else {
-        formatdoc! {"
-            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
-        "}
-    }
-}
-
 /// Reason a compaction run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionTrigger {
@@ -277,6 +257,26 @@ pub fn resolve_compaction_prompt_with_model(
     }
 
     Ok(default_prompt)
+}
+
+fn default_compaction_prompt(is_incremental: bool) -> String {
+    if is_incremental {
+        formatdoc! {"
+            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
+        "}
+    } else {
+        formatdoc! {"
+            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
+        "}
+    }
 }
 
 /// Deterministic file sets extracted from compacted tool calls and any prior summary.

@@ -488,6 +488,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nested_subagent_cannot_widen_allowed_tools() {
+        let dir = tempdir().unwrap();
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Ok(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_grandchild".to_owned(),
+                    name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+                    arguments: json!({
+                        "prompt": "grandchild task",
+                        "allowed_tools": ["bash", "read"]
+                    }),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]),
+            Ok(text_turn("grandchild done", 4, 2)),
+            Ok(text_turn("child done", 6, 3)),
+        ]));
+
+        let mut base_tools = ToolRegistry::with_defaults();
+        let placeholder = AgentSpawner::new(
+            wire.clone(),
+            Arc::new(ToolRegistry::with_defaults()),
+            "claude-sonnet-5-5",
+        );
+        base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+        let root_spawner =
+            AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-5-5")
+                .with_max_depth(3);
+
+        let mut spec = SpawnSpec::new("child task", dir.path());
+        spec.allowed_tools = Some(vec![
+            INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
+            "read".to_owned(),
+        ]);
+
+        let result = root_spawner.spawn(spec).await.unwrap();
+        assert_eq!(result.text, "child done");
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 3);
+        let grandchild_tools: Vec<&str> =
+            requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(grandchild_tools, vec!["read"]);
+    }
+
+    #[tokio::test]
+    async fn subagent_fires_subagent_stop_hook_on_completion() {
+        let dir = tempdir().unwrap();
+        let marker = dir.path().join("subagent_stopped.txt");
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done", 2, 1))]));
+        let hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::SubagentStop,
+            matcher: None,
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("cat > '{}'", marker.display()),
+            ],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::default(),
+        }]);
+
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), "claude-sonnet-5-5")
+            .with_hooks(hooks);
+
+        let result = spawner
+            .spawn(SpawnSpec::new("say hi", dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(result.text, "done");
+
+        let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
+        assert!(recorded.contains(r#""SubagentStop""#));
+    }
+
+    #[tokio::test]
     async fn spawn_enforces_max_depth() {
         let dir = tempdir().unwrap();
         let wire = Arc::new(ScriptedWire::new(vec![]));
@@ -610,83 +688,5 @@ mod tests {
             .unwrap();
         assert!(depth_out.is_error);
         assert!(depth_out.content.contains("depth limit reached"));
-    }
-
-    #[tokio::test]
-    async fn nested_subagent_cannot_widen_allowed_tools() {
-        let dir = tempdir().unwrap();
-        let wire = Arc::new(ScriptedWire::new(vec![
-            Ok(vec![
-                Ok(ResponseEvent::ToolCall {
-                    id: "call_grandchild".to_owned(),
-                    name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-                    arguments: json!({
-                        "prompt": "grandchild task",
-                        "allowed_tools": ["bash", "read"]
-                    }),
-                    thought_signature: None,
-                }),
-                Ok(ResponseEvent::Done(StopReason::ToolUse)),
-            ]),
-            Ok(text_turn("grandchild done", 4, 2)),
-            Ok(text_turn("child done", 6, 3)),
-        ]));
-
-        let mut base_tools = ToolRegistry::with_defaults();
-        let placeholder = AgentSpawner::new(
-            wire.clone(),
-            Arc::new(ToolRegistry::with_defaults()),
-            "claude-sonnet-5-5",
-        );
-        base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
-
-        let root_spawner =
-            AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-5-5")
-                .with_max_depth(3);
-
-        let mut spec = SpawnSpec::new("child task", dir.path());
-        spec.allowed_tools = Some(vec![
-            INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-            "read".to_owned(),
-        ]);
-
-        let result = root_spawner.spawn(spec).await.unwrap();
-        assert_eq!(result.text, "child done");
-
-        let requests = wire.recorded_requests();
-        assert_eq!(requests.len(), 3);
-        let grandchild_tools: Vec<&str> =
-            requests[1].tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(grandchild_tools, vec!["read"]);
-    }
-
-    #[tokio::test]
-    async fn subagent_fires_subagent_stop_hook_on_completion() {
-        let dir = tempdir().unwrap();
-        let marker = dir.path().join("subagent_stopped.txt");
-        let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done", 2, 1))]));
-        let hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::SubagentStop,
-            matcher: None,
-            command: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("cat > '{}'", marker.display()),
-            ],
-            timeout_ms: None,
-            on_error: HookErrorPolicy::default(),
-        }]);
-
-        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), "claude-sonnet-5-5")
-            .with_hooks(hooks);
-
-        let result = spawner
-            .spawn(SpawnSpec::new("say hi", dir.path()))
-            .await
-            .unwrap();
-        assert_eq!(result.text, "done");
-
-        let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
-        assert!(recorded.contains(r#""SubagentStop""#));
     }
 }

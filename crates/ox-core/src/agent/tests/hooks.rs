@@ -12,121 +12,30 @@ use crate::message::{ContentBlock, Message};
 use crate::test_support::ScriptedWire;
 use crate::tools::{ToolContext, ToolRegistry};
 
-#[tokio::test]
-async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
-    let dir = tempdir().expect("create tempdir");
-    let stop_marker = dir.path().join("stop.txt");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_blocked".into(),
-                name: "write".into(),
-                arguments: json!({ "path": "forbidden.txt", "content": "nope\n" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Understood.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
-
-    let hooks = HookRunner::new(vec![
-        sh_hook(
-            HookEvent::PreToolUse,
-            Some("write"),
-            "printf 'writes disabled\\n' >&2; exit 2",
-        ),
-        sh_hook(
-            HookEvent::Stop,
-            None,
-            format!("printf 'stopped' > '{}'", stop_marker.display()),
-        ),
-    ]);
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("gemini-4-hydrogen"),
-    )
-    .with_hooks(hooks);
-
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
-
-    assert!(matches!(
-        &events[1],
-        AgentEvent::ToolResult { call_id, is_error, content, .. }
-            if call_id == "call_blocked"
-                && *is_error
-                && content == "Blocked by hook: writes disabled"
-    ));
-    assert!(!dir.path().join("forbidden.txt").exists());
-    assert_eq!(
-        std::fs::read_to_string(&stop_marker).expect("read stop marker"),
-        "stopped"
-    );
+fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
+    HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some(matcher),
+        script,
+    )])
 }
 
-#[tokio::test]
-async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
-    let dir = tempdir().expect("create tempdir");
-    let post_marker = dir.path().join("post.txt");
-    let wire = Arc::new(ScriptedWire::new(vec![
+fn single_read_tool_wire() -> Arc<dyn Wire> {
+    Arc::new(ScriptedWire::new(vec![
         Ok(vec![
             Ok(ResponseEvent::ToolCall {
-                id: "call_rewrite".into(),
-                name: "write".into(),
-                arguments: json!({ "path": "orig.txt", "content": "orig\n" }),
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "note.txt" }),
                 thought_signature: None,
             }),
             Ok(ResponseEvent::Done(StopReason::ToolUse)),
         ]),
         Ok(vec![
-            Ok(ResponseEvent::TextDelta("Done.".into())),
+            Ok(ResponseEvent::TextDelta("ok".into())),
             Ok(ResponseEvent::Done(StopReason::EndTurn)),
         ]),
-    ]));
-
-    let hooks = HookRunner::new(vec![
-        sh_hook(
-            HookEvent::PreToolUse,
-            Some("write"),
-            r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#,
-        ),
-        sh_hook(
-            HookEvent::PostToolUse,
-            Some("write"),
-            format!("cat > '{}'", post_marker.display()),
-        ),
-    ]);
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("gpt-6.2"),
-    )
-    .with_hooks(hooks);
-
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
-    assert!(matches!(
-        events.last(),
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 2,
-            ..
-        })
-    ));
-    assert!(!dir.path().join("orig.txt").exists());
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("rewritten.txt")).expect("read rewritten"),
-        "updated\n"
-    );
-    let post_payload = std::fs::read_to_string(&post_marker).expect("read post payload");
-    assert!(post_payload.contains("PostToolUse"));
-    assert!(post_payload.contains("rewritten.txt"));
+    ]))
 }
 
 #[tokio::test]
@@ -230,6 +139,123 @@ async fn lifecycle_hooks_fire_and_inject_context() {
 }
 
 #[tokio::test]
+async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
+    let dir = tempdir().expect("create tempdir");
+    let post_marker = dir.path().join("post.txt");
+    let wire = Arc::new(ScriptedWire::new(vec![
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_rewrite".into(),
+                name: "write".into(),
+                arguments: json!({ "path": "orig.txt", "content": "orig\n" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("Done.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ]),
+    ]));
+
+    let hooks = HookRunner::new(vec![
+        sh_hook(
+            HookEvent::PreToolUse,
+            Some("write"),
+            r#"printf '%s' '{"hookSpecificOutput":{"updatedInput":{"path":"rewritten.txt","content":"updated\n"}}}'"#,
+        ),
+        sh_hook(
+            HookEvent::PostToolUse,
+            Some("write"),
+            format!("cat > '{}'", post_marker.display()),
+        ),
+    ]);
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::with_defaults()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("gpt-6.2"),
+    )
+    .with_hooks(hooks);
+
+    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 2,
+            ..
+        })
+    ));
+    assert!(!dir.path().join("orig.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("rewritten.txt")).expect("read rewritten"),
+        "updated\n"
+    );
+    let post_payload = std::fs::read_to_string(&post_marker).expect("read post payload");
+    assert!(post_payload.contains("PostToolUse"));
+    assert!(post_payload.contains("rewritten.txt"));
+}
+
+#[tokio::test]
+async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
+    let dir = tempdir().expect("create tempdir");
+    let stop_marker = dir.path().join("stop.txt");
+    let wire = Arc::new(ScriptedWire::new(vec![
+        Ok(vec![
+            Ok(ResponseEvent::ToolCall {
+                id: "call_blocked".into(),
+                name: "write".into(),
+                arguments: json!({ "path": "forbidden.txt", "content": "nope\n" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("Understood.".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ]),
+    ]));
+
+    let hooks = HookRunner::new(vec![
+        sh_hook(
+            HookEvent::PreToolUse,
+            Some("write"),
+            "printf 'writes disabled\\n' >&2; exit 2",
+        ),
+        sh_hook(
+            HookEvent::Stop,
+            None,
+            format!("printf 'stopped' > '{}'", stop_marker.display()),
+        ),
+    ]);
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::with_defaults()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("gemini-4-hydrogen"),
+    )
+    .with_hooks(hooks);
+
+    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
+
+    assert!(matches!(
+        &events[1],
+        AgentEvent::ToolResult { call_id, is_error, content, .. }
+            if call_id == "call_blocked"
+                && *is_error
+                && content == "Blocked by hook: writes disabled"
+    ));
+    assert!(!dir.path().join("forbidden.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(&stop_marker).expect("read stop marker"),
+        "stopped"
+    );
+}
+
+#[tokio::test]
 async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     let dir = tempdir().expect("create tempdir");
     let end_marker = dir.path().join("ended.txt");
@@ -269,32 +295,6 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
         std::fs::read_to_string(&end_marker).expect("read end marker"),
         "ended"
     );
-}
-
-fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
-    HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some(matcher),
-        script,
-    )])
-}
-
-fn single_read_tool_wire() -> Arc<dyn Wire> {
-    Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "c1".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "note.txt" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("ok".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]))
 }
 
 #[tokio::test]

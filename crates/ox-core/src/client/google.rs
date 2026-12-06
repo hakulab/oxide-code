@@ -599,137 +599,6 @@ mod tests {
     use crate::config::ProviderWire;
     use crate::test_support::test_provider_config;
 
-    #[tokio::test]
-    async fn streams_reasoning_text_tool_call_and_usage() {
-        let server = MockServer::start().await;
-
-        let sse_body = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
-
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ","thoughtSignature":"sig-text"}]}}]}
-
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
-
-        "#};
-
-        Mock::given(method("POST"))
-            .and(path(
-                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
-            ))
-            .and(query_param("alt", "sse"))
-            .and(header("x-goog-api-key", "test-key"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(sse_body),
-            )
-            .mount(&server)
-            .await;
-
-        let wire = GoogleWire::new(ProviderConfig {
-            base_url: Some(format!("{}/v1beta", server.uri())),
-            api_key: Some("test-key".into()),
-            no_proxy: true,
-            ..test_provider_config(ProviderWire::Google)
-        })
-        .unwrap();
-
-        let req = Request {
-            model: "gemini-4-hydrogen".into(),
-            system: Some("You are concise.".into()),
-            messages: vec![Message::user("Hi")],
-            tools: vec![ToolSpec {
-                name: "read_file".into(),
-                description: "Read a file.".into(),
-                input_schema: serde_json::json!({"type": "object"}),
-                deferred: false,
-            }],
-            max_output_tokens: Some(256),
-            reasoning_effort: Some(ReasoningEffort::Medium),
-        };
-
-        let mut stream = wire.stream(req).await.unwrap();
-        let mut events = Vec::new();
-        while let Some(item) = stream.next().await {
-            events.push(item.unwrap());
-        }
-
-        assert_eq!(
-            events,
-            vec![
-                ResponseEvent::ReasoningDelta {
-                    text: "Thinking...".into(),
-                    signature: Some("sig-abc".into()),
-                },
-                ResponseEvent::TextDelta("Hello ".into()),
-                ResponseEvent::TextDelta("world!".into()),
-                ResponseEvent::ToolCall {
-                    id: "call_42".into(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({"path": "README.md"}),
-                    thought_signature: Some("sig-call-42".into()),
-                },
-                ResponseEvent::Usage(Usage {
-                    input_tokens: 6,
-                    output_tokens: 8,
-                    reasoning_tokens: 4,
-                    cache_read_tokens: 6,
-                    cache_write_tokens: 0,
-                }),
-                ResponseEvent::Done(StopReason::ToolUse),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn supports_bearer_auth_header() {
-        let server = MockServer::start().await;
-
-        let sse_body = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-
-        "#};
-
-        Mock::given(method("POST"))
-            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
-            .and(query_param("alt", "sse"))
-            .and(header("authorization", "Bearer dynamic-token"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(sse_body),
-            )
-            .mount(&server)
-            .await;
-
-        let wire = GoogleWire::new(ProviderConfig {
-            base_url: Some(format!("{}/v1beta", server.uri())),
-            api_key: Some("dynamic-token".into()),
-            no_proxy: true,
-            ..test_provider_config(ProviderWire::Google)
-        })
-        .unwrap()
-        .with_auth_style(GoogleAuthStyle::Bearer);
-
-        let req = Request {
-            model: "gemini-4-neon".into(),
-            system: None,
-            messages: vec![Message::user("ping")],
-            tools: Vec::new(),
-            max_output_tokens: None,
-            reasoning_effort: None,
-        };
-
-        let mut stream = wire.stream(req).await.unwrap();
-        let mut texts = Vec::new();
-        while let Some(item) = stream.next().await {
-            if let ResponseEvent::TextDelta(text) = item.unwrap() {
-                texts.push(text);
-            }
-        }
-        assert_eq!(texts, vec!["ok"]);
-    }
-
     #[test]
     fn tool_result_resolves_originating_tool_name() {
         let req = Request {
@@ -806,123 +675,6 @@ mod tests {
                 .get("thinkingLevel")
                 .is_none()
         );
-    }
-
-    #[tokio::test]
-    async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
-        let chunk1 = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"a.rs"}}}]}}]}
-
-        "#};
-        let chunk2 = indoc! {r#"
-            data: {"candidates":[{"finishReason":"STOP"}]}
-
-        "#};
-
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            vec![chunk1.as_bytes().to_vec(), chunk2.as_bytes().to_vec()],
-            GoogleSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-        assert_eq!(
-            events,
-            vec![
-                ResponseEvent::ToolCall {
-                    id: "call_1".into(),
-                    name: "read_file".into(),
-                    arguments: serde_json::json!({"path": "a.rs"}),
-                    thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::ToolUse),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
-        let chunk = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
-
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]}}]}
-
-        "#};
-
-        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
-            vec![chunk.as_bytes().to_vec()],
-            GoogleSseParser::default(),
-        )
-        .await
-        .into_iter()
-        .map(Result::unwrap)
-        .collect();
-        assert_eq!(
-            events,
-            vec![
-                ResponseEvent::ReasoningDelta {
-                    text: String::new(),
-                    signature: Some("sig-only".into()),
-                },
-                ResponseEvent::ReasoningDelta {
-                    text: String::new(),
-                    signature: Some("sig-empty-text".into()),
-                },
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn extra_headers_auth_takes_precedence_over_api_key() {
-        let server = MockServer::start().await;
-
-        let sse_body = indoc! {r#"
-            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-
-        "#};
-
-        Mock::given(method("POST"))
-            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
-            .and(query_param("alt", "sse"))
-            .and(header("authorization", "Bearer custom-header-token"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(sse_body),
-            )
-            .mount(&server)
-            .await;
-
-        let mut extra_headers = BTreeMap::new();
-        extra_headers.insert("Authorization".into(), "Bearer custom-header-token".into());
-
-        let wire = GoogleWire::new(ProviderConfig {
-            base_url: Some(format!("{}/v1beta", server.uri())),
-            api_key: Some("ignored-api-key".into()),
-            extra_headers,
-            no_proxy: true,
-            ..test_provider_config(ProviderWire::Google)
-        })
-        .unwrap();
-
-        let req = Request {
-            model: "gemini-4-neon".into(),
-            system: None,
-            messages: vec![Message::user("ping")],
-            tools: Vec::new(),
-            max_output_tokens: None,
-            reasoning_effort: None,
-        };
-
-        let mut stream = wire.stream(req).await.unwrap();
-        while let Some(item) = stream.next().await {
-            item.unwrap();
-        }
-
-        let received = server.received_requests().await.unwrap();
-        assert_eq!(received.len(), 1);
-        assert!(received[0].headers.get("x-goog-api-key").is_none());
     }
 
     #[test]
@@ -1018,5 +770,253 @@ mod tests {
                 "media_type={media_type}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn supports_bearer_auth_header() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
+            .and(query_param("alt", "sse"))
+            .and(header("authorization", "Bearer dynamic-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = GoogleWire::new(ProviderConfig {
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("dynamic-token".into()),
+            no_proxy: true,
+            ..test_provider_config(ProviderWire::Google)
+        })
+        .unwrap()
+        .with_auth_style(GoogleAuthStyle::Bearer);
+
+        let req = Request {
+            model: "gemini-4-neon".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        let mut texts = Vec::new();
+        while let Some(item) = stream.next().await {
+            if let ResponseEvent::TextDelta(text) = item.unwrap() {
+                texts.push(text);
+            }
+        }
+        assert_eq!(texts, vec!["ok"]);
+    }
+
+    #[tokio::test]
+    async fn extra_headers_auth_takes_precedence_over_api_key() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-4-neon:streamGenerateContent"))
+            .and(query_param("alt", "sse"))
+            .and(header("authorization", "Bearer custom-header-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("Authorization".into(), "Bearer custom-header-token".into());
+
+        let wire = GoogleWire::new(ProviderConfig {
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("ignored-api-key".into()),
+            extra_headers,
+            no_proxy: true,
+            ..test_provider_config(ProviderWire::Google)
+        })
+        .unwrap();
+
+        let req = Request {
+            model: "gemini-4-neon".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].headers.get("x-goog-api-key").is_none());
+    }
+
+    #[tokio::test]
+    async fn streams_reasoning_text_tool_call_and_usage() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ","thoughtSignature":"sig-text"}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
+
+        "#};
+
+        Mock::given(method("POST"))
+            .and(path(
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+            ))
+            .and(query_param("alt", "sse"))
+            .and(header("x-goog-api-key", "test-key"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse_body),
+            )
+            .mount(&server)
+            .await;
+
+        let wire = GoogleWire::new(ProviderConfig {
+            base_url: Some(format!("{}/v1beta", server.uri())),
+            api_key: Some("test-key".into()),
+            no_proxy: true,
+            ..test_provider_config(ProviderWire::Google)
+        })
+        .unwrap();
+
+        let req = Request {
+            model: "gemini-4-hydrogen".into(),
+            system: Some("You are concise.".into()),
+            messages: vec![Message::user("Hi")],
+            tools: vec![ToolSpec {
+                name: "read_file".into(),
+                description: "Read a file.".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                deferred: false,
+            }],
+            max_output_tokens: Some(256),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+        };
+
+        let mut stream = wire.stream(req).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.unwrap());
+        }
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ReasoningDelta {
+                    text: "Thinking...".into(),
+                    signature: Some("sig-abc".into()),
+                },
+                ResponseEvent::TextDelta("Hello ".into()),
+                ResponseEvent::TextDelta("world!".into()),
+                ResponseEvent::ToolCall {
+                    id: "call_42".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "README.md"}),
+                    thought_signature: Some("sig-call-42".into()),
+                },
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 6,
+                    output_tokens: 8,
+                    reasoning_tokens: 4,
+                    cache_read_tokens: 6,
+                    cache_write_tokens: 0,
+                }),
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
+        let chunk1 = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"a.rs"}}}]}}]}
+
+        "#};
+        let chunk2 = indoc! {r#"
+            data: {"candidates":[{"finishReason":"STOP"}]}
+
+        "#};
+
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk1.as_bytes().to_vec(), chunk2.as_bytes().to_vec()],
+            GoogleSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path": "a.rs"}),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
+        let chunk = indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
+
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]}}]}
+
+        "#};
+
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            GoogleSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some("sig-only".into()),
+                },
+                ResponseEvent::ReasoningDelta {
+                    text: String::new(),
+                    signature: Some("sig-empty-text".into()),
+                },
+            ]
+        );
     }
 }

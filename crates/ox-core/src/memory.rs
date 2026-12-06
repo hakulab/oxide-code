@@ -171,25 +171,6 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn normalize_topic_filename(name: &str) -> Result<String, MemoryError> {
-    let trimmed = name.trim();
-    let stem = trimmed.strip_suffix(".md").unwrap_or(trimmed);
-
-    let is_valid = !stem.is_empty()
-        && !stem.eq_ignore_ascii_case("memory")
-        && stem
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
-
-    if !is_valid {
-        return Err(MemoryError::InvalidTopicName {
-            name: name.to_string(),
-        });
-    }
-
-    Ok(format!("{stem}.md"))
-}
-
 /// Manages the per-project Markdown memory directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryStore {
@@ -214,8 +195,8 @@ impl MemoryStore {
         }
 
         match config.mode {
-            MemoryMode::Local => Ok(Self::at_dir(project_root.join(".ox").join("memory"))),
             MemoryMode::Global => Self::for_project(project_root),
+            MemoryMode::Local => Ok(Self::at_dir(project_root.join(".ox").join("memory"))),
         }
     }
 
@@ -393,6 +374,25 @@ impl MemoryStore {
 
         Ok(Some(rendered))
     }
+}
+
+fn normalize_topic_filename(name: &str) -> Result<String, MemoryError> {
+    let trimmed = name.trim();
+    let stem = trimmed.strip_suffix(".md").unwrap_or(trimmed);
+
+    let is_valid = !stem.is_empty()
+        && !stem.eq_ignore_ascii_case("memory")
+        && stem
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+
+    if !is_valid {
+        return Err(MemoryError::InvalidTopicName {
+            name: name.to_string(),
+        });
+    }
+
+    Ok(format!("{stem}.md"))
 }
 
 fn truncate_snippet(content: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {

@@ -87,6 +87,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).expect("read second"), "second");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("script.sh");
+        fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+        atomic_write(&target, "#!/bin/sh\necho new\n").expect("atomic overwrite");
+
+        let mode = fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(
+            fs::read_to_string(&target).expect("read updated"),
+            "#!/bin/sh\necho new\n"
+        );
+    }
+
     #[test]
     fn atomic_write_cleans_up_temp_file_when_target_is_directory() {
         let dir = TempDir::new().expect("tempdir");
@@ -118,29 +142,5 @@ mod tests {
             None
         );
         assert!(read_optional(dir.path()).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_write_preserves_existing_file_permissions() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = TempDir::new().expect("tempdir");
-        let target = dir.path().join("script.sh");
-        fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
-
-        atomic_write(&target, "#!/bin/sh\necho new\n").expect("atomic overwrite");
-
-        let mode = fs::metadata(&target)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o755);
-        assert_eq!(
-            fs::read_to_string(&target).expect("read updated"),
-            "#!/bin/sh\necho new\n"
-        );
     }
 }

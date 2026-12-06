@@ -491,6 +491,153 @@ mod tests {
     }
 
     #[test]
+    fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
+        let path = Path::new("/skills/rust/SKILL.md");
+        let (skill, _) = parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: rust-role
+                description: Rust coding rules and reviewer role
+                activation: always
+                on_files: *.rs, Cargo.toml, docs/*
+                on_tools: edit, write, mcp__*
+                model: claude-sonnet-5-5
+                tools: read, grep, glob
+                ---
+
+                Always run clippy.
+            "},
+        )
+        .expect("parse extended frontmatter");
+
+        assert_eq!(skill.activation, SkillActivation::Always);
+        assert!(!skill.user_invocable);
+        assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
+        assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
+        assert_eq!(skill.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(
+            skill.tools,
+            Some(vec!["read".into(), "grep".into(), "glob".into()])
+        );
+
+        let (explicit_true, _) = parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: always-invocable
+                description: Always active yet user-invocable
+                activation: always
+                user_invocable: true
+                ---
+
+                Body.
+            "},
+        )
+        .expect("parse explicit user_invocable true");
+        assert!(explicit_true.user_invocable);
+
+        let (explicit_false, _) = parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: hidden-skill
+                description: On-demand but not user-invocable
+                user_invocable: false
+                ---
+
+                Body.
+            "},
+        )
+        .expect("parse explicit user_invocable false");
+        assert!(!explicit_false.user_invocable);
+
+        assert!(skill.matches_file("src/main.rs"));
+        assert!(skill.matches_file("crates/ox-core/Cargo.toml"));
+        assert!(skill.matches_file("docs/reference/skills.md"));
+        assert!(!skill.matches_file("README.md"));
+
+        assert!(skill.matches_tool("edit"));
+        assert!(skill.matches_tool("mcp__git_diff"));
+        assert!(!skill.matches_tool("bash"));
+
+        assert!(skill.matches_tool_call("bash", Some("src/lib.rs")));
+        assert!(skill.matches_tool_call("write", None));
+        assert!(!skill.matches_tool_call("bash", Some("README.md")));
+    }
+
+    #[test]
+    fn parse_skill_content_validates_required_fields_and_maps_errors() {
+        let path = Path::new("/skills/demo/SKILL.md");
+
+        assert!(matches!(
+            parse_skill_content(path, "no frontmatter"),
+            Err(SkillError::MissingFrontmatter { .. })
+        ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: demo
+                "}
+            ),
+            Err(SkillError::MalformedFrontmatter { .. })
+        ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    description: only desc
+                    ---
+                "}
+            ),
+            Err(SkillError::MissingField { field: "name", .. })
+        ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: only-name
+                    ---
+                "}
+            ),
+            Err(SkillError::MissingField {
+                field: "description",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: bad-activation
+                    description: Invalid activation mode
+                    activation: never
+                    ---
+                "}
+            ),
+            Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid activation")
+        ));
+        assert!(matches!(
+            parse_skill_content(
+                path,
+                indoc! {"
+                    ---
+                    name: bad-invocable
+                    description: Invalid user_invocable flag
+                    user_invocable: maybe
+                    ---
+                "}
+            ),
+            Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid user_invocable")
+        ));
+    }
+
+    #[test]
     fn format_skill_prompt_handles_empty_and_non_empty_args() {
         let cases = [
             (
@@ -871,152 +1018,5 @@ mod tests {
             let err = tool.execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
-    }
-
-    #[test]
-    fn parse_skill_content_validates_required_fields_and_maps_errors() {
-        let path = Path::new("/skills/demo/SKILL.md");
-
-        assert!(matches!(
-            parse_skill_content(path, "no frontmatter"),
-            Err(SkillError::MissingFrontmatter { .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: demo
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    description: only desc
-                    ---
-                "}
-            ),
-            Err(SkillError::MissingField { field: "name", .. })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: only-name
-                    ---
-                "}
-            ),
-            Err(SkillError::MissingField {
-                field: "description",
-                ..
-            })
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: bad-activation
-                    description: Invalid activation mode
-                    activation: never
-                    ---
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid activation")
-        ));
-        assert!(matches!(
-            parse_skill_content(
-                path,
-                indoc! {"
-                    ---
-                    name: bad-invocable
-                    description: Invalid user_invocable flag
-                    user_invocable: maybe
-                    ---
-                "}
-            ),
-            Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid user_invocable")
-        ));
-    }
-
-    #[test]
-    fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
-        let path = Path::new("/skills/rust/SKILL.md");
-        let (skill, _) = parse_skill_content(
-            path,
-            indoc! {"
-                ---
-                name: rust-role
-                description: Rust coding rules and reviewer role
-                activation: always
-                on_files: *.rs, Cargo.toml, docs/*
-                on_tools: edit, write, mcp__*
-                model: claude-sonnet-5-5
-                tools: read, grep, glob
-                ---
-
-                Always run clippy.
-            "},
-        )
-        .expect("parse extended frontmatter");
-
-        assert_eq!(skill.activation, SkillActivation::Always);
-        assert!(!skill.user_invocable);
-        assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
-        assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
-        assert_eq!(skill.model.as_deref(), Some("claude-sonnet-5-5"));
-        assert_eq!(
-            skill.tools,
-            Some(vec!["read".into(), "grep".into(), "glob".into()])
-        );
-
-        let (explicit_true, _) = parse_skill_content(
-            path,
-            indoc! {"
-                ---
-                name: always-invocable
-                description: Always active yet user-invocable
-                activation: always
-                user_invocable: true
-                ---
-
-                Body.
-            "},
-        )
-        .expect("parse explicit user_invocable true");
-        assert!(explicit_true.user_invocable);
-
-        let (explicit_false, _) = parse_skill_content(
-            path,
-            indoc! {"
-                ---
-                name: hidden-skill
-                description: On-demand but not user-invocable
-                user_invocable: false
-                ---
-
-                Body.
-            "},
-        )
-        .expect("parse explicit user_invocable false");
-        assert!(!explicit_false.user_invocable);
-
-        assert!(skill.matches_file("src/main.rs"));
-        assert!(skill.matches_file("crates/ox-core/Cargo.toml"));
-        assert!(skill.matches_file("docs/reference/skills.md"));
-        assert!(!skill.matches_file("README.md"));
-
-        assert!(skill.matches_tool("edit"));
-        assert!(skill.matches_tool("mcp__git_diff"));
-        assert!(!skill.matches_tool("bash"));
-
-        assert!(skill.matches_tool_call("bash", Some("src/lib.rs")));
-        assert!(skill.matches_tool_call("write", None));
-        assert!(!skill.matches_tool_call("bash", Some("README.md")));
     }
 }

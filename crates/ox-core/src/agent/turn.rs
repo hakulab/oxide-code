@@ -17,6 +17,59 @@ pub(super) struct TurnOutput {
     pub(super) usage: Option<Usage>,
 }
 
+pub(super) async fn run_turn(
+    wire: &dyn Wire,
+    req: Request,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+    cancel: Option<&CancellationToken>,
+) -> Option<TurnOutput> {
+    let mut stream = tokio::select! {
+        biased;
+        () = cancelled_or_pending(cancel) => {
+            return Some(TurnAccumulator::new().finish(true));
+        }
+        res = wire.stream(req) => match res {
+            Ok(stream) => stream,
+
+            Err(err) => {
+                _ = tx.send(AgentEvent::Error(err.to_string()));
+                return None;
+            }
+        },
+    };
+
+    let mut acc = TurnAccumulator::new();
+    let mut interrupted = false;
+
+    loop {
+        let item = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => {
+                interrupted = true;
+                break;
+            }
+            next = stream.next() => match next {
+                Some(item) => item,
+                None => break,
+            },
+        };
+        let event = match item {
+            Ok(event) => event,
+
+            Err(err) => {
+                _ = tx.send(AgentEvent::Error(err.to_string()));
+                return None;
+            }
+        };
+
+        if !acc.apply_event(event, tx) {
+            return None;
+        }
+    }
+
+    Some(acc.finish(interrupted))
+}
+
 struct TurnAccumulator {
     assistant_blocks: Vec<ContentBlock>,
     text_buf: String,
@@ -132,59 +185,6 @@ impl TurnAccumulator {
             usage: self.usage,
         }
     }
-}
-
-pub(super) async fn run_turn(
-    wire: &dyn Wire,
-    req: Request,
-    tx: &mpsc::UnboundedSender<AgentEvent>,
-    cancel: Option<&CancellationToken>,
-) -> Option<TurnOutput> {
-    let mut stream = tokio::select! {
-        biased;
-        () = cancelled_or_pending(cancel) => {
-            return Some(TurnAccumulator::new().finish(true));
-        }
-        res = wire.stream(req) => match res {
-            Ok(stream) => stream,
-
-            Err(err) => {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
-            }
-        },
-    };
-
-    let mut acc = TurnAccumulator::new();
-    let mut interrupted = false;
-
-    loop {
-        let item = tokio::select! {
-            biased;
-            () = cancelled_or_pending(cancel) => {
-                interrupted = true;
-                break;
-            }
-            next = stream.next() => match next {
-                Some(item) => item,
-                None => break,
-            },
-        };
-        let event = match item {
-            Ok(event) => event,
-
-            Err(err) => {
-                _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
-            }
-        };
-
-        if !acc.apply_event(event, tx) {
-            return None;
-        }
-    }
-
-    Some(acc.finish(interrupted))
 }
 
 fn flush_text(text_buf: &mut String, blocks: &mut Vec<ContentBlock>) {

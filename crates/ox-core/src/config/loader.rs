@@ -629,6 +629,134 @@ mod tests {
     }
 
     #[test]
+    fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        fs::create_dir_all(root.join("config.d/subdir.toml")).unwrap();
+        fs::write(
+            root.join("config.d/02-second.toml"),
+            r#"default_model = "second""#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("config.d/01-first.toml"),
+            r#"default_model = "first""#,
+        )
+        .unwrap();
+
+        fs::create_dir_all(root.join("hooks")).unwrap();
+        fs::write(
+            root.join("hooks/02-second.toml"),
+            indoc! {r#"
+                event = "PostToolUse"
+                command = ["/bin/true"]
+            "#},
+        )
+        .unwrap();
+        fs::write(
+            root.join("hooks/01-first.toml"),
+            indoc! {r#"
+                event = "PreToolUse"
+                command = ["/bin/true"]
+            "#},
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(root).unwrap();
+        assert_eq!(loaded.config.default_model.as_deref(), Some("second"));
+        assert_eq!(
+            loaded.sources,
+            vec![
+                root.join("config.d/01-first.toml"),
+                root.join("config.d/02-second.toml"),
+                root.join("hooks/01-first.toml"),
+                root.join("hooks/02-second.toml"),
+            ]
+        );
+        assert_eq!(loaded.config.hooks.len(), 2);
+
+        // Dangling symlinks in fragment directories surface ConfigError::ReadFile.
+        #[cfg(unix)]
+        {
+            let broken = root.join("config.d/03-broken.toml");
+            std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
+            let err = Config::load_from_dir(root).unwrap_err();
+            assert!(matches!(err, ConfigError::ReadFile { .. }));
+            assert!(err.to_string().contains("03-broken.toml"));
+            fs::remove_file(&broken).unwrap();
+        }
+
+        // Non-directory fragment path returns ConfigError::ReadDir.
+        fs::write(root.join("providers"), "not a dir").unwrap();
+        let err = Config::load_from_dir(root).unwrap_err();
+        assert!(matches!(err, ConfigError::ReadDir { .. }));
+        assert!(err.to_string().contains("providers"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_from_read_only_directory_and_symlinked_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("nix-store");
+        let ro_root = dir.path().join("ro-ox");
+        fs::create_dir_all(&store).unwrap();
+        fs::create_dir_all(&ro_root).unwrap();
+
+        let store_cfg = store.join("config.toml");
+        fs::write(&store_cfg, r#"default_model = "ro-model""#).unwrap();
+        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let linked_cfg = ro_root.join("config.toml");
+        std::os::unix::fs::symlink(&store_cfg, &linked_cfg).unwrap();
+        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let loaded = Config::load_from_file(&linked_cfg).unwrap();
+        assert_eq!(loaded.config.default_model.as_deref(), Some("ro-model"));
+
+        // Restore write bit so tempdir cleanup succeeds.
+        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        fs::write(
+            root.join("config.toml"),
+            indoc! {r#"
+                default_model = "primary"
+                theme = "catppuccin-mocha"
+
+                [memory]
+                mode = "local"
+            "#},
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("config.d")).unwrap();
+        fs::write(
+            root.join("config.d/10-override.toml"),
+            indoc! {r#"
+                default_model = "   "
+                theme = ""
+
+                [memory]
+                mode = "global"
+            "#},
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(root).unwrap();
+        assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
+        assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
+        assert_eq!(loaded.config.memory.mode, MemoryMode::Global);
+    }
+
+    #[test]
     fn load_package_roots_precedence_resources_and_dedup() {
         let dir = tempfile::tempdir().unwrap();
         let pkg_a = dir.path().join("pkg-a");
@@ -710,6 +838,49 @@ mod tests {
     }
 
     #[test]
+    fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg-rel");
+        let user_root = dir.path().join("user");
+        fs::create_dir_all(pkg.join("config.d")).unwrap();
+        fs::create_dir_all(&user_root).unwrap();
+
+        fs::write(
+            pkg.join("config.toml"),
+            indoc! {r#"
+                [providers.rel]
+                wire = "openai"
+            "#},
+        )
+        .unwrap();
+        fs::write(
+            user_root.join("config.toml"),
+            r#"package_roots = ["../pkg-rel"]"#,
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(&user_root).unwrap();
+        assert_eq!(loaded.package_roots.len(), 1);
+        assert_eq!(loaded.config.providers["rel"].wire, ProviderWire::OpenAi);
+        assert!(
+            loaded
+                .sources
+                .iter()
+                .any(|p| p.ends_with("pkg-rel/config.toml"))
+        );
+
+        // Package config.d drop-ins must also reject top-level scalars.
+        let bad_drop_in = pkg.join("config.d/01-bad.toml");
+        fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
+        let err = Config::load_from_dir(&user_root).unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::PackageScalarOverride { field: "theme", .. }
+        ));
+        assert!(err.to_string().contains("01-bad.toml"));
+    }
+
+    #[test]
     fn package_root_rejects_scalar_overrides() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("bad-pkg");
@@ -774,192 +945,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn load_from_read_only_directory_and_symlinked_config() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("nix-store");
-        let ro_root = dir.path().join("ro-ox");
-        fs::create_dir_all(&store).unwrap();
-        fs::create_dir_all(&ro_root).unwrap();
-
-        let store_cfg = store.join("config.toml");
-        fs::write(&store_cfg, r#"default_model = "ro-model""#).unwrap();
-        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o444)).unwrap();
-
-        let linked_cfg = ro_root.join("config.toml");
-        std::os::unix::fs::symlink(&store_cfg, &linked_cfg).unwrap();
-        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).unwrap();
-
-        let loaded = Config::load_from_file(&linked_cfg).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("ro-model"));
-
-        // Restore write bit so tempdir cleanup succeeds.
-        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-
-    #[test]
-    fn load_reports_missing_and_malformed_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.toml");
-        let err = Config::load_from_file(&missing).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
-        assert!(err.to_string().contains(&missing.display().to_string()));
-
-        let bad = dir.path().join("bad.toml");
-        fs::write(&bad, "default_model = [unclosed").unwrap();
-        let err = Config::load_from_file(&bad).unwrap_err();
-        assert!(matches!(err, ConfigError::ParseFile { .. }));
-        assert!(err.to_string().contains(&bad.display().to_string()));
-    }
-
-    #[test]
-    fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::create_dir_all(root.join("config.d/subdir.toml")).unwrap();
-        fs::write(
-            root.join("config.d/02-second.toml"),
-            r#"default_model = "second""#,
-        )
-        .unwrap();
-        fs::write(
-            root.join("config.d/01-first.toml"),
-            r#"default_model = "first""#,
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("hooks")).unwrap();
-        fs::write(
-            root.join("hooks/02-second.toml"),
-            indoc! {r#"
-                event = "PostToolUse"
-                command = ["/bin/true"]
-            "#},
-        )
-        .unwrap();
-        fs::write(
-            root.join("hooks/01-first.toml"),
-            indoc! {r#"
-                event = "PreToolUse"
-                command = ["/bin/true"]
-            "#},
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("second"));
-        assert_eq!(
-            loaded.sources,
-            vec![
-                root.join("config.d/01-first.toml"),
-                root.join("config.d/02-second.toml"),
-                root.join("hooks/01-first.toml"),
-                root.join("hooks/02-second.toml"),
-            ]
-        );
-        assert_eq!(loaded.config.hooks.len(), 2);
-
-        // Dangling symlinks in fragment directories surface ConfigError::ReadFile.
-        #[cfg(unix)]
-        {
-            let broken = root.join("config.d/03-broken.toml");
-            std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
-            let err = Config::load_from_dir(root).unwrap_err();
-            assert!(matches!(err, ConfigError::ReadFile { .. }));
-            assert!(err.to_string().contains("03-broken.toml"));
-            fs::remove_file(&broken).unwrap();
-        }
-
-        // Non-directory fragment path returns ConfigError::ReadDir.
-        fs::write(root.join("providers"), "not a dir").unwrap();
-        let err = Config::load_from_dir(root).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadDir { .. }));
-        assert!(err.to_string().contains("providers"));
-    }
-
-    #[test]
-    fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::write(
-            root.join("config.toml"),
-            indoc! {r#"
-                default_model = "primary"
-                theme = "catppuccin-mocha"
-
-                [memory]
-                mode = "local"
-            "#},
-        )
-        .unwrap();
-        fs::create_dir_all(root.join("config.d")).unwrap();
-        fs::write(
-            root.join("config.d/10-override.toml"),
-            indoc! {r#"
-                default_model = "   "
-                theme = ""
-
-                [memory]
-                mode = "global"
-            "#},
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
-        assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
-        assert_eq!(loaded.config.memory.mode, MemoryMode::Global);
-    }
-
-    #[test]
-    fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg = dir.path().join("pkg-rel");
-        let user_root = dir.path().join("user");
-        fs::create_dir_all(pkg.join("config.d")).unwrap();
-        fs::create_dir_all(&user_root).unwrap();
-
-        fs::write(
-            pkg.join("config.toml"),
-            indoc! {r#"
-                [providers.rel]
-                wire = "openai"
-            "#},
-        )
-        .unwrap();
-        fs::write(
-            user_root.join("config.toml"),
-            r#"package_roots = ["../pkg-rel"]"#,
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(&user_root).unwrap();
-        assert_eq!(loaded.package_roots.len(), 1);
-        assert_eq!(loaded.config.providers["rel"].wire, ProviderWire::OpenAi);
-        assert!(
-            loaded
-                .sources
-                .iter()
-                .any(|p| p.ends_with("pkg-rel/config.toml"))
-        );
-
-        // Package config.d drop-ins must also reject top-level scalars.
-        let bad_drop_in = pkg.join("config.d/01-bad.toml");
-        fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride { field: "theme", .. }
-        ));
-        assert!(err.to_string().contains("01-bad.toml"));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn load_package_roots_reports_broken_and_cyclic_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let user_root = dir.path().join("user");
@@ -987,50 +972,6 @@ mod tests {
         .unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(matches!(err, ConfigError::ReadDir { .. }));
-    }
-
-    #[test]
-    fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg_a = dir.path().join("pkg-a");
-        let pkg_b = dir.path().join("pkg-b");
-        let user_root = dir.path().join("user");
-
-        fs::create_dir_all(pkg_a.join("tui")).unwrap();
-        fs::create_dir_all(pkg_b.join("tui")).unwrap();
-        fs::create_dir_all(user_root.join("tui")).unwrap();
-
-        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset").unwrap();
-        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared").unwrap();
-        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared").unwrap();
-        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override").unwrap();
-        fs::write(user_root.join("tui/override-me.toml"), "# user override").unwrap();
-        fs::write(user_root.join("tui/user-only.toml"), "# user only").unwrap();
-
-        let first_pkg = pkg_a.display();
-        let second_pkg = pkg_b.display();
-        fs::write(
-            user_root.join("config.toml"),
-            format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(&user_root).unwrap();
-
-        let expected = [
-            ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
-            ("shared", Some(pkg_b.join("tui/shared.toml"))),
-            ("override-me", Some(user_root.join("tui/override-me.toml"))),
-            ("user-only", Some(user_root.join("tui/user-only.toml"))),
-            ("missing", None),
-        ];
-        for (stem, expected_path) in expected {
-            assert_eq!(
-                loaded.resolve_tui_preset(stem),
-                expected_path.as_deref(),
-                "stem `{stem}`"
-            );
-        }
     }
 
     #[test]
@@ -1092,5 +1033,64 @@ mod tests {
                 "nested": { "mode": "strict" },
             })
         );
+    }
+
+    #[test]
+    fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_a = dir.path().join("pkg-a");
+        let pkg_b = dir.path().join("pkg-b");
+        let user_root = dir.path().join("user");
+
+        fs::create_dir_all(pkg_a.join("tui")).unwrap();
+        fs::create_dir_all(pkg_b.join("tui")).unwrap();
+        fs::create_dir_all(user_root.join("tui")).unwrap();
+
+        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset").unwrap();
+        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared").unwrap();
+        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared").unwrap();
+        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override").unwrap();
+        fs::write(user_root.join("tui/override-me.toml"), "# user override").unwrap();
+        fs::write(user_root.join("tui/user-only.toml"), "# user only").unwrap();
+
+        let first_pkg = pkg_a.display();
+        let second_pkg = pkg_b.display();
+        fs::write(
+            user_root.join("config.toml"),
+            format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_dir(&user_root).unwrap();
+
+        let expected = [
+            ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
+            ("shared", Some(pkg_b.join("tui/shared.toml"))),
+            ("override-me", Some(user_root.join("tui/override-me.toml"))),
+            ("user-only", Some(user_root.join("tui/user-only.toml"))),
+            ("missing", None),
+        ];
+        for (stem, expected_path) in expected {
+            assert_eq!(
+                loaded.resolve_tui_preset(stem),
+                expected_path.as_deref(),
+                "stem `{stem}`"
+            );
+        }
+    }
+
+    #[test]
+    fn load_reports_missing_and_malformed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.toml");
+        let err = Config::load_from_file(&missing).unwrap_err();
+        assert!(matches!(err, ConfigError::ReadFile { .. }));
+        assert!(err.to_string().contains(&missing.display().to_string()));
+
+        let bad = dir.path().join("bad.toml");
+        fs::write(&bad, "default_model = [unclosed").unwrap();
+        let err = Config::load_from_file(&bad).unwrap_err();
+        assert!(matches!(err, ConfigError::ParseFile { .. }));
+        assert!(err.to_string().contains(&bad.display().to_string()));
     }
 }

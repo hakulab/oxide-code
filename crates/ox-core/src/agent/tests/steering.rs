@@ -205,6 +205,71 @@ async fn steering_pre_completion_cases() {
 }
 
 #[tokio::test]
+async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
+    let dir = tempdir().expect("create tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("session-1", "Max turns", "claude-sonnet-5-5", "/work")
+        .expect("create session");
+
+    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+        Ok(ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": "note.txt", "content": "hi" }),
+            thought_signature: None,
+        }),
+        Ok(ResponseEvent::Done(StopReason::ToolUse)),
+    ])]));
+
+    let mut config = AgentConfig::new("claude-sonnet-5-5");
+    config.max_turns = 1;
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::with_defaults()),
+        ToolContext::new(dir.path()),
+        config,
+    )
+    .with_session(Arc::clone(&store), "session-1");
+
+    let (tx, rx) = steering_channel();
+    tx.send("Should not be injected on max turns", SteeringMode::Queue)
+        .expect("queue steering");
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering(vec![Message::user("Write note.txt")], rx)
+        .collect()
+        .await;
+
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::MaxTurnsReached,
+            turns: 1,
+            ..
+        })
+    ));
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_messages("session-1")
+            .expect("load messages"),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
 async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion() {
     let dir = tempdir().expect("create tempdir");
     let store = Arc::new(Mutex::new(
@@ -287,71 +352,6 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
             .any(|event| matches!(event, AgentEvent::Done { .. }))
     );
     assert_eq!(completion_wire.recorded_requests().len(), 1);
-}
-
-#[tokio::test]
-async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
-    let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("session-1", "Max turns", "claude-sonnet-5-5", "/work")
-        .expect("create session");
-
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": "note.txt", "content": "hi" }),
-            thought_signature: None,
-        }),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ])]));
-
-    let mut config = AgentConfig::new("claude-sonnet-5-5");
-    config.max_turns = 1;
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        config,
-    )
-    .with_session(Arc::clone(&store), "session-1");
-
-    let (tx, rx) = steering_channel();
-    tx.send("Should not be injected on max turns", SteeringMode::Queue)
-        .expect("queue steering");
-
-    let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Write note.txt")], rx)
-        .collect()
-        .await;
-
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, AgentEvent::SteeringInjected { .. }))
-    );
-    assert!(matches!(
-        events.last(),
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::MaxTurnsReached,
-            turns: 1,
-            ..
-        })
-    ));
-    assert_eq!(
-        store
-            .lock()
-            .expect("lock store")
-            .load_messages("session-1")
-            .expect("load messages"),
-        Vec::new()
-    );
 }
 
 struct BlockingTool {

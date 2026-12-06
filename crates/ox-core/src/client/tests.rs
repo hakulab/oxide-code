@@ -36,6 +36,44 @@ const TEST_CA_PEM: &str = indoc! {"
     -----END CERTIFICATE-----
 "};
 
+struct SequenceResponder {
+    responses: Vec<ResponseTemplate>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Respond for SequenceResponder {
+    fn respond(&self, _request: &WiremockRequest) -> ResponseTemplate {
+        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.responses
+            .get(idx)
+            .or_else(|| self.responses.last())
+            .cloned()
+            .unwrap_or_else(|| ResponseTemplate::new(500))
+    }
+}
+
+#[derive(Default)]
+struct RecordingParser {
+    payloads: Vec<String>,
+    eof_called: bool,
+}
+
+impl SseParser for RecordingParser {
+    fn on_data(
+        &mut self,
+        payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        self.payloads.push(payload.to_owned());
+        pending.push_back(Ok(ResponseEvent::TextDelta(payload.to_owned())));
+    }
+
+    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        self.eof_called = true;
+        pending.push_back(Ok(ResponseEvent::Done(StopReason::EndTurn)));
+    }
+}
+
 #[test]
 fn reasoning_effort_parses_and_formats() {
     let cases = [
@@ -127,19 +165,42 @@ fn build_http_client_errors_on_invalid_extra_headers() {
     assert!(matches!(err, ClientError::InvalidHeader { .. }));
 }
 
-struct SequenceResponder {
-    responses: Vec<ResponseTemplate>,
-    calls: Arc<AtomicUsize>,
+#[tokio::test]
+async fn resolve_credential_uses_config_and_returns_none_when_unset() {
+    let mut cfg = test_provider_config(ProviderWire::Google);
+    cfg.api_key = Some("config-secret".into());
+    let resolved = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+        .await
+        .unwrap();
+    assert_eq!(resolved.as_deref(), Some("config-secret"));
+
+    cfg.api_key = None;
+    let missing = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+        .await
+        .unwrap();
+    assert_eq!(missing, None);
 }
 
-impl Respond for SequenceResponder {
-    fn respond(&self, _request: &WiremockRequest) -> ResponseTemplate {
-        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
-        self.responses
-            .get(idx)
-            .or_else(|| self.responses.last())
-            .cloned()
-            .unwrap_or_else(|| ResponseTemplate::new(500))
+#[test]
+fn normalize_media_type_handles_case_parameters_and_invalid_inputs() {
+    let cases = [
+        ("Image/PNG", Some("image/png")),
+        (" application/pdf ; name=spec.pdf ", Some("application/pdf")),
+        ("image/", None),
+        ("audio/", None),
+        ("video/", None),
+        ("/png", None),
+        ("image", None),
+        ("image/png/extra", None),
+        ("", None),
+    ];
+
+    for (raw, expected) in cases {
+        assert_eq!(
+            normalize_media_type(raw).as_deref(),
+            expected,
+            "input: {raw:?}"
+        );
     }
 }
 
@@ -277,28 +338,6 @@ async fn send_with_retry_triggers_timeout_cleanly() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-#[derive(Default)]
-struct RecordingParser {
-    payloads: Vec<String>,
-    eof_called: bool,
-}
-
-impl SseParser for RecordingParser {
-    fn on_data(
-        &mut self,
-        payload: &str,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        self.payloads.push(payload.to_owned());
-        pending.push_back(Ok(ResponseEvent::TextDelta(payload.to_owned())));
-    }
-
-    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
-        self.eof_called = true;
-        pending.push_back(Ok(ResponseEvent::Done(StopReason::EndTurn)));
-    }
-}
-
 #[tokio::test]
 async fn sse_event_stream_handles_crlf_empty_done_and_eof() {
     let raw = indoc! {"
@@ -394,44 +433,5 @@ async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
         if expect_eof_after {
             assert!(s.next().await.is_none(), "{name}: expected stream to end");
         }
-    }
-}
-
-#[tokio::test]
-async fn resolve_credential_uses_config_and_returns_none_when_unset() {
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.api_key = Some("config-secret".into());
-    let resolved = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-        .await
-        .unwrap();
-    assert_eq!(resolved.as_deref(), Some("config-secret"));
-
-    cfg.api_key = None;
-    let missing = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-        .await
-        .unwrap();
-    assert_eq!(missing, None);
-}
-
-#[test]
-fn normalize_media_type_handles_case_parameters_and_invalid_inputs() {
-    let cases = [
-        ("Image/PNG", Some("image/png")),
-        (" application/pdf ; name=spec.pdf ", Some("application/pdf")),
-        ("image/", None),
-        ("audio/", None),
-        ("video/", None),
-        ("/png", None),
-        ("image", None),
-        ("image/png/extra", None),
-        ("", None),
-    ];
-
-    for (raw, expected) in cases {
-        assert_eq!(
-            normalize_media_type(raw).as_deref(),
-            expected,
-            "input: {raw:?}"
-        );
     }
 }

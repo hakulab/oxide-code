@@ -46,6 +46,95 @@ fn write_skill(
 }
 
 #[test]
+fn resolve_compaction_prompt_follows_precedence() {
+    let dir = tempdir().expect("create tempdir");
+    let custom_file = dir.path().join("custom.md");
+    std::fs::write(&custom_file, "from prompt_file").unwrap();
+
+    let default_cfg = CompactionConfig::default();
+    assert_eq!(
+        resolve_compaction_prompt(dir.path(), &default_cfg, false).unwrap(),
+        default_compaction_prompt(false)
+    );
+    assert_eq!(
+        resolve_compaction_prompt(dir.path(), &default_cfg, true).unwrap(),
+        default_compaction_prompt(true)
+    );
+
+    let inline_cfg = CompactionConfig {
+        prompt: Some("inline prompt".into()),
+        ..CompactionConfig::default()
+    };
+    assert_eq!(
+        resolve_compaction_prompt(dir.path(), &inline_cfg, false).unwrap(),
+        "inline prompt"
+    );
+
+    let file_cfg = CompactionConfig {
+        prompt: Some("inline prompt".into()),
+        prompt_file: Some(custom_file),
+        ..CompactionConfig::default()
+    };
+    assert_eq!(
+        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
+        "from prompt_file"
+    );
+
+    let project_prompt = dir.path().join(".ox/prompts/compact.md");
+    std::fs::create_dir_all(project_prompt.parent().unwrap()).unwrap();
+    std::fs::write(&project_prompt, "from project").unwrap();
+    assert_eq!(
+        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
+        "from project"
+    );
+}
+
+#[test]
+fn resolve_compaction_prompt_with_model_renders_placeholders() {
+    let dir = tempdir().unwrap();
+    let cfg = CompactionConfig {
+        prompt: Some(
+            indoc! {"
+                {{default}}
+
+                CWD={{cwd}} MODEL={{model}}"
+            }
+            .to_owned(),
+        ),
+        ..CompactionConfig::default()
+    };
+
+    let rendered =
+        resolve_compaction_prompt_with_model(dir.path(), Some("gpt-test"), &cfg, false).unwrap();
+    assert!(rendered.contains("compacting an ongoing coding agent conversation"));
+    assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
+    assert!(rendered.contains("MODEL=gpt-test"));
+}
+
+#[test]
+fn estimate_message_tokens_counts_chars_and_attachments() {
+    let msg = Message {
+        role: Role::User,
+        content: vec![
+            ContentBlock::Text {
+                text: "a".repeat(40),
+            },
+            ContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("shot.png".into()),
+                source: AttachmentSource::Base64 {
+                    data: "AAAA".into(),
+                },
+            },
+        ],
+    };
+    assert_eq!(
+        estimate_message_tokens(&msg),
+        10 + ATTACHMENT_TOKEN_ESTIMATE
+    );
+}
+
+#[test]
 fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
     let messages = vec![
         Message::user("first user turn"),
@@ -80,26 +169,29 @@ fn find_cut_point_snaps_to_user_turn_and_never_splits_tool_pairs() {
 }
 
 #[test]
-fn estimate_message_tokens_counts_chars_and_attachments() {
-    let msg = Message {
+fn format_transcript_fairly_budgets_tool_outputs() {
+    let small_output = "small tool output";
+    let large_output = "y".repeat(MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 1_000);
+    let prefix = vec![Message {
         role: Role::User,
         content: vec![
-            ContentBlock::Text {
-                text: "a".repeat(40),
+            ContentBlock::ToolResult {
+                call_id: "c1".into(),
+                content: small_output.to_owned(),
+                is_error: false,
             },
-            ContentBlock::Attachment {
-                media_type: "image/png".into(),
-                filename: Some("shot.png".into()),
-                source: AttachmentSource::Base64 {
-                    data: "AAAA".into(),
-                },
+            ContentBlock::ToolResult {
+                call_id: "c2".into(),
+                content: large_output,
+                is_error: false,
             },
         ],
-    };
-    assert_eq!(
-        estimate_message_tokens(&msg),
-        10 + ATTACHMENT_TOKEN_ESTIMATE
-    );
+    }];
+
+    let transcript = format_transcript(&prefix, None, None);
+    assert!(transcript.contains(small_output));
+    assert!(transcript.contains("\n[truncated]"));
+    assert!(transcript.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
 }
 
 #[test]
@@ -198,50 +290,6 @@ fn extract_active_skills_skips_always_and_respects_budget() {
 }
 
 #[test]
-fn resolve_compaction_prompt_follows_precedence() {
-    let dir = tempdir().expect("create tempdir");
-    let custom_file = dir.path().join("custom.md");
-    std::fs::write(&custom_file, "from prompt_file").unwrap();
-
-    let default_cfg = CompactionConfig::default();
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &default_cfg, false).unwrap(),
-        default_compaction_prompt(false)
-    );
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &default_cfg, true).unwrap(),
-        default_compaction_prompt(true)
-    );
-
-    let inline_cfg = CompactionConfig {
-        prompt: Some("inline prompt".into()),
-        ..CompactionConfig::default()
-    };
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &inline_cfg, false).unwrap(),
-        "inline prompt"
-    );
-
-    let file_cfg = CompactionConfig {
-        prompt: Some("inline prompt".into()),
-        prompt_file: Some(custom_file),
-        ..CompactionConfig::default()
-    };
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-        "from prompt_file"
-    );
-
-    let project_prompt = dir.path().join(".ox/prompts/compact.md");
-    std::fs::create_dir_all(project_prompt.parent().unwrap()).unwrap();
-    std::fs::write(&project_prompt, "from project").unwrap();
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-        "from project"
-    );
-}
-
-#[test]
 fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
@@ -282,156 +330,6 @@ fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() 
     assert!(block.contains(r#"<skill name="beta-huge">"#));
     assert!(block.contains("\n[truncated]"));
     assert!(!block.contains(&huge_body));
-}
-
-#[tokio::test]
-async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
-    let dir = tempdir().expect("create tempdir");
-    let wire = ScriptedWire::new(Vec::new());
-    let cfg = CompactionConfig {
-        keep_recent_tokens: 0,
-        ..CompactionConfig::default()
-    };
-    let skills = SkillRegistry::new();
-    let req = CompactRequest {
-        wire: &wire,
-        model: "mock-model",
-        cwd: dir.path(),
-        config: &cfg,
-        skills: &skills,
-        plugins: None,
-        trigger: CompactionTrigger::Manual,
-        focus: None,
-        hook_guidance: None,
-    };
-
-    let err = compact_messages(&req, &[Message::user("only one")]).await;
-    assert!(matches!(err, Err(CompactionError::NothingToCompact)));
-}
-
-#[tokio::test]
-async fn incremental_compaction_preserves_prior_files_and_active_skills() {
-    let dir = tempdir().expect("create tempdir");
-    let skills_dir = dir.path().join("skills");
-    write_skill(
-        &skills_dir,
-        "rust-style",
-        "Rust style guide",
-        "",
-        "Use indoc for multiline strings.",
-    );
-    let skills = SkillRegistry::discover(&[skills_dir]);
-
-    let wire = ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("## Goal\nMerged summary".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]);
-
-    let cfg = CompactionConfig {
-        keep_recent_tokens: 0,
-        ..CompactionConfig::default()
-    };
-    let req = CompactRequest {
-        wire: &wire,
-        model: "mock-model",
-        cwd: dir.path(),
-        config: &cfg,
-        skills: &skills,
-        plugins: None,
-        trigger: CompactionTrigger::Auto,
-        focus: None,
-        hook_guidance: None,
-    };
-
-    let prior_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Initial summary
-
-        <modified-files>
-        src/lib.rs
-        </modified-files>
-
-        <active-skills>
-        <skill name="rust-style">
-        Use indoc for multiline strings.
-        </skill>
-        </active-skills>
-        </compaction-summary>
-    "#});
-    let messages = vec![
-        prior_msg,
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolCall {
-                id: "c1".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "src/main.rs" }),
-                thought_signature: None,
-            }],
-        },
-        Message::user("latest user turn"),
-    ];
-
-    let (next, outcome) = compact_messages(&req, &messages)
-        .await
-        .expect("incremental compaction");
-    assert_eq!(next.len(), 2);
-    assert_eq!(outcome.before_messages, 3);
-    assert_eq!(outcome.after_messages, 2);
-    assert!(outcome.summary.contains("Merged summary"));
-    assert!(outcome.summary.contains("src/lib.rs"));
-    assert!(outcome.summary.contains("src/main.rs"));
-    assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
-    assert!(outcome.summary.contains("Use indoc for multiline strings."));
-}
-
-#[test]
-fn resolve_compaction_prompt_with_model_renders_placeholders() {
-    let dir = tempdir().unwrap();
-    let cfg = CompactionConfig {
-        prompt: Some(
-            indoc! {"
-                {{default}}
-
-                CWD={{cwd}} MODEL={{model}}"
-            }
-            .to_owned(),
-        ),
-        ..CompactionConfig::default()
-    };
-
-    let rendered =
-        resolve_compaction_prompt_with_model(dir.path(), Some("gpt-test"), &cfg, false).unwrap();
-    assert!(rendered.contains("compacting an ongoing coding agent conversation"));
-    assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
-    assert!(rendered.contains("MODEL=gpt-test"));
-}
-
-#[test]
-fn format_transcript_fairly_budgets_tool_outputs() {
-    let small_output = "small tool output";
-    let large_output = "y".repeat(MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 1_000);
-    let prefix = vec![Message {
-        role: Role::User,
-        content: vec![
-            ContentBlock::ToolResult {
-                call_id: "c1".into(),
-                content: small_output.to_owned(),
-                is_error: false,
-            },
-            ContentBlock::ToolResult {
-                call_id: "c2".into(),
-                content: large_output,
-                is_error: false,
-            },
-        ],
-    }];
-
-    let transcript = format_transcript(&prefix, None, None);
-    assert!(transcript.contains(small_output));
-    assert!(transcript.contains("\n[truncated]"));
-    assert!(transcript.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
 }
 
 #[test]
@@ -524,4 +422,106 @@ fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
     let kept_tie = prune_deferred_tools(&tie_active, &registry, 500);
     assert_eq!(kept_tie.len(), 1);
     assert_eq!(kept_tie.get("srv__alpha"), Some(&5));
+}
+
+#[tokio::test]
+async fn incremental_compaction_preserves_prior_files_and_active_skills() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_dir = dir.path().join("skills");
+    write_skill(
+        &skills_dir,
+        "rust-style",
+        "Rust style guide",
+        "",
+        "Use indoc for multiline strings.",
+    );
+    let skills = SkillRegistry::discover(&[skills_dir]);
+
+    let wire = ScriptedWire::new(vec![Ok(vec![
+        Ok(ResponseEvent::TextDelta("## Goal\nMerged summary".into())),
+        Ok(ResponseEvent::Done(StopReason::EndTurn)),
+    ])]);
+
+    let cfg = CompactionConfig {
+        keep_recent_tokens: 0,
+        ..CompactionConfig::default()
+    };
+    let req = CompactRequest {
+        wire: &wire,
+        model: "mock-model",
+        cwd: dir.path(),
+        config: &cfg,
+        skills: &skills,
+        plugins: None,
+        trigger: CompactionTrigger::Auto,
+        focus: None,
+        hook_guidance: None,
+    };
+
+    let prior_msg = Message::user(indoc! {r#"
+        <compaction-summary>
+        ## Goal
+        Initial summary
+
+        <modified-files>
+        src/lib.rs
+        </modified-files>
+
+        <active-skills>
+        <skill name="rust-style">
+        Use indoc for multiline strings.
+        </skill>
+        </active-skills>
+        </compaction-summary>
+    "#});
+    let messages = vec![
+        prior_msg,
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "src/main.rs" }),
+                thought_signature: None,
+            }],
+        },
+        Message::user("latest user turn"),
+    ];
+
+    let (next, outcome) = compact_messages(&req, &messages)
+        .await
+        .expect("incremental compaction");
+    assert_eq!(next.len(), 2);
+    assert_eq!(outcome.before_messages, 3);
+    assert_eq!(outcome.after_messages, 2);
+    assert!(outcome.summary.contains("Merged summary"));
+    assert!(outcome.summary.contains("src/lib.rs"));
+    assert!(outcome.summary.contains("src/main.rs"));
+    assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
+    assert!(outcome.summary.contains("Use indoc for multiline strings."));
+}
+
+#[tokio::test]
+async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = ScriptedWire::new(Vec::new());
+    let cfg = CompactionConfig {
+        keep_recent_tokens: 0,
+        ..CompactionConfig::default()
+    };
+    let skills = SkillRegistry::new();
+    let req = CompactRequest {
+        wire: &wire,
+        model: "mock-model",
+        cwd: dir.path(),
+        config: &cfg,
+        skills: &skills,
+        plugins: None,
+        trigger: CompactionTrigger::Manual,
+        focus: None,
+        hook_guidance: None,
+    };
+
+    let err = compact_messages(&req, &[Message::user("only one")]).await;
+    assert!(matches!(err, Err(CompactionError::NothingToCompact)));
 }

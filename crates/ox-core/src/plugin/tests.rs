@@ -35,14 +35,125 @@ impl HostCallback for RecordingCallback {
     }
 }
 
+struct StandardizedCallback {
+    notifications: StdMutex<Vec<HostLogParams>>,
+    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
+}
+
+impl StandardizedCallback {
+    fn new() -> Self {
+        Self {
+            notifications: StdMutex::new(Vec::new()),
+            permission_requests: StdMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for StandardizedCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::AskPermission(req)) => {
+                self.permission_requests.lock().unwrap().push(req);
+                let reply = HostAskPermissionResult {
+                    decision: PermissionDecision::Allow,
+                    reason: Some("approved by test host".into()),
+                };
+                Ok(serde_json::to_value(reply).unwrap())
+            }
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
+            self.notifications.lock().unwrap().push(log);
+        }
+    }
+}
+
 #[tokio::test]
-async fn noop_host_callback_returns_method_not_found() {
-    let err = NoopHostCallback
-        .handle_request("ui/select", json!({}))
+async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
+    let bare = PluginConfig {
+        name: "bare".into(),
+        command: vec!["sh".into()],
+        timeout_ms: None,
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    assert_eq!(bare.config, Value::Null);
+    let serialized_bare = serde_json::to_value(&bare).unwrap();
+    assert!(serialized_bare.get("config").is_none());
+
+    let captured_empty = Arc::new(StdMutex::new(None));
+    let captured_empty_ref = Arc::clone(&captured_empty);
+    let empty_client = ScriptedPlugin::new(test_manifest("bare"))
+        .on_request("initialize", move |params| {
+            *captured_empty_ref.lock().unwrap() = Some(params);
+            ScriptedReply::Result(serde_json::to_value(test_manifest("bare")).unwrap())
+        })
+        .connect()
         .await
-        .unwrap_err();
-    assert_eq!(err.code, RPC_METHOD_NOT_FOUND);
-    assert!(err.message.contains("ui/select"));
+        .unwrap();
+    assert!(format!("{empty_client:?}").contains("PluginClient"));
+    assert_eq!(
+        captured_empty.lock().unwrap().as_ref().unwrap()["config"],
+        json!({})
+    );
+
+    let custom_config = json!({
+        "endpoint": "https://example.com",
+        "retries": 2,
+        "nested": { "flag": true },
+    });
+    let captured_custom = Arc::new(StdMutex::new(None));
+    let captured_custom_ref = Arc::clone(&captured_custom);
+    let _client = ScriptedPlugin::new(test_manifest("cfg"))
+        .with_config(custom_config.clone())
+        .on_request("initialize", move |params| {
+            *captured_custom_ref.lock().unwrap() = Some(params);
+            ScriptedReply::Result(serde_json::to_value(test_manifest("cfg")).unwrap())
+        })
+        .connect()
+        .await
+        .unwrap();
+    assert_eq!(
+        captured_custom.lock().unwrap().as_ref().unwrap()["config"],
+        custom_config
+    );
+}
+
+#[tokio::test]
+async fn plugin_tool_registers_and_executes_via_tool_registry() {
+    let mut manifest = test_manifest("tools");
+    manifest.tools.push(ToolDefinition {
+        name: "greet".into(),
+        description: "Greet user".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", |_| {
+                ScriptedReply::Result(json!({ "content": "hello from plugin" }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+    assert!(registry.get("greet").is_some());
+
+    let dir = tempdir().unwrap();
+    let ctx = ToolContext::new(dir.path());
+    let out = registry
+        .execute(&ctx, "greet", json!({ "name": "ox" }))
+        .await
+        .unwrap();
+    assert_eq!(out, ToolOutput::ok("hello from plugin"));
 }
 
 #[tokio::test]
@@ -148,6 +259,104 @@ async fn list_commands_and_invoke_command_with_fallback() {
 }
 
 #[tokio::test]
+async fn prompt_sections_dynamic_fallback_and_error_propagation() {
+    let mut dynamic_manifest = test_manifest("dyn");
+    dynamic_manifest
+        .prompt_sections
+        .push(PromptSection::new("static", "ignored"));
+    let dynamic_client = ScriptedPlugin::new(dynamic_manifest)
+        .on_request("prompt/sections", |params| {
+            if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo") {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "plugin_dynamic", "content": "Dynamic body." }],
+                }))
+            } else {
+                ScriptedReply::Error(RpcError::invalid_params("missing cwd"))
+            }
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let params = PromptSectionsParams {
+        cwd: Some(PathBuf::from("/workspace/demo")),
+    };
+    let sections = dynamic_client.prompt_sections(&params).await.unwrap();
+    assert_eq!(
+        sections,
+        vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
+    );
+
+    let mut fallback_manifest = test_manifest("stat");
+    fallback_manifest
+        .prompt_sections
+        .push(PromptSection::new("plugin_static", "Static body."));
+    let fallback_client = ScriptedPlugin::new(fallback_manifest)
+        .connect()
+        .await
+        .unwrap();
+    let fallback_sections = fallback_client
+        .prompt_sections(&PromptSectionsParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fallback_sections,
+        vec![PromptSection::new("plugin_static", "Static body.")]
+    );
+
+    let err_client = ScriptedPlugin::new(test_manifest("err"))
+        .on_request("prompt/sections", |_| {
+            ScriptedReply::Error(RpcError::new(-32603, "internal error"))
+        })
+        .connect()
+        .await
+        .unwrap();
+    let err = err_client
+        .prompt_sections(&PromptSectionsParams::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
+}
+
+#[tokio::test]
+async fn compaction_rpc_and_find_compactor() {
+    let mut compactor_manifest = test_manifest("compactor");
+    compactor_manifest.compaction = true;
+    let plain_manifest = test_manifest("plain");
+
+    let plain = Arc::new(ScriptedPlugin::new(plain_manifest).connect().await.unwrap());
+    let compactor = Arc::new(
+        ScriptedPlugin::new(compactor_manifest)
+            .on_request("compaction/compact", |params| {
+                assert_eq!(params["trigger"], "manual");
+                assert_eq!(params["model"], "mock-model");
+                assert_eq!(params["focus"], "keep errors");
+                ScriptedReply::Result(json!({ "summary": "## Goal\nPlugin summary" }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let manager = PluginManager::from_clients(vec![plain, compactor]);
+    let found = manager.find_compactor().expect("compactor plugin");
+    assert_eq!(found.manifest().name, "compactor");
+
+    let result = found
+        .compact(&CompactionRpcParams {
+            messages: vec![Message::user("hello")],
+            previous_summary: None,
+            focus: Some("keep errors".into()),
+            hook_guidance: None,
+            trigger: "manual".into(),
+            model: "mock-model".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.summary, "## Goal\nPlugin summary");
+}
+
+#[tokio::test]
 async fn bidirectional_host_callback_during_tool_call() {
     let callback = Arc::new(RecordingCallback::new());
     let client = ScriptedPlugin::from_peer(
@@ -199,35 +408,83 @@ async fn bidirectional_host_callback_during_tool_call() {
 }
 
 #[tokio::test]
-async fn plugin_tool_registers_and_executes_via_tool_registry() {
-    let mut manifest = test_manifest("tools");
-    manifest.tools.push(ToolDefinition {
-        name: "greet".into(),
-        description: "Greet user".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", |_| {
-                ScriptedReply::Result(json!({ "content": "hello from plugin" }))
-            })
-            .connect()
-            .await
-            .unwrap(),
+async fn bidirectional_host_log_notification_and_ask_permission_request() {
+    let callback = Arc::new(StandardizedCallback::new());
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_secs(5),
+        callback.clone(),
+        |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("std-cb")).unwrap(),
+            )
+            .await;
+
+            let call = peer.read_message().await.unwrap();
+            peer.notify_host(
+                HOST_METHOD_LOG,
+                json!({ "level": "info", "message": "starting check" }),
+            )
+            .await;
+            let perm_reply = peer
+                .call_host(
+                    "perm-1",
+                    HOST_METHOD_ASK_PERMISSION,
+                    json!({ "tool_name": "bash", "arguments": { "command": "ls" } }),
+                )
+                .await;
+            if perm_reply["result"]["decision"] == "allow" {
+                peer.respond_ok(
+                    &call["id"],
+                    json!({ "content": "allowed", "is_error": false }),
+                )
+                .await;
+            } else {
+                peer.respond_ok(
+                    &call["id"],
+                    json!({ "content": "denied", "is_error": true }),
+                )
+                .await;
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    let out = client.call_tool("check", json!({})).await.unwrap();
+    assert_eq!(out, ToolOutput::ok("allowed"));
+
+    let logs = callback.notifications.lock().unwrap();
+    assert_eq!(
+        *logs,
+        vec![HostLogParams {
+            level: HostLogLevel::Info,
+            message: "starting check".into(),
+            target: None,
+        }]
     );
 
-    let mut registry = ToolRegistry::new();
-    register_plugin_tools(&mut registry, &client);
-    assert!(registry.get("greet").is_some());
+    let perms = callback.permission_requests.lock().unwrap();
+    assert_eq!(
+        *perms,
+        vec![HostAskPermissionParams {
+            tool_name: "bash".into(),
+            arguments: json!({ "command": "ls" }),
+            reason: None,
+        }]
+    );
+}
 
-    let dir = tempdir().unwrap();
-    let ctx = ToolContext::new(dir.path());
-    let out = registry
-        .execute(&ctx, "greet", json!({ "name": "ox" }))
+#[tokio::test]
+async fn noop_host_callback_returns_method_not_found() {
+    let err = NoopHostCallback
+        .handle_request("ui/select", json!({}))
         .await
-        .unwrap();
-    assert_eq!(out, ToolOutput::ok("hello from plugin"));
+        .unwrap_err();
+    assert_eq!(err.code, RPC_METHOD_NOT_FOUND);
+    assert!(err.message.contains("ui/select"));
 }
 
 #[tokio::test]
@@ -326,261 +583,4 @@ async fn timeout_poisons_transport_for_subsequent_requests() {
         client.call_tool("after_timeout", json!({})).await,
         Err(PluginError::Closed)
     ));
-}
-
-#[tokio::test]
-async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
-    let bare = PluginConfig {
-        name: "bare".into(),
-        command: vec!["sh".into()],
-        timeout_ms: None,
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
-    assert_eq!(bare.config, Value::Null);
-    let serialized_bare = serde_json::to_value(&bare).unwrap();
-    assert!(serialized_bare.get("config").is_none());
-
-    let captured_empty = Arc::new(StdMutex::new(None));
-    let captured_empty_ref = Arc::clone(&captured_empty);
-    let empty_client = ScriptedPlugin::new(test_manifest("bare"))
-        .on_request("initialize", move |params| {
-            *captured_empty_ref.lock().unwrap() = Some(params);
-            ScriptedReply::Result(serde_json::to_value(test_manifest("bare")).unwrap())
-        })
-        .connect()
-        .await
-        .unwrap();
-    assert!(format!("{empty_client:?}").contains("PluginClient"));
-    assert_eq!(
-        captured_empty.lock().unwrap().as_ref().unwrap()["config"],
-        json!({})
-    );
-
-    let custom_config = json!({
-        "endpoint": "https://example.com",
-        "retries": 2,
-        "nested": { "flag": true },
-    });
-    let captured_custom = Arc::new(StdMutex::new(None));
-    let captured_custom_ref = Arc::clone(&captured_custom);
-    let _client = ScriptedPlugin::new(test_manifest("cfg"))
-        .with_config(custom_config.clone())
-        .on_request("initialize", move |params| {
-            *captured_custom_ref.lock().unwrap() = Some(params);
-            ScriptedReply::Result(serde_json::to_value(test_manifest("cfg")).unwrap())
-        })
-        .connect()
-        .await
-        .unwrap();
-    assert_eq!(
-        captured_custom.lock().unwrap().as_ref().unwrap()["config"],
-        custom_config
-    );
-}
-
-#[tokio::test]
-async fn prompt_sections_dynamic_fallback_and_error_propagation() {
-    let mut dynamic_manifest = test_manifest("dyn");
-    dynamic_manifest
-        .prompt_sections
-        .push(PromptSection::new("static", "ignored"));
-    let dynamic_client = ScriptedPlugin::new(dynamic_manifest)
-        .on_request("prompt/sections", |params| {
-            if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo") {
-                ScriptedReply::Result(json!({
-                    "sections": [{ "name": "plugin_dynamic", "content": "Dynamic body." }],
-                }))
-            } else {
-                ScriptedReply::Error(RpcError::invalid_params("missing cwd"))
-            }
-        })
-        .connect()
-        .await
-        .unwrap();
-
-    let params = PromptSectionsParams {
-        cwd: Some(PathBuf::from("/workspace/demo")),
-    };
-    let sections = dynamic_client.prompt_sections(&params).await.unwrap();
-    assert_eq!(
-        sections,
-        vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
-    );
-
-    let mut fallback_manifest = test_manifest("stat");
-    fallback_manifest
-        .prompt_sections
-        .push(PromptSection::new("plugin_static", "Static body."));
-    let fallback_client = ScriptedPlugin::new(fallback_manifest)
-        .connect()
-        .await
-        .unwrap();
-    let fallback_sections = fallback_client
-        .prompt_sections(&PromptSectionsParams::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        fallback_sections,
-        vec![PromptSection::new("plugin_static", "Static body.")]
-    );
-
-    let err_client = ScriptedPlugin::new(test_manifest("err"))
-        .on_request("prompt/sections", |_| {
-            ScriptedReply::Error(RpcError::new(-32603, "internal error"))
-        })
-        .connect()
-        .await
-        .unwrap();
-    let err = err_client
-        .prompt_sections(&PromptSectionsParams::default())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
-}
-
-struct StandardizedCallback {
-    notifications: StdMutex<Vec<HostLogParams>>,
-    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
-}
-
-impl StandardizedCallback {
-    fn new() -> Self {
-        Self {
-            notifications: StdMutex::new(Vec::new()),
-            permission_requests: StdMutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl HostCallback for StandardizedCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        match HostRequest::parse(method, params)? {
-            Some(HostRequest::AskPermission(req)) => {
-                self.permission_requests.lock().unwrap().push(req);
-                let reply = HostAskPermissionResult {
-                    decision: PermissionDecision::Allow,
-                    reason: Some("approved by test host".into()),
-                };
-                Ok(serde_json::to_value(reply).unwrap())
-            }
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
-
-    async fn handle_notification(&self, method: &str, params: Value) {
-        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
-            self.notifications.lock().unwrap().push(log);
-        }
-    }
-}
-
-#[tokio::test]
-async fn bidirectional_host_log_notification_and_ask_permission_request() {
-    let callback = Arc::new(StandardizedCallback::new());
-    let client = ScriptedPlugin::from_peer(
-        Value::Null,
-        Duration::from_secs(5),
-        callback.clone(),
-        |mut peer| async move {
-            let init = peer.read_message().await.unwrap();
-            peer.respond_ok(
-                &init["id"],
-                serde_json::to_value(test_manifest("std-cb")).unwrap(),
-            )
-            .await;
-
-            let call = peer.read_message().await.unwrap();
-            peer.notify_host(
-                HOST_METHOD_LOG,
-                json!({ "level": "info", "message": "starting check" }),
-            )
-            .await;
-            let perm_reply = peer
-                .call_host(
-                    "perm-1",
-                    HOST_METHOD_ASK_PERMISSION,
-                    json!({ "tool_name": "bash", "arguments": { "command": "ls" } }),
-                )
-                .await;
-            if perm_reply["result"]["decision"] == "allow" {
-                peer.respond_ok(
-                    &call["id"],
-                    json!({ "content": "allowed", "is_error": false }),
-                )
-                .await;
-            } else {
-                peer.respond_ok(
-                    &call["id"],
-                    json!({ "content": "denied", "is_error": true }),
-                )
-                .await;
-            }
-        },
-    )
-    .await
-    .unwrap();
-
-    let out = client.call_tool("check", json!({})).await.unwrap();
-    assert_eq!(out, ToolOutput::ok("allowed"));
-
-    let logs = callback.notifications.lock().unwrap();
-    assert_eq!(
-        *logs,
-        vec![HostLogParams {
-            level: HostLogLevel::Info,
-            message: "starting check".into(),
-            target: None,
-        }]
-    );
-
-    let perms = callback.permission_requests.lock().unwrap();
-    assert_eq!(
-        *perms,
-        vec![HostAskPermissionParams {
-            tool_name: "bash".into(),
-            arguments: json!({ "command": "ls" }),
-            reason: None,
-        }]
-    );
-}
-
-#[tokio::test]
-async fn compaction_rpc_and_find_compactor() {
-    let mut compactor_manifest = test_manifest("compactor");
-    compactor_manifest.compaction = true;
-    let plain_manifest = test_manifest("plain");
-
-    let plain = Arc::new(ScriptedPlugin::new(plain_manifest).connect().await.unwrap());
-    let compactor = Arc::new(
-        ScriptedPlugin::new(compactor_manifest)
-            .on_request("compaction/compact", |params| {
-                assert_eq!(params["trigger"], "manual");
-                assert_eq!(params["model"], "mock-model");
-                assert_eq!(params["focus"], "keep errors");
-                ScriptedReply::Result(json!({ "summary": "## Goal\nPlugin summary" }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
-
-    let manager = PluginManager::from_clients(vec![plain, compactor]);
-    let found = manager.find_compactor().expect("compactor plugin");
-    assert_eq!(found.manifest().name, "compactor");
-
-    let result = found
-        .compact(&CompactionRpcParams {
-            messages: vec![Message::user("hello")],
-            previous_summary: None,
-            focus: Some("keep errors".into()),
-            hook_guidance: None,
-            trigger: "manual".into(),
-            model: "mock-model".into(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.summary, "## Goal\nPlugin summary");
 }

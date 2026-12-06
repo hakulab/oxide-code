@@ -110,42 +110,6 @@ mod tests {
     use crate::tools::ReadTool;
 
     #[tokio::test]
-    async fn edit_requires_read_and_detects_drift() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join("code.rs");
-        fs::write(&file, "let x = 1;\n").unwrap();
-
-        let ctx = ToolContext::new(dir.path());
-        let edit = EditTool;
-        let read = ReadTool;
-
-        // Fails before read.
-        let err = edit
-            .execute(
-                &ctx,
-                json!({ "path": "code.rs", "old_text": "1", "new_text": "2" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::PreconditionFailed(_)));
-
-        // Read then external modification -> drift detected.
-        read.execute(&ctx, json!({ "path": "code.rs" }))
-            .await
-            .unwrap();
-        fs::write(&file, "let x = 100;\n").unwrap();
-
-        let err = edit
-            .execute(
-                &ctx,
-                json!({ "path": "code.rs", "old_text": "100", "new_text": "200" }),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
-    }
-
-    #[tokio::test]
     async fn edit_unique_ambiguous_missing_and_replace_all() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("items.txt");
@@ -200,32 +164,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "end mid end\n");
     }
 
-    #[tokio::test]
-    async fn edit_rejects_invalid_args() {
-        let dir = tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let edit = EditTool;
-
-        let cases = [
-            (
-                "empty path",
-                json!({ "path": "", "old_text": "a", "new_text": "b" }),
-            ),
-            (
-                "empty old_text",
-                json!({ "path": "items.txt", "old_text": "", "new_text": "b" }),
-            ),
-            (
-                "unknown field",
-                json!({ "path": "items.txt", "old_text": "a", "new_text": "b", "extra": 1 }),
-            ),
-        ];
-        for (label, args) in cases {
-            let err = edit.execute(&ctx, args).await.expect_err(label);
-            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
-        }
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn edit_preserves_symlink_and_updates_target() {
@@ -256,5 +194,67 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello oxide\n");
+    }
+
+    #[tokio::test]
+    async fn edit_requires_read_and_detects_drift() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("code.rs");
+        fs::write(&file, "let x = 1;\n").unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        let edit = EditTool;
+        let read = ReadTool;
+
+        // Fails before read.
+        let err = edit
+            .execute(
+                &ctx,
+                json!({ "path": "code.rs", "old_text": "1", "new_text": "2" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionFailed(_)));
+
+        // Read then external modification -> drift detected.
+        read.execute(&ctx, json!({ "path": "code.rs" }))
+            .await
+            .unwrap();
+        fs::write(&file, "let x = 100;\n").unwrap();
+
+        let err = edit
+            .execute(
+                &ctx,
+                json!({ "path": "code.rs", "old_text": "100", "new_text": "200" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_invalid_args() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let edit = EditTool;
+
+        let cases = [
+            (
+                "empty path",
+                json!({ "path": "", "old_text": "a", "new_text": "b" }),
+            ),
+            (
+                "empty old_text",
+                json!({ "path": "items.txt", "old_text": "", "new_text": "b" }),
+            ),
+            (
+                "unknown field",
+                json!({ "path": "items.txt", "old_text": "a", "new_text": "b", "extra": 1 }),
+            ),
+        ];
+        for (label, args) in cases {
+            let err = edit.execute(&ctx, args).await.expect_err(label);
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 }

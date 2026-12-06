@@ -227,6 +227,21 @@ pub trait Wire: Send + Sync {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError>;
 }
 
+/// Default maximum number of retry attempts for transient failures.
+pub const DEFAULT_MAX_RETRIES: u32 = 2;
+
+/// Default base backoff delay in milliseconds between retry attempts.
+pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
+
+/// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
+pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default TCP / TLS connection timeout applied by [`build_http_client`].
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum backoff delay capped to avoid excessively long sleeps.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
 /// `extra_headers`.
 pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
@@ -285,21 +300,6 @@ pub(crate) fn header_value(name: &str, value: &str) -> Result<HeaderValue, Clien
         message: err.to_string(),
     })
 }
-
-/// Default maximum number of retry attempts for transient failures.
-pub const DEFAULT_MAX_RETRIES: u32 = 2;
-
-/// Default base backoff delay in milliseconds between retry attempts.
-pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
-
-/// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
-pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
-
-/// Default TCP / TLS connection timeout applied by [`build_http_client`].
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Maximum backoff delay capped to avoid excessively long sleeps.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Returns `true` if `config.extra_headers` already defines `name` (case-insensitive).
 pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
@@ -484,37 +484,6 @@ pub(crate) async fn collect_sse_chunks<P: SseParser>(
         .await
 }
 
-/// Returns `true` if `status` is a transient HTTP error that should be retried.
-fn is_retryable_status(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
-}
-
-/// Returns `true` if `err` is a transient transport error (connection or timeout).
-fn is_retryable_error(err: &reqwest::Error) -> bool {
-    err.is_timeout() || err.is_connect()
-}
-
-/// Parses a numeric `Retry-After` header value in seconds, if present.
-fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    let secs: u64 = value.parse().ok()?;
-    Some(Duration::from_secs(secs))
-}
-
-/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff, preferring
-/// `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
-fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
-    let delay = retry_after.unwrap_or_else(|| {
-        let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
-        Duration::from_millis(base_delay_ms.saturating_mul(factor))
-    });
-    delay.min(MAX_RETRY_DELAY)
-}
-
 /// Sends an HTTP request built by `build_request`, retrying transient HTTP statuses (`429`, `500`,
 /// `502`, `503`, `504`) and connection / timeout errors with exponential backoff.
 pub(crate) async fn send_with_retry<F>(
@@ -568,6 +537,37 @@ where
             }
         }
     }
+}
+
+/// Returns `true` if `status` is a transient HTTP error that should be retried.
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
+}
+
+/// Returns `true` if `err` is a transient transport error (connection or timeout).
+fn is_retryable_error(err: &reqwest::Error) -> bool {
+    err.is_timeout() || err.is_connect()
+}
+
+/// Parses a numeric `Retry-After` header value in seconds, if present.
+fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let secs: u64 = value.parse().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
+/// Computes the delay before retry `attempt` (0-indexed) using exponential backoff, preferring
+/// `retry_after` when provided and capping at [`MAX_RETRY_DELAY`].
+fn retry_delay(base_delay_ms: u64, attempt: u32, retry_after: Option<Duration>) -> Duration {
+    let delay = retry_after.unwrap_or_else(|| {
+        let factor = 1u64.checked_shl(attempt).unwrap_or(u64::MAX);
+        Duration::from_millis(base_delay_ms.saturating_mul(factor))
+    });
+    delay.min(MAX_RETRY_DELAY)
 }
 
 #[cfg(test)]
