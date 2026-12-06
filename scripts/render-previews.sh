@@ -54,7 +54,7 @@ render_demo_one() {
     --skip-system-fonts \
     --use-fonts-dir "$FONT_DIR" \
     --monospace-family "Maple Mono NF" \
-    --zoom 2 \
+    --zoom 4 \
     "$svg" \
     "$png"
 }
