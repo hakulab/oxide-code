@@ -416,6 +416,19 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     assert!(app.scroll() > 0);
     assert!(app.active_trigger().is_some());
 
+    let (first_col, first_row) = find_text(&buf, "> /");
+    assert!(
+        first_row > 0,
+        "completion popup should render a top divider"
+    );
+    assert_eq!(app.handle_mouse(left_click(first_col, first_row - 1)), None);
+    assert!(
+        app.active_trigger().is_some(),
+        "clicking completion popup top divider must not dismiss or select a candidate"
+    );
+    assert_eq!(app.input(), "/");
+    assert!(!app.expanded());
+
     assert_eq!(app.handle_mouse(left_click(popup_col, popup_row)), None);
 
     assert_eq!(app.input(), "/help ");

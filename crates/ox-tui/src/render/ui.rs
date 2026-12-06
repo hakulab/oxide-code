@@ -45,6 +45,15 @@ pub(super) fn search_icon_prefix(search_icon: &str) -> String {
     }
 }
 
+pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize) -> String {
+    let width = gutter_width.max(2);
+    if is_selected {
+        format!(">{}", " ".repeat(width - 1))
+    } else {
+        " ".repeat(width)
+    }
+}
+
 pub(super) fn bordered_block<'a>(
     borders: Borders,
     rounded: bool,

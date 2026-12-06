@@ -9,7 +9,9 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar_with_rects};
-use super::{bordered_block, inset_horizontal, search_icon_prefix, visible_window};
+use super::{
+    bordered_block, inset_horizontal, list_item_prefix, search_icon_prefix, visible_window,
+};
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::markdown::render_markdown_with_base_style;
@@ -225,6 +227,8 @@ fn render_session_list(
     let range = visible_window(filtered.len(), selected_idx, max_rows);
     let now = now_millis();
     let sep = &view.config.glyphs.status_separator;
+    let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
+    let meta_indent = list_item_prefix(false, gutter_width);
     let mut lines = Vec::with_capacity(range.len() * 2);
 
     for (offset, idx) in range.enumerate() {
@@ -235,6 +239,7 @@ fn render_session_list(
             view,
             session,
             is_selected,
+            gutter_width,
             inner_width,
         ));
 
@@ -246,7 +251,7 @@ fn render_session_list(
         };
         let short_dir = shorten_path(&session.working_dir);
         let meta = format!(
-            "  {age}{sep}{}{sep}{} {msg_word}{sep}{short_dir}",
+            "{meta_indent}{age}{sep}{}{sep}{} {msg_word}{sep}{short_dir}",
             session.model, session.message_count
         );
         lines.push(Line::from(Span::styled(
@@ -268,6 +273,7 @@ fn build_session_title_line(
     view: ResumeRenderCtx<'_>,
     session: &SessionSummary,
     is_selected: bool,
+    gutter_width: usize,
     inner_width: usize,
 ) -> Line<'static> {
     let ascii = view.config.glyphs.is_ascii();
@@ -278,7 +284,8 @@ fn build_session_title_line(
     } else {
         session.title.as_str()
     };
-    let marker = if is_selected { "> " } else { "  " };
+    let marker = list_item_prefix(is_selected, gutter_width);
+    let marker_w = marker.width();
     let title_style = if is_selected {
         view.render.theme.overlay.selected
     } else {
@@ -288,7 +295,7 @@ fn build_session_title_line(
     let badges_width =
         usize::from(is_current) * " [current]".width() + usize::from(is_fork) * " [fork]".width();
     let mut row1 = Vec::new();
-    if 2 + title.width() + badges_width <= inner_width {
+    if marker_w + title.width() + badges_width <= inner_width {
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(title.to_owned(), title_style));
         if is_current {
@@ -297,8 +304,8 @@ fn build_session_title_line(
         if is_fork {
             row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
         }
-    } else if 2 + badges_width + 4 <= inner_width {
-        let title_budget = inner_width - 2 - badges_width;
+    } else if marker_w + badges_width + 4 <= inner_width {
+        let title_budget = inner_width - marker_w - badges_width;
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(
             truncate_to_width(title, title_budget, ascii),
@@ -310,15 +317,15 @@ fn build_session_title_line(
         if is_fork {
             row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
         }
-    } else if inner_width > 2 {
+    } else if inner_width > marker_w {
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(
-            truncate_to_width(title, inner_width - 2, ascii),
+            truncate_to_width(title, inner_width - marker_w, ascii),
             title_style,
         ));
     } else {
         row1.push(Span::styled(
-            truncate_to_width(marker, inner_width, ascii),
+            truncate_to_width(&marker, inner_width, ascii),
             title_style,
         ));
     }

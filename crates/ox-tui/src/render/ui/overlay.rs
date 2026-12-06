@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, search_icon_prefix, visible_window};
+use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::render_markdown_with_base_style;
@@ -113,15 +113,6 @@ pub(super) fn render_overlay(
             let view = PaletteView::new(title, *selected, query, &entries);
             render_palette_overlay(view, ctx, search_icon, ascii, frame, area, hits);
         }
-    }
-}
-
-fn overlay_item_prefix(is_selected: bool, gutter_width: usize) -> String {
-    let width = gutter_width.max(2);
-    if is_selected {
-        format!(">{}", " ".repeat(width - 1))
-    } else {
-        " ".repeat(width)
     }
 }
 
@@ -244,7 +235,7 @@ fn render_select_overlay(
         let gutter_width = search_icon_prefix(search_icon).width();
         for (offset, item) in view.items[range].iter().enumerate() {
             let is_selected = start + offset == clamped_selected;
-            let prefix = overlay_item_prefix(is_selected, gutter_width);
+            let prefix = list_item_prefix(is_selected, gutter_width);
             let prefix_w = prefix.width();
             let style = if is_selected {
                 ctx.theme.overlay.selected
@@ -442,7 +433,7 @@ fn render_palette_overlay(
         let gutter_width = search_icon_prefix(search_icon).width();
         for (offset, entry) in visible.iter().enumerate() {
             let is_selected = start + offset == clamped_selected;
-            let prefix = overlay_item_prefix(is_selected, gutter_width);
+            let prefix = list_item_prefix(is_selected, gutter_width);
             let name_style = if is_selected {
                 ctx.theme.overlay.selected
             } else {
