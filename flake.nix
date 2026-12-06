@@ -22,7 +22,7 @@
     };
 
     devkit = {
-      url = "github:hakulab/devkit/v3";
+      url = "github:hakulab/devkit/v4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -225,6 +225,11 @@
               ]);
 
             env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+          };
+
+          website-deploy = pkgs.mkShell {
+            name = "oxide-code-website-deploy";
+            packages = builtins.attrValues dk.nodeToolchain;
           };
         };
 
