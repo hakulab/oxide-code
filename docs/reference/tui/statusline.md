@@ -80,7 +80,7 @@ In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks 
 
 ## One-Shot External Command Mode
 
-Setting `command` under `[statusline]` runs that command on each state change instead of calling `ox-plugin-statusline`, rendering up to 4 stdout lines (dropping empty trailing lines) and sizing the statusline slot to match:
+Setting `command` under `[statusline]` replaces `ox-plugin-statusline` and runs that command on each state change, rendering up to 4 stdout lines (dropping empty trailing lines) and sizing the statusline slot to match:
 
 ```toml
 [statusline]

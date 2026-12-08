@@ -123,7 +123,7 @@ When the model calls `load_tool_schemas` with one or more tool names, `ox-core` 
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `shutdown`.
-- **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Removes any stale socket file at the path (refusing to remove non-socket files), binds the socket with `0o600` permissions, serves concurrent clients against the shared bridge state, and unlinks the socket on shutdown.
+- **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket file at the path (failing if a live socket or non-socket file already exists), binds the socket with `0o600` permissions, serves concurrent clients against the shared bridge state, and unlinks the socket on shutdown.
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
 [^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
