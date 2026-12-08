@@ -205,7 +205,7 @@ Each `[[hooks]]` entry defines an out-of-process command hook that runs on an ag
 
 ### `[[plugins]]`
 
-Each `[[plugins]]` entry defines a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. See [Plugin Protocol](../extensions/plugin-protocol.md#configuration) for the full field schema and wire protocol, [Official Plugins](../extensions/official-plugins.md) for shipped plugins, and [MCP Plugin](../extensions/mcp-plugin.md) for MCP server configuration.
+Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. Entries with the same `name` fold in precedence order, `enabled = false` disables a plugin (including auto-enabled official plugins), and `command` may be omitted for official plugin overrides or disabled entries. See [Plugin Protocol](../extensions/plugin-protocol.md#configuration) for the full field schema and wire protocol, [Official Plugins](../extensions/official-plugins.md) for shipped plugins and auto-enable rules, and [MCP Plugin](../extensions/mcp-plugin.md) for MCP server configuration.
 
 ## TUI
 

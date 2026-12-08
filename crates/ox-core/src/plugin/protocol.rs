@@ -49,7 +49,11 @@ pub struct PluginConfig {
     /// Human-readable plugin name.
     pub name: String,
     /// Executable and arguments used to launch the plugin process.
+    #[serde(default)]
     pub command: Vec<String>,
+    /// Whether this plugin is enabled (defaults to `true` when omitted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`]).
     pub timeout_ms: Option<u64>,
     /// Additional environment variables passed to the plugin process.
@@ -61,6 +65,13 @@ pub struct PluginConfig {
 }
 
 impl PluginConfig {
+    /// Returns whether this plugin is enabled (defaults to `true` when [`Self::enabled`] is
+    /// `None`).
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
     /// Returns the effective RPC timeout duration for this plugin.
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_PLUGIN_TIMEOUT_MS))
@@ -474,10 +485,12 @@ mod tests {
         let default_cfg = PluginConfig {
             name: "default".into(),
             command: vec!["sh".into()],
+            enabled: None,
             timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
         };
+        assert!(default_cfg.is_enabled());
         assert_eq!(
             default_cfg.timeout(),
             Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
@@ -486,10 +499,12 @@ mod tests {
         let custom_cfg = PluginConfig {
             name: "custom".into(),
             command: vec!["sh".into()],
+            enabled: Some(false),
             timeout_ms: Some(250),
             env: BTreeMap::new(),
             config: Value::Null,
         };
+        assert!(!custom_cfg.is_enabled());
         assert_eq!(custom_cfg.timeout(), Duration::from_millis(250));
     }
 

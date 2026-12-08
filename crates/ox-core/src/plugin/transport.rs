@@ -358,6 +358,7 @@ mod tests {
                 "-c".to_owned(),
                 "printf 'boom line 1\\nboom line 2\\n' >&2".to_owned(),
             ],
+            enabled: None,
             timeout_ms: Some(2_000),
             env: BTreeMap::new(),
             config: Value::Null,

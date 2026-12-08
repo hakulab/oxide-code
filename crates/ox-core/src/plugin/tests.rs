@@ -78,6 +78,7 @@ fn plugin_config_omits_null_config_when_serialized() {
     let bare = PluginConfig {
         name: "bare".into(),
         command: vec!["sh".into()],
+        enabled: None,
         timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
@@ -516,6 +517,7 @@ async fn spawn_rejects_empty_command() {
     let empty = PluginConfig {
         name: "empty".into(),
         command: Vec::new(),
+        enabled: None,
         timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,
@@ -532,6 +534,7 @@ async fn spawn_returns_error_for_missing_binary() {
     let missing = PluginConfig {
         name: "missing".into(),
         command: vec!["/nonexistent/ox-plugin-binary".into()],
+        enabled: None,
         timeout_ms: None,
         env: BTreeMap::new(),
         config: Value::Null,

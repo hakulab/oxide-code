@@ -458,4 +458,33 @@ mod tests {
         "};
         assert!(Config::from_toml(bad).is_err());
     }
+
+    #[test]
+    fn plugins_parse_enabled_opt_out_and_config_only_overrides_without_command() {
+        let raw = indoc! {r#"
+            [[plugins]]
+            name = "stats"
+            enabled = false
+
+            [[plugins]]
+            name = "compaction"
+            timeout_ms = 60000
+            config = { max_tokens = 2048 }
+        "#};
+
+        let cfg = Config::from_toml(raw).expect("parse plugin overrides");
+        assert_eq!(cfg.plugins.len(), 2);
+
+        assert_eq!(cfg.plugins[0].name, "stats");
+        assert_eq!(cfg.plugins[0].command, Vec::<String>::new());
+        assert_eq!(cfg.plugins[0].enabled, Some(false));
+        assert!(!cfg.plugins[0].is_enabled());
+
+        assert_eq!(cfg.plugins[1].name, "compaction");
+        assert_eq!(cfg.plugins[1].command, Vec::<String>::new());
+        assert_eq!(cfg.plugins[1].enabled, None);
+        assert!(cfg.plugins[1].is_enabled());
+        assert_eq!(cfg.plugins[1].timeout_ms, Some(60_000));
+        assert_eq!(cfg.plugins[1].config["max_tokens"], 2048);
+    }
 }

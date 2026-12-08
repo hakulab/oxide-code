@@ -18,13 +18,14 @@ env = { EXAMPLE_MODE = "strict" }
 config = { mode = "strict", retries = 3 }
 ```
 
-| Field        | Type                  | Default  | Description                                           |
-| ------------ | --------------------- | -------- | ----------------------------------------------------- |
-| `name`       | `string`              | Required | Human-readable plugin name                            |
-| `command`    | `string[]`            | Required | Executable and arguments to spawn                     |
-| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds                   |
-| `env`        | `map<string, string>` | None     | Extra environment variables for the child process     |
-| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize` |
+| Field        | Type                  | Default  | Description                                                                                           |
+| ------------ | --------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| `name`       | `string`              | Required | Human-readable plugin name                                                                            |
+| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins; optional for overrides) |
+| `enabled`    | `boolean`             | `true`   | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)   |
+| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds                                                                   |
+| `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                     |
+| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize`                                                 |
 
 ## Host-to-Plugin Requests
 
