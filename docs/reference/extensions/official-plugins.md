@@ -25,16 +25,12 @@ The compiled binaries are written to `target/release/ox-plugin-mcp`, `target/rel
 
 ### Installing with Nix
 
-The repository flake exports `ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-compaction` under `packages.<system>` and `overlays.default`. You can run a package directly, expose it through the overlay as `pkgs.ox-plugin-*`, or add it to `programs.oxide-code.plugins` in Home Manager:
+The repository flake bundles all three official plugins with `ox` in `packages.<system>.default` and also exports `ox-plugin-compaction`, `ox-plugin-mcp`, and `ox-plugin-stats` individually under `packages.<system>` and `overlays.default`. In Home Manager, `programs.oxide-code.enable = true` installs all three official plugins by default, and individual plugins can be disabled with `defaultPlugins.<name> = false`:
 
 ```nix
 programs.oxide-code = {
   enable = true;
-  plugins = [
-    pkgs.ox-plugin-mcp
-    pkgs.ox-plugin-stats
-    pkgs.ox-plugin-compaction
-  ];
+  defaultPlugins.stats = false;
 };
 ```
 
