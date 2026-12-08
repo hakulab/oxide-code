@@ -5,8 +5,6 @@ use std::env;
 use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,6 +34,7 @@ const SOCKET_CONNECT_ATTEMPTS: usize = 5;
 #[cfg(unix)]
 const SOCKET_CONNECT_BACKOFF: Duration = Duration::from_millis(20);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
+const RPC_RENDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct PluginWorkerRequest {
     input: StatusLineInput,
@@ -270,7 +269,8 @@ async fn render_with_reconnect(
     let id = *next_id;
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut()
-        && let Ok(output) = conn.render(id, input).await
+        && let Ok(Ok(output)) =
+            tokio::time::timeout(RPC_RENDER_TIMEOUT, conn.render(id, input)).await
     {
         return parse_ansi_line_slice(&output.lines);
     }
@@ -279,7 +279,8 @@ async fn render_with_reconnect(
     let retry_id = *next_id;
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut()
-        && let Ok(output) = conn.render(retry_id, input).await
+        && let Ok(Ok(output)) =
+            tokio::time::timeout(RPC_RENDER_TIMEOUT, conn.render(retry_id, input)).await
     {
         return parse_ansi_line_slice(&output.lines);
     }
@@ -347,14 +348,15 @@ fn unix_transport(stream: UnixStream) -> PluginTransport {
 
 #[cfg(unix)]
 fn spawn_detached_daemon(bin: &Path, socket_path: &Path) -> std::io::Result<()> {
-    let mut cmd = std::process::Command::new(bin);
+    let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("--socket")
         .arg(socket_path)
         .args(["--idle-timeout", DAEMON_IDLE_TIMEOUT_SECS])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0);
+        .process_group(0)
+        .kill_on_drop(false);
     _ = cmd.spawn()?;
     Ok(())
 }

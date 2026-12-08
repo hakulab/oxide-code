@@ -51,5 +51,5 @@ flowchart LR
 - `ox-tui` depends on `ox-core` for domain types, events, and commands, and `ox-jsonrpc` to talk to `ox-plugin-statusline`. It does not perform direct network I/O or CLI parsing.
 - `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
 - `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
-- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox-core`, `ox-acp`, and the plugins under `plugins/`.
+- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox`, `ox-core`, `ox-tui`, `ox-acp`, and the plugins under `plugins/`.
 - External plugins under `plugins/` are separate executables with no Rust crate dependency on `ox-core` internals.
