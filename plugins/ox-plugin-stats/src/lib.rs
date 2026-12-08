@@ -148,7 +148,7 @@ where
                 json!({ "commands": [stats_command_json()] }),
             )),
 
-            "command/invoke" => match handle_command_invoke(params, init_db_path.as_ref()) {
+            "command/invoke" => match handle_command_invoke(params, init_db_path.as_deref()) {
                 Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -194,7 +194,7 @@ fn stats_command_json() -> Value {
 
 fn handle_command_invoke(
     params: Value,
-    init_db_path: Option<&PathBuf>,
+    init_db_path: Option<&Path>,
 ) -> std::result::Result<Value, RpcError> {
     let invoke: CommandInvokeParams = serde_json::from_value(params)
         .map_err(|err| RpcError::invalid_params(format!("invalid command/invoke params: {err}")))?;
@@ -207,7 +207,7 @@ fn handle_command_invoke(
     }
 
     let range = StatsRange::parse(&invoke.args).map_err(RpcError::invalid_params)?;
-    let db_path = resolve_db_path(invoke.context.state_db_path.as_ref(), init_db_path)
+    let db_path = resolve_db_path(invoke.context.state_db_path.as_deref(), init_db_path)
         .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
 
     let summary = query_usage_since(&db_path, range.since_ms(now_millis())).map_err(|err| {
@@ -224,12 +224,12 @@ fn handle_command_invoke(
     }))
 }
 
-fn resolve_db_path(context_path: Option<&PathBuf>, init_path: Option<&PathBuf>) -> Option<PathBuf> {
+fn resolve_db_path(context_path: Option<&Path>, init_path: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = context_path {
-        return Some(path.clone());
+        return Some(path.to_path_buf());
     }
     if let Some(path) = init_path {
-        return Some(path.clone());
+        return Some(path.to_path_buf());
     }
     if let Some(env_path) = std::env::var_os(OX_STATE_DB_ENV)
         && !env_path.is_empty()
@@ -600,7 +600,7 @@ mod tests {
             .await;
         assert_eq!(
             bad_resp.error.expect("invalid range should error").code,
-            -32602
+            ox_jsonrpc::INVALID_PARAMS
         );
 
         client.shutdown(3).await;
@@ -618,7 +618,7 @@ mod tests {
                 .error
                 .expect("malformed initialize should error")
                 .code,
-            -32602
+            ox_jsonrpc::INVALID_PARAMS
         );
 
         client.shutdown(2).await;

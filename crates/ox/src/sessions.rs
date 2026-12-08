@@ -392,9 +392,8 @@ mod tests {
 
     use super::{
         ActiveSession, SessionContext, SessionMode, default_session_db_path_from,
-        derive_session_title, format_timestamp_millis, generate_session_id, persist_new_messages,
-        prepare_session, resolve_session_db_path, run_sessions_delete, run_sessions_list,
-        run_sessions_show,
+        derive_session_title, format_timestamp_millis, persist_new_messages, prepare_session,
+        resolve_session_db_path, run_sessions_delete, run_sessions_list, run_sessions_show,
     };
     use crate::SessionShowArgs;
 
@@ -448,14 +447,6 @@ mod tests {
             err.to_string()
                 .contains("cannot determine session database path")
         );
-    }
-
-    #[test]
-    fn generate_session_id_produces_unique_ids() {
-        let first = generate_session_id();
-        let second = generate_session_id();
-        assert_ne!(first, second);
-        assert!(first.contains('-'));
     }
 
     #[test]

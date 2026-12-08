@@ -104,7 +104,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock = dir.path().join("mcp.sock");
 
-    let mut plugin = Command::new(&plugin_bin)
+    let mut plugin = tokio::process::Command::new(&plugin_bin)
         .args([
             "--http",
             &format!("demo={}/rpc", server.uri()),
@@ -114,6 +114,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .expect("spawn ox-plugin-mcp");
 
@@ -186,7 +187,7 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
 
     // Close plugin stdin and verify clean shutdown + socket cleanup.
     drop(plugin.stdin.take());
-    let plugin_status = plugin.wait().expect("wait plugin");
+    let plugin_status = plugin.wait().await.expect("wait plugin");
     assert!(plugin_status.success());
     assert!(!sock.exists(), "socket file should be removed on shutdown");
 }

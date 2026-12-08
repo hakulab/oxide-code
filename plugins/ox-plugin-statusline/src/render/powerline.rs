@@ -61,13 +61,13 @@ fn collect_powerline_slots(
     segments
         .iter()
         .filter_map(|segment| {
-            let rendered = render_segment(segment, seg_ctx)?;
+            let (label, payload) = render_segment(segment, seg_ctx)?;
             Some(SegmentSlot {
-                label: rendered.label.clone(),
+                label,
                 overhead: 3,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
-                payload: rendered,
+                payload,
             })
         })
         .collect()

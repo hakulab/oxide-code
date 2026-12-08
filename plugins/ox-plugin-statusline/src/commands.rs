@@ -22,8 +22,7 @@ struct CachedOutput {
     fetched_at: Instant,
 }
 
-type CacheKey = (String, Vec<String>);
-type CacheEntries = HashMap<CacheKey, CachedOutput>;
+type CacheEntries = HashMap<String, HashMap<Vec<String>, CachedOutput>>;
 
 /// Concurrent TTL cache mapping `(cwd, argv)` pairs to command stdout.
 #[derive(Debug, Clone)]
@@ -63,14 +62,12 @@ impl CommandCache {
     pub async fn resolve_commands(
         &self,
         cwd: &str,
-        commands: &[Vec<String>],
+        commands: &[&[String]],
     ) -> BTreeMap<Vec<String>, String> {
-        let unique: Vec<Vec<String>> = commands
+        let unique: BTreeSet<&[String]> = commands
             .iter()
+            .copied()
             .filter(|cmd| !cmd.is_empty())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
 
         if unique.is_empty() {
@@ -83,17 +80,17 @@ impl CommandCache {
 
         {
             let guard = self.entries.read().await;
+            let cwd_entries = guard.get(cwd);
             for cmd in unique {
-                let key = (cwd.to_owned(), cmd.clone());
-                if let Some(cached) = guard.get(&key)
+                if let Some(cached) = cwd_entries.and_then(|entries| entries.get(cmd))
                     && now.duration_since(cached.fetched_at) < self.ttl
                 {
                     if let Some(text) = &cached.output {
-                        results.insert(cmd, text.clone());
+                        results.insert(cmd.to_vec(), text.clone());
                     }
                     continue;
                 }
-                pending.push(cmd);
+                pending.push(cmd.to_vec());
             }
         }
 
@@ -120,11 +117,12 @@ impl CommandCache {
 
         let fetched_at = Instant::now();
         let mut guard = self.entries.write().await;
+        let cwd_entries = guard.entry(cwd.to_owned()).or_default();
         for (cmd, output) in fresh {
             if let Some(text) = &output {
                 results.insert(cmd.clone(), text.clone());
             }
-            guard.insert((cwd.to_owned(), cmd), CachedOutput { output, fetched_at });
+            cwd_entries.insert(cmd, CachedOutput { output, fetched_at });
         }
 
         results
@@ -179,21 +177,15 @@ mod tests {
             CommandCache::with_ttl_and_timeout(Duration::from_millis(250), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
 
-        let first = cache
-            .resolve_commands(&cwd, std::slice::from_ref(&cmd))
-            .await;
+        let first = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(first.get(&cmd).map(String::as_str), Some("run-1"));
 
-        let second = cache
-            .resolve_commands(&cwd, std::slice::from_ref(&cmd))
-            .await;
+        let second = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(second.get(&cmd).map(String::as_str), Some("run-1"));
 
         tokio::time::sleep(Duration::from_millis(300)).await;
 
-        let third = cache
-            .resolve_commands(&cwd, std::slice::from_ref(&cmd))
-            .await;
+        let third = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(third.get(&cmd).map(String::as_str), Some("run-2"));
     }
 
@@ -213,7 +205,7 @@ mod tests {
         let ok = vec!["sh".to_owned(), "-c".to_owned(), "echo good".to_owned()];
 
         let out = cache
-            .resolve_commands(&cwd, &[slow.clone(), fail.clone(), ok.clone()])
+            .resolve_commands(&cwd, &[slow.as_slice(), fail.as_slice(), ok.as_slice()])
             .await;
         assert!(!out.contains_key(&slow));
         assert!(!out.contains_key(&fail));

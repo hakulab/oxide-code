@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::McpError;
 use crate::protocol::{CommandInvokeResult, ToolCallResult};
 
-pub(super) fn extract_rpc_result(msg: &Value) -> Result<Value, McpError> {
+pub(super) fn extract_rpc_result(mut msg: Value) -> Result<Value, McpError> {
     if let Some(error) = msg.get("error") {
         let code = error
             .get("code")
@@ -19,8 +19,8 @@ pub(super) fn extract_rpc_result(msg: &Value) -> Result<Value, McpError> {
             .to_owned();
         return Err(McpError::Rpc { code, message });
     }
-    msg.get("result")
-        .cloned()
+    msg.as_object_mut()
+        .and_then(|obj| obj.remove("result"))
         .ok_or(McpError::MalformedResponse)
 }
 
@@ -165,11 +165,11 @@ mod tests {
 
     #[test]
     fn extract_rpc_result_maps_error_and_result() {
-        let ok = extract_rpc_result(&json!({"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}))
+        let ok = extract_rpc_result(json!({"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}))
             .expect("ok result");
         assert_eq!(ok["a"], json!(1));
 
-        let err = extract_rpc_result(&json!({
+        let err = extract_rpc_result(json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {"code": -32000, "message": "boom"}

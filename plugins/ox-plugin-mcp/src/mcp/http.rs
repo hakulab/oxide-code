@@ -85,7 +85,7 @@ impl HttpMcpClient {
         } else {
             serde_json::from_str(&body)?
         };
-        extract_rpc_result(&msg)
+        extract_rpc_result(msg)
     }
 
     pub(super) async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
