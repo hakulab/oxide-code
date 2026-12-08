@@ -24,7 +24,6 @@ use self::hooks::{
 };
 use self::steering::inject_steering;
 pub use self::steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
-pub(crate) use self::tools::extract_file_path;
 use self::tools::{execute_tools, inject_always_active_skills};
 use self::turn::run_turn;
 use crate::attachments::AttachmentResolver;
@@ -227,7 +226,7 @@ impl Agent {
         self
     }
 
-    /// Attaches a [`PluginManager`] for optional plugin-backed compaction (`compaction/compact`).
+    /// Attaches a [`PluginManager`] for plugin-backed compaction (`compaction/compact`).
     #[must_use]
     pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
         self.runtime.plugins = Some(plugins);

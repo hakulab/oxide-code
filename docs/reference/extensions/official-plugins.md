@@ -120,7 +120,7 @@ Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours
 
 ### `ox-plugin-compaction`
 
-Implements `compaction/compact` (`"compaction": true` in its manifest) to handle automatic and manual (`/compact`) conversation compaction. It formats the older messages (truncating individual tool outputs at `8,000` characters), any `PreCompact` hook guidance, and optional user focus instructions into a structured handoff prompt (`## Goal`, `## Progress`, `## Remaining`, `## Constraints`), then calls the host `host/complete` callback to generate the summary. When `previous_summary` is present, it switches to an incremental merge prompt.
+Implements `compaction/compact` (`"compaction": true` in its manifest) to handle automatic and manual (`/compact`) conversation compaction. It resolves the compaction system prompt (`.ox/prompts/compact.md` > `prompt_file` > `prompt_override` > default initial or incremental template, rendering `{{default}}`, `{{cwd}}`, and `{{model}}`), formats the older messages using fair water-filling budgeting across a `64,000`-character tool-output budget alongside `PreCompact` hook guidance and optional focus instructions, calls the host `host/complete` callback, extracts `<modified-files>` and `<read-files>` from tool calls and prior summaries, and wraps the summary, file lists, and `active_skills` in `<compaction-summary>...</compaction-summary>`.
 
 `ox-plugin-compaction` is auto-enabled whenever installed. Configure it without repeating `command`:
 
@@ -134,7 +134,7 @@ config = { max_tokens = 2048 }
 
 - `max_tokens` (unsigned integer, optional): Maximum completion tokens forwarded in `host/complete` requests.
 
-If the plugin returns an error or an empty summary, `ox` falls back automatically to the built-in summarizer. See [Compaction](../core/compaction.md) for triggers, safe cut points, deterministic preservation, and session boundaries.
+See [Compaction](../core/compaction.md) for triggers, safe cut points, deterministic preservation, and session boundaries.
 
 ## Writing Custom Plugins
 

@@ -1,20 +1,16 @@
-//! Conversation history compaction, file / skill preservation, and plugin dispatch.
+//! Conversation history compaction boundaries, skill preservation, and plugin dispatch.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use futures_util::StreamExt as _;
-use indoc::{formatdoc, indoc};
+use indoc::formatdoc;
 use serde_json::Value;
 use thiserror::Error;
 
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
-use crate::client::{ClientError, Request, ResponseEvent, Wire};
 use crate::config::CompactionConfig;
 use crate::message::{ContentBlock, Message, Role};
-use crate::plugin::{CompactionRpcParams, PluginManager};
-use crate::prompt::render_template;
+use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
 use crate::tools::ToolRegistry;
@@ -31,11 +27,6 @@ pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
 /// Maximum total characters of active deferred tool schemas preserved across compaction.
 pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
-/// Maximum total characters of tool output bodies included in a compaction transcript.
-pub const MAX_COMPACTION_TOOL_OUTPUTS_CHARS: usize = 64_000;
-
-const MODIFIED_FILES_TAG: &str = "modified-files";
-const READ_FILES_TAG: &str = "read-files";
 const ACTIVE_SKILLS_TAG: &str = "active-skills";
 const ARCHIVED_TRANSCRIPT_PREFIX: &str = "<archived-transcript";
 
@@ -43,24 +34,6 @@ const MIN_PRESERVED_SKILL_CHARS: usize = 64;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
 
 const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
-
-const COMPACTION_SECTIONS: &str = indoc! {"
-    ## Goal
-
-    What the user is trying to accomplish.
-
-    ## Progress
-
-    Completed work, key decisions, and verified facts.
-
-    ## Remaining
-
-    Open tasks, blockers, and next steps.
-
-    ## Constraints
-
-    Explicit user requirements, conventions, or pitfalls to preserve."
-};
 
 /// Reason a compaction run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,20 +60,15 @@ pub enum CompactionError {
     /// The conversation did not have a valid cut point to compact.
     #[error("conversation has too few messages to compact")]
     NothingToCompact,
+    /// No plugin capable of handling `compaction/compact` is active.
+    #[error("no compaction plugin available (install or enable ox-plugin-compaction)")]
+    Unavailable,
     /// The summarizer produced an empty or whitespace-only summary.
     #[error("compaction summarizer returned an empty summary")]
     EmptySummary,
-    /// Failed to read a custom compaction prompt file.
-    #[error("failed to read compaction prompt file {path}: {source}")]
-    PromptFile {
-        /// Path to the unreadable prompt file.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: std::io::Error,
-    },
-    /// Underlying LLM wire error while generating a summary.
+    /// Underlying compaction plugin RPC or transport error.
     #[error(transparent)]
-    Wire(#[from] ClientError),
+    Plugin(#[from] PluginError),
     /// Session persistence error while recording the compaction boundary.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -235,149 +203,6 @@ pub fn parse_compaction_summary(text: &str) -> Option<CompactionSummaryView> {
         archived_session_id: pointer.session_id,
         archived_seq_range: pointer.seq_range,
     })
-}
-
-/// Resolves the compaction system prompt with precedence:
-/// `<cwd>/.ox/prompts/compact.md` > `config.prompt_file` > `config.prompt` > built-in template.
-///
-/// Custom templates are rendered through [`render_template`] with `{{default}}` and `{{cwd}}`.
-pub fn resolve_compaction_prompt(
-    cwd: &Path,
-    config: &CompactionConfig,
-    is_incremental: bool,
-) -> Result<String, CompactionError> {
-    resolve_compaction_prompt_with_model(cwd, None, config, is_incremental)
-}
-
-/// Resolves the compaction system prompt with precedence:
-/// `<cwd>/.ox/prompts/compact.md` > `config.prompt_file` > `config.prompt` > built-in template.
-///
-/// Custom templates are rendered through [`render_template`] with `{{default}}`, `{{cwd}}`, and
-/// (when provided) `{{model}}`.
-pub fn resolve_compaction_prompt_with_model(
-    cwd: &Path,
-    model: Option<&str>,
-    config: &CompactionConfig,
-    is_incremental: bool,
-) -> Result<String, CompactionError> {
-    let default_prompt = default_compaction_prompt(is_incremental);
-    let cwd_str = cwd.to_string_lossy();
-    let mut vars = vec![
-        ("default", default_prompt.as_str()),
-        ("cwd", cwd_str.as_ref()),
-    ];
-    if let Some(model) = model {
-        vars.push(("model", model));
-    }
-
-    let project_prompt = cwd.join(".ox/prompts/compact.md");
-    if project_prompt.is_file() {
-        let template = std::fs::read_to_string(&project_prompt).map_err(|source| {
-            CompactionError::PromptFile {
-                path: project_prompt,
-                source,
-            }
-        })?;
-        return Ok(render_template(&template, &vars));
-    }
-
-    if let Some(prompt_file) = &config.prompt_file {
-        let resolved = if prompt_file.is_absolute() {
-            prompt_file.clone()
-        } else {
-            cwd.join(prompt_file)
-        };
-        let template =
-            std::fs::read_to_string(&resolved).map_err(|source| CompactionError::PromptFile {
-                path: resolved,
-                source,
-            })?;
-        return Ok(render_template(&template, &vars));
-    }
-
-    if let Some(prompt) = config.prompt.as_deref().filter(|s| !s.trim().is_empty()) {
-        return Ok(render_template(prompt, &vars));
-    }
-
-    Ok(default_prompt)
-}
-
-fn default_compaction_prompt(is_incremental: bool) -> String {
-    if is_incremental {
-        formatdoc! {"
-            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
-        "}
-    } else {
-        formatdoc! {"
-            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
-        "}
-    }
-}
-
-/// Deterministic file sets extracted from compacted tool calls and any prior summary.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ExtractedFiles {
-    /// Files created or modified during the compacted prefix.
-    pub modified: BTreeSet<String>,
-    /// Files read (and not modified) during the compacted prefix.
-    pub read: BTreeSet<String>,
-}
-
-/// Extracts modified and read file paths from `prefix` and an optional `prior_summary`.
-pub fn extract_files(prefix: &[Message], prior_summary: Option<&str>) -> ExtractedFiles {
-    let mut files = ExtractedFiles::default();
-
-    if let Some(prior) = prior_summary {
-        if let Some(section) = extract_xml_block(prior, MODIFIED_FILES_TAG) {
-            for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                files.modified.insert(line.to_owned());
-            }
-        }
-        if let Some(section) = extract_xml_block(prior, READ_FILES_TAG) {
-            for line in section.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                files.read.insert(line.to_owned());
-            }
-        }
-    }
-
-    for msg in prefix {
-        for block in &msg.content {
-            let ContentBlock::ToolCall {
-                name, arguments, ..
-            } = block
-            else {
-                continue;
-            };
-            let Some(path) = extract_path_arg(arguments) else {
-                continue;
-            };
-            match name.as_str() {
-                "write" | "edit" | "multi_edit" | "patch" | "apply_patch" => {
-                    files.modified.insert(path.to_owned());
-                }
-
-                "read" | "view" | "read_file" => {
-                    files.read.insert(path.to_owned());
-                }
-
-                _ => {}
-            }
-        }
-    }
-
-    for path in &files.modified {
-        files.read.remove(path);
-    }
-
-    files
 }
 
 /// Collects on-demand skill names active in `prefix` or `prior_summary`, loads their bodies from
@@ -527,7 +352,6 @@ pub fn prune_deferred_tools(
 
 /// Parameters for executing a compaction pass over a conversation history.
 pub(crate) struct CompactRequest<'a> {
-    pub(crate) wire: &'a dyn Wire,
     pub(crate) model: &'a str,
     pub(crate) cwd: &'a Path,
     pub(crate) config: &'a CompactionConfig,
@@ -545,21 +369,36 @@ pub(crate) async fn compact_messages(
 ) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
     let cut = find_cut_point(messages, req.config.keep_recent_tokens)
         .ok_or(CompactionError::NothingToCompact)?;
+    let compactor = req
+        .plugins
+        .and_then(PluginManager::find_compactor)
+        .ok_or(CompactionError::Unavailable)?;
 
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
     let prior_summary = extract_prior_summary(prefix);
-    let is_incremental = prior_summary.is_some();
+    let active_skills = extract_active_skills_block(prefix, prior_summary, req.skills);
 
-    let raw_summary = summarize_prefix(req, prefix, prior_summary, is_incremental).await?;
-    let trimmed = raw_summary.trim();
+    let params = CompactionRpcParams {
+        messages: prefix.to_vec(),
+        previous_summary: prior_summary.map(ToOwned::to_owned),
+        focus: req.focus.map(ToOwned::to_owned),
+        hook_guidance: req.hook_guidance.map(ToOwned::to_owned),
+        trigger: req.trigger.as_str().to_owned(),
+        model: req.model.to_owned(),
+        cwd: Some(req.cwd.to_path_buf()),
+        prompt_file: req.config.prompt_file.clone(),
+        prompt_override: req.config.prompt.clone(),
+        active_skills,
+    };
+
+    let result = compactor.compact(&params).await?;
+    let trimmed = result.summary.trim();
     if trimmed.is_empty() {
         return Err(CompactionError::EmptySummary);
     }
 
-    let files = extract_files(prefix, prior_summary);
-    let skills_block = extract_active_skills_block(prefix, prior_summary, req.skills);
-    let wrapped = wrap_summary(trimmed, &files, skills_block.as_deref());
+    let wrapped = ensure_summary_wrapped(trimmed);
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(Message::user(wrapped.clone()));
@@ -576,164 +415,15 @@ pub(crate) async fn compact_messages(
     Ok((next_messages, outcome))
 }
 
-async fn summarize_prefix(
-    req: &CompactRequest<'_>,
-    prefix: &[Message],
-    prior_summary: Option<&str>,
-    is_incremental: bool,
-) -> Result<String, CompactionError> {
-    if let Some(compactor) = req.plugins.and_then(PluginManager::find_compactor) {
-        let params = CompactionRpcParams {
-            messages: prefix.to_vec(),
-            previous_summary: prior_summary.map(ToOwned::to_owned),
-            focus: req.focus.map(ToOwned::to_owned),
-            hook_guidance: req.hook_guidance.map(ToOwned::to_owned),
-            trigger: req.trigger.as_str().to_owned(),
-            model: req.model.to_owned(),
-        };
-        match compactor.compact(&params).await {
-            Ok(result) if !result.summary.trim().is_empty() => return Ok(result.summary),
-
-            Ok(_) => {
-                tracing::warn!(
-                    plugin = %compactor.manifest().name,
-                    "compaction plugin returned empty summary, falling back to built-in summarizer"
-                );
-            }
-
-            Err(err) => {
-                tracing::warn!(
-                    plugin = %compactor.manifest().name,
-                    error = %err,
-                    "compaction plugin failed, falling back to built-in summarizer"
-                );
-            }
+fn ensure_summary_wrapped(trimmed: &str) -> String {
+    if trimmed.starts_with(SUMMARY_OPEN_TAG) && trimmed.ends_with(SUMMARY_CLOSE_TAG) {
+        trimmed.to_owned()
+    } else {
+        formatdoc! {"
+            {SUMMARY_OPEN_TAG}
+            {trimmed}
+            {SUMMARY_CLOSE_TAG}"
         }
-    }
-
-    let system_prompt =
-        resolve_compaction_prompt_with_model(req.cwd, Some(req.model), req.config, is_incremental)?;
-    let transcript = format_transcript(prefix, req.focus, req.hook_guidance);
-    let wire_req = Request {
-        model: req.model.to_owned(),
-        system: Some(system_prompt),
-        messages: vec![Message::user(transcript)],
-        tools: Vec::new(),
-        max_output_tokens: None,
-        reasoning_effort: None,
-    };
-
-    let mut stream = req.wire.stream(wire_req).await?;
-    let mut summary = String::new();
-    while let Some(item) = stream.next().await {
-        if let ResponseEvent::TextDelta(text) = item? {
-            summary.push_str(&text);
-        }
-    }
-
-    Ok(summary)
-}
-
-fn format_transcript(
-    prefix: &[Message],
-    focus: Option<&str>,
-    hook_guidance: Option<&str>,
-) -> String {
-    let tool_result_lengths: Vec<usize> = prefix
-        .iter()
-        .flat_map(|msg| msg.content.iter())
-        .filter_map(|block| match block {
-            ContentBlock::ToolResult { content, .. } => Some(content.chars().count()),
-            _ => None,
-        })
-        .collect();
-    let tool_result_budgets =
-        allocate_fair_budgets(&tool_result_lengths, MAX_COMPACTION_TOOL_OUTPUTS_CHARS);
-    let mut tool_result_idx = 0usize;
-
-    let mut out = String::new();
-    for msg in prefix {
-        let role = match msg.role {
-            Role::User => "USER",
-            Role::Assistant => "ASSISTANT",
-        };
-        _ = writeln!(out, "[{role}]");
-        for block in &msg.content {
-            match block {
-                ContentBlock::Text { text } => {
-                    _ = writeln!(out, "{text}");
-                }
-
-                ContentBlock::Reasoning { .. } | ContentBlock::RedactedReasoning { .. } => {}
-
-                ContentBlock::ToolCall {
-                    name, arguments, ..
-                } => {
-                    _ = writeln!(out, "ToolCall({name}): {arguments}");
-                }
-
-                ContentBlock::ToolResult {
-                    call_id,
-                    content,
-                    is_error,
-                } => {
-                    let status = if *is_error { "error" } else { "ok" };
-                    let budget = tool_result_budgets[tool_result_idx];
-                    tool_result_idx += 1;
-                    let rendered = truncate_chars_with_marker(content, budget, TRUNCATION_MARKER);
-                    _ = writeln!(out, "ToolResult({call_id}, {status}): {rendered}");
-                }
-
-                ContentBlock::Attachment {
-                    media_type,
-                    filename,
-                    ..
-                } => {
-                    let label = filename.as_deref().unwrap_or("unnamed");
-                    _ = writeln!(out, "[Attachment: {label} ({media_type})]");
-                }
-            }
-        }
-        out.push('\n');
-    }
-
-    if let Some(guidance) = hook_guidance.filter(|s| !s.trim().is_empty()) {
-        _ = writeln!(out, "Additional compaction guidance:\n{guidance}\n");
-    }
-    if let Some(focus) = focus.filter(|s| !s.trim().is_empty()) {
-        _ = writeln!(out, "User focus instructions:\n{focus}");
-    }
-
-    out
-}
-
-fn wrap_summary(body: &str, files: &ExtractedFiles, skills_block: Option<&str>) -> String {
-    let mut sections = vec![body.to_owned()];
-
-    if !files.modified.is_empty() {
-        let list = files
-            .modified
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format_xml_block(MODIFIED_FILES_TAG, &list));
-    }
-
-    if !files.read.is_empty() {
-        let list = files.read.iter().cloned().collect::<Vec<_>>().join("\n");
-        sections.push(format_xml_block(READ_FILES_TAG, &list));
-    }
-
-    if let Some(skills) = skills_block {
-        sections.push(skills.to_owned());
-    }
-
-    let joined = sections.join("\n\n");
-    formatdoc! {"
-        {SUMMARY_OPEN_TAG}
-        {joined}
-        {SUMMARY_CLOSE_TAG}"
     }
 }
 
@@ -749,10 +439,19 @@ pub(crate) fn attach_archive_pointer(
         r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
     );
     let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
-        return format!("{summary}\n\n{pointer}");
+        return formatdoc! {"
+            {summary}
+
+            {pointer}"
+        };
     };
     let prefix = prefix.trim_end();
-    format!("{prefix}\n\n{pointer}\n{SUMMARY_CLOSE_TAG}")
+    formatdoc! {"
+        {prefix}
+
+        {pointer}
+        {SUMMARY_CLOSE_TAG}"
+    }
 }
 
 fn escape_xml_attr(value: &str) -> String {
@@ -861,10 +560,6 @@ fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
     } else {
         None
     }
-}
-
-fn extract_path_arg(arguments: &Value) -> Option<&str> {
-    crate::agent::extract_file_path(arguments)
 }
 
 fn collect_skill_tag_names(text: &str, out: &mut BTreeSet<String>) {
