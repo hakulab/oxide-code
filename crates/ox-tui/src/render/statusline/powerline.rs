@@ -1,6 +1,6 @@
 //! Powerline-style statusline renderer.
 
-use ox_core::config::StatusLineConfig;
+use ox_core::config::{StatusLineConfig, StatusSegment};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
@@ -8,10 +8,16 @@ use unicode_width::UnicodeWidthStr as _;
 use super::plain::{RenderedSegment, SegmentRenderCtx, render_segment};
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    contrast_fg_for, fit_status_segments, render_label_spans, segment_can_truncate,
-    segment_drop_priority, segment_interactive, shift_hit_spans,
+    collect_segment_slots, contrast_fg_for, fit_status_segments, render_label_spans,
+    shift_hit_spans,
 };
 use crate::style::theme::Theme;
+
+#[derive(Clone, Copy)]
+enum PowerlineSide {
+    Left,
+    Right,
+}
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,
@@ -40,8 +46,10 @@ pub(super) fn render_powerline_bar(
     let right_chevron = if ctx.ascii { "<" } else { "\u{e0b2}" };
 
     let min_gap = usize::from(!left_slots.is_empty());
-    let (mut spans, mut left_hits) = build_powerline_left(&left_slots, left_chevron, theme);
-    let (right_spans, mut right_hits) = build_powerline_right(&right_slots, right_chevron, theme);
+    let (mut spans, mut left_hits) =
+        build_powerline_side(&left_slots, left_chevron, PowerlineSide::Left, theme);
+    let (right_spans, mut right_hits) =
+        build_powerline_side(&right_slots, right_chevron, PowerlineSide::Right, theme);
     let right_start = append_right_aligned(
         &mut spans,
         right_spans,
@@ -59,28 +67,19 @@ pub(super) fn render_powerline_bar(
 }
 
 fn collect_powerline_slots(
-    segments: &[ox_core::config::StatusSegment],
+    segments: &[StatusSegment],
     seg_ctx: &SegmentRenderCtx<'_>,
 ) -> Vec<SegmentSlot<RenderedSegment>> {
-    segments
-        .iter()
-        .filter_map(|segment| {
-            let rendered = render_segment(segment, seg_ctx)?;
-            Some(SegmentSlot {
-                label: rendered.label.clone(),
-                overhead: 3,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
-                interactive: segment_interactive(segment),
-                payload: rendered,
-            })
-        })
-        .collect()
+    collect_segment_slots(segments, |segment| {
+        let rendered = render_segment(segment, seg_ctx)?;
+        Some((rendered.label.clone(), 3, rendered))
+    })
 }
 
-fn build_powerline_left(
+fn build_powerline_side(
     slots: &[SegmentSlot<RenderedSegment>],
     chevron: &'static str,
+    side: PowerlineSide,
     theme: &Theme,
 ) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
     let chevron_w = chevron.width();
@@ -90,52 +89,30 @@ fn build_powerline_left(
     for (idx, slot) in slots.iter().enumerate() {
         let start_col = col;
         let pill = slot_pill_style(idx, slot, theme);
-        let next_bg = if idx + 1 < slots.len() {
-            slot_pill_style(idx + 1, &slots[idx + 1], theme)
-        } else {
-            theme.chrome.status_bar
+        let neighbor_idx = match side {
+            PowerlineSide::Left => (idx + 1 < slots.len()).then_some(idx + 1),
+            PowerlineSide::Right => idx.checked_sub(1),
         };
+        let neighbor_bg = neighbor_idx.map_or(theme.chrome.status_bar, |n| {
+            slot_pill_style(n, &slots[n], theme)
+        });
+        let chevron_span = Span::styled(chevron, chevron_style(pill, neighbor_bg));
         let item_w = slot.label.width();
-        out.push(Span::styled(" ", pill));
-        out.extend(build_powerline_content(slot, pill, theme));
-        out.push(Span::styled(" ", pill));
-        out.push(Span::styled(chevron, chevron_style(pill, next_bg)));
-        let total_w = item_w + 2 + chevron_w;
-        if let Some(target) = slot.interactive {
-            hits.push(StatusHitSpan {
-                col: u16::try_from(start_col).unwrap_or(u16::MAX),
-                width: u16::try_from(total_w).unwrap_or(u16::MAX),
-                target,
-            });
+        match side {
+            PowerlineSide::Left => {
+                out.push(Span::styled(" ", pill));
+                out.extend(build_powerline_content(slot, pill, theme));
+                out.push(Span::styled(" ", pill));
+                out.push(chevron_span);
+            }
+            PowerlineSide::Right => {
+                out.push(chevron_span);
+                out.push(Span::styled(" ", pill));
+                out.extend(build_powerline_content(slot, pill, theme));
+                out.push(Span::styled(" ", pill));
+            }
         }
-        col += total_w;
-    }
-    (out, hits)
-}
-
-fn build_powerline_right(
-    slots: &[SegmentSlot<RenderedSegment>],
-    chevron: &'static str,
-    theme: &Theme,
-) -> (Vec<Span<'static>>, Vec<StatusHitSpan>) {
-    let chevron_w = chevron.width();
-    let mut out = Vec::new();
-    let mut hits = Vec::new();
-    let mut col = 0usize;
-    for (idx, slot) in slots.iter().enumerate() {
-        let start_col = col;
-        let pill = slot_pill_style(idx, slot, theme);
-        let prev_bg = if idx > 0 {
-            slot_pill_style(idx - 1, &slots[idx - 1], theme)
-        } else {
-            theme.chrome.status_bar
-        };
-        let item_w = slot.label.width();
-        out.push(Span::styled(chevron, chevron_style(pill, prev_bg)));
-        out.push(Span::styled(" ", pill));
-        out.extend(build_powerline_content(slot, pill, theme));
-        out.push(Span::styled(" ", pill));
-        let total_w = chevron_w + item_w + 2;
+        let total_w = item_w + 2 + chevron_w;
         if let Some(target) = slot.interactive {
             hits.push(StatusHitSpan {
                 col: u16::try_from(start_col).unwrap_or(u16::MAX),

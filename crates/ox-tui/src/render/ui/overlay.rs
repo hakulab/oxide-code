@@ -30,13 +30,7 @@ const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
 pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool) -> u16 {
     match overlay {
-        Overlay::Select { .. } => {
-            let count = u16::try_from(overlay.filtered_items().len())
-                .unwrap_or(MAX_OVERLAY_ITEMS)
-                .clamp(1, MAX_OVERLAY_ITEMS);
-            // Borders (2) + search line (1) + divider (1) + items
-            count.saturating_add(4)
-        }
+        Overlay::Select { .. } => searchable_list_height(overlay.filtered_items().len()),
 
         Overlay::Confirm { message, .. } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
@@ -49,14 +43,16 @@ pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool)
 
         Overlay::Input { .. } => 3,
 
-        Overlay::Palette { .. } => {
-            let count = u16::try_from(overlay.filtered_palette_entries().len())
-                .unwrap_or(MAX_OVERLAY_ITEMS)
-                .clamp(1, MAX_OVERLAY_ITEMS);
-            // Borders (2) + search line (1) + divider (1) + entries
-            count.saturating_add(4)
-        }
+        Overlay::Palette { .. } => searchable_list_height(overlay.filtered_palette_entries().len()),
     }
+}
+
+fn searchable_list_height(count: usize) -> u16 {
+    let rows = u16::try_from(count)
+        .unwrap_or(MAX_OVERLAY_ITEMS)
+        .clamp(1, MAX_OVERLAY_ITEMS);
+    // Borders (2) + search line (1) + divider (1) + items
+    rows.saturating_add(4)
 }
 
 pub(super) fn render_overlay(
@@ -187,6 +183,79 @@ fn confirm_message_lines(
     wrapped
 }
 
+struct SearchableListSpec<'a, T> {
+    title: &'a str,
+    hint: &'a str,
+    query: &'a str,
+    empty_label: &'a str,
+    selected: usize,
+    items: &'a [T],
+    search_icon: &'a str,
+    ascii: bool,
+}
+
+fn render_searchable_list_overlay<T>(
+    spec: &SearchableListSpec<'_, T>,
+    ctx: RenderCtx<'_>,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+    hit_target: impl Fn(usize) -> HitTarget,
+    render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
+) {
+    let title = format_overlay_title(
+        spec.title,
+        spec.hint,
+        usize::from(area.width.saturating_sub(2)),
+        spec.ascii,
+    );
+    let block = overlay_block(title, ctx.theme.chrome.border_focused, spec.ascii);
+    let inner = block.inner(area);
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
+    let mut lines = search_bar_lines(
+        spec.query,
+        SEARCH_PLACEHOLDER,
+        inner_width,
+        ctx,
+        spec.search_icon,
+        spec.ascii,
+    );
+    let header_rows = lines.len();
+    if spec.items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(spec.empty_label, inner_width, spec.ascii),
+            ctx.theme.chrome.muted,
+        )));
+    } else {
+        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
+        let clamped_selected = spec.selected.min(spec.items.len().saturating_sub(1));
+        let range = visible_window(spec.items.len(), clamped_selected, max_visible);
+        let start = range.start;
+        let visible = &spec.items[range];
+        let gutter_width = search_icon_prefix(spec.search_icon).width();
+        lines.extend(render_rows(
+            visible,
+            clamped_selected - start,
+            inner_width,
+            gutter_width,
+        ));
+        for offset in 0..visible.len() {
+            let row_offset = header_rows + offset;
+            if row_offset < usize::from(inner.height) {
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
+                hits.push(
+                    Rect::new(inner.x, y, inner.width, 1),
+                    hit_target(start + offset),
+                );
+            }
+        }
+    }
+    let widget = Paragraph::new(lines).block(block);
+    frame.render_widget(widget, area);
+}
+
 #[derive(Clone, Copy)]
 struct SelectView<'a> {
     title: &'a str,
@@ -204,68 +273,48 @@ fn render_select_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let title = format_overlay_title(
-        view.title,
-        "Enter select, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let block = overlay_block(title, ctx.theme.chrome.border_focused, ascii);
-    let inner = block.inner(area);
-    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let mut lines = search_bar_lines(
-        view.filter,
-        SEARCH_PLACEHOLDER,
-        inner_width,
+    render_searchable_list_overlay(
+        &SearchableListSpec {
+            title: view.title,
+            hint: "Enter select, Esc cancel",
+            query: view.filter,
+            empty_label: "(no matches)",
+            selected: view.selected,
+            items: view.items,
+            search_icon,
+            ascii,
+        },
         ctx,
-        search_icon,
-        ascii,
+        frame,
+        area,
+        hits,
+        HitTarget::SelectRow,
+        |visible, local_selected, inner_width, gutter_width| {
+            visible
+                .iter()
+                .enumerate()
+                .map(|(offset, item)| {
+                    let is_selected = offset == local_selected;
+                    let prefix = list_item_prefix(is_selected, gutter_width);
+                    let prefix_w = prefix.width();
+                    let style = if is_selected {
+                        ctx.theme.overlay.selected
+                    } else {
+                        ctx.theme.overlay.item
+                    };
+                    let row_text = if inner_width > prefix_w {
+                        format!(
+                            "{prefix}{}",
+                            truncate_to_width(item, inner_width - prefix_w, ascii)
+                        )
+                    } else {
+                        truncate_to_width(&prefix, inner_width, ascii)
+                    };
+                    Line::from(Span::styled(row_text, style))
+                })
+                .collect()
+        },
     );
-    let header_rows = lines.len();
-    if view.items.is_empty() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_width("(no matches)", inner_width, ascii),
-            ctx.theme.chrome.muted,
-        )));
-    } else {
-        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-        let clamped_selected = view.selected.min(view.items.len().saturating_sub(1));
-        let range = visible_window(view.items.len(), clamped_selected, max_visible);
-        let start = range.start;
-        let gutter_width = search_icon_prefix(search_icon).width();
-        for (offset, item) in view.items[range].iter().enumerate() {
-            let is_selected = start + offset == clamped_selected;
-            let prefix = list_item_prefix(is_selected, gutter_width);
-            let prefix_w = prefix.width();
-            let style = if is_selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.overlay.item
-            };
-            let row_text = if inner_width > prefix_w {
-                format!(
-                    "{prefix}{}",
-                    truncate_to_width(item, inner_width - prefix_w, ascii)
-                )
-            } else {
-                truncate_to_width(&prefix, inner_width, ascii)
-            };
-            lines.push(Line::from(Span::styled(row_text, style)));
-
-            let row_offset = header_rows + offset;
-            if row_offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    HitTarget::SelectRow(start + offset),
-                );
-            }
-        }
-    }
-    let widget = Paragraph::new(lines).block(block);
-    frame.render_widget(widget, area);
 }
 
 #[derive(Clone, Copy)]
@@ -394,80 +443,57 @@ fn render_palette_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let title = format_overlay_title(
-        palette.title,
-        "Enter run, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let block = overlay_block(title, ctx.theme.chrome.border_focused, ascii);
-    let inner = block.inner(area);
-    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let mut lines = search_bar_lines(
-        palette.query,
-        SEARCH_PLACEHOLDER,
-        inner_width,
+    render_searchable_list_overlay(
+        &SearchableListSpec {
+            title: palette.title,
+            hint: "Enter run, Esc cancel",
+            query: palette.query,
+            empty_label: "(no matching commands)",
+            selected: palette.selected,
+            items: palette.entries,
+            search_icon,
+            ascii,
+        },
         ctx,
-        search_icon,
-        ascii,
+        frame,
+        area,
+        hits,
+        HitTarget::PaletteRow,
+        |visible, local_selected, inner_width, gutter_width| {
+            let name_col_width = visible
+                .iter()
+                .map(|entry| entry.name.width())
+                .max()
+                .unwrap_or(0);
+            visible
+                .iter()
+                .enumerate()
+                .map(|(offset, entry)| {
+                    let is_selected = offset == local_selected;
+                    let prefix = list_item_prefix(is_selected, gutter_width);
+                    let name_style = if is_selected {
+                        ctx.theme.overlay.selected
+                    } else {
+                        ctx.theme.overlay.item
+                    };
+                    let detail_style = if is_selected {
+                        ctx.theme.overlay.selected
+                    } else {
+                        ctx.theme.chrome.muted
+                    };
+                    fit_palette_row(
+                        entry,
+                        &prefix,
+                        name_col_width,
+                        inner_width,
+                        name_style,
+                        detail_style,
+                        ascii,
+                    )
+                })
+                .collect()
+        },
     );
-    let header_rows = lines.len();
-    if palette.entries.is_empty() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_width("(no matching commands)", inner_width, ascii),
-            ctx.theme.chrome.muted,
-        )));
-    } else {
-        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-        let clamped_selected = palette
-            .selected
-            .min(palette.entries.len().saturating_sub(1));
-        let range = visible_window(palette.entries.len(), clamped_selected, max_visible);
-        let start = range.start;
-        let visible = &palette.entries[range];
-        let name_col_width = visible
-            .iter()
-            .map(|entry| entry.name.width())
-            .max()
-            .unwrap_or(0);
-        let gutter_width = search_icon_prefix(search_icon).width();
-        for (offset, entry) in visible.iter().enumerate() {
-            let is_selected = start + offset == clamped_selected;
-            let prefix = list_item_prefix(is_selected, gutter_width);
-            let name_style = if is_selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.overlay.item
-            };
-            let detail_style = if is_selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.chrome.muted
-            };
-            lines.push(fit_palette_row(
-                entry,
-                &prefix,
-                name_col_width,
-                inner_width,
-                name_style,
-                detail_style,
-                ascii,
-            ));
-
-            let row_offset = header_rows + offset;
-            if row_offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    HitTarget::PaletteRow(start + offset),
-                );
-            }
-        }
-    }
-    let widget = Paragraph::new(lines).block(block);
-    frame.render_widget(widget, area);
 }
 
 fn fit_palette_row(

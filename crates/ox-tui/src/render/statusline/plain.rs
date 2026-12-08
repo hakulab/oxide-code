@@ -7,9 +7,9 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    context_tier_style, fit_status_segments, format_tokens_k, has_explicit_color,
-    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
-    segment_drop_priority, segment_interactive, shift_hit_spans,
+    collect_segment_slots, context_tier_style, fit_status_segments, format_tokens_k,
+    has_explicit_color, parse_command_output, render_label_spans, resolved_segment_override,
+    shift_hit_spans,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -82,20 +82,10 @@ fn collect_plain_slots(
     segments: &[StatusSegment],
     seg_ctx: &SegmentRenderCtx<'_>,
 ) -> Vec<SegmentSlot<RenderedSegment>> {
-    segments
-        .iter()
-        .filter_map(|segment| {
-            let rendered = render_segment(segment, seg_ctx)?;
-            Some(SegmentSlot {
-                label: rendered.label.clone(),
-                overhead: 0,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
-                interactive: segment_interactive(segment),
-                payload: rendered,
-            })
-        })
-        .collect()
+    collect_segment_slots(segments, |segment| {
+        let rendered = render_segment(segment, seg_ctx)?;
+        Some((rendered.label.clone(), 0, rendered))
+    })
 }
 
 fn build_plain_spans(

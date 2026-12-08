@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -9,6 +9,8 @@ use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
+use ox_core::message::Message;
+use ox_core::state::StateStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
@@ -902,4 +904,88 @@ async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
 
     assert_eq!(app.status(), &AppStatus::Idle);
     assert!(app.spinner_tick() >= 2);
+}
+
+fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        out.push(Ok(Event::Key(key(ch))));
+    }
+    out.push(Ok(Event::Key(key(KeyCode::Enter))));
+}
+
+#[tokio::test]
+async fn run_loop_dispatches_write_file_copy_and_show_stats_actions() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let export_path = dir.path().join("nested").join("transcript.md");
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+    let mut app = App::new("gemini-4-hydrogen")
+        .with_messages(vec![
+            Message::user("hello"),
+            Message::assistant("reply text"),
+        ])
+        .with_state_store(store);
+
+    let mut raw_events = Vec::new();
+    push_command_events(
+        &mut raw_events,
+        &format!("/export {}", export_path.display()),
+    );
+    push_command_events(&mut raw_events, "/copy");
+    push_command_events(&mut raw_events, "/stats");
+    raw_events.push(Ok(Event::Key(ctrl('c'))));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut events = Box::pin(stream::iter(raw_events));
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should dispatch export, copy, and stats commands");
+
+    assert!(app.should_quit());
+    let exported = std::fs::read_to_string(&export_path).expect("read exported transcript");
+    assert!(exported.contains("reply text"));
+    assert!(app.entries().iter().any(|entry| {
+        matches!(entry, TranscriptEntry::System(msg) if msg.starts_with("Exported "))
+    }));
+    assert!(app.entries().iter().any(|entry| {
+        matches!(
+            entry,
+            TranscriptEntry::System(msg) if msg == "Copied 1 line (10 bytes) to clipboard"
+        )
+    }));
+    assert!(app.entries().iter().any(|entry| {
+        matches!(entry, TranscriptEntry::Markdown(md) if md.contains("## Usage Statistics"))
+    }));
+}
+
+#[tokio::test]
+async fn run_loop_dispatches_shell_command_and_records_result() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
+        text.contains("shell-dispatch-ok")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    for ch in "!printf 'shell-%s' 'dispatch-ok'".chars() {
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
+    }
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should quit once shell output renders")
+    .expect("run_loop should succeed");
+
+    assert!(app.should_quit());
+    assert!(app.entries().iter().any(|entry| match entry {
+        TranscriptEntry::Shell { output, .. } => output.contains("shell-dispatch-ok"),
+        _ => false,
+    }));
 }
