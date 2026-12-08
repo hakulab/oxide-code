@@ -9,9 +9,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 use super::{
     ContextInput, ContextThresholds, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, SegmentStyle,
-    StatusContext, StatusLineConfig, StatusLineContextWindowInput, StatusLineCurrentUsageInput,
-    StatusLineInput, StatusLineStyle, StatusSegment, WorkspaceInput, build_statusline,
-    build_statusline_lines, parse_ansi_line, parse_ansi_lines, render_statusline,
+    StatusContext, StatusLineConfig, StatusLineInput, StatusLineStyle, StatusSegment,
+    build_statusline, build_statusline_lines, parse_ansi_line, parse_ansi_lines, render_statusline,
     run_statusline_command, statusline_height,
 };
 use crate::app::{App, AppStatus};
@@ -57,9 +56,6 @@ fn context_span_text_and_style(app: &App, theme: &Theme) -> (String, Style) {
 fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
     StatusLineInput {
         cwd: cwd.into(),
-        workspace: WorkspaceInput {
-            current_dir: "/tmp".into(),
-        },
         model: ModelInput {
             id: "m".into(),
             display_name: None,
@@ -68,7 +64,6 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
             used_tokens: 0,
             window_size: None,
         },
-        context_window: None,
         status: "idle".into(),
     }
 }
@@ -103,9 +98,6 @@ fn with_command_and_with_segments_construct_expected_configs() {
 fn run_statusline_command_passes_json_and_reads_stdout() {
     let input = StatusLineInput {
         cwd: "/tmp/repo".into(),
-        workspace: WorkspaceInput {
-            current_dir: "/tmp/repo".into(),
-        },
         model: ModelInput {
             id: "gemini-4-hydrogen".into(),
             display_name: Some("Gemini 4 Hydrogen".into()),
@@ -114,12 +106,6 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
             used_tokens: 12_000,
             window_size: Some(200_000),
         },
-        context_window: Some(StatusLineContextWindowInput {
-            context_window_size: 200_000,
-            current_usage: StatusLineCurrentUsageInput {
-                input_tokens: 12_000,
-            },
-        }),
         status: "idle".into(),
     };
 
@@ -1132,7 +1118,7 @@ fn build_statusline_right_only_and_reclaimed_width_fit_narrow_bounds() {
 }
 
 #[test]
-fn statusline_input_serializes_claude_code_fields_alongside_native_context() {
+fn statusline_input_serializes_native_schema() {
     let mut app = App::new("claude-opus-4-6")
         .with_model_display_name("Opus 4.6")
         .with_context_window(1_000_000)
@@ -1144,24 +1130,40 @@ fn statusline_input_serializes_claude_code_fields_alongside_native_context() {
     }));
 
     let json = serde_json::to_value(app.statusline_input()).expect("serialize statusline input");
-    assert_eq!(json["cwd"], "/tmp/repo");
-    assert_eq!(json["workspace"]["current_dir"], "/tmp/repo");
-    assert_eq!(json["model"]["id"], "claude-opus-4-6");
-    assert_eq!(json["model"]["display_name"], "Opus 4.6");
-    assert_eq!(json["context"]["used_tokens"], 250_000);
-    assert_eq!(json["context"]["window_size"], 1_000_000);
-    assert_eq!(json["context_window"]["context_window_size"], 1_000_000);
     assert_eq!(
-        json["context_window"]["current_usage"]["input_tokens"],
-        250_000
+        json,
+        serde_json::json!({
+            "cwd": "/tmp/repo",
+            "model": {
+                "id": "claude-opus-4-6",
+                "display_name": "Opus 4.6",
+            },
+            "context": {
+                "used_tokens": 250_000,
+                "window_size": 1_000_000,
+            },
+            "status": "idle",
+        })
     );
-    assert_eq!(json["status"], "idle");
 
     let no_window_app = App::new("claude-opus-4-6").with_cwd("/tmp/repo");
     let no_window_json =
         serde_json::to_value(no_window_app.statusline_input()).expect("serialize without window");
-    assert_eq!(no_window_json["model"]["display_name"], "claude-opus-4-6");
-    assert!(no_window_json.get("context_window").is_none());
+    assert_eq!(
+        no_window_json,
+        serde_json::json!({
+            "cwd": "/tmp/repo",
+            "model": {
+                "id": "claude-opus-4-6",
+                "display_name": "claude-opus-4-6",
+            },
+            "context": {
+                "used_tokens": 0,
+                "window_size": null,
+            },
+            "status": "idle",
+        })
+    );
 
     let empty_display_ctx = StatusContext {
         model: "m",
@@ -1180,7 +1182,20 @@ fn statusline_input_serializes_claude_code_fields_alongside_native_context() {
     };
     let empty_display_json =
         serde_json::to_value(empty_display_ctx.to_input()).expect("serialize empty display");
-    assert!(empty_display_json["model"].get("display_name").is_none());
+    assert_eq!(
+        empty_display_json,
+        serde_json::json!({
+            "cwd": "/tmp",
+            "model": {
+                "id": "m",
+            },
+            "context": {
+                "used_tokens": 0,
+                "window_size": null,
+            },
+            "status": "idle",
+        })
+    );
 }
 
 #[test]

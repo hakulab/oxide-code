@@ -65,25 +65,20 @@ In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks 
 
 ## External Command Mode
 
-Setting `command` on `StatusLineConfig` replaces the built-in layout with stdout from an external command, rendering up to 4 lines (dropping empty trailing lines) and sizing the statusline slot to match. Scripts written for Claude Code statuslines, such as [hakulab/statusline](https://github.com/hakulab/statusline), work directly:
+Setting `command` on `StatusLineConfig` replaces the built-in layout with stdout from an external command, rendering up to 4 lines (dropping empty trailing lines) and sizing the statusline slot to match:
 
 ```toml
 [statusline]
 command = ["my-statusline", "--compact"]
 ```
 
-`ox` writes a JSON snapshot to the command's stdin with both native `context` fields and Claude Code-compatible `model.display_name` and `context_window` fields (`context_window` is omitted when the active model's window size is unknown):
+`ox` writes a JSON snapshot of the current TUI state to the command's stdin (`model.display_name` is omitted when empty, and `context.window_size` is `null` when the active model's window size is unknown):
 
 ```json
 {
   "cwd": "/path/to/repo",
-  "workspace": { "current_dir": "/path/to/repo" },
   "model": { "id": "gemini-4-hydrogen", "display_name": "Gemini 4 Hydrogen" },
   "context": { "used_tokens": 12000, "window_size": 1048576 },
-  "context_window": {
-    "context_window_size": 1048576,
-    "current_usage": { "input_tokens": 12000 }
-  },
   "status": "idle"
 }
 ```

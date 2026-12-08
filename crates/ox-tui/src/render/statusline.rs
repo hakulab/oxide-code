@@ -29,19 +29,12 @@ mod powerline;
 /// Maximum number of lines rendered from an external `statusline.command`.
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
 
-/// Workspace metadata passed to external statusline commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceInput {
-    /// Active working directory path.
-    pub current_dir: String,
-}
-
 /// Model metadata passed to external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInput {
     /// Active model identifier.
     pub id: String,
-    /// Human-friendly model display name compatible with Claude Code statusline scripts.
+    /// Human-friendly model display name, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 }
@@ -55,36 +48,15 @@ pub struct ContextInput {
     pub window_size: Option<u64>,
 }
 
-/// Token usage snapshot inside [`StatusLineContextWindowInput`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusLineCurrentUsageInput {
-    /// Latest-turn context tokens used.
-    pub input_tokens: u64,
-}
-
-/// Context window usage compatible with Claude Code statusline scripts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusLineContextWindowInput {
-    /// Maximum context window size in tokens.
-    pub context_window_size: u64,
-    /// Latest-turn token usage inside the active context window.
-    pub current_usage: StatusLineCurrentUsageInput,
-}
-
 /// JSON payload written to stdin of external statusline commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusLineInput {
     /// Active working directory path.
     pub cwd: String,
-    /// Workspace details compatible with Claude Code statusline scripts.
-    pub workspace: WorkspaceInput,
     /// Active model details.
     pub model: ModelInput,
     /// Context usage details.
     pub context: ContextInput,
-    /// Context window details compatible with Claude Code statusline scripts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<StatusLineContextWindowInput>,
     /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
     pub status: String,
 }
@@ -202,17 +174,8 @@ impl<'a> StatusContext<'a> {
             AppStatus::RunningTool(name) => format!("tool:{name}"),
         };
         let display_name = (!self.model_display.is_empty()).then(|| self.model_display.to_owned());
-        let context_window =
-            self.context_window
-                .map(|context_window_size| StatusLineContextWindowInput {
-                    context_window_size,
-                    current_usage: StatusLineCurrentUsageInput {
-                        input_tokens: self.used_tokens,
-                    },
-                });
         StatusLineInput {
-            cwd: cwd.clone(),
-            workspace: WorkspaceInput { current_dir: cwd },
+            cwd,
             model: ModelInput {
                 id: self.model.to_owned(),
                 display_name,
@@ -221,7 +184,6 @@ impl<'a> StatusContext<'a> {
                 used_tokens: self.used_tokens,
                 window_size: self.context_window,
             },
-            context_window,
             status,
         }
     }
