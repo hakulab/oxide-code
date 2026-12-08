@@ -42,6 +42,20 @@ pub struct Theme {
     pub tui: Option<TuiConfigPatch>,
 }
 
+macro_rules! impl_theme_apply {
+    ($ty:ty, $patch:ty, $doc:literal, $apply_fn:ident, [$($field:ident),+ $(,)?]) => {
+        impl $ty {
+            #[doc = $doc]
+            pub fn apply(&mut self, patch: &$patch) -> Result<()> {
+                $(
+                    $apply_fn(&mut self.$field, patch.$field.as_ref())?;
+                )+
+                Ok(())
+            }
+        }
+    };
+}
+
 /// Window chrome, borders, muted labels, and status bar styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChromeTheme {
@@ -55,16 +69,13 @@ pub struct ChromeTheme {
     pub status_bar: Style,
 }
 
-impl ChromeTheme {
-    /// Applies a partial chrome patch onto this section.
-    pub fn apply(&mut self, patch: &ChromeThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.border, patch.border.as_ref())?;
-        apply_optional_style(&mut self.border_focused, patch.border_focused.as_ref())?;
-        apply_optional_style(&mut self.muted, patch.muted.as_ref())?;
-        apply_optional_style(&mut self.status_bar, patch.status_bar.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    ChromeTheme,
+    ChromeThemePatch,
+    "Applies a partial chrome patch onto this section.",
+    apply_optional_style,
+    [border, border_focused, muted, status_bar]
+);
 
 /// User, thinking, assistant, and system message styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,19 +96,21 @@ pub struct MessageTheme {
     pub system: Style,
 }
 
-impl MessageTheme {
-    /// Applies a partial message patch onto this section.
-    pub fn apply(&mut self, patch: &MessageThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.user_prefix, patch.user_prefix.as_ref())?;
-        apply_optional_style(&mut self.user_body, patch.user_body.as_ref())?;
-        apply_optional_style(&mut self.thinking_prefix, patch.thinking_prefix.as_ref())?;
-        apply_optional_style(&mut self.thinking_body, patch.thinking_body.as_ref())?;
-        apply_optional_style(&mut self.assistant_prefix, patch.assistant_prefix.as_ref())?;
-        apply_optional_style(&mut self.assistant_body, patch.assistant_body.as_ref())?;
-        apply_optional_style(&mut self.system, patch.system.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    MessageTheme,
+    MessageThemePatch,
+    "Applies a partial message patch onto this section.",
+    apply_optional_style,
+    [
+        user_prefix,
+        user_body,
+        thinking_prefix,
+        thinking_body,
+        assistant_prefix,
+        assistant_body,
+        system,
+    ]
+);
 
 /// Tool execution status and body styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,16 +125,13 @@ pub struct ToolTheme {
     pub body: Style,
 }
 
-impl ToolTheme {
-    /// Applies a partial tool patch onto this section.
-    pub fn apply(&mut self, patch: &ToolThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.running, patch.running.as_ref())?;
-        apply_optional_style(&mut self.ok, patch.ok.as_ref())?;
-        apply_optional_style(&mut self.error, patch.error.as_ref())?;
-        apply_optional_style(&mut self.body, patch.body.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    ToolTheme,
+    ToolThemePatch,
+    "Applies a partial tool patch onto this section.",
+    apply_optional_style,
+    [running, ok, error, body]
+);
 
 /// Markdown block and inline formatting styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -148,22 +158,24 @@ pub struct MarkdownTheme {
     pub table_header: Style,
 }
 
-impl MarkdownTheme {
-    /// Applies a partial markdown patch onto this section.
-    pub fn apply(&mut self, patch: &MarkdownThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.heading, patch.heading.as_ref())?;
-        apply_optional_style(&mut self.bullet, patch.bullet.as_ref())?;
-        apply_optional_style(&mut self.inline_code, patch.inline_code.as_ref())?;
-        apply_optional_style(&mut self.link, patch.link.as_ref())?;
-        apply_optional_style(&mut self.code_block, patch.code_block.as_ref())?;
-        apply_optional_style(&mut self.code_fence, patch.code_fence.as_ref())?;
-        apply_optional_style(&mut self.blockquote, patch.blockquote.as_ref())?;
-        apply_optional_style(&mut self.rule, patch.rule.as_ref())?;
-        apply_optional_style(&mut self.table_border, patch.table_border.as_ref())?;
-        apply_optional_style(&mut self.table_header, patch.table_header.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    MarkdownTheme,
+    MarkdownThemePatch,
+    "Applies a partial markdown patch onto this section.",
+    apply_optional_style,
+    [
+        heading,
+        bullet,
+        inline_code,
+        link,
+        code_block,
+        code_fence,
+        blockquote,
+        rule,
+        table_border,
+        table_header,
+    ]
+);
 
 /// Syntax highlighting token styles for fenced code blocks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -180,17 +192,13 @@ pub struct CodeTheme {
     pub type_name: Style,
 }
 
-impl CodeTheme {
-    /// Applies a partial code-highlighting patch onto this section.
-    pub fn apply(&mut self, patch: &CodeThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.keyword, patch.keyword.as_ref())?;
-        apply_optional_style(&mut self.string, patch.string.as_ref())?;
-        apply_optional_style(&mut self.comment, patch.comment.as_ref())?;
-        apply_optional_style(&mut self.number, patch.number.as_ref())?;
-        apply_optional_style(&mut self.type_name, patch.type_name.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    CodeTheme,
+    CodeThemePatch,
+    "Applies a partial code-highlighting patch onto this section.",
+    apply_optional_style,
+    [keyword, string, comment, number, type_name]
+);
 
 /// Overlay dialog and selection list styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -203,15 +211,13 @@ pub struct OverlayTheme {
     pub item: Style,
 }
 
-impl OverlayTheme {
-    /// Applies a partial overlay patch onto this section.
-    pub fn apply(&mut self, patch: &OverlayThemePatch) -> Result<()> {
-        apply_optional_style(&mut self.title, patch.title.as_ref())?;
-        apply_optional_style(&mut self.selected, patch.selected.as_ref())?;
-        apply_optional_style(&mut self.item, patch.item.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    OverlayTheme,
+    OverlayThemePatch,
+    "Applies a partial overlay patch onto this section.",
+    apply_optional_style,
+    [title, selected, item]
+);
 
 /// Optional statusline segment style overrides.
 ///
@@ -226,15 +232,13 @@ pub struct StatusLineTheme {
     pub command: Option<Style>,
 }
 
-impl StatusLineTheme {
-    /// Applies a partial statusline patch onto this section.
-    pub fn apply(&mut self, patch: &StatusLineThemePatch) -> Result<()> {
-        apply_optional_slot(&mut self.model, patch.model.as_ref())?;
-        apply_optional_slot(&mut self.expanded, patch.expanded.as_ref())?;
-        apply_optional_slot(&mut self.command, patch.command.as_ref())?;
-        Ok(())
-    }
-}
+impl_theme_apply!(
+    StatusLineTheme,
+    StatusLineThemePatch,
+    "Applies a partial statusline patch onto this section.",
+    apply_optional_slot,
+    [model, expanded, command]
+);
 
 impl Default for Theme {
     fn default() -> Self {

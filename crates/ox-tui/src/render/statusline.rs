@@ -321,6 +321,26 @@ struct FitBudget {
     ascii: bool,
 }
 
+fn collect_segment_slots<T>(
+    segments: &[StatusSegment],
+    mut build: impl FnMut(&StatusSegment) -> Option<(String, usize, T)>,
+) -> Vec<SegmentSlot<T>> {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let (label, overhead, payload) = build(segment)?;
+            Some(SegmentSlot {
+                label,
+                overhead,
+                can_truncate: segment_can_truncate(segment),
+                drop_priority: segment_drop_priority(segment),
+                interactive: segment_interactive(segment),
+                payload,
+            })
+        })
+        .collect()
+}
+
 fn segment_can_truncate(segment: &StatusSegment) -> bool {
     matches!(
         segment.kind_ref(),

@@ -7,9 +7,9 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     FitBudget, RightAlignOpts, SegmentSlot, StatusContext, StatusHitSpan, append_right_aligned,
-    context_tier_style, contrast_fg_for, fit_status_segments, format_tokens_k, has_explicit_color,
-    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
-    segment_drop_priority, segment_interactive, shift_hit_spans,
+    collect_segment_slots, context_tier_style, contrast_fg_for, fit_status_segments,
+    format_tokens_k, has_explicit_color, parse_command_output, render_label_spans,
+    resolved_segment_override, shift_hit_spans,
 };
 use crate::app::AppStatus;
 use crate::style::theme::Theme;
@@ -75,25 +75,15 @@ fn collect_pill_slots(
     ctx: &StatusContext<'_>,
     theme: &Theme,
 ) -> Vec<SegmentSlot<PillPayload>> {
-    segments
-        .iter()
-        .filter_map(|segment| {
-            let (label, payload) = render_pill_segment(segment, thresholds, ctx, theme)?;
-            let overhead = if ctx.ascii || payload.pill_bg.is_some() {
-                2
-            } else {
-                0
-            };
-            Some(SegmentSlot {
-                label,
-                overhead,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
-                interactive: segment_interactive(segment),
-                payload,
-            })
-        })
-        .collect()
+    collect_segment_slots(segments, |segment| {
+        let (label, payload) = render_pill_segment(segment, thresholds, ctx, theme)?;
+        let overhead = if ctx.ascii || payload.pill_bg.is_some() {
+            2
+        } else {
+            0
+        };
+        Some((label, overhead, payload))
+    })
 }
 
 fn build_pill_spans(

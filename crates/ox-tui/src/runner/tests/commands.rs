@@ -1,20 +1,26 @@
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use indoc::indoc;
 use ox_core::agent::{AgentEventStream, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
-use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
+use ox_core::plugin::{
+    NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
+    PluginError, PluginManifest,
+};
 use ox_core::state::StateStore;
 use ratatui::backend::TestBackend;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::{
     ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
     copy_and_report_to, format_shell_output, handle_show_stats, record_turn_usage,
-    run_local_shell_command, spawn_clipboard_paste_with, write_file_and_report,
+    run_local_shell_command, spawn_clipboard_paste_with, spawn_plugin_command,
+    write_file_and_report,
 };
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
@@ -229,6 +235,143 @@ fn write_file_and_report_creates_parents_and_reports_counts() {
             path.display()
         )))
     );
+}
+
+#[test]
+fn write_file_and_report_formats_singular_line_and_reports_errors() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let mut app = App::new("test-model");
+
+    let single = dir.path().join("single.md");
+    write_file_and_report(&mut app, &single, "only one line");
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(format!(
+            "Exported 1 line (13 bytes) to {}",
+            single.display()
+        )))
+    );
+
+    let blocked_parent = single.join("child.md");
+    write_file_and_report(&mut app, &blocked_parent, "blocked");
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("failed to write")
+    ));
+
+    write_file_and_report(&mut app, dir.path(), "cannot overwrite dir");
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("failed to write")
+    ));
+}
+
+async fn mock_command_plugin(
+    name: &str,
+    command: &str,
+    response: PluginCommandOutput,
+) -> Arc<PluginClient> {
+    let (client_write, server_read) = tokio::io::duplex(4096);
+    let (server_write, client_read) = tokio::io::duplex(4096);
+    let manifest = PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        tools: Vec::new(),
+        commands: vec![PluginCommand {
+            name: command.into(),
+            description: "Mock command".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        }],
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+    };
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_read);
+        let mut server_write = server_write;
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let init_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": manifest,
+            });
+            let mut raw = serde_json::to_string(&init_resp).expect("serialize init response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+        line.clear();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let invoke_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": response,
+            });
+            let mut raw = serde_json::to_string(&invoke_resp).expect("serialize invoke response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+    });
+    Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            serde_json::Value::Null,
+            Duration::from_secs(2),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("connect mock command plugin"),
+    )
+}
+
+#[test]
+fn spawn_plugin_command_reports_missing_plugin() {
+    let mut app = App::new("test-model");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn_plugin_command(
+        &mut app,
+        &tx,
+        "ox-missing".into(),
+        "ping".into(),
+        String::new(),
+    );
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "plugin `ox-missing` is not available".into()
+        ))
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
+    let expected = PluginCommandOutput {
+        content: "## Ping OK".into(),
+        description: None,
+        mode: PluginCommandOutputMode::Markdown,
+    };
+    let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
+    let mut app = App::new("test-model").with_plugins(vec![client]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    spawn_plugin_command(
+        &mut app,
+        &tx,
+        "ox-demo".into(),
+        "ping".into(),
+        "arg1".into(),
+    );
+    let outcome = rx.recv().await.expect("plugin command outcome");
+    assert_eq!(outcome.plugin, "ox-demo");
+    assert_eq!(outcome.command, "ping");
+    assert_eq!(outcome.result.expect("command output"), expected);
 }
 
 #[test]

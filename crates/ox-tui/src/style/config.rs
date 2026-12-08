@@ -283,16 +283,29 @@ impl Default for TuiConfig {
     }
 }
 
+macro_rules! apply_fields {
+    ($target:expr, $patch:expr, copy: [$($field:ident),* $(,)?]) => {
+        $(
+            if let Some(value) = $patch.$field {
+                $target.$field = value;
+            }
+        )*
+    };
+    ($target:expr, $patch:expr, clone: [$($field:ident),* $(,)?]) => {
+        $(
+            if let Some(value) = &$patch.$field {
+                $target.$field.clone_from(value);
+            }
+        )*
+    };
+}
+
 impl TuiConfig {
     /// Applies every set field from `patch` onto `self`.
     pub fn apply(&mut self, patch: &TuiConfigPatch) {
         if let Some(layout) = &patch.layout {
-            if let Some(slots) = &layout.slots {
-                self.layout.slots.clone_from(slots);
-            }
-            if let Some(padding_x) = layout.padding_x {
-                self.layout.padding_x = padding_x;
-            }
+            apply_fields!(self.layout, layout, clone: [slots]);
+            apply_fields!(self.layout, layout, copy: [padding_x]);
         }
 
         if let Some(input) = &patch.input {
@@ -300,130 +313,72 @@ impl TuiConfig {
         }
 
         if let Some(chrome) = &patch.chrome {
-            if let Some(transcript_border) = chrome.transcript_border {
-                self.chrome.transcript_border = transcript_border;
-            }
-            if let Some(message_style) = chrome.message_style {
-                self.chrome.message_style = message_style;
-            }
-            if let Some(tool_style) = chrome.tool_style {
-                self.chrome.tool_style = tool_style;
-            }
-            if let Some(density) = chrome.density {
-                self.chrome.density = density;
-            }
-            if let Some(show_dividers) = chrome.show_dividers {
-                self.chrome.show_dividers = show_dividers;
-            }
-            if let Some(activity_indicator) = chrome.activity_indicator {
-                self.chrome.activity_indicator = activity_indicator;
-            }
+            apply_fields!(
+                self.chrome,
+                chrome,
+                copy: [
+                    transcript_border,
+                    message_style,
+                    tool_style,
+                    density,
+                    show_dividers,
+                    activity_indicator,
+                ]
+            );
         }
 
         if let Some(glyphs) = &patch.glyphs {
-            if let Some(accent_bar) = &glyphs.accent_bar {
-                self.glyphs.accent_bar.clone_from(accent_bar);
-            }
-            if let Some(tool_collapsed) = &glyphs.tool_collapsed {
-                self.glyphs.tool_collapsed.clone_from(tool_collapsed);
-            }
-            if let Some(tool_expanded) = &glyphs.tool_expanded {
-                self.glyphs.tool_expanded.clone_from(tool_expanded);
-            }
-            if let Some(tool_ok) = &glyphs.tool_ok {
-                self.glyphs.tool_ok.clone_from(tool_ok);
-            }
-            if let Some(tool_error) = &glyphs.tool_error {
-                self.glyphs.tool_error.clone_from(tool_error);
-            }
-            if let Some(spinner) = &glyphs.spinner {
-                self.glyphs.spinner.clone_from(spinner);
-            }
+            apply_fields!(
+                self.glyphs,
+                glyphs,
+                clone: [
+                    accent_bar,
+                    tool_collapsed,
+                    tool_expanded,
+                    tool_ok,
+                    tool_error,
+                    spinner,
+                    status_separator,
+                    attachment,
+                    search,
+                ]
+            );
             if let Some(tool_running) = &glyphs.tool_running {
                 self.glyphs.tool_running = Some(tool_running.clone());
-            }
-            if let Some(status_separator) = &glyphs.status_separator {
-                self.glyphs.status_separator.clone_from(status_separator);
-            }
-            if let Some(attachment) = &glyphs.attachment {
-                self.glyphs.attachment.clone_from(attachment);
-            }
-            if let Some(search) = &glyphs.search {
-                self.glyphs.search.clone_from(search);
             }
         }
 
         if let Some(hints) = &patch.hints {
-            if let Some(enabled) = hints.enabled {
-                self.hints.enabled = enabled;
-            }
-            if let Some(max_shows_per_hint) = hints.max_shows_per_hint {
-                self.hints.max_shows_per_hint = max_shows_per_hint;
-            }
-            if let Some(cooldown_secs) = hints.cooldown_secs {
-                self.hints.cooldown_secs = cooldown_secs;
-            }
-            if let Some(min_interval_secs) = hints.min_interval_secs {
-                self.hints.min_interval_secs = min_interval_secs;
-            }
+            apply_fields!(
+                self.hints,
+                hints,
+                copy: [enabled, max_shows_per_hint, cooldown_secs, min_interval_secs]
+            );
         }
     }
 }
 
 fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
-    if let Some(border) = patch.border {
-        target.border = border;
-    }
-    if let Some(prompt) = &patch.prompt {
-        target.prompt.clone_from(prompt);
-    }
-    if let Some(placeholder) = &patch.placeholder {
-        target.placeholder.clone_from(placeholder);
-    }
-    if let Some(padding_x) = patch.padding_x {
-        target.padding_x = padding_x;
-    }
-    if let Some(min_height) = patch.min_height {
-        target.min_height = min_height;
-    }
-    if let Some(max_height) = patch.max_height {
-        target.max_height = max_height;
-    }
+    apply_fields!(target, patch, copy: [border, padding_x, min_height, max_height]);
+    apply_fields!(target, patch, clone: [prompt, placeholder]);
     if let Some(chord_timeout_ms) = patch.chord_timeout_ms {
         target.chord_timeout_ms = chord_timeout_ms.max(50);
     }
     if let Some(mouse) = &patch.mouse {
-        if let Some(capture) = mouse.capture {
-            target.mouse.capture = capture;
-        }
+        apply_fields!(target.mouse, mouse, copy: [capture]);
         if let Some(scroll_lines) = mouse.scroll_lines {
             target.mouse.scroll_lines = scroll_lines.max(1);
         }
     }
     if let Some(paste) = &patch.paste {
-        if let Some(fold_lines) = paste.fold_lines {
-            target.paste.fold_lines = fold_lines;
-        }
-        if let Some(fold_chars) = paste.fold_chars {
-            target.paste.fold_chars = fold_chars;
-        }
+        apply_fields!(target.paste, paste, copy: [fold_lines, fold_chars]);
     }
     if let Some(triggers) = &patch.triggers {
-        if let Some(command) = triggers.command {
-            target.triggers.command = command;
-        }
-        if let Some(shell) = triggers.shell {
-            target.triggers.shell = shell;
-        }
-        if let Some(file) = triggers.file {
-            target.triggers.file = file;
-        }
-        if let Some(skill) = triggers.skill {
-            target.triggers.skill = skill;
-        }
-        if let Some(shell_inject_default) = triggers.shell_inject_default {
-            target.triggers.shell_inject_default = shell_inject_default;
-        }
+        apply_fields!(
+            target.triggers,
+            triggers,
+            copy: [command, shell, file, skill, shell_inject_default]
+        );
     }
 }
 
