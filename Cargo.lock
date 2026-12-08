@@ -1887,6 +1887,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ox-plugin-statusline"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "insta",
+ "ox-jsonrpc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-width",
+]
+
+[[package]]
 name = "ox-tui"
 version = "0.2.0-alpha.1"
 dependencies = [
