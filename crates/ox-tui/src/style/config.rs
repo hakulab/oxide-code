@@ -635,7 +635,7 @@ mod tests {
                 "▎ ",
                 "\u{f196}",
                 "\u{f147}",
-                " \u{e0b1} ",
+                " · ",
                 0,
                 Density::Normal,
             ),
