@@ -1,9 +1,11 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent, MouseEventKind,
 };
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
-use ox_core::message::Message;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
 use super::{ctrl, key, type_text};
@@ -781,10 +783,6 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 
 #[test]
 fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-    use ox_core::message::{AttachmentSource, ContentBlock};
-
     let mut app = App::new("test-model");
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
     let b64 = STANDARD.encode(png_bytes);

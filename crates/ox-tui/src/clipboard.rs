@@ -2,6 +2,7 @@
 
 use std::env;
 use std::io::{self, Write};
+use std::process::Command;
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -206,8 +207,6 @@ pub fn read_local_clipboard() -> Result<ClipboardContent> {
 
 #[cfg(target_os = "macos")]
 fn read_macos_clipboard() -> Result<ClipboardContent> {
-    use std::process::Command;
-
     if let Some(image) = read_macos_clipboard_image()? {
         return Ok(image);
     }
@@ -227,8 +226,6 @@ fn read_macos_clipboard() -> Result<ClipboardContent> {
 
 #[cfg(target_os = "macos")]
 fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
-    use std::process::Command;
-
     let tmp = tempfile::NamedTempFile::new().context("failed to create temp clipboard file")?;
     let tmp_path = tmp.path().to_string_lossy().into_owned();
 
@@ -296,7 +293,7 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
-    let output = std::process::Command::new(program).args(args).output()?;
+    let output = Command::new(program).args(args).output()?;
     Ok((output.status.success(), output.stdout))
 }
 
