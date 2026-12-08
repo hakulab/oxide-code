@@ -22,7 +22,7 @@ pub(crate) struct WorkspaceHostCallback {
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     completion: RwLock<Option<(Arc<dyn Wire>, String)>>,
-    hint_tx: RwLock<Option<mpsc::UnboundedSender<(String, PluginHint)>>>,
+    hint_tx: OnceLock<mpsc::UnboundedSender<(String, PluginHint)>>,
 }
 
 impl WorkspaceHostCallback {
@@ -32,7 +32,7 @@ impl WorkspaceHostCallback {
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
             completion: RwLock::new(None),
-            hint_tx: RwLock::new(None),
+            hint_tx: OnceLock::new(),
         }
     }
 
@@ -66,8 +66,7 @@ impl WorkspaceHostCallback {
     }
 
     pub(crate) fn set_hint_sender(&self, tx: mpsc::UnboundedSender<(String, PluginHint)>) {
-        let mut guard = self.hint_tx.write().unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(tx);
+        _ = self.hint_tx.set(tx);
     }
 
     async fn handle_request_for(
@@ -199,12 +198,7 @@ impl WorkspaceHostCallback {
         {
             return json!({ "accepted": false, "reason": "invalid hint" });
         }
-        let sender = self
-            .hint_tx
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(tx) = sender
+        if let Some(tx) = self.hint_tx.get()
             && tx.send((plugin_name.to_owned(), hint)).is_ok()
         {
             json!({ "accepted": true })
@@ -280,35 +274,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{ScopedHostCallback, WorkspaceHostCallback};
-
-    struct StubTool {
-        name: &'static str,
-        fail: bool,
-    }
-
-    #[async_trait]
-    impl Tool for StubTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.into(),
-                description: "stub tool".into(),
-                input_schema: json!({ "type": "object" }),
-                deferred: false,
-            }
-        }
-
-        async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolOutput, ToolError> {
-            if self.fail {
-                Err(ToolError::InvalidArgs("stub tool failed".into()))
-            } else {
-                let text = input
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default");
-                Ok(ToolOutput::ok(format!("echo:{text}")))
-            }
-        }
-    }
 
     #[tokio::test]
     async fn workspace_host_callback_handles_log_requests_for_all_levels() {
@@ -824,5 +789,34 @@ mod tests {
         assert_eq!(hint.id, "diff");
         assert_eq!(hint.text, "Run /diff");
         assert_eq!(hint.priority, 15);
+    }
+
+    struct StubTool {
+        name: &'static str,
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl Tool for StubTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "stub tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, input: Value) -> Result<ToolOutput, ToolError> {
+            if self.fail {
+                Err(ToolError::InvalidArgs("stub tool failed".into()))
+            } else {
+                let text = input
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default");
+                Ok(ToolOutput::ok(format!("echo:{text}")))
+            }
+        }
     }
 }

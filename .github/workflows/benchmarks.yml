@@ -36,8 +36,17 @@ jobs:
 
       - name: Compile benchmarks
         if: github.event_name == 'pull_request'
-        run: nix develop -c cargo bench --bench hot_paths --bench render --no-run
+        run: |
+          nix develop -c \
+            cargo bench \
+              --bench hot_paths \
+              --bench render \
+              --no-run
 
       - name: Run benchmarks
         if: github.event_name != 'pull_request'
-        run: nix develop -c cargo bench --bench hot_paths --bench render
+        run: |
+          nix develop -c \
+            cargo bench \
+              --bench hot_paths \
+              --bench render

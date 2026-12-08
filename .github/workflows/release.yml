@@ -5,16 +5,16 @@ on:
     tags: ['v[0-9]+.*']
   pull_request:
     paths:
-      - .github/workflows/ci.yml
-      - .github/workflows/release.yml
-      - about.toml
-      - LICENSE
-      - licenses/**
-      - Cargo.lock
-      - Cargo.toml
-      - crates/*/Cargo.toml
-      - plugins/*/Cargo.toml
-      - rust-toolchain.toml
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - 'about.toml'
+      - 'LICENSE'
+      - 'licenses/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'plugins/*/Cargo.toml'
+      - 'rust-toolchain.toml'
   workflow_dispatch:
     inputs:
       notes:
