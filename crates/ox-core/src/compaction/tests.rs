@@ -21,36 +21,6 @@ use crate::skills::SkillRegistry;
 use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
-fn write_skill(
-    skills_root: &Path,
-    name: &str,
-    description: &str,
-    extra_frontmatter: &str,
-    body: &str,
-) {
-    let dir = skills_root.join(name);
-    std::fs::create_dir_all(&dir).expect("create skill dir");
-    let content = if extra_frontmatter.is_empty() {
-        formatdoc! {"
-            ---
-            name: {name}
-            description: {description}
-            ---
-            {body}
-        "}
-    } else {
-        formatdoc! {"
-            ---
-            name: {name}
-            description: {description}
-            {extra_frontmatter}
-            ---
-            {body}
-        "}
-    };
-    std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-}
-
 #[test]
 fn estimate_message_tokens_counts_chars_and_attachments() {
     let msg = Message {
@@ -266,7 +236,7 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
 }
 
 #[test]
-fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
+fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
     struct SizedDeferredTool {
         name: &'static str,
         description: String,
@@ -360,27 +330,6 @@ fn ensure_summary_wrapped_wraps_bare_and_preserves_prewrapped_summary() {
         {SUMMARY_CLOSE_TAG}"
     };
     assert_eq!(ensure_summary_wrapped(&prewrapped), prewrapped);
-}
-
-async fn capturing_compactor_plugin(
-    summary: &'static str,
-) -> (PluginManager, Arc<StdMutex<Option<Value>>>) {
-    let captured = Arc::new(StdMutex::new(None));
-    let captured_ref = Arc::clone(&captured);
-    let compactor = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("compactor")
-        })
-        .on_request("compaction/compact", move |params| {
-            *captured_ref.lock().expect("lock captured params") = Some(params);
-            ScriptedReply::Result(json!({ "summary": summary }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor plugin"),
-    );
-    (PluginManager::from_clients(vec![compactor]), captured)
 }
 
 #[tokio::test]
@@ -551,4 +500,55 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
+}
+
+fn write_skill(
+    skills_root: &Path,
+    name: &str,
+    description: &str,
+    extra_frontmatter: &str,
+    body: &str,
+) {
+    let dir = skills_root.join(name);
+    std::fs::create_dir_all(&dir).expect("create skill dir");
+    let content = if extra_frontmatter.is_empty() {
+        formatdoc! {"
+            ---
+            name: {name}
+            description: {description}
+            ---
+            {body}
+        "}
+    } else {
+        formatdoc! {"
+            ---
+            name: {name}
+            description: {description}
+            {extra_frontmatter}
+            ---
+            {body}
+        "}
+    };
+    std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
+}
+
+async fn capturing_compactor_plugin(
+    summary: &'static str,
+) -> (PluginManager, Arc<StdMutex<Option<Value>>>) {
+    let captured = Arc::new(StdMutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+    let compactor = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |params| {
+            *captured_ref.lock().expect("lock captured params") = Some(params);
+            ScriptedReply::Result(json!({ "summary": summary }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    (PluginManager::from_clients(vec![compactor]), captured)
 }

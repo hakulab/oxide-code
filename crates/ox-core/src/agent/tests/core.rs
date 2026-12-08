@@ -16,62 +16,6 @@ use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
 use crate::tools::{ToolContext, ToolRegistry};
 
-struct DeferredEchoTool {
-    name: &'static str,
-}
-
-#[async_trait]
-impl crate::tools::Tool for DeferredEchoTool {
-    fn spec(&self) -> crate::message::ToolSpec {
-        crate::message::ToolSpec {
-            name: self.name.to_owned(),
-            description: "Deferred echo tool.".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "msg": { "type": "string" } },
-                "required": ["msg"]
-            }),
-            deferred: true,
-        }
-    }
-
-    async fn execute(
-        &self,
-        _ctx: &ToolContext,
-        args: Value,
-    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
-        let msg = args.get("msg").and_then(Value::as_str).unwrap_or("");
-        Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
-    }
-}
-
-fn text_only_model() -> CatalogModel {
-    CatalogModel {
-        id: "text-only".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-    }
-}
-
-fn pdf_user_message() -> Message {
-    Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
-            media_type: "application/pdf".into(),
-            filename: Some("report.pdf".into()),
-            source: AttachmentSource::Base64 {
-                data: "aGVsbG8=".into(),
-            },
-        }],
-    }
-}
-
 #[tokio::test]
 async fn single_turn_text_and_thinking() {
     let wire = scripted_wire(vec![vec![
@@ -544,5 +488,61 @@ async fn signature_only_reasoning_is_preserved_in_assistant_message() {
         }
 
         other => panic!("expected Done event, got {other:?}"),
+    }
+}
+
+fn text_only_model() -> CatalogModel {
+    CatalogModel {
+        id: "text-only".into(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 4_096,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+    }
+}
+
+fn pdf_user_message() -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: Some("report.pdf".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        }],
+    }
+}
+
+struct DeferredEchoTool {
+    name: &'static str,
+}
+
+#[async_trait]
+impl crate::tools::Tool for DeferredEchoTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: self.name.to_owned(),
+            description: "Deferred echo tool.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "msg": { "type": "string" } },
+                "required": ["msg"]
+            }),
+            deferred: true,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        args: Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        let msg = args.get("msg").and_then(Value::as_str).unwrap_or("");
+        Ok(crate::tools::ToolOutput::ok(format!("echo:{msg}")))
     }
 }

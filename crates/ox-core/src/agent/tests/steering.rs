@@ -79,15 +79,6 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
     );
 }
 
-struct PreCompletionCase {
-    label: &'static str,
-    max_turns: Option<usize>,
-    replies: &'static [&'static str],
-    queued: &'static [&'static str],
-    expect_injected: Option<&'static str>,
-    expect_turns: usize,
-}
-
 #[tokio::test]
 async fn steering_pre_completion_cases() {
     let cases = [
@@ -313,32 +304,6 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     assert_eq!(completion_wire.recorded_requests().len(), 1);
 }
 
-struct BlockingTool {
-    started: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait]
-impl crate::tools::Tool for BlockingTool {
-    fn spec(&self) -> crate::message::ToolSpec {
-        crate::message::ToolSpec {
-            name: "blocking_tool".into(),
-            description: "Blocks until cancelled.".into(),
-            input_schema: json!({ "type": "object", "properties": {} }),
-            deferred: false,
-        }
-    }
-
-    async fn execute(
-        &self,
-        _ctx: &ToolContext,
-        _args: Value,
-    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
-        self.started.notify_one();
-        std::future::pending::<()>().await;
-        unreachable!()
-    }
-}
-
 #[tokio::test]
 async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_next_turn() {
     let dir = tempdir().expect("create tempdir");
@@ -554,4 +519,39 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
             ..
         })
     ));
+}
+
+struct PreCompletionCase {
+    label: &'static str,
+    max_turns: Option<usize>,
+    replies: &'static [&'static str],
+    queued: &'static [&'static str],
+    expect_injected: Option<&'static str>,
+    expect_turns: usize,
+}
+
+struct BlockingTool {
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl crate::tools::Tool for BlockingTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: "blocking_tool".into(),
+            description: "Blocks until cancelled.".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+            deferred: false,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _args: Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        self.started.notify_one();
+        std::future::pending::<()>().await;
+        unreachable!()
+    }
 }

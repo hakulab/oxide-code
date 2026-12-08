@@ -718,7 +718,7 @@ mod tests {
             )
             .await
             .expect("first invoke_tool");
-        assert_eq!(reply["is_error"], false);
+        assert!(reply.get("is_error").is_none());
 
         let mut second = ToolRegistry::new();
         second.register(Arc::new(StubTool {
@@ -743,7 +743,7 @@ mod tests {
             )
             .await
             .expect("second invoke_tool");
-        assert_eq!(reply["is_error"], false);
+        assert!(reply.get("is_error").is_none());
     }
 
     #[tokio::test]

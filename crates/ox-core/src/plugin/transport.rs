@@ -129,11 +129,16 @@ impl PluginTransport {
                 return Err(PluginError::Closed);
             };
 
-            let msg: Value = serde_json::from_str(&line)?;
+            let mut msg: Value = serde_json::from_str(&line)?;
 
             // Plugin-initiated request or notification.
-            if let Some(req_method) = msg.get("method").and_then(Value::as_str) {
-                self.dispatch_host_message(callback, req_method, &msg)
+            if let Some(Value::String(req_method)) =
+                msg.as_object_mut().and_then(|obj| match obj.get("method") {
+                    Some(Value::String(_)) => obj.remove("method"),
+                    _ => None,
+                })
+            {
+                self.dispatch_host_message(callback, &req_method, msg)
                     .await?;
                 continue;
             }
@@ -148,8 +153,8 @@ impl PluginTransport {
                 )));
             }
 
-            if let Some(err_val) = msg.get("error") {
-                let rpc_err: RpcError = serde_json::from_value(err_val.clone())?;
+            if let Some(err_val) = msg.get_mut("error").map(Value::take) {
+                let rpc_err: RpcError = serde_json::from_value(err_val)?;
                 return Err(PluginError::Rpc {
                     code: rpc_err.code,
                     message: rpc_err.message,
@@ -157,8 +162,8 @@ impl PluginTransport {
             }
 
             return msg
-                .get("result")
-                .cloned()
+                .get_mut("result")
+                .map(Value::take)
                 .ok_or_else(|| PluginError::Protocol("JSON-RPC response missing `result`".into()));
         }
     }
@@ -167,10 +172,10 @@ impl PluginTransport {
         &mut self,
         callback: &dyn HostCallback,
         method: &str,
-        msg: &Value,
+        mut msg: Value,
     ) -> Result<(), PluginError> {
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let Some(req_id) = msg.get("id").cloned() else {
+        let params = msg.get_mut("params").map_or(Value::Null, Value::take);
+        let Some(req_id) = msg.get_mut("id").map(Value::take) else {
             callback.handle_notification(method, params).await;
             return Ok(());
         };
@@ -227,72 +232,6 @@ mod tests {
     use tracing::{Event, Id, Level, Metadata, Subscriber};
 
     use super::{PluginConfig, PluginTransport, forward_stderr_lines};
-
-    #[derive(Debug, Default, Clone, PartialEq, Eq)]
-    struct RecordedEvent {
-        level: Option<Level>,
-        message: Option<String>,
-        plugin: Option<String>,
-        stderr: Option<String>,
-    }
-
-    #[derive(Default)]
-    struct EventVisitor {
-        event: RecordedEvent,
-    }
-
-    impl Visit for EventVisitor {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            self.record_field(field.name(), value.to_owned());
-        }
-
-        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-            self.record_field(field.name(), format!("{value:?}"));
-        }
-    }
-
-    impl EventVisitor {
-        fn record_field(&mut self, name: &str, value: String) {
-            match name {
-                "message" => self.event.message = Some(value),
-                "plugin" => self.event.plugin = Some(value),
-                "stderr" => self.event.stderr = Some(value),
-                _ => {}
-            }
-        }
-    }
-
-    struct CaptureSubscriber {
-        events: Arc<Mutex<Vec<RecordedEvent>>>,
-    }
-
-    impl Subscriber for CaptureSubscriber {
-        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-
-        fn record(&self, _span: &Id, _values: &tracing::span::Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
-
-        fn event(&self, event: &Event<'_>) {
-            let mut visitor = EventVisitor::default();
-            visitor.event.level = Some(*event.metadata().level());
-            event.record(&mut visitor);
-            self.events
-                .lock()
-                .expect("lock captured events")
-                .push(visitor.event);
-        }
-
-        fn enter(&self, _span: &Id) {}
-
-        fn exit(&self, _span: &Id) {}
-    }
 
     #[tokio::test]
     async fn forward_stderr_lines_emits_warn_events_and_survives_invalid_utf8() {
@@ -396,5 +335,71 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[derive(Debug, Default, Clone, PartialEq, Eq)]
+    struct RecordedEvent {
+        level: Option<Level>,
+        message: Option<String>,
+        plugin: Option<String>,
+        stderr: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct EventVisitor {
+        event: RecordedEvent,
+    }
+
+    impl Visit for EventVisitor {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.record_field(field.name(), value.to_owned());
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.record_field(field.name(), format!("{value:?}"));
+        }
+    }
+
+    impl EventVisitor {
+        fn record_field(&mut self, name: &str, value: String) {
+            match name {
+                "message" => self.event.message = Some(value),
+                "plugin" => self.event.plugin = Some(value),
+                "stderr" => self.event.stderr = Some(value),
+                _ => {}
+            }
+        }
+    }
+
+    struct CaptureSubscriber {
+        events: Arc<Mutex<Vec<RecordedEvent>>>,
+    }
+
+    impl Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut visitor = EventVisitor::default();
+            visitor.event.level = Some(*event.metadata().level());
+            event.record(&mut visitor);
+            self.events
+                .lock()
+                .expect("lock captured events")
+                .push(visitor.event);
+        }
+
+        fn enter(&self, _span: &Id) {}
+
+        fn exit(&self, _span: &Id) {}
     }
 }

@@ -14,21 +14,6 @@ use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message};
 use crate::tools::ToolRegistry;
 
-fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
-    HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some(matcher),
-        script,
-    )])
-}
-
-fn single_read_tool_wire() -> Arc<dyn Wire> {
-    scripted_wire(vec![
-        tool_turn("c1", "read", json!({ "path": "note.txt" })),
-        text_turn("ok"),
-    ])
-}
-
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
     let dir = tempdir().expect("create tempdir");
@@ -427,4 +412,19 @@ async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
 
     let log = std::fs::read_to_string(&log_file).expect("read hook log");
     assert_eq!(log.trim(), "SessionEnd");
+}
+
+fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
+    HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some(matcher),
+        script,
+    )])
+}
+
+fn single_read_tool_wire() -> Arc<dyn Wire> {
+    scripted_wire(vec![
+        tool_turn("c1", "read", json!({ "path": "note.txt" })),
+        text_turn("ok"),
+    ])
 }

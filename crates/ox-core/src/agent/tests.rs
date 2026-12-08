@@ -1,3 +1,10 @@
+mod compaction;
+mod core;
+mod hooks;
+mod session;
+mod skills;
+mod steering;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -11,13 +18,6 @@ use crate::message::Message;
 use crate::session::SessionStore;
 use crate::test_support::ScriptedWire;
 use crate::tools::{ToolContext, ToolRegistry};
-
-mod compaction;
-mod core;
-mod hooks;
-mod session;
-mod skills;
-mod steering;
 
 fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
     Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))

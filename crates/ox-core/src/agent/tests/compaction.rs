@@ -16,22 +16,6 @@ use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::SessionStore;
 use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
-async fn compactor_plugin_manager(summary: &'static str) -> Arc<PluginManager> {
-    let plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            ScriptedReply::Result(json!({ "summary": summary }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor plugin"),
-    );
-    Arc::new(PluginManager::from_clients(vec![plugin]))
-}
-
 #[tokio::test]
 async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
     let dir = tempdir().expect("create tempdir");
@@ -391,6 +375,22 @@ fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_fro
         .unwrap();
     assert_eq!(agent.history, expected);
     assert_eq!(agent.history, vec![Message::user("u0")]);
+}
+
+async fn compactor_plugin_manager(summary: &'static str) -> Arc<PluginManager> {
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            ScriptedReply::Result(json!({ "summary": summary }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
 }
 
 fn high_usage_write_turn(path: &str) -> Vec<Result<ResponseEvent, ClientError>> {

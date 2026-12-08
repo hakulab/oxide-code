@@ -100,17 +100,13 @@ impl TurnAccumulator {
     ) -> bool {
         match event {
             ResponseEvent::TextDelta(text) => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
+                self.flush_reasoning();
                 self.text_buf.push_str(&text);
                 tx.send(AgentEvent::TextDelta(text)).is_ok()
             }
 
             ResponseEvent::ReasoningDelta { text, signature } => {
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.flush_text();
                 self.reasoning_buf.push_str(&text);
                 if signature.is_some() {
                     self.reasoning_sig = signature;
@@ -119,12 +115,8 @@ impl TurnAccumulator {
             }
 
             ResponseEvent::RedactedReasoning(data) => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.flush_reasoning();
+                self.flush_text();
                 self.assistant_blocks
                     .push(ContentBlock::RedactedReasoning { data });
                 true
@@ -136,12 +128,8 @@ impl TurnAccumulator {
                 arguments,
                 thought_signature,
             } => {
-                flush_reasoning(
-                    &mut self.reasoning_buf,
-                    &mut self.reasoning_sig,
-                    &mut self.assistant_blocks,
-                );
-                flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+                self.flush_reasoning();
+                self.flush_text();
                 self.assistant_blocks.push(ContentBlock::ToolCall {
                     id: id.clone(),
                     name: name.clone(),
@@ -165,12 +153,8 @@ impl TurnAccumulator {
     }
 
     fn finish(mut self, interrupted: bool) -> TurnOutput {
-        flush_reasoning(
-            &mut self.reasoning_buf,
-            &mut self.reasoning_sig,
-            &mut self.assistant_blocks,
-        );
-        flush_text(&mut self.text_buf, &mut self.assistant_blocks);
+        self.flush_reasoning();
+        self.flush_text();
 
         if interrupted {
             self.assistant_blocks
@@ -185,25 +169,21 @@ impl TurnAccumulator {
             usage: self.usage,
         }
     }
-}
 
-fn flush_text(text_buf: &mut String, blocks: &mut Vec<ContentBlock>) {
-    if !text_buf.is_empty() {
-        blocks.push(ContentBlock::Text {
-            text: std::mem::take(text_buf),
-        });
+    fn flush_text(&mut self) {
+        if !self.text_buf.is_empty() {
+            self.assistant_blocks.push(ContentBlock::Text {
+                text: std::mem::take(&mut self.text_buf),
+            });
+        }
     }
-}
 
-fn flush_reasoning(
-    reasoning_buf: &mut String,
-    reasoning_sig: &mut Option<String>,
-    blocks: &mut Vec<ContentBlock>,
-) {
-    if !reasoning_buf.is_empty() || reasoning_sig.is_some() {
-        blocks.push(ContentBlock::Reasoning {
-            text: std::mem::take(reasoning_buf),
-            signature: reasoning_sig.take(),
-        });
+    fn flush_reasoning(&mut self) {
+        if !self.reasoning_buf.is_empty() || self.reasoning_sig.is_some() {
+            self.assistant_blocks.push(ContentBlock::Reasoning {
+                text: std::mem::take(&mut self.reasoning_buf),
+                signature: self.reasoning_sig.take(),
+            });
+        }
     }
 }

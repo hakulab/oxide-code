@@ -1,0 +1,234 @@
+use indoc::indoc;
+use tempfile::TempDir;
+
+use super::*;
+
+#[test]
+fn render_template_substitutes_known_placeholders_and_preserves_unknown_or_invalid() {
+    let rendered = render_template(
+        "cwd={{cwd}}, spaced={{  model  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
+        &[("cwd", "/repo"), ("model", "claude-sonnet")],
+    );
+
+    assert_eq!(
+        rendered,
+        "cwd=/repo, spaced=claude-sonnet, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x"
+    );
+}
+
+#[test]
+fn render_template_handles_escaping_and_non_recursive_values() {
+    let rendered = render_template(
+        r"escaped=\{{cwd}}, spaced=\{{ model }}, invalid_esc=\{{UPPER}}, nonrec={{default}}",
+        &[("default", "keep {{cwd}} literal"), ("cwd", "/repo")],
+    );
+
+    assert_eq!(
+        rendered,
+        r"escaped={{cwd}}, spaced={{ model }}, invalid_esc=\{{UPPER}}, nonrec=keep {{cwd}} literal"
+    );
+}
+
+#[test]
+fn with_section_preserves_order_and_replaces_duplicates_in_place() {
+    let builder = SystemPromptBuilder::new()
+        .with_section("identity", "v1")
+        .with_section("tools", "bash")
+        .with_section("identity", "v2");
+
+    assert_eq!(builder.sections().len(), 2);
+    assert_eq!(builder.sections()[0], PromptSection::new("identity", "v2"));
+    assert_eq!(builder.sections()[1], PromptSection::new("tools", "bash"));
+    assert_eq!(
+        builder.get_section("tools"),
+        Some(&PromptSection::new("tools", "bash"))
+    );
+    assert_eq!(builder.get_section("missing"), None);
+}
+
+#[test]
+fn apply_override_supports_replace_append_prepend_and_remove() {
+    let mut builder = SystemPromptBuilder::new()
+        .with_section("identity", "Base identity.")
+        .with_section("tools", "Tool list.")
+        .with_section("skills", "")
+        .with_section("instructions", "Follow conventions.");
+
+    assert!(builder.apply_override(
+        "identity",
+        SectionOverride::Replace("Custom identity.".into()),
+    ));
+    assert!(builder.apply_override("tools", SectionOverride::Append("Extra tool.".into())));
+    assert!(builder.apply_override("skills", SectionOverride::Append("Added skill.".into())));
+    assert!(builder.apply_override(
+        "instructions",
+        SectionOverride::Prepend("Priority rule.".into()),
+    ));
+    assert!(builder.apply_override("skills", SectionOverride::Remove));
+    assert!(!builder.apply_override("unknown", SectionOverride::Remove));
+
+    let expected = indoc! {"
+        Custom identity.
+
+        Tool list.
+
+        Extra tool.
+
+        Priority rule.
+
+        Follow conventions."
+    };
+
+    assert_eq!(builder.render(), expected);
+}
+
+#[test]
+fn apply_override_prepend_on_empty_and_blank_additions() {
+    let mut builder = SystemPromptBuilder::new()
+        .with_section("empty", "   ")
+        .with_section("keep", "Original.");
+
+    assert!(builder.apply_override("empty", SectionOverride::Prepend("Filled.".into())));
+    assert!(builder.apply_override("keep", SectionOverride::Append("   ".into())));
+    assert!(builder.apply_override("keep", SectionOverride::Prepend("\n".into())));
+
+    assert_eq!(builder.get_section("empty").unwrap().content, "Filled.");
+    assert_eq!(builder.get_section("keep").unwrap().content, "Original.");
+}
+
+#[test]
+fn add_section_and_extend_sections_compose_with_dir_overrides() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("plugin_ctx.md"),
+        "Overridden plugin context.\n",
+    )
+    .unwrap();
+
+    let mut builder = SystemPromptBuilder::new().with_section("identity", "Base identity.");
+    builder.add_section(PromptSection::new("plugin_ctx", "Initial plugin context."));
+    builder.extend_sections([
+        PromptSection::new("identity", "Replaced identity."),
+        PromptSection::new("extra", "Extra section."),
+    ]);
+
+    assert_eq!(
+        builder.sections(),
+        &[
+            PromptSection::new("identity", "Replaced identity."),
+            PromptSection::new("plugin_ctx", "Initial plugin context."),
+            PromptSection::new("extra", "Extra section."),
+        ]
+    );
+
+    let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+    assert_eq!(applied, 1);
+
+    let expected = indoc! {"
+        Replaced identity.
+
+        Overridden plugin context.
+
+        Extra section."
+    };
+
+    assert_eq!(builder.render(), expected);
+}
+
+#[test]
+fn apply_overrides_from_dir_loads_markdown_files_and_skips_unknowns() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("identity.md"), "Project identity.\n").unwrap();
+    fs::write(dir.path().join("tools.md"), "   \n").unwrap();
+    fs::write(dir.path().join("unknown.md"), "Ignored.").unwrap();
+    fs::write(dir.path().join("unregistered_binary.md"), [0xff, 0xfe]).unwrap();
+    fs::write(dir.path().join("notes.txt"), "Not markdown.").unwrap();
+    fs::create_dir(dir.path().join("nested.md")).unwrap();
+
+    let mut builder = SystemPromptBuilder::new()
+        .with_section("identity", "Default identity.")
+        .with_section("tools", "Default tools.")
+        .with_section("instructions", "Default instructions.");
+
+    let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+    assert_eq!(applied, 2);
+
+    let expected = indoc! {"
+        Project identity.
+
+        Default instructions."
+    };
+
+    assert_eq!(builder.render(), expected);
+}
+
+#[test]
+fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("instructions.md"),
+        indoc! {"
+            {{default}}
+
+            Workspace: {{cwd}}
+            Model: {{model}}"
+        },
+    )
+    .unwrap();
+
+    let mut builder = SystemPromptBuilder::new().with_section("instructions", "Base rules.");
+    let applied = builder
+        .apply_overrides_from_dir_with_vars(
+            dir.path(),
+            &[("cwd", "/work/app"), ("model", "ox-model")],
+        )
+        .unwrap();
+
+    assert_eq!(applied, 1);
+    assert_eq!(
+        builder.render(),
+        indoc! {"
+            Base rules.
+
+            Workspace: /work/app
+            Model: ox-model"
+        }
+    );
+}
+
+#[test]
+fn render_skips_blank_sections_and_trims_outer_whitespace() {
+    let builder = SystemPromptBuilder::new()
+        .with_section("identity", "\n  You are ox.  \n")
+        .with_section("empty", "   \n\t  ")
+        .with_section("instructions", "Be concise.\n");
+
+    let expected = indoc! {"
+        You are ox.
+
+        Be concise."
+    };
+
+    assert_eq!(builder.render(), expected);
+}
+
+#[test]
+fn apply_overrides_from_dir_handles_missing_dir_and_read_errors() {
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("does-not-exist");
+
+    let mut builder = SystemPromptBuilder::new().with_section("identity", "Default.");
+    assert_eq!(builder.apply_overrides_from_dir(&missing).unwrap(), 0);
+
+    let file_path = dir.path().join("not-a-dir");
+    fs::write(&file_path, "x").unwrap();
+    let err = builder.apply_overrides_from_dir(&file_path).unwrap_err();
+    assert!(matches!(err, PromptError::ReadDir { .. }));
+
+    let bad_dir = TempDir::new().unwrap();
+    fs::write(bad_dir.path().join("identity.md"), [0xff, 0xfe]).unwrap();
+    let err = builder
+        .apply_overrides_from_dir(bad_dir.path())
+        .unwrap_err();
+    assert!(matches!(err, PromptError::ReadFile { .. }));
+}

@@ -10,6 +10,66 @@ use crate::client::Wire;
 use crate::message::Message;
 use crate::tools::ToolRegistry;
 
+#[tokio::test]
+async fn skills_inject_always_on_start_and_matchers_once_per_session() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
+
+    let skills = write_test_skills(&dir.path().join("skills"));
+    let mut registry = ToolRegistry::with_defaults();
+    registry.register(Arc::new(crate::skills::LoadSkillTool::new(Arc::clone(
+        &skills,
+    ))));
+
+    let wire = scripted_wire(vec![
+        tool_turn("call_0", "load_skill", json!({ "name": "manual-first" })),
+        tool_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        tool_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]);
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(registry)
+        .model("claude-sonnet-5-5")
+        .system("Base system.")
+        .build()
+        .with_skills(skills);
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("check lib.rs")])
+        .collect()
+        .await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 4);
+    let system = requests[0].system.as_deref().expect("system prompt");
+    assert!(system.contains("Base system."));
+    assert!(system.contains(r#"<skill name="always-policy">"#));
+    assert!(system.contains("Always verify outputs."));
+
+    let tool_results: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolResult { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results.len(), 3);
+    assert!(tool_results[0].contains("Manual guidance."));
+
+    // First read injects matching skills not already loaded at session start or via load_skill.
+    assert!(tool_results[1].contains(r#"<skill name="read-tool">"#));
+    assert!(tool_results[1].contains("Inspect context around matches."));
+    assert!(tool_results[1].contains(r#"<skill name="rust-files">"#));
+    assert!(tool_results[1].contains("Follow clippy lints."));
+    assert!(!tool_results[1].contains("always-policy"));
+    assert!(!tool_results[1].contains("manual-first"));
+
+    // Second read does not re-inject already loaded skills.
+    assert!(!tool_results[2].contains("<skill name="));
+}
+
 fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillRegistry> {
     for (subdir, contents) in [
         (
@@ -69,64 +129,4 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
     Arc::new(crate::skills::SkillRegistry::discover(&[
         skills_root.to_path_buf()
     ]))
-}
-
-#[tokio::test]
-async fn skills_inject_always_on_start_and_matchers_once_per_session() {
-    let dir = tempdir().expect("create tempdir");
-    std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
-
-    let skills = write_test_skills(&dir.path().join("skills"));
-    let mut registry = ToolRegistry::with_defaults();
-    registry.register(Arc::new(crate::skills::LoadSkillTool::new(Arc::clone(
-        &skills,
-    ))));
-
-    let wire = scripted_wire(vec![
-        tool_turn("call_0", "load_skill", json!({ "name": "manual-first" })),
-        tool_turn("call_1", "read", json!({ "path": "lib.rs" })),
-        tool_turn("call_2", "read", json!({ "path": "lib.rs" })),
-        text_turn("done"),
-    ]);
-
-    let agent = AgentTestBuilder::new(dir.path())
-        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .tools(registry)
-        .model("claude-sonnet-5-5")
-        .system("Base system.")
-        .build()
-        .with_skills(skills);
-
-    let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("check lib.rs")])
-        .collect()
-        .await;
-
-    let requests = wire.recorded_requests();
-    assert_eq!(requests.len(), 4);
-    let system = requests[0].system.as_deref().expect("system prompt");
-    assert!(system.contains("Base system."));
-    assert!(system.contains(r#"<skill name="always-policy">"#));
-    assert!(system.contains("Always verify outputs."));
-
-    let tool_results: Vec<&str> = events
-        .iter()
-        .filter_map(|event| match event {
-            AgentEvent::ToolResult { content, .. } => Some(content.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(tool_results.len(), 3);
-    assert!(tool_results[0].contains("Manual guidance."));
-
-    // First read injects matching skills not already loaded at session start or via load_skill.
-    assert!(tool_results[1].contains(r#"<skill name="read-tool">"#));
-    assert!(tool_results[1].contains("Inspect context around matches."));
-    assert!(tool_results[1].contains(r#"<skill name="rust-files">"#));
-    assert!(tool_results[1].contains("Follow clippy lints."));
-    assert!(!tool_results[1].contains("always-policy"));
-    assert!(!tool_results[1].contains("manual-first"));
-
-    // Second read does not re-inject already loaded skills.
-    assert!(!tool_results[2].contains("<skill name="));
 }

@@ -9,7 +9,7 @@ use super::steering::cancelled_or_pending;
 use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
-use crate::skills::{SkillRegistry, format_skill_block};
+use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas};
 
 pub(super) async fn execute_tools(
@@ -103,12 +103,10 @@ async fn run_single_tool(
     arguments: &mut Value,
 ) -> ToolOutput {
     let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
-    let blocked = match blocked {
-        Some(out) => Some(out),
-        None => check_tool_permission(ctx, name, arguments).await,
-    };
-
     if let Some(out) = blocked {
+        return out;
+    }
+    if let Some(out) = check_tool_permission(ctx, name, arguments).await {
         return out;
     }
 
@@ -293,7 +291,7 @@ fn record_explicit_skill_load(
     arguments: &Value,
     is_error: bool,
 ) {
-    if tool_name == "load_skill"
+    if tool_name == LOAD_SKILL_TOOL_NAME
         && !is_error
         && let Some(loaded_name) = arguments
             .get("name")
