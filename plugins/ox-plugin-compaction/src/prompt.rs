@@ -77,6 +77,26 @@ pub(crate) fn resolve_compaction_prompt(
     Ok(default_prompt)
 }
 
+fn default_compaction_prompt(is_incremental: bool) -> String {
+    if is_incremental {
+        formatdoc! {"
+            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
+        "}
+    } else {
+        formatdoc! {"
+            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
+
+            {COMPACTION_SECTIONS}
+
+            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
+        "}
+    }
+}
+
 fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let mut i = 0;
@@ -127,26 +147,6 @@ fn parse_placeholder(rest: &str) -> Option<(&str, usize)> {
         return None;
     }
     Some((name, close + 2))
-}
-
-fn default_compaction_prompt(is_incremental: bool) -> String {
-    if is_incremental {
-        formatdoc! {"
-            You are updating an existing compaction summary with newly completed conversation turns. Merge the previous summary and the new turns into a single up-to-date structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Drop obsolete details, preserve exact file paths, symbol names, commands, and error messages, and omit raw tool output dumps.
-        "}
-    } else {
-        formatdoc! {"
-            You are compacting an ongoing coding agent conversation so work can continue without losing critical state. Summarize the conversation into a concise, structured handoff with these sections:
-
-            {COMPACTION_SECTIONS}
-
-            Preserve exact file paths, symbol names, commands, and error messages. Omit raw tool output dumps and redundant chatter.
-        "}
-    }
 }
 
 #[cfg(test)]

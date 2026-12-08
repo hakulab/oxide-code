@@ -8,7 +8,7 @@ mod common;
 
 use std::process::Command;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use tempfile::{NamedTempFile, TempDir};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -89,22 +89,20 @@ async fn complete_and_run_stream_from_mock_server() {
         .await;
 
     let config_file = NamedTempFile::new().expect("create temp config");
-    let config_toml = format!(
-        indoc! {r#"
-            default_model = "mock"
+    let uri = server.uri();
+    let config_toml = formatdoc! {r#"
+        default_model = "mock"
 
-            [providers.openai_mock]
-            wire = "openai"
-            base_url = "{uri}"
-            api_key = "test-key"
-            no_proxy = true
+        [providers.openai_mock]
+        wire = "openai"
+        base_url = "{uri}"
+        api_key = "test-key"
+        no_proxy = true
 
-            [models.mock]
-            provider = "openai_mock"
-            model = "gpt-6.2"
-        "#},
-        uri = server.uri(),
-    );
+        [models.mock]
+        provider = "openai_mock"
+        model = "gpt-6.2"
+    "#};
     tokio::fs::write(config_file.path(), config_toml)
         .await
         .expect("write temp config");

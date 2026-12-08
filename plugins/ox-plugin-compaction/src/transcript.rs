@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use indoc::formatdoc;
 use serde_json::Value;
 
 use crate::{WireContentBlock, WireMessage, WireRole};
@@ -147,8 +146,8 @@ fn truncate_chars_with_marker(text: &str, max_chars: usize, marker: &str) -> Str
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ExtractedFiles {
-    pub(crate) modified: BTreeSet<String>,
-    pub(crate) read: BTreeSet<String>,
+    modified: BTreeSet<String>,
+    read: BTreeSet<String>,
 }
 
 pub(crate) fn extract_files(
@@ -199,6 +198,18 @@ pub(crate) fn extract_files(
     files
 }
 
+fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    extract_tag_inner(text, &open, &close)
+}
+
+fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = text.find(open)? + open.len();
+    let end = text[start..].find(close)? + start;
+    Some(text[start..end].trim())
+}
+
 fn extract_path_arg(arguments: &Value) -> Option<&str> {
     arguments
         .get("path")
@@ -212,61 +223,37 @@ pub(crate) fn wrap_summary(
     files: &ExtractedFiles,
     active_skills: Option<&str>,
 ) -> String {
-    let mut sections = vec![body.to_owned()];
+    let mut out =
+        String::with_capacity(SUMMARY_OPEN_TAG.len() + body.len() + SUMMARY_CLOSE_TAG.len() + 64);
+    _ = writeln!(out, "{SUMMARY_OPEN_TAG}");
+    out.push_str(body);
 
-    if !files.modified.is_empty() {
-        let list = files
-            .modified
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format_xml_block(MODIFIED_FILES_TAG, &list));
-    }
-
-    if !files.read.is_empty() {
-        let list = files
-            .read
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format_xml_block(READ_FILES_TAG, &list));
-    }
+    push_xml_list(&mut out, MODIFIED_FILES_TAG, &files.modified);
+    push_xml_list(&mut out, READ_FILES_TAG, &files.read);
 
     if let Some(skills) = active_skills
         .map(str::trim)
         .filter(|skills| !skills.is_empty())
     {
-        sections.push(skills.to_owned());
+        out.push_str("\n\n");
+        out.push_str(skills);
     }
 
-    let joined = sections.join("\n\n");
-    formatdoc! {"
-        {SUMMARY_OPEN_TAG}
-        {joined}
-        {SUMMARY_CLOSE_TAG}"
+    out.push('\n');
+    out.push_str(SUMMARY_CLOSE_TAG);
+    out
+}
+
+fn push_xml_list(out: &mut String, tag: &str, items: &BTreeSet<String>) {
+    if items.is_empty() {
+        return;
     }
-}
-
-fn format_xml_block(tag: &str, body: &str) -> String {
-    formatdoc! {"
-        <{tag}>
-        {body}
-        </{tag}>"
+    _ = write!(out, "\n\n<{tag}>");
+    for item in items {
+        out.push('\n');
+        out.push_str(item);
     }
-}
-
-fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    extract_tag_inner(text, &open, &close)
-}
-
-fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let start = text.find(open)? + open.len();
-    let end = text[start..].find(close)? + start;
-    Some(text[start..end].trim())
+    _ = write!(out, "\n</{tag}>");
 }
 
 #[cfg(test)]
