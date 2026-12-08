@@ -9,6 +9,7 @@ members = [
   "plugins/ox-plugin-compaction",
   "plugins/ox-plugin-mcp",
   "plugins/ox-plugin-stats",
+  "plugins/ox-plugin-statusline",
 ]
 resolver = "3"
 
