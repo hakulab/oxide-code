@@ -56,90 +56,56 @@
         # ------------------------------------------------------------------------------------------
         # Packages
         # ------------------------------------------------------------------------------------------
-        commonArgs = {
-          inherit version;
-          src = pkgs.lib.cleanSource ./.;
-          cargoLock.lockFile = ./Cargo.lock;
-          # Tests run in CI via cargo test.
-          doCheck = false;
+        mkPackage =
+          {
+            pname,
+            description,
+            buildInputs ? [ ],
+          }:
+          rustPlatform.buildRustPackage {
+            inherit pname version buildInputs;
+            src = pkgs.lib.cleanSource ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [
+              "-p"
+              pname
+            ];
+            nativeBuildInputs = pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ];
+            # Tests run in CI via cargo test.
+            doCheck = false;
+            meta = {
+              inherit description;
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = pname;
+            };
+          };
+
+        ox = mkPackage {
+          pname = "ox";
+          description = "Minimal Rust core AI coding agent harness";
+          buildInputs = [
+            pkgs.aws-lc
+            pkgs.sqlite
+          ];
         };
 
-        ox = rustPlatform.buildRustPackage (
-          commonArgs
-          // {
-            pname = "ox";
-            cargoBuildFlags = [
-              "-p"
-              "ox"
-            ];
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [
-              pkgs.aws-lc
-              pkgs.sqlite
-            ];
-            meta = {
-              description = "Minimal Rust core AI coding agent harness";
-              homepage = "https://github.com/hakulab/oxide-code";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "ox";
-            };
-          }
-        );
+        ox-plugin-compaction = mkPackage {
+          pname = "ox-plugin-compaction";
+          description = "Conversation compaction plugin for oxide-code";
+        };
 
-        ox-plugin-compaction = rustPlatform.buildRustPackage (
-          commonArgs
-          // {
-            pname = "ox-plugin-compaction";
-            cargoBuildFlags = [
-              "-p"
-              "ox-plugin-compaction"
-            ];
-            meta = {
-              description = "Conversation compaction plugin for oxide-code";
-              homepage = "https://github.com/hakulab/oxide-code";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "ox-plugin-compaction";
-            };
-          }
-        );
+        ox-plugin-mcp = mkPackage {
+          pname = "ox-plugin-mcp";
+          description = "MCP bridge plugin for oxide-code";
+          buildInputs = [ pkgs.aws-lc ];
+        };
 
-        ox-plugin-mcp = rustPlatform.buildRustPackage (
-          commonArgs
-          // {
-            pname = "ox-plugin-mcp";
-            cargoBuildFlags = [
-              "-p"
-              "ox-plugin-mcp"
-            ];
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.aws-lc ];
-            meta = {
-              description = "MCP bridge plugin for oxide-code";
-              homepage = "https://github.com/hakulab/oxide-code";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "ox-plugin-mcp";
-            };
-          }
-        );
-
-        ox-plugin-stats = rustPlatform.buildRustPackage (
-          commonArgs
-          // {
-            pname = "ox-plugin-stats";
-            cargoBuildFlags = [
-              "-p"
-              "ox-plugin-stats"
-            ];
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sqlite ];
-            meta = {
-              description = "Usage statistics (/stats) plugin for oxide-code";
-              homepage = "https://github.com/hakulab/oxide-code";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = "ox-plugin-stats";
-            };
-          }
-        );
+        ox-plugin-stats = mkPackage {
+          pname = "ox-plugin-stats";
+          description = "Usage statistics (/stats) plugin for oxide-code";
+          buildInputs = [ pkgs.sqlite ];
+        };
 
         # ------------------------------------------------------------------------------------------
         # Pre-commit Hooks
