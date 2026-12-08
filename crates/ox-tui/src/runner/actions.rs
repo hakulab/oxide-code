@@ -1,0 +1,427 @@
+//! [`AppAction`] execution and background task helpers for the TUI runner.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use anyhow::Result;
+use ox_core::agent::{AgentEvent, AgentEventStream, SteeringReceiver, steering_channel};
+use ox_core::compaction::CompactionError;
+use ox_core::message::Message;
+use ox_core::plugin::PluginCommandOutputMode;
+use ratatui::Terminal;
+use ratatui::backend::Backend;
+use tokio::sync::mpsc;
+
+use super::{
+    ActiveTurn, ClipboardPasteOutcome, CompactFuture, CompactResult, EditorOutcome, LoopContext,
+    LoopControl, LoopHandlers, PluginCommandOutcome, ShellCommandOutcome,
+};
+use crate::app::{App, AppAction};
+use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::transcript::text_line_and_byte_counts;
+
+/// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
+pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+
+pub(super) async fn handle_app_action<'a, B, F, R, E, K, W, C>(
+    action: AppAction,
+    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
+    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
+    W: FnMut(&str) -> Result<Vec<Message>>,
+    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
+{
+    match action {
+        AppAction::Submit { text, attachments } => {
+            let messages = ctx.app.submit_user_message(text, attachments);
+            start_agent_turn(messages, ctx.active_turn, &mut ctx.handlers.start_turn);
+        }
+
+        AppAction::Steer { text, mode } => {
+            if let Some(ref tx) = ctx.active_turn.steering
+                && let Err(err) = tx.send(text, mode)
+            {
+                ctx.app
+                    .push_system_message(format!("failed to send steering message: {err}"));
+            }
+        }
+
+        AppAction::Rewind { turn_index, .. } => {
+            if let Err(err) = (ctx.handlers.on_rewind)(turn_index, ctx.app.messages()) {
+                ctx.app
+                    .push_system_message(format!("failed to rewind session: {err}"));
+            }
+        }
+
+        AppAction::OpenEditor => {
+            match (ctx.handlers.open_editor)(ctx.terminal, &ctx.app.expanded_input())? {
+                EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
+                EditorOutcome::Failed(err) => {
+                    ctx.app.push_system_message(format!("editor failed: {err}"));
+                }
+            }
+        }
+
+        AppAction::ClearScreen => {
+            ctx.terminal.clear()?;
+        }
+
+        AppAction::Fork(turn) => {
+            apply_fork_result(ctx.app, (ctx.handlers.fork_session)(turn));
+        }
+
+        AppAction::SwitchSession(id) => {
+            handle_switch_session(ctx.app, &id, &mut ctx.handlers.switch_session);
+        }
+
+        AppAction::ForkSession(source_id) => {
+            handle_fork_session(ctx.app, &source_id, &mut ctx.handlers.switch_session);
+        }
+
+        AppAction::Compact(focus) => {
+            let result = (ctx.handlers.on_compact)(focus, ctx.app.messages().to_vec()).await;
+            apply_compact_result(ctx.app, result);
+        }
+
+        AppAction::RunShell { command, inject } => {
+            spawn_shell_command(ctx.app, &ctx.background_tx.shell_cmd, command, inject);
+        }
+
+        AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
+
+        AppAction::PasteClipboard => {
+            spawn_clipboard_paste(&ctx.background_tx.clipboard_paste);
+        }
+
+        AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
+
+        AppAction::InvokePluginCommand {
+            plugin,
+            command,
+            args,
+        } => spawn_plugin_command(
+            ctx.app,
+            &ctx.background_tx.plugin_cmd,
+            plugin,
+            command,
+            args,
+        ),
+
+        AppAction::Quit => return Ok(LoopControl::Break),
+    }
+
+    Ok(LoopControl::Continue)
+}
+
+fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
+where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    let (tx, rx) = steering_channel();
+    active_turn.steering = Some(tx);
+    active_turn.stream = Some(start_turn(messages, rx));
+}
+
+fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
+    match result {
+        Ok(Some((new_id, synced_messages))) => {
+            if let Some(messages) = synced_messages {
+                app.replace_messages(messages);
+            }
+            app.set_session_id(&new_id);
+            app.push_system_message(format!("Forked session -> {new_id}"));
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot fork.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("fork failed: {err}"));
+        }
+    }
+}
+
+pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    match switch_session(session_id) {
+        Ok(messages) => {
+            app.set_session_id(session_id.to_owned());
+            app.replace_messages(messages);
+            app.push_system_message(format!("Resumed session {session_id}"));
+        }
+        Err(err) => {
+            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
+        }
+    }
+}
+
+pub(super) fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    let forked = app
+        .session_store()
+        .cloned()
+        .ok_or_else(|| "no session store configured".to_owned())
+        .and_then(|store| {
+            let guard = store
+                .lock()
+                .map_err(|_| "session store lock poisoned".to_owned())?;
+            guard
+                .fork_session(source_id, None)
+                .map_err(|err| err.to_string())
+        });
+    match forked {
+        Ok(new_id) => match switch_session(&new_id) {
+            Ok(messages) => {
+                app.set_session_id(new_id.clone());
+                app.replace_messages(messages);
+                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
+            }
+            Err(err) => {
+                app.push_system_message(format!(
+                    "forked session {new_id}, but failed to switch: {err}"
+                ));
+            }
+        },
+        Err(err) => {
+            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
+        }
+    }
+}
+
+pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
+    match result {
+        Ok((messages, outcome)) => {
+            app.replace_messages(messages);
+            app.apply_agent_event(AgentEvent::Compacted {
+                before_messages: outcome.before_messages,
+                after_messages: outcome.after_messages,
+                summary_chars: outcome.summary.chars().count(),
+                trigger: outcome.trigger,
+            });
+        }
+
+        Err(CompactionError::NothingToCompact) => {
+            app.push_system_message("Nothing to compact yet.");
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("compaction failed: {err}"));
+        }
+    }
+}
+
+fn spawn_shell_command(
+    app: &App,
+    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
+    command: String,
+    inject: bool,
+) {
+    let cwd = app.cwd().map(ToOwned::to_owned);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
+        _ = tx.send(ShellCommandOutcome {
+            command,
+            output,
+            exit_code,
+            inject,
+        });
+    });
+}
+
+pub(super) async fn run_local_shell_command(
+    command: &str,
+    cwd: Option<&str>,
+) -> (String, Option<i32>) {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(command);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    match cmd.output().await {
+        Ok(output) => (
+            format_shell_output(&output.stdout, &output.stderr),
+            output.status.code(),
+        ),
+        Err(err) => (format!("failed to execute shell command: {err}"), None),
+    }
+}
+
+pub(super) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
+    combined.extend_from_slice(stdout);
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with(b"\n") {
+            combined.push(b'\n');
+        }
+        combined.extend_from_slice(stderr);
+    }
+    let decoded = String::from_utf8_lossy(&combined);
+    let truncated = decoded.len() > MAX_SHELL_OUTPUT_BYTES;
+    let slice = if truncated {
+        &decoded[..decoded.floor_char_boundary(MAX_SHELL_OUTPUT_BYTES)]
+    } else {
+        decoded.as_ref()
+    };
+    let mut text = slice.trim_end().to_owned();
+    if truncated {
+        text.push_str("\n... [output truncated at 64 KiB]");
+    }
+    text
+}
+
+fn copy_and_report(app: &mut App, text: &str) {
+    copy_and_report_to(app, &mut io::stdout(), text);
+}
+
+pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
+    match copy_to_clipboard(writer, text) {
+        Ok(summary) => {
+            let line_word = if summary.lines == 1 { "line" } else { "lines" };
+            let mut msg = format!(
+                "Copied {} {line_word} ({} bytes) to clipboard",
+                summary.lines, summary.bytes
+            );
+            if summary.exceeds_limit {
+                msg.push_str(" (large payload may be truncated by terminal)");
+            }
+            app.push_system_message(msg);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to copy to clipboard: {err}"));
+        }
+    }
+}
+
+fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
+    spawn_clipboard_paste_with(tx, read_clipboard);
+}
+
+pub(super) fn spawn_clipboard_paste_with<F>(
+    tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>,
+    read_fn: F,
+) where
+    F: FnOnce() -> Result<ClipboardContent> + Send + 'static,
+{
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let outcome = match tokio::task::spawn_blocking(read_fn).await {
+            Ok(Ok(content)) => Ok(content),
+            Ok(Err(err)) => Err(format!("{err:#}")),
+            Err(err) => Err(err.to_string()),
+        };
+        _ = tx.send(outcome);
+    });
+}
+
+pub(super) fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPasteOutcome) {
+    match outcome {
+        Ok(ClipboardContent::Image { media_type, bytes }) => {
+            app.attach_bytes(&bytes, media_type, None);
+        }
+
+        Ok(ClipboardContent::Text(text)) => {
+            app.handle_paste(text);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("clipboard paste failed: {err}"));
+        }
+    }
+}
+
+pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        return;
+    }
+
+    match fs::write(path, content) {
+        Ok(()) => {
+            let (lines, bytes) = text_line_and_byte_counts(content);
+            let line_word = if lines == 1 { "line" } else { "lines" };
+            app.push_system_message(format!(
+                "Exported {lines} {line_word} ({bytes} bytes) to {}",
+                path.display()
+            ));
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to write {}: {err}", path.display()));
+        }
+    }
+}
+
+pub(super) fn spawn_plugin_command(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin: String,
+    command: String,
+    args: String,
+) {
+    let Some(client) = app.plugin_by_name(&plugin) else {
+        app.push_system_message(format!("plugin `{plugin}` is not available"));
+        return;
+    };
+    let cmd_ctx = app.plugin_command_context();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
+        _ = tx.send(PluginCommandOutcome {
+            plugin,
+            command,
+            result,
+        });
+    });
+}
+
+pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C>(
+    outcome: PluginCommandOutcome,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
+) where
+    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+{
+    match outcome.result {
+        Ok(output) => match output.mode {
+            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+
+            PluginCommandOutputMode::System => app.push_system_message(output.content),
+
+            PluginCommandOutputMode::Prompt => {
+                if app.is_busy() {
+                    app.push_system_message(
+                        "cannot submit plugin prompt while a turn is in progress",
+                    );
+                } else {
+                    let messages = app.submit_user_message(output.content, Vec::new());
+                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
+                }
+            }
+        },
+
+        Err(err) => {
+            app.push_system_message(format!(
+                "plugin `{}` command `/{}` failed: {err}",
+                outcome.plugin, outcome.command
+            ));
+        }
+    }
+}

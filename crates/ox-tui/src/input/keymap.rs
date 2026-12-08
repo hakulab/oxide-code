@@ -2,6 +2,7 @@
 
 mod config;
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
@@ -290,6 +291,12 @@ impl KeySequence {
     }
 }
 
+impl Borrow<[KeyChord]> for KeySequence {
+    fn borrow(&self) -> &[KeyChord] {
+        &self.0
+    }
+}
+
 impl From<KeyChord> for KeySequence {
     fn from(chord: KeyChord) -> Self {
         Self::single(chord)
@@ -408,7 +415,7 @@ pub enum CommandId {
     ClearScreen,
     /// Toggle expanded thinking blocks and tool call details.
     ToggleExpand,
-    /// Dismiss an active overlay (or reserve for future generation interrupt).
+    /// Dismiss an active overlay.
     DismissOverlay,
     /// Exit the TUI unconditionally.
     Quit,
@@ -838,7 +845,7 @@ impl Keymap {
 
     /// Removes any single-chord binding for `chord`.
     pub fn unbind(&mut self, chord: &KeyChord) {
-        self.bindings.remove(&KeySequence::single(*chord));
+        self.bindings.remove(&[*chord][..]);
     }
 
     /// Removes any binding for `sequence`.
@@ -890,9 +897,7 @@ impl Keymap {
 
     /// Resolves a single terminal [`KeyEvent`] to its bound [`CommandId`], if any.
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
-        self.bindings
-            .get(&KeySequence::single(KeyChord::from(key)))
-            .copied()
+        self.bindings.get(&[KeyChord::from(key)][..]).copied()
     }
 
     /// Resolves a candidate [`KeyChord`] prefix against all bound sequences.

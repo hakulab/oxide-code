@@ -8,7 +8,6 @@ use ox_core::agent::SteeringMode;
 use ox_core::message::ContentBlock;
 use ox_core::session::SessionSummary;
 
-use crate::input::command::StatsRange;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
@@ -63,6 +62,14 @@ pub enum TranscriptEntry {
         /// Whether the output was injected into conversation context.
         injected: bool,
     },
+}
+
+impl TranscriptEntry {
+    /// Returns whether this entry corresponds to a user turn in conversation history.
+    #[must_use]
+    pub const fn is_user_turn_entry(&self) -> bool {
+        matches!(self, Self::User(_) | Self::Shell { injected: true, .. })
+    }
 }
 
 /// High-level activity state shown in the status bar.
@@ -150,8 +157,6 @@ pub enum AppAction {
         /// Whether to inject the output into conversation history.
         inject: bool,
     },
-    /// Query and display usage statistics for the selected time window.
-    ShowStats(StatsRange),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Read an image or text from the local OS clipboard.

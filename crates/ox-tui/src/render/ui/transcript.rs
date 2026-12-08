@@ -306,29 +306,19 @@ fn build_transcript_lines(
             push_entry_separator(&mut lines, ctx);
         }
 
+        let is_turn = entry.is_user_turn_entry();
+        let is_selected = is_turn && highlight_user_turn == Some(user_turn_idx);
+        let entry_start = lines.len();
+
         match entry {
             TranscriptEntry::User(text) => {
-                let is_selected = highlight_user_turn == Some(user_turn_idx);
-                let start = lines.len();
                 render_user_entry(&mut lines, text, is_selected, ctx);
-                let raw_range = start..lines.len();
-                if is_selected {
-                    selected_range = Some(raw_range.clone());
-                }
-                if highlight_user_turn.is_some() {
-                    raw_spans.push(RawEntrySpan {
-                        raw_range,
-                        target: HitTarget::RewindTurn(user_turn_idx),
-                    });
-                }
-                user_turn_idx += 1;
             }
             TranscriptEntry::Thinking(text) => {
-                let start = lines.len();
                 render_thinking_entry(&mut lines, text, ctx);
-                if text.trim_end().contains('\n') && lines.len() > start {
+                if text.trim_end().contains('\n') && lines.len() > entry_start {
                     raw_spans.push(RawEntrySpan {
-                        raw_range: start..lines.len(),
+                        raw_range: entry_start..lines.len(),
                         target: HitTarget::TranscriptToggleExpand,
                     });
                 }
@@ -342,11 +332,10 @@ fn build_transcript_lines(
                 status,
                 ..
             } => {
-                let start = lines.len();
                 render_tool_call(&mut lines, name, arguments, status, ctx);
-                if lines.len() > start {
+                if lines.len() > entry_start {
                     raw_spans.push(RawEntrySpan {
-                        raw_range: start..lines.len(),
+                        raw_range: entry_start..lines.len(),
                         target: HitTarget::TranscriptToggleExpand,
                     });
                 }
@@ -360,7 +349,29 @@ fn build_transcript_lines(
                 output,
                 exit_code,
                 injected,
-            } => render_shell_entry(&mut lines, command, output, *exit_code, *injected, ctx),
+            } => render_shell_entry(
+                &mut lines,
+                command,
+                output,
+                *exit_code,
+                *injected,
+                is_selected,
+                ctx,
+            ),
+        }
+
+        if is_turn {
+            let raw_range = entry_start..lines.len();
+            if is_selected {
+                selected_range = Some(raw_range.clone());
+            }
+            if highlight_user_turn.is_some() {
+                raw_spans.push(RawEntrySpan {
+                    raw_range,
+                    target: HitTarget::RewindTurn(user_turn_idx),
+                });
+            }
+            user_turn_idx += 1;
         }
     }
     (lines, selected_range, raw_spans)
@@ -747,6 +758,7 @@ fn render_shell_entry(
     output: &str,
     exit_code: Option<i32>,
     injected: bool,
+    selected: bool,
     ctx: TranscriptCtx<'_>,
 ) {
     let glyphs = &ctx.config.glyphs;
@@ -757,22 +769,34 @@ fn render_shell_entry(
     } else {
         &glyphs.tool_error
     };
-    let status_style = if ok { theme.tool.ok } else { theme.tool.error };
+    let (status_style, muted_style, body_style) = if selected {
+        (
+            theme.overlay.selected,
+            theme.overlay.selected,
+            theme.overlay.selected,
+        )
+    } else {
+        (
+            if ok { theme.tool.ok } else { theme.tool.error },
+            theme.chrome.muted,
+            theme.tool.body,
+        )
+    };
     let mode_tag = if injected { "[shell]" } else { "[shell:local]" };
     let exit_label = exit_code.map_or_else(|| "err".to_owned(), |c| format!("exit {c}"));
 
     out.push(Line::from(vec![
         Span::styled(format!("{icon} "), status_style),
-        Span::styled(format!("{mode_tag} "), theme.chrome.muted),
-        Span::styled(format!("!{command}"), theme.tool.body),
-        Span::styled(format!(" ({exit_label})"), theme.chrome.muted),
+        Span::styled(format!("{mode_tag} "), muted_style),
+        Span::styled(format!("!{command}"), body_style),
+        Span::styled(format!(" ({exit_label})"), muted_style),
     ]));
 
     if !output.is_empty() {
         for line in output.lines() {
             out.push(Line::from(vec![
-                Span::styled("  ", theme.chrome.muted),
-                Span::styled(line.to_owned(), theme.tool.body),
+                Span::styled("  ", muted_style),
+                Span::styled(line.to_owned(), body_style),
             ]));
         }
     }

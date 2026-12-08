@@ -290,7 +290,7 @@ impl App {
             .entries
             .iter()
             .enumerate()
-            .filter_map(|(idx, entry)| matches!(entry, TranscriptEntry::User(_)).then_some(idx))
+            .filter_map(|(idx, entry)| entry.is_user_turn_entry().then_some(idx))
             .collect();
         let total_turns = turn_starts.len();
 
@@ -329,7 +329,7 @@ impl App {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| matches!(entry, TranscriptEntry::User(_)))
+            .filter(|(_, entry)| entry.is_user_turn_entry())
             .nth(turn_index)
         {
             self.transcript.entries.truncate(entry_idx);
@@ -343,7 +343,7 @@ impl App {
             .entries
             .iter()
             .take(self.transcript.visible_start)
-            .filter(|entry| matches!(entry, TranscriptEntry::User(_)))
+            .filter(|entry| entry.is_user_turn_entry())
             .count();
         self.transcript.scroll = 0;
 
@@ -399,7 +399,7 @@ impl App {
             now_ms: u64::try_from(now_millis()).unwrap_or(0),
         };
 
-        if let Some(store) = self.session.state_store.clone()
+        if let Some(store) = self.session.state_store.as_ref()
             && let Ok(guard) = store.lock()
         {
             _ = self.hint_engine.evaluate(&ctx, Some(&guard));
@@ -411,7 +411,7 @@ impl App {
     /// Dismisses the currently active contextual hint, persisting the dismissal if a store is
     /// attached.
     pub fn dismiss_active_hint(&mut self) -> bool {
-        if let Some(store) = self.session.state_store.clone()
+        if let Some(store) = self.session.state_store.as_ref()
             && let Ok(guard) = store.lock()
         {
             return self.hint_engine.dismiss_active(Some(&guard));

@@ -8,14 +8,6 @@ use super::super::{
     App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 use super::{ctrl, key, type_text};
-use crate::style::theme::Theme;
-
-#[test]
-fn with_theme_sets_active_theme() {
-    let mocha = Theme::by_name("catppuccin-mocha").expect("builtin catppuccin-mocha theme");
-    let app = App::new("gemini-4-hydrogen").with_theme(mocha.clone());
-    assert_eq!(app.theme(), &mocha);
-}
 
 #[test]
 fn new_initializes_idle_state() {

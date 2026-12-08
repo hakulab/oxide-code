@@ -1,12 +1,8 @@
-//! Built-in slash command registrations, handlers, and Markdown formatters.
+//! Built-in slash command registrations and handlers.
 
 use std::path::PathBuf;
 
-use ox_core::state::UsageSummary;
-
-use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, StatsRange,
-};
+use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec};
 use crate::app::TranscriptEntry;
 use crate::transcript::{
     ExportMetadata, default_export_filename, format_transcript_markdown, last_assistant_message,
@@ -77,79 +73,9 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         "Rewind conversation to an earlier user turn",
         handle_rewind_command,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "stats".into(),
-            description: "Show token usage statistics ([day|week|month|all])".into(),
-            usage: Some("[day|week|month|all]".into()),
-            source: CommandSource::BuiltIn,
-        },
-        handle_stats_command,
-    );
     registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
     registry.register_alias("exit", "quit");
     registry.register_alias("q", "quit");
-}
-
-/// Formats a [`UsageSummary`] for `range` as a Markdown report with totals and per-model breakdown.
-#[must_use]
-pub fn format_usage_summary_markdown(range: StatsRange, summary: &UsageSummary) -> String {
-    let heading = format!("## Usage Statistics ({})", range.label());
-    if summary.turns == 0 {
-        return format!("{heading}\n\nNo usage recorded for this period.");
-    }
-
-    let mut lines = vec![
-        heading,
-        String::new(),
-        "| Metric | Value |".to_owned(),
-        "| --- | --- |".to_owned(),
-        format!("| Turns | {} |", format_count(summary.turns)),
-        format!("| Input tokens | {} |", format_count(summary.input_tokens)),
-        format!(
-            "| Output tokens | {} |",
-            format_count(summary.output_tokens)
-        ),
-        format!(
-            "| Cache read | {} |",
-            format_count(summary.cache_read_tokens)
-        ),
-        format!(
-            "| Cache write | {} |",
-            format_count(summary.cache_write_tokens)
-        ),
-        String::new(),
-        "### By Model".to_owned(),
-        String::new(),
-        "| Model | Turns | Input | Output | Cache Read | Cache Write |".to_owned(),
-        "| --- | --- | --- | --- | --- | --- |".to_owned(),
-    ];
-
-    for model in &summary.by_model {
-        lines.push(format!(
-            "| `{}` | {} | {} | {} | {} | {} |",
-            model.model,
-            format_count(model.turns),
-            format_count(model.input_tokens),
-            format_count(model.output_tokens),
-            format_count(model.cache_read_tokens),
-            format_count(model.cache_write_tokens),
-        ));
-    }
-
-    lines.join("\n")
-}
-
-fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
 }
 
 fn handle_clear_screen_command(args: &str) -> CommandEffect {
@@ -227,7 +153,10 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
         PathBuf::from(args)
     };
     let path = if raw_path.is_relative() {
-        ctx.cwd.map_or(raw_path.clone(), |cwd| cwd.join(&raw_path))
+        match ctx.cwd {
+            Some(cwd) => cwd.join(raw_path),
+            None => raw_path,
+        }
     } else {
         raw_path
     };
@@ -257,56 +186,5 @@ fn handle_rewind_command(args: &str) -> CommandEffect {
         other => CommandEffect::SystemMessage(format!(
             "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
         )),
-    }
-}
-
-fn handle_stats_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
-    match args {
-        "" | "all" => CommandEffect::ShowStats(StatsRange::All),
-        "day" => CommandEffect::ShowStats(StatsRange::Day),
-        "week" => CommandEffect::ShowStats(StatsRange::Week),
-        "month" => CommandEffect::ShowStats(StatsRange::Month),
-        other => CommandEffect::SystemMessage(format!(
-            "unknown range for /stats: {other} (usage: /stats [day|week|month|all])"
-        )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ox_core::state::{ModelUsageSummary, UsageSummary};
-
-    use super::{StatsRange, format_usage_summary_markdown};
-
-    #[test]
-    fn format_usage_summary_markdown_renders_empty_and_populated_tables() {
-        let empty = format_usage_summary_markdown(StatsRange::Day, &UsageSummary::default());
-        assert!(empty.contains("## Usage Statistics (Last 24 hours)"));
-        assert!(empty.contains("No usage recorded for this period."));
-
-        let summary = UsageSummary {
-            turns: 3,
-            input_tokens: 1_250,
-            output_tokens: 450,
-            cache_read_tokens: 100,
-            cache_write_tokens: 50,
-            cost_micros: 0,
-            by_model: vec![ModelUsageSummary {
-                model: "gemini-4-hydrogen".into(),
-                turns: 3,
-                input_tokens: 1_250,
-                output_tokens: 450,
-                cache_read_tokens: 100,
-                cache_write_tokens: 50,
-                cost_micros: 0,
-            }],
-        };
-
-        let rendered = format_usage_summary_markdown(StatsRange::All, &summary);
-        assert!(rendered.contains("## Usage Statistics (All time)"));
-        assert!(rendered.contains("| Turns | 3 |"));
-        assert!(rendered.contains("| Input tokens | 1,250 |"));
-        assert!(rendered.contains("| Output tokens | 450 |"));
-        assert!(rendered.contains("| `gemini-4-hydrogen` | 3 | 1,250 | 450 | 100 | 50 |"));
     }
 }

@@ -1,12 +1,11 @@
 //! Async terminal runner driving [`App`] with Crossterm events and [`Agent`].
 
+mod actions;
 mod statusline;
 mod terminal;
 
-use std::fs;
 use std::future::Future;
 use std::io;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,29 +14,32 @@ use anyhow::Result;
 use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use ox_core::agent::{
-    Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender, steering_channel,
-};
+use ox_core::agent::{Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
-use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError, PluginHint};
+use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::state::{UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+#[cfg(test)]
+use self::actions::{
+    MAX_SHELL_OUTPUT_BYTES, apply_compact_result, copy_and_report_to, format_shell_output,
+    handle_fork_session, handle_switch_session, run_local_shell_command,
+    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
+};
+use self::actions::{
+    apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
+};
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, suspend_and_edit};
-use crate::app::{App, AppAction};
-use crate::input::command::{StatsRange, format_usage_summary_markdown};
+use crate::app::App;
 use crate::render::ui::render;
 use crate::style::theme::Theme;
-use crate::transcript::text_line_and_byte_counts;
 
-/// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
-const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Minimum interval between streaming-only redraws (~60 fps).
@@ -462,395 +464,6 @@ where
     }
 }
 
-async fn handle_app_action<'a, B, F, R, E, K, W, C>(
-    action: AppAction,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
-) -> Result<LoopControl>
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
-    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
-    W: FnMut(&str) -> Result<Vec<Message>>,
-    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
-{
-    match action {
-        AppAction::Submit { text, attachments } => {
-            let messages = ctx.app.submit_user_message(text, attachments);
-            start_agent_turn(messages, ctx.active_turn, &mut ctx.handlers.start_turn);
-        }
-
-        AppAction::Steer { text, mode } => {
-            if let Some(ref tx) = ctx.active_turn.steering
-                && let Err(err) = tx.send(text, mode)
-            {
-                ctx.app
-                    .push_system_message(format!("failed to send steering message: {err}"));
-            }
-        }
-
-        AppAction::Rewind { turn_index, .. } => {
-            if let Err(err) = (ctx.handlers.on_rewind)(turn_index, ctx.app.messages()) {
-                ctx.app
-                    .push_system_message(format!("failed to rewind session: {err}"));
-            }
-        }
-
-        AppAction::OpenEditor => {
-            match (ctx.handlers.open_editor)(ctx.terminal, &ctx.app.expanded_input())? {
-                EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
-                EditorOutcome::Failed(err) => {
-                    ctx.app.push_system_message(format!("editor failed: {err}"));
-                }
-            }
-        }
-
-        AppAction::ClearScreen => {
-            ctx.terminal.clear()?;
-        }
-
-        AppAction::Fork(turn) => {
-            apply_fork_result(ctx.app, (ctx.handlers.fork_session)(turn));
-        }
-
-        AppAction::SwitchSession(id) => {
-            handle_switch_session(ctx.app, &id, &mut ctx.handlers.switch_session);
-        }
-
-        AppAction::ForkSession(source_id) => {
-            handle_fork_session(ctx.app, &source_id, &mut ctx.handlers.switch_session);
-        }
-
-        AppAction::Compact(focus) => {
-            let result = (ctx.handlers.on_compact)(focus, ctx.app.messages().to_vec()).await;
-            apply_compact_result(ctx.app, result);
-        }
-
-        AppAction::RunShell { command, inject } => {
-            spawn_shell_command(ctx.app, &ctx.background_tx.shell_cmd, command, inject);
-        }
-
-        AppAction::ShowStats(range) => handle_show_stats(ctx.app, range),
-
-        AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
-
-        AppAction::PasteClipboard => {
-            spawn_clipboard_paste(&ctx.background_tx.clipboard_paste);
-        }
-
-        AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
-
-        AppAction::InvokePluginCommand {
-            plugin,
-            command,
-            args,
-        } => spawn_plugin_command(
-            ctx.app,
-            &ctx.background_tx.plugin_cmd,
-            plugin,
-            command,
-            args,
-        ),
-
-        AppAction::Quit => return Ok(LoopControl::Break),
-    }
-
-    Ok(LoopControl::Continue)
-}
-
-fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
-where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
-{
-    let (tx, rx) = steering_channel();
-    active_turn.steering = Some(tx);
-    active_turn.stream = Some(start_turn(messages, rx));
-}
-
-fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
-    match result {
-        Ok(Some((new_id, synced_messages))) => {
-            if let Some(messages) = synced_messages {
-                app.replace_messages(messages);
-            }
-            app.set_session_id(&new_id);
-            app.push_system_message(format!("Forked session -> {new_id}"));
-        }
-
-        Ok(None) => {
-            app.push_system_message("Session persistence is disabled, cannot fork.");
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
-}
-
-fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    match switch_session(session_id) {
-        Ok(messages) => {
-            app.set_session_id(session_id.to_owned());
-            app.replace_messages(messages);
-            app.push_system_message(format!("Resumed session {session_id}"));
-        }
-        Err(err) => {
-            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
-        }
-    }
-}
-
-fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    let forked = app
-        .session_store()
-        .cloned()
-        .ok_or_else(|| "no session store configured".to_owned())
-        .and_then(|store| {
-            let guard = store
-                .lock()
-                .map_err(|_| "session store lock poisoned".to_owned())?;
-            guard
-                .fork_session(source_id, None)
-                .map_err(|err| err.to_string())
-        });
-    match forked {
-        Ok(new_id) => match switch_session(&new_id) {
-            Ok(messages) => {
-                app.set_session_id(new_id.clone());
-                app.replace_messages(messages);
-                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
-            }
-            Err(err) => {
-                app.push_system_message(format!(
-                    "forked session {new_id}, but failed to switch: {err}"
-                ));
-            }
-        },
-        Err(err) => {
-            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
-        }
-    }
-}
-
-fn apply_compact_result(app: &mut App, result: CompactResult) {
-    match result {
-        Ok((messages, outcome)) => {
-            app.replace_messages(messages);
-            app.apply_agent_event(AgentEvent::Compacted {
-                before_messages: outcome.before_messages,
-                after_messages: outcome.after_messages,
-                summary_chars: outcome.summary.chars().count(),
-                trigger: outcome.trigger,
-            });
-        }
-
-        Err(CompactionError::NothingToCompact) => {
-            app.push_system_message("Nothing to compact yet.");
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("compaction failed: {err}"));
-        }
-    }
-}
-
-fn spawn_shell_command(
-    app: &App,
-    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
-    command: String,
-    inject: bool,
-) {
-    let cwd = app.cwd().map(ToOwned::to_owned);
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
-        _ = tx.send(ShellCommandOutcome {
-            command,
-            output,
-            exit_code,
-            inject,
-        });
-    });
-}
-
-async fn run_local_shell_command(command: &str, cwd: Option<&str>) -> (String, Option<i32>) {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(command);
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    match cmd.output().await {
-        Ok(output) => (
-            format_shell_output(&output.stdout, &output.stderr),
-            output.status.code(),
-        ),
-        Err(err) => (format!("failed to execute shell command: {err}"), None),
-    }
-}
-
-fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
-    combined.extend_from_slice(stdout);
-    if !stderr.is_empty() {
-        if !combined.is_empty() && !combined.ends_with(b"\n") {
-            combined.push(b'\n');
-        }
-        combined.extend_from_slice(stderr);
-    }
-    let decoded = String::from_utf8_lossy(&combined);
-    let truncated = decoded.len() > MAX_SHELL_OUTPUT_BYTES;
-    let slice = if truncated {
-        let mut end = MAX_SHELL_OUTPUT_BYTES;
-        while end > 0 && !decoded.is_char_boundary(end) {
-            end -= 1;
-        }
-        &decoded[..end]
-    } else {
-        decoded.as_ref()
-    };
-    let mut text = slice.trim_end().to_owned();
-    if truncated {
-        text.push_str("\n... [output truncated at 64 KiB]");
-    }
-    text
-}
-
-fn handle_show_stats(app: &mut App, range: StatsRange) {
-    let Some(store) = app.state_store().cloned() else {
-        app.push_system_message("usage statistics are unavailable (no state store configured)");
-        return;
-    };
-    let result = store
-        .lock()
-        .map_err(|_| "state store lock poisoned".to_owned())
-        .and_then(|guard| {
-            guard
-                .query_usage_since(range.since_ms(now_millis()))
-                .map_err(|err| err.to_string())
-        });
-    match result {
-        Ok(summary) => app.push_markdown_message(format_usage_summary_markdown(range, &summary)),
-        Err(err) => app.push_system_message(format!("failed to query usage statistics: {err}")),
-    }
-}
-
-fn copy_and_report(app: &mut App, text: &str) {
-    copy_and_report_to(app, &mut io::stdout(), text);
-}
-
-fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
-    spawn_clipboard_paste_with(tx, crate::clipboard::read_clipboard);
-}
-
-fn spawn_clipboard_paste_with<F>(
-    tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>,
-    read_clipboard: F,
-) where
-    F: FnOnce() -> anyhow::Result<crate::clipboard::ClipboardContent> + Send + 'static,
-{
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let outcome = match tokio::task::spawn_blocking(read_clipboard).await {
-            Ok(Ok(content)) => Ok(content),
-            Ok(Err(err)) => Err(format!("{err:#}")),
-            Err(err) => Err(err.to_string()),
-        };
-        _ = tx.send(outcome);
-    });
-}
-
-fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPasteOutcome) {
-    match outcome {
-        Ok(crate::clipboard::ClipboardContent::Image { media_type, bytes }) => {
-            app.attach_bytes(&bytes, media_type, None);
-        }
-
-        Ok(crate::clipboard::ClipboardContent::Text(text)) => {
-            app.handle_paste(text);
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("clipboard paste failed: {err}"));
-        }
-    }
-}
-
-fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
-    match crate::clipboard::copy_to_clipboard(writer, text) {
-        Ok(summary) => {
-            let line_word = if summary.lines == 1 { "line" } else { "lines" };
-            let mut msg = format!(
-                "Copied {} {line_word} ({} bytes) to clipboard",
-                summary.lines, summary.bytes
-            );
-            if summary.exceeds_limit {
-                msg.push_str(" (large payload may be truncated by terminal)");
-            }
-            app.push_system_message(msg);
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to copy to clipboard: {err}"));
-        }
-    }
-}
-
-fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        app.push_system_message(format!("failed to write {}: {err}", path.display()));
-        return;
-    }
-
-    match fs::write(path, content) {
-        Ok(()) => {
-            let (lines, bytes) = text_line_and_byte_counts(content);
-            let line_word = if lines == 1 { "line" } else { "lines" };
-            app.push_system_message(format!(
-                "Exported {lines} {line_word} ({bytes} bytes) to {}",
-                path.display()
-            ));
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to write {}: {err}", path.display()));
-        }
-    }
-}
-
-fn spawn_plugin_command(
-    app: &mut App,
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
-    plugin: String,
-    command: String,
-    args: String,
-) {
-    let Some(client) = app.plugin_by_name(&plugin) else {
-        app.push_system_message(format!("plugin `{plugin}` is not available"));
-        return;
-    };
-    let cmd_ctx = app.plugin_command_context();
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
-        _ = tx.send(PluginCommandOutcome {
-            plugin,
-            command,
-            result,
-        });
-    });
-}
-
 async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<AgentEvent> {
     match stream {
         Some(inner) => inner.next().await,
@@ -964,41 +577,6 @@ fn record_turn_usage(app: &App, usage: Usage) {
     };
     if let Ok(guard) = store.lock() {
         _ = guard.record_usage(&event);
-    }
-}
-
-fn apply_plugin_command_outcome<F, R, E, K, W, C>(
-    outcome: PluginCommandOutcome,
-    app: &mut App,
-    active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
-) where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
-{
-    match outcome.result {
-        Ok(output) => match output.mode {
-            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
-
-            PluginCommandOutputMode::System => app.push_system_message(output.content),
-
-            PluginCommandOutputMode::Prompt => {
-                if app.is_busy() {
-                    app.push_system_message(
-                        "cannot submit plugin prompt while a turn is in progress",
-                    );
-                } else {
-                    let messages = app.submit_user_message(output.content, Vec::new());
-                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
-                }
-            }
-        },
-
-        Err(err) => {
-            app.push_system_message(format!(
-                "plugin `{}` command `/{}` failed: {err}",
-                outcome.plugin, outcome.command
-            ));
-        }
     }
 }
 

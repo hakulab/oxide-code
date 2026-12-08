@@ -299,30 +299,31 @@ fn walk_workspace_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
 }
 
 fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) {
+    let needle_bytes = needle.as_bytes();
     candidates.sort_by(|a, b| {
-        let a_starts = a.label.to_ascii_lowercase().starts_with(needle);
-        let b_starts = b.label.to_ascii_lowercase().starts_with(needle);
+        let a_starts = a
+            .label
+            .as_bytes()
+            .get(..needle_bytes.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle_bytes));
+        let b_starts = b
+            .label
+            .as_bytes()
+            .get(..needle_bytes.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle_bytes));
         b_starts.cmp(&a_starts).then_with(|| a.label.cmp(&b.label))
     });
 }
 
 /// Returns the byte range `(start, end)` of the whitespace-delimited token ending at `cursor`.
 pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
-    let end = clamp_char_boundary(text, cursor);
+    let end = text.floor_char_boundary(cursor);
     let start = text[..end]
         .char_indices()
         .rev()
         .find(|(_, ch)| ch.is_whitespace())
         .map_or(0, |(idx, ch)| idx + ch.len_utf8());
     (start, end)
-}
-
-fn clamp_char_boundary(text: &str, cursor: usize) -> usize {
-    let mut idx = cursor.min(text.len());
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }
 
 /// Expands all unique `<trigger><name>` skill tokens in `text` via `skills`.
@@ -332,7 +333,7 @@ fn clamp_char_boundary(text: &str, cursor: usize) -> usize {
 /// order of first appearance.
 #[must_use]
 pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -> String {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut blocks = Vec::new();
 
     for token in text.split_whitespace() {
@@ -341,7 +342,7 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
         };
         let name =
             rest.trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_');
-        if name.is_empty() || !seen.insert(name.to_owned()) {
+        if name.is_empty() || !seen.insert(name) {
             continue;
         }
         let Some(meta) = skills.get(name) else {
