@@ -165,14 +165,14 @@ mod tests {
 
     #[test]
     fn parse_handles_quotes_escapes_and_crlf() {
-        let crlf = indoc! {"
+        let crlf = indoc! {r#"
             ---
-            name: \"demo\"
-            description: 'It''s a \"demo\"'
+            name: "demo"
+            description: 'It''s a "demo"'
             ---
 
             Body
-        "}
+        "#}
         .replace('\n', "\r\n");
         let parsed = parse(&crlf).expect("parse crlf");
         assert_eq!(parsed.get("name"), Some("demo"));
@@ -220,12 +220,12 @@ mod tests {
             Err(FrontmatterError::Malformed(_))
         ));
         assert!(matches!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 ---
-                name: \"unclosed
+                name: "unclosed
                 description: ok
                 ---
-            "}),
+            "#}),
             Err(FrontmatterError::Malformed(_))
         ));
         assert!(matches!(

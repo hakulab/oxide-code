@@ -78,7 +78,7 @@ pub struct CatalogModel {
     /// Maximum output tokens per response.
     pub max_output_tokens: u32,
     /// Whether the model supports explicit reasoning effort controls.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_reasoning: bool,
     /// Optional list of reasoning effort levels accepted by this model.
     ///

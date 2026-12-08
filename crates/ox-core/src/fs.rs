@@ -18,10 +18,11 @@ pub(crate) fn ensure_parent_dir(path: &Path) -> io::Result<()> {
 
 /// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
 pub(crate) fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    ensure_parent_dir(path)?;
-
     let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            fs::create_dir_all(parent)?;
+            parent
+        }
         _ => Path::new("."),
     };
     let mut temp = NamedTempFile::new_in(parent)?;

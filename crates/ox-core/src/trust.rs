@@ -47,10 +47,15 @@ pub enum TrustDecision {
     Untrusted,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct TrustedFile {
     #[serde(default)]
     trusted_roots: BTreeSet<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct TrustedFileRef<'a> {
+    trusted_roots: &'a BTreeSet<PathBuf>,
 }
 
 /// Returns the default path to the trust store file.
@@ -129,7 +134,6 @@ impl TrustStore {
         let target = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
             Err(source) if source.kind() == ErrorKind::NotFound => path.to_path_buf(),
-
             Err(source) => {
                 return Err(TrustError::Io {
                     path: path.to_path_buf(),
@@ -147,8 +151,8 @@ impl TrustStore {
 
     /// Persists the trust store to disk using an atomic temporary-file write and rename.
     pub fn save(&self) -> Result<(), TrustError> {
-        let payload = TrustedFile {
-            trusted_roots: self.roots.clone(),
+        let payload = TrustedFileRef {
+            trusted_roots: &self.roots,
         };
         let encoded = toml::to_string_pretty(&payload)?;
         ox_fs::atomic_write(&self.path, encoded).map_err(|source| TrustError::Io {

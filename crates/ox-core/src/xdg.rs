@@ -67,56 +67,42 @@ mod tests {
     use super::{config_home_from, data_home_from, state_home_from};
 
     #[test]
-    fn config_home_from_prefers_xdg_then_home_and_ignores_empty() {
-        assert_eq!(
-            config_home_from(Some(OsStr::new("/xdg/config")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/xdg/config"))
-        );
-        assert_eq!(
-            config_home_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.config"))
-        );
-        assert_eq!(
-            config_home_from(None, Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.config"))
-        );
-        assert_eq!(config_home_from(None, Some(OsStr::new(""))), None);
-        assert_eq!(config_home_from(None, None), None);
-    }
+    fn xdg_home_helpers_prefer_xdg_then_home_and_ignore_empty() {
+        type Resolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
 
-    #[test]
-    fn data_home_from_prefers_xdg_then_home_and_ignores_empty() {
-        assert_eq!(
-            data_home_from(Some(OsStr::new("/xdg/data")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/xdg/data"))
-        );
-        assert_eq!(
-            data_home_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/share"))
-        );
-        assert_eq!(
-            data_home_from(None, Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/share"))
-        );
-        assert_eq!(data_home_from(None, Some(OsStr::new(""))), None);
-        assert_eq!(data_home_from(None, None), None);
-    }
+        let helpers: [(&str, Resolver, &str, &str); 3] = [
+            ("config", config_home_from, "/xdg/config", "/home/u/.config"),
+            ("data", data_home_from, "/xdg/data", "/home/u/.local/share"),
+            (
+                "state",
+                state_home_from,
+                "/xdg/state",
+                "/home/u/.local/state",
+            ),
+        ];
 
-    #[test]
-    fn state_home_from_prefers_xdg_then_home_and_ignores_empty() {
-        assert_eq!(
-            state_home_from(Some(OsStr::new("/xdg/state")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/xdg/state"))
-        );
-        assert_eq!(
-            state_home_from(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/state"))
-        );
-        assert_eq!(
-            state_home_from(None, Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/state"))
-        );
-        assert_eq!(state_home_from(None, Some(OsStr::new(""))), None);
-        assert_eq!(state_home_from(None, None), None);
+        for (label, resolver, xdg_dir, fallback_dir) in helpers {
+            assert_eq!(
+                resolver(Some(OsStr::new(xdg_dir)), Some(OsStr::new("/home/u"))),
+                Some(PathBuf::from(xdg_dir)),
+                "{label}: explicit XDG var"
+            );
+            assert_eq!(
+                resolver(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+                Some(PathBuf::from(fallback_dir)),
+                "{label}: empty XDG falls back to HOME"
+            );
+            assert_eq!(
+                resolver(None, Some(OsStr::new("/home/u"))),
+                Some(PathBuf::from(fallback_dir)),
+                "{label}: missing XDG falls back to HOME"
+            );
+            assert_eq!(
+                resolver(None, Some(OsStr::new(""))),
+                None,
+                "{label}: empty HOME returns None"
+            );
+            assert_eq!(resolver(None, None), None, "{label}: both missing");
+        }
     }
 }
