@@ -4,6 +4,7 @@ use std::env;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::OnceLock;
 
 use ox_jsonrpc::{Request, Response};
 use ox_tui::{App, StatusLineInput, StatusLineOutput, parse_ansi_line_slice};
@@ -118,15 +119,57 @@ fn locate_statusline_binary() -> Option<PathBuf> {
         }
     }
 
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(&bin_name);
-        if is_file(&candidate) {
-            return Some(candidate);
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(&bin_name);
+            if is_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
 
-    None
+    ensure_workspace_statusline_binary(&bin_name)
+}
+
+fn ensure_workspace_statusline_binary(bin_name: &str) -> Option<PathBuf> {
+    static BUILT_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUILT_BIN
+        .get_or_init(|| {
+            let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)?;
+
+            let default_bin = workspace_root.join("target/debug").join(bin_name);
+            if default_bin.is_file() {
+                return Some(default_bin);
+            }
+
+            let target_dir = workspace_root.join("target/statusline-test-bin");
+            let built_bin = target_dir.join("debug").join(bin_name);
+            if built_bin.is_file() {
+                return Some(built_bin);
+            }
+
+            let status = Command::new(env!("CARGO"))
+                .args([
+                    "build",
+                    "--quiet",
+                    "--locked",
+                    "-p",
+                    PLUGIN_BINARY_BASE,
+                    "--target-dir",
+                ])
+                .arg(&target_dir)
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .current_dir(workspace_root)
+                .status()
+                .ok()?;
+
+            (status.success() && built_bin.is_file()).then_some(built_bin)
+        })
+        .clone()
 }
 
 fn is_file(path: &Path) -> bool {
