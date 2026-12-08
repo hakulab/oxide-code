@@ -47,6 +47,19 @@ An index `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` backs `
 | `data`       | `BLOB`    | Raw attachment bytes                           |
 | `created_at` | `INTEGER` | Insertion timestamp in Unix epoch milliseconds |
 
+### `compactions`
+
+| Column       | Type         | Description                                                  |
+| ------------ | ------------ | ------------------------------------------------------------ |
+| `id`         | `INTEGER PK` | Auto-incrementing row identifier                             |
+| `session_id` | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`) |
+| `up_to_seq`  | `INTEGER`    | Inclusive sequence number of the last compacted message      |
+| `summary`    | `TEXT`       | Persisted `<compaction-summary>` payload                     |
+| `trigger`    | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                  |
+| `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
+
+An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC, id DESC)` backs loading the latest compaction record and listing session epochs.
+
 ## Sequence Ordering Invariants
 
 - Every `append_message` call runs in a single `TransactionBehavior::Immediate` transaction that updates `sessions.updated_at`, computes `COALESCE(MAX(seq), -1) + 1`, and inserts the row.
