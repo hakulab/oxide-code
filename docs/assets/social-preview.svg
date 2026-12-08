@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <title>oxide-code — Minimal, extensible Rust coding agent harness</title>
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, system-ui, sans-serif; }
+    .body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; }
+
+    .wordmark { fill: #e6ecff; font-size: 54px; font-weight: 700; letter-spacing: -1.6px; }
+    .badge-bg { fill: #252738; stroke: #45475a; stroke-width: 1.2; }
+    .badge-text { fill: #89b4fa; font-size: 18px; font-weight: 600; text-anchor: middle; }
+
+    .headline { fill: #cdd6f4; font-size: 30px; font-weight: 600; letter-spacing: -0.5px; }
+    .subcopy { fill: #9399b2; font-size: 18.5px; font-weight: 400; }
+
+    .metrics-box { fill: #141420; stroke: #2a2b3d; stroke-width: 1.2; }
+    .metrics-divider { stroke: #262738; stroke-width: 1; }
+    .metric-val { font-size: 22px; font-weight: 700; }
+    .metric-label { fill: #7f849c; font-size: 13px; }
+
+    .footer-url { fill: #7f849c; font-size: 16px; font-weight: 500; }
+    .footer-meta { fill: #6c7086; font-size: 14.5px; text-anchor: end; }
+
+    .card { fill: url(#card-bg); stroke: #313244; stroke-width: 1.4; }
+    .card-kicker { fill: #89b4fa; font-size: 13.5px; font-weight: 600; letter-spacing: 1.4px; }
+    .card-meta { fill: #6c7086; font-size: 13.5px; text-anchor: end; }
+    .card-header-rule { stroke: #2a2b3d; stroke-width: 1; }
+    .card-rule { stroke: #242536; stroke-width: 1; }
+
+    .item-title { fill: #e6ecff; font-size: 20.5px; font-weight: 600; }
+    .item-desc { fill: #a6adc8; font-size: 15.5px; }
+
+    .icon-bg { fill: #181825; stroke: #45475a; stroke-width: 1.5; }
+    .icon-ring { fill: none; stroke: #cdd6f4; stroke-width: 5.2; stroke-linecap: round; stroke-linejoin: round; }
+    .icon-cross { fill: none; stroke: #89b4fa; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f0f17" />
+      <stop offset="52%" stop-color="#151521" />
+      <stop offset="100%" stop-color="#1b1b2b" />
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="0.14" cy="0.20" r="0.52">
+      <stop offset="0%" stop-color="#89b4fa" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#89b4fa" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-mauve" cx="0.88" cy="0.86" r="0.48">
+      <stop offset="0%" stop-color="#cba6f7" stop-opacity="0.11" />
+      <stop offset="100%" stop-color="#cba6f7" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="top-accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#89b4fa" />
+      <stop offset="55%" stop-color="#b4befe" />
+      <stop offset="100%" stop-color="#cba6f7" />
+    </linearGradient>
+    <linearGradient id="card-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#181825" stop-opacity="0.94" />
+      <stop offset="100%" stop-color="#13131e" stop-opacity="0.96" />
+    </linearGradient>
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.9" fill="#45475a" fill-opacity="0.32" />
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <g id="background">
+    <rect width="1280" height="640" fill="url(#bg-grad)" />
+    <rect width="1280" height="640" fill="url(#dot-grid)" />
+    <rect width="1280" height="640" fill="url(#glow-blue)" />
+    <rect width="1280" height="640" fill="url(#glow-mauve)" />
+    <rect width="1280" height="4" fill="url(#top-accent)" opacity="0.92" />
+  </g>
+
+  <!-- Left column -->
+  <g id="brand" transform="translate(76, 74)">
+    <g transform="scale(1.1875)">
+      <rect class="icon-bg" x="1" y="1" width="62" height="62" rx="14" />
+      <path class="icon-ring" d="M30.5 48 A17.5 17.5 0 1 1 48 30.5" />
+      <path class="icon-cross" d="M41 41 L51 51 M51 41 L41 51" />
+    </g>
+    <text class="sans wordmark" x="96" y="57.5">oxide-code</text>
+    <rect class="badge-bg" x="382" y="24" width="52" height="32" rx="8" />
+    <text class="mono badge-text" x="408" y="45.5">ox</text>
+  </g>
+
+  <g id="tagline" transform="translate(76, 202)">
+    <text class="sans headline" x="0" y="0">Minimal Rust core.</text>
+    <text class="sans headline" x="0" y="40">Radically customizable.</text>
+    <text class="body subcopy" x="0" y="84">Everything-as-a-plugin coding agent harness</text>
+    <text class="body subcopy" x="0" y="111">with direct control over models, gateways &amp; config.</text>
+  </g>
+
+  <g id="metrics" transform="translate(76, 366)">
+    <rect class="metrics-box" width="492" height="136" rx="14" />
+    <line class="metrics-divider" x1="246" y1="16" x2="246" y2="120" />
+    <line class="metrics-divider" x1="20" y1="68" x2="472" y2="68" />
+
+    <text class="mono metric-val" x="24" y="34" fill="#e6ecff">12.4 MiB</text>
+    <text class="body metric-label" x="24" y="54">stripped binary · ~30× smaller</text>
+
+    <text class="mono metric-val" x="270" y="34" fill="#a6e3a1">12.0 MiB</text>
+    <text class="body metric-label" x="270" y="54">idle TUI resident memory</text>
+
+    <text class="mono metric-val" x="24" y="100" fill="#89b4fa">7.1 ms</text>
+    <text class="body metric-label" x="24" y="120">median CLI startup latency</text>
+
+    <text class="mono metric-val" x="270" y="100" fill="#cba6f7">171 µs</text>
+    <text class="body metric-label" x="270" y="120">full 120×40 TUI frame draw</text>
+  </g>
+
+  <g id="footer" transform="translate(76, 563)">
+    <text class="mono footer-url" x="0" y="0">github.com/hakulab/oxide-code</text>
+    <text class="mono footer-meta" x="492" y="0">Zero Telemetry · MIT</text>
+  </g>
+
+  <!-- Right column: Architecture highlights -->
+  <g id="highlights" transform="translate(616, 74)">
+    <rect class="card" width="588" height="492" rx="18" />
+
+    <text class="mono card-kicker" x="32" y="42">DESIGNED FOR CONTROL</text>
+    <text class="mono card-meta" x="556" y="42">ox-core · 4 built-in tools</text>
+    <line class="card-header-rule" x1="32" y1="62" x2="556" y2="62" />
+
+    <g transform="translate(32, 92)">
+      <rect y="2" width="4" height="46" rx="2" fill="#a6e3a1" />
+      <text class="sans item-title" x="20" y="21">Out-of-Process JSON-RPC 2.0 Plugins</text>
+      <text class="body item-desc" x="20" y="46">Extend tools, hooks, compaction &amp; MCP in any language.</text>
+    </g>
+
+    <line class="card-rule" x1="32" y1="169.5" x2="556" y2="169.5" />
+
+    <g transform="translate(32, 199.5)">
+      <rect y="2" width="4" height="46" rx="2" fill="#fab387" />
+      <text class="sans item-title" x="20" y="21">Declarative, Reproducible Config</text>
+      <text class="body item-desc" x="20" y="46">Layered read-only TOML &amp; package_roots for Git and Nix.</text>
+    </g>
+
+    <line class="card-rule" x1="32" y1="277" x2="556" y2="277" />
+
+    <g transform="translate(32, 307)">
+      <rect y="2" width="4" height="46" rx="2" fill="#89b4fa" />
+      <text class="sans item-title" x="20" y="21">Provider-Agnostic Wires &amp; Gateways</text>
+      <text class="body item-desc" x="20" y="46">Direct Anthropic, OpenAI &amp; Gemini wires with custom gateways.</text>
+    </g>
+
+    <line class="card-rule" x1="32" y1="384.5" x2="556" y2="384.5" />
+
+    <g transform="translate(32, 414.5)">
+      <rect y="2" width="4" height="46" rx="2" fill="#cba6f7" />
+      <text class="sans item-title" x="20" y="21">Hookable Permissions, Skills &amp; Native ACP</text>
+      <text class="body item-desc" x="20" y="46">Scriptable hooks, deterministic skills, TUI (ox) &amp; ox acp.</text>
+    </g>
+  </g>
+</svg>
