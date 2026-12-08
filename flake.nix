@@ -62,28 +62,24 @@
             description,
             buildInputs ? [ ],
           }:
-          rustPlatform.buildRustPackage (
-            {
-              inherit pname version buildInputs;
-              src = pkgs.lib.cleanSource ./.;
-              cargoLock.lockFile = ./Cargo.lock;
-              cargoBuildFlags = [
-                "-p"
-                pname
-              ];
-              # Tests run in CI via cargo test.
-              doCheck = false;
-              meta = {
-                inherit description;
-                homepage = "https://github.com/hakulab/oxide-code";
-                license = pkgs.lib.licenses.mit;
-                mainProgram = pname;
-              };
-            }
-            // pkgs.lib.optionalAttrs (buildInputs != [ ]) {
-              nativeBuildInputs = [ pkgs.pkg-config ];
-            }
-          );
+          rustPlatform.buildRustPackage {
+            inherit pname version buildInputs;
+            src = pkgs.lib.cleanSource ./.;
+            cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [
+              "-p"
+              pname
+            ];
+            nativeBuildInputs = pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ];
+            # Tests run in CI via cargo test.
+            doCheck = false;
+            meta = {
+              inherit description;
+              homepage = "https://github.com/hakulab/oxide-code";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = pname;
+            };
+          };
 
         ox = mkPackage {
           pname = "ox";
