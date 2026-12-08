@@ -148,10 +148,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
         render_ctx(&theme, false),
         80,
     ));
-    assert!(idle_text.contains("gemini-4-hydrogen"));
-    assert!(idle_text.contains("◐ 0k"));
-    assert!(!idle_text.contains("idle"));
-    assert!(!idle_text.contains("expanded"));
+    insta::assert_snapshot!(idle_text, @"gemini-4-hydrogen ◐ 0k");
 
     default_app.submit_user_message("hi".into(), Vec::new());
     let default_busy = line_text(&build_statusline(
@@ -159,8 +156,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
         render_ctx(&theme, true),
         80,
     ));
-    assert!(default_busy.contains("expanded"));
-    assert!(!default_busy.contains("thinking"));
+    insta::assert_snapshot!(default_busy, @"gemini-4-hydrogen ◐ 0k                                            expanded");
 
     default_app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "t1".into(),
@@ -172,7 +168,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
         render_ctx(&theme, false),
         80,
     ));
-    assert!(!default_tool.contains("read"));
+    insta::assert_snapshot!(default_tool, @"gemini-4-hydrogen ◐ 0k");
 
     let mut app = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_segments(
         vec![StatusSegment::Model, StatusSegment::Context],
@@ -181,12 +177,11 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
 
     app.submit_user_message("hi".into(), Vec::new());
     let thinking_text = line_text(&build_statusline(&app, render_ctx(&theme, true), 80));
-    assert!(thinking_text.contains("expanded"));
-    assert!(thinking_text.contains("◌ thinking"));
+    insta::assert_snapshot!(thinking_text, @"gemini-4-hydrogen ◐ 0k                               expanded ◌ thinking");
 
     app.apply_agent_event(AgentEvent::TextDelta("hello".into()));
     let streaming_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
-    assert!(streaming_text.contains("▸ streaming"));
+    insta::assert_snapshot!(streaming_text, @"gemini-4-hydrogen ◐ 0k                                         ▸ streaming");
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "t1".into(),
@@ -194,7 +189,7 @@ fn build_statusline_omits_transient_status_by_default_and_supports_opt_in() {
         arguments: serde_json::json!({}),
     });
     let tool_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
-    assert!(tool_text.contains("› read"));
+    insta::assert_snapshot!(tool_text, @"gemini-4-hydrogen ◐ 0k                                              › read");
 }
 
 #[test]
@@ -517,10 +512,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     plain_app.submit_user_message("hi".into(), Vec::new());
 
     let plain_line = build_statusline(&plain_app, render_ctx(&theme, false), 40);
-    let plain_text = line_text(&plain_line);
-    assert!(plain_text.starts_with(" gemini-4"));
-    assert!(plain_text.contains("Ctx: 25%"));
-    assert!(plain_text.ends_with("thinking"));
+    insta::assert_snapshot!(line_text(&plain_line), @" gemini-4 · Ctx: 25%           thinking");
     assert_eq!(plain_line.width(), 39);
     assert_eq!(plain_line.spans[0].content.as_ref(), " ");
     assert_eq!(plain_line.spans[1].style.fg, theme.chrome.border_focused.fg);
@@ -537,11 +529,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         .with_statusline(with_status_cfg(StatusLineStyle::Powerline));
     pl_app.submit_user_message("hi".into(), Vec::new());
     let pl_line = build_statusline(&pl_app, render_ctx(&theme, false), 60);
-    let pl_text = line_text(&pl_line);
-    assert!(pl_text.contains('\u{e0b0}'));
-    assert!(pl_text.contains('\u{e0b2}'));
-    assert!(pl_text.contains("gemini-4"));
-    assert!(pl_text.contains("thinking"));
+    insta::assert_snapshot!(line_text(&pl_line), @" gemini-4  Ctx: 0%                              thinking");
 
     // Powerline contrast: pastel Mocha accent gets dark fg; saturated Latte accent keeps light fg.
     let mocha_model = pl_line
@@ -567,10 +555,7 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         .with_statusline(with_status_cfg(StatusLineStyle::Powerline));
     ascii_app.submit_user_message("hi".into(), Vec::new());
     let ascii_text = line_text(&build_statusline(&ascii_app, render_ctx(&theme, false), 60));
-    assert!(ascii_text.contains('>'));
-    assert!(ascii_text.contains('<'));
-    assert!(!ascii_text.contains('\u{e0b0}'));
-    assert!(!ascii_text.contains('\u{e0b2}'));
+    insta::assert_snapshot!(ascii_text, @" gemini-4 > Ctx: 0k >                            < thinking");
 
     for (raw, expected) in [
         (r#"style = "pill""#, StatusLineStyle::Pill),
@@ -720,11 +705,7 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     app.submit_user_message("hi".into(), Vec::new());
 
     let line = build_statusline(&app, render_ctx(&theme, true), 80);
-    let text = line_text(&line);
-    assert!(text.starts_with("\u{e0b6}gemini-4\u{e0b4}"));
-    assert!(text.contains("\u{e0b6}◕ 62%\u{e0b4}"));
-    assert!(text.contains("\u{e0b6}expanded\u{e0b4}"));
-    assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
+    insta::assert_snapshot!(line_text(&line), @"gemini-4 ◕ 62%                                       expanded ◌ thinking");
     assert_eq!(line.width(), 80);
 
     let model_span = line
@@ -758,12 +739,7 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     ascii_app.submit_user_message("hi".into(), Vec::new());
 
     let ascii_text = line_text(&build_statusline(&ascii_app, render_ctx(&theme, true), 80));
-    assert!(ascii_text.contains("[gemini-4]"));
-    assert!(ascii_text.contains("[62%]"));
-    assert!(ascii_text.contains("[expanded]"));
-    assert!(ascii_text.contains("[thinking]"));
-    assert!(!ascii_text.contains('\u{e0b6}'));
-    assert!(!ascii_text.contains('\u{e0b4}'));
+    insta::assert_snapshot!(ascii_text, @"[gemini-4] [62%]                                           [expanded] [thinking]");
 
     for span in &line.spans {
         if matches!(span.content.as_ref(), "\u{e0b6}" | "\u{e0b4}")
@@ -1009,12 +985,9 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
 fn build_statusline_fits_narrow_widths_across_all_styles() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
     let widths = [0_u16, 1, 5, 20, 40, 50, 60, 80, 100];
+    let snapshot_widths = [20_u16, 40, 50, 60, 80, 100];
 
-    for style in [
-        StatusLineStyle::Pill,
-        StatusLineStyle::Plain,
-        StatusLineStyle::Powerline,
-    ] {
+    let render_style = |style| {
         let cfg = StatusLineConfig::with_segments(
             vec![StatusSegment::Model, StatusSegment::Context],
             vec![StatusSegment::Expanded, StatusSegment::Status],
@@ -1030,6 +1003,7 @@ fn build_statusline_fits_narrow_widths_across_all_styles() {
         }));
         app.submit_user_message("hi".into(), Vec::new());
 
+        let mut rows = Vec::new();
         for width in widths {
             let line = build_statusline(&app, render_ctx(&theme, true), width);
             let text = line_text(&line);
@@ -1049,19 +1023,37 @@ fn build_statusline_fits_narrow_widths_across_all_styles() {
                 );
             }
 
-            if width >= 80 {
-                assert!(text.contains("claude-sonnet-4-5-20250929"), "width={width}");
-                assert!(text.contains("62%"), "width={width}");
-                assert!(text.contains("expanded"), "width={width}");
-                assert!(text.contains("thinking"), "width={width}");
-            } else if width == 20 {
-                assert!(
-                    text.contains('…'),
-                    "expected truncated model at width=20 for {style:?}, got {text:?}"
-                );
+            if snapshot_widths.contains(&width) {
+                rows.push(format!("{width:>3}: |{text}|"));
             }
         }
-    }
+        rows.join("\n")
+    };
+
+    insta::assert_snapshot!(render_style(StatusLineStyle::Pill), @"
+     20: |claude-so… ◕ 62%|
+     40: |claude-sonnet-4-5-20250929 ◕ 62%|
+     50: |claude-sonnet-4-5-20250929 ◕ 62%  ◌ thinking|
+     60: |claude-sonnet-4-5-20250929 ◕ 62% expanded ◌ thinking|
+     80: |claude-sonnet-4-5-20250929 ◕ 62%                     expanded ◌ thinking|
+    100: |claude-sonnet-4-5-20250929 ◕ 62%                                         expanded ◌ thinking|
+    ");
+    insta::assert_snapshot!(render_style(StatusLineStyle::Plain), @"
+     20: | claude… · Ctx: 62%|
+     40: | claude-sonnet-4-5-20250929 · Ctx: 62%|
+     50: | claude-sonnet-4-5-20250929 · Ctx: 62%   thinking|
+     60: | claude-sonnet-4-5-20250929 · Ctx: 62%  expanded · thinking|
+     80: | claude-sonnet-4-5-20250929 · Ctx: 62%                      expanded · thinking|
+    100: | claude-sonnet-4-5-20250929 · Ctx: 62%                                          expanded · thinking|
+    ");
+    insta::assert_snapshot!(render_style(StatusLineStyle::Powerline), @"
+     20: | claud…  Ctx: 62% |
+     40: | claude-sonnet-4-5-20250929  Ctx: 62% |
+     50: | claude-sonnet-4-5-20250929  Ctx: 62% |
+     60: | claude-sonnet-4-5-20250929  Ctx: 62%           thinking |
+     80: | claude-sonnet-4-5-20250929  Ctx: 62%                    expanded  thinking |
+    100: | claude-sonnet-4-5-20250929  Ctx: 62%                                        expanded  thinking |
+    ");
 }
 
 #[test]

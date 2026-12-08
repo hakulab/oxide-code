@@ -10,8 +10,8 @@ use super::{
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
 
-fn rendered_lines(lines: &[Line<'_>]) -> Vec<String> {
-    lines.iter().map(line_text).collect()
+fn rendered_text(lines: &[Line<'_>]) -> String {
+    lines.iter().map(line_text).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
@@ -105,18 +105,14 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
     };
 
     let lines = render_markdown(md, None, &theme);
-    let rendered = rendered_lines(&lines);
 
-    assert_eq!(
-        rendered,
-        vec![
-            "1. First",
-            "2. Second",
-            "  • Nested bullet",
-            "• [x] Done",
-            "• [ ] Pending",
-        ]
-    );
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    1. First
+    2. Second
+      • Nested bullet
+    • [x] Done
+    • [ ] Pending
+    ");
 }
 
 #[test]
@@ -357,69 +353,97 @@ fn render_markdown_with_options_formats_code_blocks_with_fence_chrome() {
     let theme = Theme::default();
     let cases = [
         (
-            "labeled unicode code block",
+            "labeled unicode",
             indoc! {"
                 ```rust
                 fn main() {}
                 ```"
             },
             false,
-            vec!["╭─ rust", "│ fn main() {}", "╰─"],
         ),
         (
-            "unlabeled unicode code block",
+            "unlabeled unicode",
             indoc! {"
                 ```
                 plain
                 ```"
             },
             false,
-            vec!["╭─", "│ plain", "╰─"],
         ),
         (
-            "labeled ascii code block",
+            "labeled ascii",
             indoc! {"
                 ```rust
                 fn main() {}
                 ```"
             },
             true,
-            vec!["+- rust", "| fn main() {}", "+-"],
         ),
         (
-            "unlabeled ascii code block",
+            "unlabeled ascii",
             indoc! {"
                 ```
                 plain
                 ```"
             },
             true,
-            vec!["+-", "| plain", "+-"],
         ),
         (
-            "empty labeled unicode code block",
+            "empty labeled unicode",
             indoc! {"
                 ```rust
                 ```"
             },
             false,
-            vec!["╭─ rust", "╰─"],
         ),
         (
-            "empty unlabeled ascii code block",
+            "empty unlabeled ascii",
             indoc! {"
                 ```
                 ```"
             },
             true,
-            vec!["+-", "+-"],
         ),
     ];
 
-    for (name, md, ascii, expected) in cases {
-        let lines = super::render_markdown_with_options(md, None, &theme, Some(20), ascii);
-        assert_eq!(rendered_lines(&lines), expected, "{name}");
-    }
+    let rendered = cases
+        .into_iter()
+        .map(|(name, md, ascii)| {
+            let lines = super::render_markdown_with_options(md, None, &theme, Some(20), ascii);
+            format!("=== {name} ===\n{}", rendered_text(&lines))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    insta::assert_snapshot!(rendered, @"
+    === labeled unicode ===
+    ╭─ rust
+    │ fn main() {}
+    ╰─
+
+    === unlabeled unicode ===
+    ╭─
+    │ plain
+    ╰─
+
+    === labeled ascii ===
+    +- rust
+    | fn main() {}
+    +-
+
+    === unlabeled ascii ===
+    +-
+    | plain
+    +-
+
+    === empty labeled unicode ===
+    ╭─ rust
+    ╰─
+
+    === empty unlabeled ascii ===
+    +-
+    +-
+    ");
 }
 
 #[test]
@@ -432,15 +456,14 @@ fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
     };
 
     let lines = render_markdown(md, None, &theme);
-    assert_eq!(lines.len(), 5);
 
-    let rendered = rendered_lines(&lines);
-
-    assert_eq!(rendered[0], "┌──────┬────────┬───────┐");
-    assert_eq!(rendered[1], "│ Left │ Center │ Right │");
-    assert_eq!(rendered[2], "├──────┼────────┼───────┤");
-    assert_eq!(rendered[3], "│ ox   │   hi   │     7 │");
-    assert_eq!(rendered[4], "└──────┴────────┴───────┘");
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    ┌──────┬────────┬───────┐
+    │ Left │ Center │ Right │
+    ├──────┼────────┼───────┤
+    │ ox   │   hi   │     7 │
+    └──────┴────────┴───────┘
+    ");
 
     assert_eq!(lines[0].spans[0].style, theme.markdown.table_border);
     assert_eq!(lines[2].spans[0].style, theme.markdown.table_border);
@@ -477,7 +500,14 @@ fn render_markdown_aligns_cjk_and_emoji_table_cells_by_display_width() {
     };
 
     let lines = render_markdown(md, None, &theme);
-    assert_eq!(lines.len(), 6);
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    ┌────────┬─────┐
+    │ Lang   │ Tag │
+    ├────────┼─────┤
+    │ 日本語 │  🦀 │
+    │ Rust   │  ok │
+    └────────┴─────┘
+    ");
 
     let widths: Vec<usize> = lines
         .iter()
@@ -508,14 +538,19 @@ fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking(
     };
 
     let lines = super::render_markdown_with_width(md, None, &theme, Some(20));
-    assert_eq!(lines.len(), 5);
+    let rendered = rendered_text(&lines);
+    // cspell:ignore Descr
+    insta::assert_snapshot!(rendered, @"
+    ┌─────────┬────────┐
+    │ Column  │ Descr… │
+    ├─────────┼────────┤
+    │ 日本語… │ 🦀 ve… │
+    └─────────┴────────┘
+    ");
 
-    let rendered = rendered_lines(&lines);
-
-    assert!(rendered[3].contains('…'));
-    for (idx, row) in rendered.iter().enumerate() {
+    for (idx, row) in rendered.lines().enumerate() {
         assert!(
-            unicode_width::UnicodeWidthStr::width(row.as_str()) <= 20,
+            unicode_width::UnicodeWidthStr::width(row) <= 20,
             "row {idx} exceeded max width 20: {row:?}"
         );
     }
@@ -532,12 +567,14 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
     };
 
     let lines = render_markdown(md, None, &theme);
-    assert_eq!(lines.len(), 6);
-
-    let rendered = rendered_lines(&lines);
-
-    assert_eq!(rendered[0].chars().count(), rendered[3].chars().count());
-    assert_eq!(rendered[0].chars().count(), rendered[4].chars().count());
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    ┌──────┬───┬───┐
+    │ A    │ B │ C │
+    ├──────┼───┼───┤
+    │ only │   │   │
+    │ x    │ y │ z │
+    └──────┴───┴───┘
+    ");
 }
 
 #[test]
@@ -655,12 +692,14 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
     };
 
     let lines = render_markdown(md, None, &theme);
-    let rendered = rendered_lines(&lines);
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    │ outer
+    │ │ inner
 
-    assert_eq!(
-        rendered,
-        vec!["│ outer", "│ │ inner", "", "╭─", "│ let x = 1;", "╰─"]
-    );
+    ╭─
+    │ let x = 1;
+    ╰─
+    ");
 }
 
 #[test]
@@ -681,19 +720,19 @@ fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
     "};
 
     let lines = render_markdown(md, None, &theme);
-    let rendered = rendered_lines(&lines);
+    insta::assert_snapshot!(rendered_text(&lines), @"
+    Hello 世界
 
-    assert_eq!(rendered[0], "Hello 世界");
-    assert_eq!(rendered[1], "");
-    assert_eq!(rendered[2], "• 项目一");
-    assert_eq!(rendered[3], "");
-    assert_eq!(rendered[4], "╭─ rust");
-    assert_eq!(rendered[5], "│ let x = 1;");
-    assert_eq!(rendered[6], "╰─");
-    assert_eq!(rendered[7], "");
-    assert_eq!(rendered[8], THEMATIC_BREAK_RULE);
-    assert_eq!(rendered[9], "");
-    assert_eq!(rendered[10], "Done…");
+    • 项目一
+
+    ╭─ rust
+    │ let x = 1;
+    ╰─
+
+    ────────────────────
+
+    Done…
+    ");
 }
 
 #[test]
