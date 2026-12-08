@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::agent::AgentConfig;
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
@@ -58,6 +59,20 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: TuiRuntime,
+}
+
+impl ResolvedRuntime {
+    pub(crate) fn agent_config(&self, system: Option<String>, max_turns: usize) -> AgentConfig {
+        AgentConfig {
+            model: self.model.wire_model.clone(),
+            system,
+            max_output_tokens: self.model.max_output_tokens,
+            reasoning_effort: self.model.reasoning_effort,
+            max_turns,
+            context_window: self.model.context_window,
+            compaction: self.extensions.compaction.clone(),
+        }
+    }
 }
 
 #[derive(Default)]

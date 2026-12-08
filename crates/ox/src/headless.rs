@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::message::{ContentBlock, Message, Role};
@@ -34,15 +34,9 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         .map(|path| load_attachment_from_path(path, ws.runtime.extensions.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
     let skills = discover_skills(&ws.workdir, ws.trust);
-    let agent_cfg = AgentConfig {
-        model: ws.runtime.model.wire_model,
-        system: args.workspace.provider.system,
-        max_output_tokens: ws.runtime.model.max_output_tokens,
-        reasoning_effort: ws.runtime.model.reasoning_effort,
-        max_turns: args.workspace.max_turns,
-        context_window: ws.runtime.model.context_window,
-        compaction: ws.runtime.extensions.compaction,
-    };
+    let agent_cfg = ws
+        .runtime
+        .agent_config(args.workspace.provider.system, args.workspace.max_turns);
     run_agent(AgentRunParams {
         agent: AssembleAgentParams {
             wire: ws.wire,
