@@ -494,7 +494,6 @@ mod tests {
         assert_eq!(active.candidates[0].source_tag, "[file]");
     }
 
-    #[cfg(unix)]
     #[test]
     fn walk_workspace_files_terminates_on_symlink_cycle() {
         let temp = TempDir::new().expect("tempdir");

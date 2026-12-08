@@ -659,15 +659,12 @@ mod tests {
         assert_eq!(loaded.config.hooks.len(), 2);
 
         // Dangling symlinks in fragment directories surface ConfigError::ReadFile.
-        #[cfg(unix)]
-        {
-            let broken = root.join("config.d/03-broken.toml");
-            std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
-            let err = Config::load_from_dir(root).unwrap_err();
-            assert!(matches!(err, ConfigError::ReadFile { .. }));
-            assert!(err.to_string().contains("03-broken.toml"));
-            fs::remove_file(&broken).unwrap();
-        }
+        let broken = root.join("config.d/03-broken.toml");
+        std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
+        let err = Config::load_from_dir(root).unwrap_err();
+        assert!(matches!(err, ConfigError::ReadFile { .. }));
+        assert!(err.to_string().contains("03-broken.toml"));
+        fs::remove_file(&broken).unwrap();
 
         // Non-directory fragment path returns ConfigError::ReadDir.
         fs::write(root.join("providers"), "not a dir").unwrap();
@@ -676,7 +673,6 @@ mod tests {
         assert!(err.to_string().contains("providers"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn load_from_read_only_directory_and_symlinked_config() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -773,27 +769,15 @@ mod tests {
         .unwrap();
         fs::write(pkg_b.join("themes/custom.toml"), "# beta theme").unwrap();
 
-        #[cfg(unix)]
-        let pkg_a_link = {
-            let link = dir.path().join("pkg-a-link");
-            std::os::unix::fs::symlink(&pkg_a, &link).unwrap();
-            link
-        };
+        let pkg_a_link = dir.path().join("pkg-a-link");
+        std::os::unix::fs::symlink(&pkg_a, &pkg_a_link).unwrap();
 
         fs::create_dir_all(&user_root).unwrap();
         let first_pkg = pkg_a.display();
+        let linked_pkg = pkg_a_link.display();
         let second_pkg = pkg_b.display();
-        #[cfg(unix)]
-        let packages_toml = {
-            let linked_pkg = pkg_a_link.display();
-            formatdoc! {r#"
-                package_roots = ["{first_pkg}", "{linked_pkg}", "{second_pkg}"]
-                default_model = "m1"
-            "#}
-        };
-        #[cfg(not(unix))]
         let packages_toml = formatdoc! {r#"
-            package_roots = ["{first_pkg}", "{second_pkg}"]
+            package_roots = ["{first_pkg}", "{linked_pkg}", "{second_pkg}"]
             default_model = "m1"
         "#};
         fs::write(user_root.join("config.toml"), packages_toml).unwrap();
@@ -925,7 +909,6 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     #[test]
     fn load_package_roots_reports_broken_and_cyclic_symlinks() {
         let dir = tempfile::tempdir().unwrap();

@@ -164,7 +164,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "end mid end\n");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn edit_preserves_symlink_and_updates_target() {
         let dir = tempdir().unwrap();

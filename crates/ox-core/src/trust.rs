@@ -195,7 +195,6 @@ fn canonicalize_path(path: &Path) -> Result<PathBuf, TrustError> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
@@ -268,17 +267,10 @@ mod tests {
         assert!(store.is_trusted(&project).unwrap());
         assert_eq!(store.list(), vec![canonical.as_path()]);
 
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("project-link");
-            symlink(&project, &link).unwrap();
-            assert!(store.is_trusted(&link).unwrap());
-            assert!(store.revoke(&link).unwrap());
-        }
-        #[cfg(not(unix))]
-        {
-            assert!(store.revoke(&project).unwrap());
-        }
+        let link = dir.path().join("project-link");
+        symlink(&project, &link).unwrap();
+        assert!(store.is_trusted(&link).unwrap());
+        assert!(store.revoke(&link).unwrap());
 
         assert!(!store.is_trusted(&project).unwrap());
         assert!(!store.revoke(&project).unwrap());

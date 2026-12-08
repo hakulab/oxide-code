@@ -5,7 +5,6 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -196,7 +195,6 @@ impl RotatingFileWriter {
     fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
-            #[cfg(unix)]
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
         }
 
@@ -276,9 +274,7 @@ impl io::Write for RotatingFileWriter {
 
 fn open_log_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    options.mode(0o600);
+    options.create(true).append(true).mode(0o600);
     options.open(path)
 }
 

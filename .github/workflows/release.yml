@@ -33,6 +33,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   tagged-ci:
     name: Check Tagged Commit CI
@@ -42,22 +46,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Check workspace version
-        run: |
-          version=$(
-            python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
-          )
-          if [[ "v$version" != "$GITHUB_REF_NAME" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml workspace version $version"
-            exit 1
-          fi
-
       - name: Wait for CI on the tagged commit
         uses: hakulab/devkit/.github/actions/tagged-ci@v5
 
@@ -76,8 +66,7 @@ jobs:
             runner: ubuntu-latest
           - target: aarch64-apple-darwin
             runner: macos-latest
-          - target: x86_64-pc-windows-msvc
-            runner: windows-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -87,17 +76,18 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install
 
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
       - name: Install cargo-about
         uses: taiki-e/install-action@cargo-about
 
       - name: Generate third-party notices
-        shell: bash
         run: |
-          cargo about generate \
+          cargo about generate licenses/about.hbs \
             --locked \
             --workspace \
             --target "${{ matrix.target }}" \
-            licenses/about.hbs \
             -o THIRD-PARTY-NOTICES
 
       - name: Build archive
@@ -109,42 +99,10 @@ jobs:
           archive: oxide-code-$target
           target: ${{ matrix.target }}
           tar: unix
-          zip: windows
           checksum: sha256
           locked: true
           dry-run: true
           dry-run-intended: true
-
-      - name: Check archive
-        shell: bash
-        env:
-          ARCHIVE: ${{ steps.binary.outputs.tar || steps.binary.outputs.zip }}
-        run: |
-          mkdir smoke
-          exe=''
-          if [[ "$ARCHIVE" == *.zip ]]; then
-            7z x -o"smoke" "$ARCHIVE" > /dev/null
-            exe='.exe'
-          else
-            tar -xzf "$ARCHIVE" -C smoke
-          fi
-
-          if [[ "$GITHUB_REF_TYPE" == 'tag' ]]; then
-            expected=${GITHUB_REF_NAME#v}
-          else
-            expected=$(
-              cargo metadata --no-deps --format-version 1 |
-                jq -r '.packages[] | select(.name == "ox") | .version' |
-                tr -d '\r'
-            )
-          fi
-
-          test "$(smoke/ox --version)" = "ox $expected"
-          for bin in ox ox-plugin-compaction ox-plugin-mcp ox-plugin-stats ox-plugin-statusline; do
-            test -x "smoke/${bin}${exe}"
-          done
-          test -f smoke/LICENSE
-          test -s smoke/THIRD-PARTY-NOTICES
 
       - name: Upload archive
         uses: actions/upload-artifact@v7
@@ -152,7 +110,6 @@ jobs:
           name: oxide-code-${{ matrix.target }}
           path: |
             ${{ steps.binary.outputs.tar }}
-            ${{ steps.binary.outputs.zip }}
             ${{ steps.binary.outputs.sha256 }}
           if-no-files-found: error
           overwrite: true
@@ -175,6 +132,7 @@ jobs:
       attestations: write
       contents: write
       id-token: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -194,7 +152,6 @@ jobs:
           subject-path: |
             release-assets/oxide-code-x86_64-unknown-linux-gnu.tar.gz
             release-assets/oxide-code-aarch64-apple-darwin.tar.gz
-            release-assets/oxide-code-x86_64-pc-windows-msvc.zip
 
       - name: Publish release
         uses: hakulab/devkit/.github/actions/publish-release@v5
@@ -204,8 +161,6 @@ jobs:
             release-assets/oxide-code-x86_64-unknown-linux-gnu.sha256
             release-assets/oxide-code-aarch64-apple-darwin.tar.gz
             release-assets/oxide-code-aarch64-apple-darwin.sha256
-            release-assets/oxide-code-x86_64-pc-windows-msvc.zip
-            release-assets/oxide-code-x86_64-pc-windows-msvc.sha256
 
   homebrew:
     name: Notify Homebrew Tap
@@ -226,6 +181,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7

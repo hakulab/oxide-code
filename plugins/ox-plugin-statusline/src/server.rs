@@ -1,20 +1,16 @@
 //! NDJSON JSON-RPC 2.0 server loop for private stdio and shared Unix-socket daemon modes.
 
 use std::io;
-#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, serve_ndjson};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
-#[cfg(unix)]
 use tokio::sync::{Notify, oneshot};
 
 use crate::protocol::StatusLineInput;
@@ -38,7 +34,6 @@ where
 
 /// Runs the shared Unix-socket daemon, exiting cleanly if a live daemon already owns `path` or
 /// after `idle_timeout` elapses with zero connected clients.
-#[cfg(unix)]
 pub async fn serve_socket(
     path: PathBuf,
     idle_timeout: Duration,
@@ -47,23 +42,6 @@ pub async fn serve_socket(
     serve_socket_with_ready(path, idle_timeout, engine, None).await
 }
 
-/// Rejects Unix-socket daemon mode on non-Unix platforms with [`io::ErrorKind::Unsupported`].
-#[cfg(not(unix))]
-pub async fn serve_socket(
-    path: PathBuf,
-    _idle_timeout: Duration,
-    _engine: Arc<StatuslineEngine>,
-) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!(
-            "Unix domain sockets are not supported on this platform: {}",
-            path.display()
-        ),
-    ))
-}
-
-#[cfg(unix)]
 async fn serve_socket_with_ready(
     path: PathBuf,
     idle_timeout: Duration,
@@ -168,14 +146,12 @@ async fn serve_socket_with_ready(
     Ok(())
 }
 
-#[cfg(unix)]
 async fn is_socket_live(path: &std::path::Path) -> bool {
     tokio::time::timeout(Duration::from_millis(500), UnixStream::connect(path))
         .await
         .is_ok_and(|res| res.is_ok())
 }
 
-#[cfg(unix)]
 fn spawn_client(
     tasks: &mut tokio::task::JoinSet<()>,
     stream: UnixStream,
@@ -257,13 +233,11 @@ async fn dispatch_request(
 }
 
 /// Decrements active client count and wakes the idle monitor when a client task finishes.
-#[cfg(unix)]
 struct ClientGuard {
     active_clients: Arc<AtomicUsize>,
     client_done: Arc<Notify>,
 }
 
-#[cfg(unix)]
 impl Drop for ClientGuard {
     fn drop(&mut self) {
         if self.active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -273,10 +247,8 @@ impl Drop for ClientGuard {
 }
 
 /// Removes a Unix domain socket file when dropped.
-#[cfg(unix)]
 struct SocketGuard(PathBuf);
 
-#[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.0);
@@ -290,13 +262,9 @@ mod tests {
 
     use ox_jsonrpc::{INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response};
     use serde_json::{Value, json};
-    #[cfg(unix)]
     use tempfile::tempdir;
-    #[cfg(unix)]
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-    #[cfg(unix)]
     use tokio::net::UnixStream;
-    #[cfg(unix)]
     use tokio::sync::oneshot;
 
     use super::*;
@@ -357,7 +325,6 @@ mod tests {
         assert_eq!(responses[2].result, Some(json!({})));
     }
 
-    #[cfg(unix)]
     async fn rpc_call(stream: &mut UnixStream, req: &Request) -> Response {
         let (read_half, mut write_half) = stream.split();
         let mut line = serde_json::to_string(req).expect("serialize request");
@@ -377,7 +344,6 @@ mod tests {
         serde_json::from_str(&resp_line).expect("parse response")
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn socket_shares_command_cache_rejects_shutdown_and_auto_exits_when_idle() {
         let dir = tempdir().expect("tempdir");
