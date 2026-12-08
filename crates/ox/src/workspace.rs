@@ -257,7 +257,7 @@ fn resolve_workspace_trust_in_store(
 
     _ = write!(
         writer,
-        "Trust workspace {} to load project-local skills and prompt overrides? [y/N] ",
+        "Trust workspace {} to load project-local skills, MCP configs, and prompt overrides? [y/N] ",
         workdir.display()
     );
     _ = writer.flush();

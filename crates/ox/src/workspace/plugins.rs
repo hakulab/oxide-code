@@ -252,6 +252,9 @@ fn resolve_plugin_binary(
 
     let path_env = path_env?;
     for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
         let candidate = dir.join(&filename);
         if is_executable_file(&candidate) {
             return Some(candidate);
@@ -721,6 +724,35 @@ mod tests {
         assert_eq!(
             super::resolve_effective_plugins_with_ctx(&[], &empty_ctx),
             []
+        );
+
+        let relative_path_env = std::env::join_paths([
+            std::path::Path::new(""),
+            std::path::Path::new("."),
+            std::path::Path::new("./bin"),
+        ])
+        .expect("join relative PATH entries");
+        let relative_ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: None,
+            path_env: Some(relative_path_env.as_os_str()),
+            xdg_config_home: None,
+        };
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &relative_ctx),
+            []
+        );
+
+        let mixed_path_env = std::env::join_paths([
+            std::path::Path::new(""),
+            std::path::Path::new("."),
+            path_dir.path(),
+        ])
+        .expect("join mixed PATH entries");
+        assert_eq!(
+            super::resolve_plugin_binary("ox-plugin-stats", None, Some(mixed_path_env.as_os_str()),),
+            Some(path_stats)
         );
     }
 

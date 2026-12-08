@@ -109,8 +109,13 @@ impl McpBridge {
         let Some(raw_config) = params.get("config") else {
             return Ok(());
         };
-        let Some(obj) = raw_config.as_object() else {
+        if raw_config.is_null() {
             return Ok(());
+        }
+        let Some(obj) = raw_config.as_object() else {
+            return Err(RpcError::invalid_params(
+                "invalid initialize config: expected object",
+            ));
         };
         if obj.is_empty() {
             return Ok(());
@@ -1125,9 +1130,19 @@ mod tests {
             servers: base_servers,
         });
 
+        let (non_obj_resp, _) = bridge
+            .handle_request(RpcRequest::new(1, "initialize", json!({ "config": "bad" })))
+            .await;
+        let non_obj_err = non_obj_resp
+            .expect("response")
+            .error
+            .expect("non-object config");
+        assert_eq!(non_obj_err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(non_obj_err.message.contains("expected object"));
+
         let (bad_resp, _) = bridge
             .handle_request(RpcRequest::new(
-                1,
+                2,
                 "initialize",
                 json!({
                     "config": {
@@ -1143,7 +1158,7 @@ mod tests {
 
         let (resp, _) = bridge
             .handle_request(RpcRequest::new(
-                2,
+                3,
                 "initialize",
                 json!({
                     "protocol_version": 1,
