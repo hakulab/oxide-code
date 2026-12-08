@@ -748,13 +748,7 @@ mod tests {
 
         let svg = render(&buf, "styles");
 
-        assert!(svg.contains(r##"width="16.0" height="18" fill="#223344""##));
-        // REVERSED swaps fg and bg.
-        assert!(svg.contains(r##"fill="#112233""##));
-        assert!(svg.contains(r##"fill="#eeff00">rev</tspan>"##));
-        assert!(svg.contains(r#"font-style="italic">it</tspan>"#));
-        assert!(svg.contains(r#"text-decoration="underline">  </tspan>"#));
-        assert!(svg.contains(r#"fill-opacity="0.6">dm</tspan>"#));
+        insta::assert_snapshot!(svg);
     }
 
     #[test]
@@ -806,8 +800,7 @@ mod tests {
 
         let svg = render(&buf, r#"A & B <C> "D" 'E'"#);
 
-        assert!(svg.contains(r#"aria-label="A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;""#));
-        assert!(svg.contains("&lt;&amp;&gt;&quot;&#39;界a</tspan>"));
+        insta::assert_snapshot!(svg);
     }
 
     #[test]
@@ -834,18 +827,7 @@ mod tests {
 
         let svg = render(&buf, "tspan-spacing");
 
-        // Every run anchors to its cell column, and multi-column runs set textLength.
-        assert!(svg.contains(
-            r##"<tspan x="16.0" textLength="32.0" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="48.0" textLength="32.0" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="80.0" fill="#e6e0e9" font-weight="bold">.</tspan>"##
-        ));
-        // Run after skipped whitespace-only run emits x (16.0 + 11 * 8.0 = 104.0).
-        assert!(svg.contains(
-            r##"<tspan x="104.0" textLength="24.0" lengthAdjust="spacing" fill="#ff8844">gap</tspan>"##
-        ));
-        // Run after vector glyph emits x (16.0 + 15 * 8.0 = 136.0) and spans columns 15..20 (40.0).
-        assert!(svg.contains(
-            r##"<tspan x="136.0" textLength="40.0" lengthAdjust="spacing" fill="#e6e0e9">end"##
-        ));
+        insta::assert_snapshot!(svg);
     }
 
     #[test]
@@ -871,22 +853,10 @@ mod tests {
 
         let svg = render(&buf, "powerline-pill-caps");
 
-        assert_eq!(svg.matches("<path ").count(), 4);
-        assert!(svg.contains(
-            r##"<path d="M 15.50 46.00 L 16.00 46.00 L 24.00 55.00 L 16.00 64.00 L 15.50 64.00 Z" fill="#b4befe"/>"##
-        ));
-        assert!(svg.contains(
-            r##"<path d="M 32.50 46.00 L 32.00 46.00 L 24.00 55.00 L 32.00 64.00 L 32.50 64.00 Z" fill="#b4befe"/>"##
-        ));
-        assert!(svg.contains(
-            r##"<path d="M 31.50 46.00 L 32.00 46.00 A 8.00 9.00 0 0 1 32.00 64.00 L 31.50 64.00 Z" fill="#b4befe"/>"##
-        ));
-        assert!(svg.contains(
-            r##"<path d="M 48.50 46.00 L 48.00 46.00 A 8.00 9.00 0 0 0 48.00 64.00 L 48.50 64.00 Z" fill="#b4befe"/>"##
-        ));
         for glyph in ["\u{e0b0}", "\u{e0b2}", "\u{e0b4}", "\u{e0b6}"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
         }
+        insta::assert_snapshot!(svg);
     }
 
     #[test]
@@ -900,18 +870,7 @@ mod tests {
 
         let svg = render(&buf, "coalesced-box");
 
-        // Top and bottom borders each coalesce into one horizontal rect (width = 4 * 8.0 + 1.2 = 33.20).
-        assert_eq!(
-            svg.matches(r##"width="33.20" height="1.20" fill="#7287fd"/>"##)
-                .count(),
-            2
-        );
-        // Left and right borders each coalesce into one vertical rect (height = 2 * 18 + 1.2 = 37.20).
-        assert_eq!(
-            svg.matches(r##"width="1.20" height="37.20" fill="#7287fd"/>"##)
-                .count(),
-            2
-        );
+        insta::assert_snapshot!(svg);
     }
 
     #[test]
@@ -923,11 +882,9 @@ mod tests {
 
         let svg = render(&buf, "rounded-box");
 
-        assert_eq!(svg.matches("<path ").count(), 4);
-        assert!(svg.contains(r##"stroke="#b4befe" stroke-width="1.20"/>"##));
-        assert!(svg.contains(r##"stroke="#b4befe" stroke-width="1.20" stroke-opacity="0.6"/>"##));
         for glyph in ["╭", "╮", "╰", "╯", "─"] {
             assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
         }
+        insta::assert_snapshot!(svg);
     }
 }

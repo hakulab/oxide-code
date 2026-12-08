@@ -301,7 +301,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use futures_util::stream;
-    use indoc::{formatdoc, indoc};
+    use indoc::formatdoc;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
     use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
@@ -642,22 +642,16 @@ mod tests {
         let (result, stdout, stderr) = render_events(events).await;
         result.expect("render should succeed");
 
-        assert_eq!(
-            stdout,
-            indoc! {"
-                Working
-                Done
-            "}
-        );
-        assert_eq!(
-            stderr,
-            indoc! {"
-                [tool] read
-                [tool] edit
-                [tool:error] edit: boom
-                warning: max turns (2) reached
-            "}
-        );
+        insta::assert_snapshot!(stdout, @"
+        Working
+        Done
+        ");
+        insta::assert_snapshot!(stderr, @"
+        [tool] read
+        [tool] edit
+        [tool:error] edit: boom
+        warning: max turns (2) reached
+        ");
     }
 
     #[tokio::test]
@@ -682,17 +676,11 @@ mod tests {
         let (_messages, compacted) = result.expect("render should succeed");
 
         assert!(compacted);
-        assert_eq!(
-            stdout,
-            indoc! {"
-                before
-                after
-            "}
-        );
-        assert_eq!(
-            stderr,
-            "[compacted] (auto) 8 -> 3 messages (180 chars summary)\n"
-        );
+        insta::assert_snapshot!(stdout, @"
+        before
+        after
+        ");
+        insta::assert_snapshot!(stderr, @"[compacted] (auto) 8 -> 3 messages (180 chars summary)");
     }
 
     #[tokio::test]

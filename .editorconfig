@@ -9,6 +9,9 @@ trim_trailing_whitespace = true
 [*.md]
 trim_trailing_whitespace = false
 
+[*.snap]
+trim_trailing_whitespace = false
+
 [*.{sh,zsh}]
 indent_style = space
 indent_size = 2

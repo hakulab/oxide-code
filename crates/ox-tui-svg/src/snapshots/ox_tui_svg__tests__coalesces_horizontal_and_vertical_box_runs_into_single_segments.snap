@@ -1,0 +1,29 @@
+---
+source: crates/ox-tui-svg/src/lib.rs
+expression: svg
+---
+<svg xmlns="http://www.w3.org/2000/svg" width="72.0" height="112" viewBox="0 0 72.0 112" role="img" aria-label="coalesced-box">
+  <defs>
+    <clipPath id="window-clip"><rect x="0" y="0" width="72.0" height="112" rx="10" ry="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#window-clip)">
+    <rect x="0" y="0" width="72.0" height="112" fill="#141218"/>
+    <rect x="0" y="0" width="72.0" height="34" fill="#1d1b20"/>
+    <line x1="0" y1="34" x2="72.0" y2="34" stroke="#49454f" stroke-width="1"/>
+    <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
+    <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
+    <circle cx="50" cy="17" r="5" fill="#27c93f"/>
+    <text x="36.0" y="21" fill="#cac4d0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">coalesced-box</text>
+    <g>
+    </g>
+    <g>
+      <rect x="19.40" y="54.40" width="33.20" height="1.20" fill="#7287fd"/>
+      <rect x="19.40" y="90.40" width="33.20" height="1.20" fill="#7287fd"/>
+      <rect x="19.40" y="54.40" width="1.20" height="37.20" fill="#7287fd"/>
+      <rect x="51.40" y="54.40" width="1.20" height="37.20" fill="#7287fd"/>
+    </g>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="13">
+    </g>
+  </g>
+  <rect x="0.5" y="0.5" width="71.0" height="111" rx="9.5" ry="9.5" fill="none" stroke="#49454f" stroke-width="1"/>
+</svg>

@@ -148,6 +148,11 @@
         preCommit = dk.preCommit {
           src = ./.;
           hooks = {
+            # General
+            cspell.excludes = [ "\\.snap$" ];
+            end-of-file-fixer.excludes = [ "\\.snap$" ];
+            trim-trailing-whitespace.excludes = [ "\\.snap$" ];
+
             # Rust
             clippy = {
               enable = true;
@@ -206,6 +211,7 @@
             ++ builtins.attrValues dk.nodeToolchain
             ++ (with pkgs; [
               cargo-deny
+              cargo-insta
               cargo-llvm-cov
             ]);
 

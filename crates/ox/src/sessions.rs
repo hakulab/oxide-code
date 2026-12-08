@@ -751,25 +751,151 @@ mod tests {
         };
 
         let active = show(false, None, None);
-        assert!(active.contains("Summary of Alpha"));
-        assert!(active.contains("later Beta question"));
-        assert!(!active.contains("early Alpha question"));
+        insta::assert_snapshot!(active, @"
+        [user]
+        <compaction-summary>
+        Summary of Alpha
+        </compaction-summary>
+
+        [user]
+        later Beta question
+
+        [assistant]
+        later beta answer
+        ");
 
         let full = show(true, None, None);
-        assert!(full.contains("early Alpha question"));
-        assert!(full.contains("early alpha answer"));
-        assert!(full.contains("later Beta question"));
-        assert!(full.contains("later beta answer"));
+        insta::assert_snapshot!(full, @"
+        [user]
+        early Alpha question
+
+        [assistant]
+        early alpha answer
+
+        [user]
+        later Beta question
+
+        [assistant]
+        later beta answer
+        ");
 
         let epoch_one = show(false, Some(1), None);
-        assert!(epoch_one.contains("early Alpha question"));
-        assert!(epoch_one.contains("early alpha answer"));
-        assert!(!epoch_one.contains("later Beta question"));
+        insta::assert_snapshot!(epoch_one, @"
+        [user]
+        early Alpha question
+
+        [assistant]
+        early alpha answer
+        ");
 
         let filtered = show(true, None, Some("ALPHA QUESTION"));
-        assert!(filtered.contains("early Alpha question"));
-        assert!(!filtered.contains("early alpha answer"));
-        assert!(!filtered.contains("later Beta question"));
+        insta::assert_snapshot!(filtered, @"
+        [user]
+        early Alpha question
+        ");
+    }
+
+    #[test]
+    fn run_sessions_show_renders_all_content_block_variants() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-blocks", "Blocks test", "gpt-6.2", "/tmp")
+            .expect("create session");
+        persist_new_messages(
+            &store,
+            "session-blocks",
+            &[
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Text {
+                            text: "inspect files".into(),
+                        },
+                        ContentBlock::Attachment {
+                            media_type: "image/png".into(),
+                            filename: Some("diagram.png".into()),
+                            source: AttachmentSource::Base64 {
+                                data: "iVBORw0KGgo=".into(),
+                            },
+                        },
+                        ContentBlock::Attachment {
+                            media_type: "application/pdf".into(),
+                            filename: None,
+                            source: AttachmentSource::Base64 {
+                                data: "AAAA".into(),
+                            },
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::Reasoning {
+                            text: "check the diagram first".into(),
+                            signature: Some("sig-1".into()),
+                        },
+                        ContentBlock::RedactedReasoning {
+                            data: "opaque".into(),
+                        },
+                        ContentBlock::ToolCall {
+                            id: "call-1".into(),
+                            name: "read".into(),
+                            arguments: serde_json::json!({ "path": "src/main.rs" }),
+                            thought_signature: None,
+                        },
+                    ],
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::ToolResult {
+                            call_id: "call-1".into(),
+                            content: "fn main() {}".into(),
+                            is_error: false,
+                        },
+                        ContentBlock::ToolResult {
+                            call_id: "call-2".into(),
+                            content: "permission denied".into(),
+                            is_error: true,
+                        },
+                    ],
+                },
+            ],
+        )
+        .expect("persist messages");
+
+        let mut stdout = Vec::new();
+        run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "session-blocks".into(),
+                full: true,
+                epoch: None,
+                grep: None,
+            },
+            &mut stdout,
+        )
+        .expect("show session");
+        let rendered = String::from_utf8(stdout).expect("utf8");
+
+        insta::assert_snapshot!(rendered, @r#"
+        [user]
+        inspect files
+        [attachment: diagram.png (image/png)]
+        [attachment: unnamed (application/pdf)]
+
+        [assistant]
+        [reasoning]
+        check the diagram first
+        [redacted reasoning]
+        [tool_call: read] {"path":"src/main.rs"}
+
+        [user]
+        [tool_result: call-1 (ok)]
+        fn main() {}
+        [tool_result: call-2 (error)]
+        permission denied
+        "#);
     }
 
     #[test]
