@@ -5,7 +5,8 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason};
+use super::super::{AgentConfig, AgentEvent, AgentStopReason};
+use super::{AgentTestBuilder, scripted_wire, text_turn, tool_turn};
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
@@ -44,9 +45,36 @@ impl crate::tools::Tool for DeferredEchoTool {
     }
 }
 
+fn text_only_model() -> CatalogModel {
+    CatalogModel {
+        id: "text-only".into(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 4_096,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: vec![InputModality::Text],
+        max_attachment_bytes: None,
+    }
+}
+
+fn pdf_user_message() -> Message {
+    Message {
+        role: Role::User,
+        content: vec![ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: Some("report.pdf".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        }],
+    }
+}
+
 #[tokio::test]
 async fn single_turn_text_and_thinking() {
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+    let wire = scripted_wire(vec![vec![
         Ok(ResponseEvent::ReasoningDelta {
             text: "plan".into(),
             signature: Some("sig-1".into()),
@@ -61,15 +89,10 @@ async fn single_turn_text_and_thinking() {
             cache_write_tokens: 0,
         })),
         Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
+    ]]);
 
     let dir = tempdir().expect("create tempdir");
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
 
@@ -118,8 +141,8 @@ async fn single_turn_text_and_thinking() {
 #[tokio::test]
 async fn multi_turn_tool_call_roundtrip() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
+    let wire = scripted_wire(vec![
+        vec![
             Ok(ResponseEvent::ToolCall {
                 id: "call_1".into(),
                 name: "write".into(),
@@ -127,19 +150,14 @@ async fn multi_turn_tool_call_roundtrip() {
                 thought_signature: Some("sig-call-1".into()),
             }),
             Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Wrote note.txt.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+        ],
+        text_turn("Wrote note.txt."),
+    ]);
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .default_tools()
+        .build();
 
     let events: Vec<AgentEvent> = agent
         .run(vec![Message::user("write a file")])
@@ -190,8 +208,8 @@ async fn multi_turn_tool_call_roundtrip() {
 #[tokio::test]
 async fn preserves_redacted_reasoning_thought_signature_and_effort() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
+    let wire = scripted_wire(vec![
+        vec![
             Ok(ResponseEvent::RedactedReasoning("opaque-blob".into())),
             Ok(ResponseEvent::ToolCall {
                 id: "call_sig".into(),
@@ -200,22 +218,18 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
                 thought_signature: Some("sig-call-1".into()),
             }),
             Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+        ],
+        text_turn("Done."),
+    ]);
 
     let mut cfg = AgentConfig::new("mock-model");
     cfg.reasoning_effort = Some(ReasoningEffort::High);
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        cfg,
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .default_tools()
+        .config(cfg)
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("go")]).collect().await;
     assert!(matches!(
@@ -248,18 +262,7 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
 }
 
 #[tokio::test]
-async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
-    let model = CatalogModel {
-        id: "text-only".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
-    };
+async fn agent_resolves_attachments_via_plugin_before_wire_stream() {
     let manifest = PluginManifest {
         attachment_converters: vec!["application/pdf".into()],
         ..test_manifest("pdf-converter")
@@ -277,34 +280,20 @@ async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
     );
     let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
     let resolver = Arc::new(
-        AttachmentResolver::new(AttachmentsConfig::default(), model.clone()).with_plugins(plugins),
+        AttachmentResolver::new(AttachmentsConfig::default(), text_only_model())
+            .with_plugins(plugins),
     );
 
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("ok".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
+    let wire = scripted_wire(vec![text_turn("ok")]);
     let dir = tempdir().unwrap();
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("text-only"),
-    )
-    .with_attachment_resolver(resolver);
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("text-only")
+        .build()
+        .with_attachment_resolver(resolver);
 
-    let user_msg = Message {
-        role: Role::User,
-        content: vec![ContentBlock::Attachment {
-            media_type: "application/pdf".into(),
-            filename: Some("report.pdf".into()),
-            source: AttachmentSource::Base64 {
-                data: "aGVsbG8=".into(),
-            },
-        }],
-    };
+    let events: Vec<_> = agent.run(vec![pdf_user_message()]).collect().await;
 
-    let events: Vec<_> = agent.run(vec![user_msg.clone()]).collect().await;
     assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
     let recorded = wire.recorded_requests();
     assert_eq!(recorded.len(), 1);
@@ -314,69 +303,54 @@ async fn agent_resolves_attachments_before_wire_stream_and_reports_errors() {
             text: "extracted pdf text".into(),
         }]
     );
+}
 
-    // Policy::Error emits AgentEvent::Error without calling wire.
-    let err_resolver = Arc::new(AttachmentResolver::new(
+#[tokio::test]
+async fn agent_attachment_policy_error_emits_error_without_calling_wire() {
+    let resolver = Arc::new(AttachmentResolver::new(
         AttachmentsConfig {
             policy: AttachmentPolicy::Error,
             ..AttachmentsConfig::default()
         },
-        model,
+        text_only_model(),
     ));
-    let unused_wire = Arc::new(ScriptedWire::new(Vec::new()));
-    let err_agent = Agent::new(
-        Arc::clone(&unused_wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("text-only"),
-    )
-    .with_attachment_resolver(err_resolver);
+    let wire = scripted_wire(Vec::new());
+    let dir = tempdir().unwrap();
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("text-only")
+        .build()
+        .with_attachment_resolver(resolver);
 
-    let err_events: Vec<_> = err_agent.run(vec![user_msg]).collect().await;
+    let events: Vec<_> = agent.run(vec![pdf_user_message()]).collect().await;
+
     assert!(matches!(
-        err_events.as_slice(),
+        events.as_slice(),
         [AgentEvent::Error(msg)] if msg.contains("application/pdf")
     ));
-    assert_eq!(unused_wire.recorded_requests().len(), 0);
+    assert_eq!(wire.recorded_requests().len(), 0);
 }
 
 #[tokio::test]
 async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_load".into(),
-                name: crate::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
-                arguments: json!({ "names": ["mcp__echo"] }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_echo".into(),
-                name: "mcp__echo".into(),
-                arguments: json!({ "msg": "hi" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("All done.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+    let wire = scripted_wire(vec![
+        tool_turn(
+            "call_load",
+            crate::tools::LOAD_TOOL_SCHEMAS_NAME,
+            json!({ "names": ["mcp__echo"] }),
+        ),
+        tool_turn("call_echo", "mcp__echo", json!({ "msg": "hi" })),
+        text_turn("All done."),
+    ]);
 
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeferredEchoTool { name: "mcp__echo" }));
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(registry),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(registry)
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("Use echo")]).collect().await;
 
@@ -404,28 +378,15 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
 #[tokio::test]
 async fn tool_error_is_returned_to_model_without_crashing() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_missing".into(),
-                name: "nonexistent".into(),
-                arguments: json!({}),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Recovered.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+    let wire = scripted_wire(vec![
+        tool_turn("call_missing", "nonexistent", json!({})),
+        text_turn("Recovered."),
+    ]);
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .default_tools()
+        .build();
 
     let events: Vec<AgentEvent> = agent
         .run(vec![Message::user("try unknown tool")])
@@ -451,36 +412,15 @@ async fn tool_error_is_returned_to_model_without_crashing() {
 #[tokio::test]
 async fn stops_when_max_turns_reached() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_1".into(),
-                name: "nonexistent".into(),
-                arguments: json!({}),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_2".into(),
-                name: "nonexistent".into(),
-                arguments: json!({}),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-    ]));
+    let wire = scripted_wire(vec![
+        tool_turn("call_1", "nonexistent", json!({})),
+        tool_turn("call_2", "nonexistent", json!({})),
+    ]);
 
-    let mut cfg = AgentConfig::new("mock-model");
-    cfg.max_turns = 2;
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        cfg,
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .max_turns(2)
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("loop")]).collect().await;
 
@@ -496,37 +436,34 @@ async fn stops_when_max_turns_reached() {
 }
 
 #[tokio::test]
-async fn emits_error_on_wire_or_stream_failure() {
+async fn emits_error_on_wire_connect_failure() {
     let dir = tempdir().expect("create tempdir");
-
-    let connect_wire = Arc::new(ScriptedWire::new(vec![Err(ClientError::StreamParse(
+    let wire = Arc::new(ScriptedWire::new(vec![Err(ClientError::StreamParse(
         "connect failed".into(),
     ))]));
-    let agent = Agent::new(
-        connect_wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+
     assert_eq!(
         events,
         vec![AgentEvent::Error(
             "stream parse error: connect failed".into()
         )]
     );
+}
 
-    let midstream_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+#[tokio::test]
+async fn emits_error_on_midstream_parse_failure() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = scripted_wire(vec![vec![
         Ok(ResponseEvent::TextDelta("partial".into())),
         Err(ClientError::StreamParse("truncated".into())),
-    ])]));
-    let agent = Agent::new(
-        midstream_wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    ]]);
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+
     assert_eq!(
         events,
         vec![
@@ -539,13 +476,8 @@ async fn emits_error_on_wire_or_stream_failure() {
 #[tokio::test]
 async fn empty_stream_completes_without_appending_empty_assistant_message() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(Vec::new())]));
-    let agent = Agent::new(
-        wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let wire = scripted_wire(vec![Vec::new()]);
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
     match &events[0] {
@@ -564,19 +496,16 @@ async fn empty_stream_completes_without_appending_empty_assistant_message() {
 }
 
 #[tokio::test]
-async fn zero_max_turns_and_signature_only_reasoning() {
+async fn zero_max_turns_stops_immediately_without_calling_wire() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(Vec::new()));
-    let mut cfg = AgentConfig::new("mock-model");
-    cfg.max_turns = 0;
+    let wire = scripted_wire(Vec::new());
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .max_turns(0)
+        .build();
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        cfg,
-    );
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+
     assert!(matches!(
         &events[0],
         AgentEvent::Done {
@@ -586,21 +515,22 @@ async fn zero_max_turns_and_signature_only_reasoning() {
         }
     ));
     assert_eq!(wire.recorded_requests(), []);
+}
 
-    let sig_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+#[tokio::test]
+async fn signature_only_reasoning_is_preserved_in_assistant_message() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = scripted_wire(vec![vec![
         Ok(ResponseEvent::ReasoningDelta {
             text: String::new(),
             signature: Some("sig-only".into()),
         }),
         Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
-    let agent = Agent::new(
-        sig_wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    ]]);
+    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+
     assert_eq!(events.len(), 1);
     match &events[0] {
         AgentEvent::Done { messages, .. } => {

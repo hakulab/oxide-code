@@ -3,16 +3,14 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt as _;
 use tempfile::tempdir;
 
-use super::super::{Agent, AgentConfig, AgentEvent};
-use super::{empty_agent, seeded_session_store};
+use super::super::{Agent, AgentEvent};
+use super::{AgentTestBuilder, empty_agent, scripted_wire, seeded_session_store, text_turn};
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
-use crate::client::{ResponseEvent, StopReason, Wire};
+use crate::client::Wire;
 use crate::config::{AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::session::{SessionError, SessionStore};
-use crate::test_support::ScriptedWire;
-use crate::tools::{ToolContext, ToolRegistry};
 
 #[test]
 fn agent_set_history_and_append_session_message() {
@@ -345,13 +343,7 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
         ));
     }
 
-    let ok_turn = || {
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("ok".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ])
-    };
-    let wire = Arc::new(ScriptedWire::new(vec![ok_turn(), ok_turn(), ok_turn()]));
+    let wire = scripted_wire(vec![text_turn("ok"), text_turn("ok"), text_turn("ok")]);
     let model = CatalogModel {
         id: "vision-model".into(),
         name: None,
@@ -364,15 +356,13 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
         max_attachment_bytes: None,
     };
     let resolver = Arc::new(AttachmentResolver::new(AttachmentsConfig::default(), model));
-    let mut agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("vision-model"),
-    )
-    .with_attachment_resolver(resolver)
-    .with_session(Arc::clone(&store), "s1")
-    .with_history(vec![Message::user("u1")]);
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("vision-model")
+        .build()
+        .with_attachment_resolver(resolver)
+        .with_session(Arc::clone(&store), "s1")
+        .with_history(vec![Message::user("u1")]);
 
     let switched = agent.switch_session("s2").expect("switch to s2");
     assert_eq!(switched[0].content[1], attachment);

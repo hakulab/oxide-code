@@ -73,8 +73,8 @@ impl HostCallback for StandardizedCallback {
     }
 }
 
-#[tokio::test]
-async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
+#[test]
+fn plugin_config_omits_null_config_when_serialized() {
     let bare = PluginConfig {
         name: "bare".into(),
         command: vec!["sh".into()],
@@ -82,44 +82,55 @@ async fn opaque_plugin_config_serialization_and_initialize_forwarding() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
-    assert_eq!(bare.config, Value::Null);
-    let serialized_bare = serde_json::to_value(&bare).unwrap();
-    assert!(serialized_bare.get("config").is_none());
 
-    let captured_empty = Arc::new(StdMutex::new(None));
-    let captured_empty_ref = Arc::clone(&captured_empty);
-    let empty_client = ScriptedPlugin::new(test_manifest("bare"))
+    assert_eq!(bare.config, Value::Null);
+    let serialized = serde_json::to_value(&bare).unwrap();
+    assert!(serialized.get("config").is_none());
+}
+
+#[tokio::test]
+async fn initialize_forwards_empty_object_for_null_plugin_config() {
+    let captured = Arc::new(StdMutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+
+    let client = ScriptedPlugin::new(test_manifest("bare"))
         .on_request("initialize", move |params| {
-            *captured_empty_ref.lock().unwrap() = Some(params);
+            *captured_ref.lock().unwrap() = Some(params);
             ScriptedReply::Result(serde_json::to_value(test_manifest("bare")).unwrap())
         })
         .connect()
         .await
         .unwrap();
-    assert!(format!("{empty_client:?}").contains("PluginClient"));
+
+    assert!(format!("{client:?}").contains("PluginClient"));
     assert_eq!(
-        captured_empty.lock().unwrap().as_ref().unwrap()["config"],
+        captured.lock().unwrap().as_ref().unwrap()["config"],
         json!({})
     );
+}
 
+#[tokio::test]
+async fn initialize_forwards_opaque_plugin_config() {
     let custom_config = json!({
         "endpoint": "https://example.com",
         "retries": 2,
         "nested": { "flag": true },
     });
-    let captured_custom = Arc::new(StdMutex::new(None));
-    let captured_custom_ref = Arc::clone(&captured_custom);
+    let captured = Arc::new(StdMutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+
     let _client = ScriptedPlugin::new(test_manifest("cfg"))
         .with_config(custom_config.clone())
         .on_request("initialize", move |params| {
-            *captured_custom_ref.lock().unwrap() = Some(params);
+            *captured_ref.lock().unwrap() = Some(params);
             ScriptedReply::Result(serde_json::to_value(test_manifest("cfg")).unwrap())
         })
         .connect()
         .await
         .unwrap();
+
     assert_eq!(
-        captured_custom.lock().unwrap().as_ref().unwrap()["config"],
+        captured.lock().unwrap().as_ref().unwrap()["config"],
         custom_config
     );
 }
@@ -157,15 +168,15 @@ async fn plugin_tool_registers_and_executes_via_tool_registry() {
 }
 
 #[tokio::test]
-async fn list_commands_and_invoke_command_with_fallback() {
-    let mut dynamic_manifest = test_manifest("prompts");
-    dynamic_manifest.commands.push(PluginCommand {
+async fn list_commands_and_invoke_command_use_dynamic_rpc() {
+    let mut manifest = test_manifest("prompts");
+    manifest.commands.push(PluginCommand {
         name: "srv:old".into(),
         description: "Old".into(),
         default_keybinding: None,
         arguments: Vec::new(),
     });
-    let client = ScriptedPlugin::new(dynamic_manifest)
+    let client = ScriptedPlugin::new(manifest)
         .on_request("command/list", |_| {
             ScriptedReply::Result(json!({
                 "commands": [{
@@ -222,49 +233,54 @@ async fn list_commands_and_invoke_command_with_fallback() {
             mode: PluginCommandOutputMode::Prompt,
         }
     );
+}
 
-    // Fallback to manifest commands when plugin does not implement command/list (-32601).
-    let mut static_manifest = test_manifest("static");
-    static_manifest.commands.push(PluginCommand {
+#[tokio::test]
+async fn list_commands_falls_back_to_manifest_on_method_not_found() {
+    let mut manifest = test_manifest("static");
+    manifest.commands.push(PluginCommand {
         name: "hello".into(),
         description: "Say hello".into(),
         default_keybinding: None,
         arguments: Vec::new(),
     });
-    let static_client = ScriptedPlugin::new(static_manifest)
-        .connect()
-        .await
-        .unwrap();
-    let fallback_cmds = static_client.list_commands().await.unwrap();
-    assert_eq!(fallback_cmds.len(), 1);
-    assert_eq!(fallback_cmds[0].name, "hello");
+    let client = ScriptedPlugin::new(manifest).connect().await.unwrap();
 
-    // Non--32601 RPC errors from command/list propagate instead of falling back.
-    let mut error_manifest = test_manifest("broken");
-    error_manifest.commands.push(PluginCommand {
+    let cmds = client.list_commands().await.unwrap();
+
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].name, "hello");
+}
+
+#[tokio::test]
+async fn list_commands_propagates_non_method_not_found_rpc_error() {
+    let mut manifest = test_manifest("broken");
+    manifest.commands.push(PluginCommand {
         name: "hello".into(),
         description: "Say hello".into(),
         default_keybinding: None,
         arguments: Vec::new(),
     });
-    let error_client = ScriptedPlugin::new(error_manifest)
+    let client = ScriptedPlugin::new(manifest)
         .on_request("command/list", |_| {
             ScriptedReply::Error(RpcError::new(-32603, "internal failure"))
         })
         .connect()
         .await
         .unwrap();
-    let err = error_client.list_commands().await.unwrap_err();
+
+    let err = client.list_commands().await.unwrap_err();
+
     assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
 }
 
 #[tokio::test]
-async fn prompt_sections_dynamic_fallback_and_error_propagation() {
-    let mut dynamic_manifest = test_manifest("dyn");
-    dynamic_manifest
+async fn prompt_sections_returns_dynamic_rpc_sections() {
+    let mut manifest = test_manifest("dyn");
+    manifest
         .prompt_sections
         .push(PromptSection::new("static", "ignored"));
-    let dynamic_client = ScriptedPlugin::new(dynamic_manifest)
+    let client = ScriptedPlugin::new(manifest)
         .on_request("prompt/sections", |params| {
             if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo") {
                 ScriptedReply::Result(json!({
@@ -277,44 +293,52 @@ async fn prompt_sections_dynamic_fallback_and_error_propagation() {
         .connect()
         .await
         .unwrap();
-
     let params = PromptSectionsParams {
         cwd: Some(PathBuf::from("/workspace/demo")),
     };
-    let sections = dynamic_client.prompt_sections(&params).await.unwrap();
+
+    let sections = client.prompt_sections(&params).await.unwrap();
+
     assert_eq!(
         sections,
         vec![PromptSection::new("plugin_dynamic", "Dynamic body.")]
     );
+}
 
-    let mut fallback_manifest = test_manifest("stat");
-    fallback_manifest
+#[tokio::test]
+async fn prompt_sections_falls_back_to_manifest_on_method_not_found() {
+    let mut manifest = test_manifest("stat");
+    manifest
         .prompt_sections
         .push(PromptSection::new("plugin_static", "Static body."));
-    let fallback_client = ScriptedPlugin::new(fallback_manifest)
-        .connect()
-        .await
-        .unwrap();
-    let fallback_sections = fallback_client
+    let client = ScriptedPlugin::new(manifest).connect().await.unwrap();
+
+    let sections = client
         .prompt_sections(&PromptSectionsParams::default())
         .await
         .unwrap();
+
     assert_eq!(
-        fallback_sections,
+        sections,
         vec![PromptSection::new("plugin_static", "Static body.")]
     );
+}
 
-    let err_client = ScriptedPlugin::new(test_manifest("err"))
+#[tokio::test]
+async fn prompt_sections_propagates_non_method_not_found_rpc_error() {
+    let client = ScriptedPlugin::new(test_manifest("err"))
         .on_request("prompt/sections", |_| {
             ScriptedReply::Error(RpcError::new(-32603, "internal error"))
         })
         .connect()
         .await
         .unwrap();
-    let err = err_client
+
+    let err = client
         .prompt_sections(&PromptSectionsParams::default())
         .await
         .unwrap_err();
+
     assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
 }
 
@@ -488,8 +512,7 @@ async fn noop_host_callback_returns_method_not_found() {
 }
 
 #[tokio::test]
-async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
-    // Empty command
+async fn spawn_rejects_empty_command() {
     let empty = PluginConfig {
         name: "empty".into(),
         command: Vec::new(),
@@ -497,12 +520,15 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
+
     assert!(matches!(
         PluginClient::spawn(&empty, Arc::new(NoopHostCallback)).await,
         Err(PluginError::EmptyCommand)
     ));
+}
 
-    // Spawn failure
+#[tokio::test]
+async fn spawn_returns_error_for_missing_binary() {
     let missing = PluginConfig {
         name: "missing".into(),
         command: vec!["/nonexistent/ox-plugin-binary".into()],
@@ -510,12 +536,15 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
         env: BTreeMap::new(),
         config: Value::Null,
     };
+
     assert!(matches!(
         PluginClient::spawn(&missing, Arc::new(NoopHostCallback)).await,
         Err(PluginError::Spawn { .. })
     ));
+}
 
-    // RPC error response
+#[tokio::test]
+async fn connect_propagates_initialize_rpc_error() {
     assert!(matches!(
         ScriptedPlugin::new(test_manifest("rpc-err"))
             .on_request("initialize", |_| {
@@ -525,8 +554,10 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
             .await,
         Err(PluginError::Rpc { code: -32000, ref message }) if message == "boom"
     ));
+}
 
-    // Invalid JSON response
+#[tokio::test]
+async fn connect_returns_serialize_error_on_invalid_json() {
     assert!(matches!(
         ScriptedPlugin::new(test_manifest("bad-json"))
             .on_request("initialize", |_| ScriptedReply::Raw("not-json".into()))
@@ -534,8 +565,10 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
             .await,
         Err(PluginError::Serialize(_))
     ));
+}
 
-    // Unexpected EOF
+#[tokio::test]
+async fn connect_returns_closed_on_unexpected_eof() {
     assert!(matches!(
         ScriptedPlugin::new(test_manifest("eof"))
             .on_request("initialize", |_| ScriptedReply::Close)
@@ -543,8 +576,10 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
             .await,
         Err(PluginError::Closed)
     ));
+}
 
-    // Protocol error: mismatched response id
+#[tokio::test]
+async fn connect_returns_protocol_error_on_mismatched_response_id() {
     assert!(matches!(
         ScriptedPlugin::new(test_manifest("bad-id"))
             .on_request("initialize", |_| {
@@ -554,8 +589,10 @@ async fn error_paths_empty_command_spawn_rpc_json_eof_and_timeout() {
             .await,
         Err(PluginError::Protocol(_))
     ));
+}
 
-    // Timeout
+#[tokio::test]
+async fn connect_returns_timeout_when_initialize_hangs() {
     assert!(matches!(
         ScriptedPlugin::new(test_manifest("timeout"))
             .with_timeout(Duration::from_millis(100))

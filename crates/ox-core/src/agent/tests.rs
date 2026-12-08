@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use super::{Agent, AgentConfig, PermissionHandler};
-use crate::client::{ClientError, ResponseEvent, Wire};
+use crate::client::{ClientError, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::message::Message;
 use crate::session::SessionStore;
@@ -19,13 +19,97 @@ mod session;
 mod skills;
 mod steering;
 
+fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
+    Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))
+}
+
+fn text_turn(text: &str) -> Vec<Result<ResponseEvent, ClientError>> {
+    vec![
+        Ok(ResponseEvent::TextDelta(text.into())),
+        Ok(ResponseEvent::Done(StopReason::EndTurn)),
+    ]
+}
+
+fn tool_turn(id: &str, name: &str, arguments: Value) -> Vec<Result<ResponseEvent, ClientError>> {
+    vec![
+        Ok(ResponseEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            thought_signature: None,
+        }),
+        Ok(ResponseEvent::Done(StopReason::ToolUse)),
+    ]
+}
+
+struct AgentTestBuilder<'a> {
+    cwd: &'a Path,
+    wire: Option<Arc<dyn Wire>>,
+    tools: Option<Arc<ToolRegistry>>,
+    config: AgentConfig,
+}
+
+impl<'a> AgentTestBuilder<'a> {
+    fn new(cwd: &'a Path) -> Self {
+        Self {
+            cwd,
+            wire: None,
+            tools: None,
+            config: AgentConfig::new("mock-model"),
+        }
+    }
+
+    fn wire(mut self, wire: Arc<dyn Wire>) -> Self {
+        self.wire = Some(wire);
+        self
+    }
+
+    fn default_tools(self) -> Self {
+        self.tools(ToolRegistry::with_defaults())
+    }
+
+    fn tools(self, tools: ToolRegistry) -> Self {
+        self.tools_arc(Arc::new(tools))
+    }
+
+    fn tools_arc(mut self, tools: Arc<ToolRegistry>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    fn config(mut self, config: AgentConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    fn model(mut self, model: impl Into<String>) -> Self {
+        self.config.model = model.into();
+        self
+    }
+
+    fn max_turns(mut self, max_turns: usize) -> Self {
+        self.config.max_turns = max_turns;
+        self
+    }
+
+    fn system(mut self, system: impl Into<String>) -> Self {
+        self.config.system = Some(system.into());
+        self
+    }
+
+    fn build(self) -> Agent {
+        Agent::new(
+            self.wire
+                .unwrap_or_else(|| Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>),
+            self.tools.unwrap_or_else(|| Arc::new(ToolRegistry::new())),
+            ToolContext::new(self.cwd),
+            self.config,
+        )
+    }
+}
+
 fn empty_agent(cwd: &Path) -> Agent {
-    Agent::new(
-        Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(cwd),
-        AgentConfig::new("mock-model"),
-    )
+    AgentTestBuilder::new(cwd).build()
 }
 
 fn seeded_session_store(
