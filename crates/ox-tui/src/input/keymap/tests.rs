@@ -2,50 +2,27 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::config::{KeyBindingValue, KeybindingsConfig};
 
 use super::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
+use crate::test_support::{ctrl, key, shift, super_key};
 
 #[test]
 fn default_keymap_maps_core_bindings_and_reserves_esc() {
     let keymap = Keymap::default();
     let expected = [
-        (KeyCode::Char('c'), KeyModifiers::CONTROL, CommandId::Quit),
-        (
-            KeyCode::Char('d'),
-            KeyModifiers::CONTROL,
-            CommandId::QuitIfEmpty,
-        ),
-        (
-            KeyCode::Char('l'),
-            KeyModifiers::CONTROL,
-            CommandId::ClearScreen,
-        ),
-        (
-            KeyCode::Char('o'),
-            KeyModifiers::CONTROL,
-            CommandId::ToggleExpand,
-        ),
-        (KeyCode::Esc, KeyModifiers::NONE, CommandId::DismissOverlay),
-        (
-            KeyCode::Char('P'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-            CommandId::OpenPalette,
-        ),
-        (
-            KeyCode::Enter,
-            KeyModifiers::CONTROL,
-            CommandId::SteerInterrupt,
-        ),
-        (
-            KeyCode::Char('p'),
-            KeyModifiers::SUPER | KeyModifiers::SHIFT,
-            CommandId::OpenPalette,
-        ),
+        (ctrl('c'), CommandId::Quit),
+        (ctrl('d'), CommandId::QuitIfEmpty),
+        (ctrl('l'), CommandId::ClearScreen),
+        (ctrl('o'), CommandId::ToggleExpand),
+        (key(KeyCode::Esc), CommandId::DismissOverlay),
+        (ctrl(shift('P')), CommandId::OpenPalette),
+        (ctrl(KeyCode::Enter), CommandId::SteerInterrupt),
+        (super_key(shift('p')), CommandId::OpenPalette),
     ];
 
-    for (code, modifiers, command) in expected {
+    for (event, command) in expected {
         assert_eq!(
-            keymap.resolve(&KeyEvent::new(code, modifiers)),
+            keymap.resolve(&event),
             Some(command),
-            "expected ({code:?}, {modifiers:?}) -> {command:?}"
+            "expected {event:?} -> {command:?}"
         );
     }
 }
@@ -55,16 +32,10 @@ fn bind_and_unbind_override_defaults() {
     let mut keymap = Keymap::default();
     let chord = KeyChord::ctrl('q');
     keymap.bind(chord, CommandId::Quit);
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
-        Some(CommandId::Quit)
-    );
+    assert_eq!(keymap.resolve(&ctrl('q')), Some(CommandId::Quit));
 
     keymap.unbind(&chord);
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(keymap.resolve(&ctrl('q')), None);
 }
 
 #[test]
@@ -221,6 +192,17 @@ fn default_keymap_maps_undo_redo_history_and_scroll_chords() {
 fn key_chord_parses_and_formats_canonically() {
     assert_eq!(KeyChord::ctrl('Q'), KeyChord::ctrl('q'));
     assert_eq!(KeyChord::alt('X'), KeyChord::alt('x'));
+    assert_eq!(
+        KeyChord::plain(KeyCode::Char('P')).with_ctrl().with_shift(),
+        KeyChord::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        )
+    );
+    assert_eq!(
+        KeyChord::plain(KeyCode::Char('Z')).with_super().with_alt(),
+        KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER | KeyModifiers::ALT)
+    );
 
     let cases = [
         ("ctrl+q", KeyChord::ctrl('q'), "Ctrl+Q"),
@@ -324,14 +306,8 @@ fn from_config_overrides_unbinds_and_validates() {
     );
 
     let keymap = Keymap::from_config(&config).expect("valid config");
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-        None
-    );
-    assert_eq!(
-        keymap.resolve(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)),
-        Some(CommandId::Quit)
-    );
+    assert_eq!(keymap.resolve(&ctrl('c')), None);
+    assert_eq!(keymap.resolve(&ctrl('q')), Some(CommandId::Quit));
     assert_eq!(keymap.chords_for(CommandId::ToggleExpand), []);
     assert_eq!(
         keymap.chords_for(CommandId::OpenPalette),

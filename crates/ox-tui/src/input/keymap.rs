@@ -71,6 +71,34 @@ impl KeyChord {
     pub const fn alt(ch: char) -> Self {
         Self::new(KeyCode::Char(ch), KeyModifiers::ALT)
     }
+
+    const fn with_modifier(self, modifier: KeyModifiers) -> Self {
+        Self::new(self.code, self.modifiers.union(modifier))
+    }
+
+    /// Returns a copy of this chord with `Ctrl` added.
+    #[must_use]
+    pub const fn with_ctrl(self) -> Self {
+        self.with_modifier(KeyModifiers::CONTROL)
+    }
+
+    /// Returns a copy of this chord with `Alt` added.
+    #[must_use]
+    pub const fn with_alt(self) -> Self {
+        self.with_modifier(KeyModifiers::ALT)
+    }
+
+    /// Returns a copy of this chord with `Shift` added.
+    #[must_use]
+    pub const fn with_shift(self) -> Self {
+        self.with_modifier(KeyModifiers::SHIFT)
+    }
+
+    /// Returns a copy of this chord with `Super` (`Cmd`/`Win`) added.
+    #[must_use]
+    pub const fn with_super(self) -> Self {
+        self.with_modifier(KeyModifiers::SUPER)
+    }
 }
 
 impl From<&KeyEvent> for KeyChord {
@@ -559,22 +587,22 @@ fn bind_default_cursor(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Cursor: word
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Left, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Left).with_ctrl(),
         CommandId::MoveWordLeft,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Left, KeyModifiers::ALT),
+        KeyChord::plain(KeyCode::Left).with_alt(),
         CommandId::MoveWordLeft,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Right, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Right).with_ctrl(),
         CommandId::MoveWordRight,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Right, KeyModifiers::ALT),
+        KeyChord::plain(KeyCode::Right).with_alt(),
         CommandId::MoveWordRight,
     );
 
@@ -587,7 +615,7 @@ fn bind_default_cursor(bindings: &mut HashMap<KeySequence, CommandId>) {
     insert_chord(bindings, KeyChord::ctrl('a'), CommandId::MoveLineStart);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Left, KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Left).with_super(),
         CommandId::MoveLineStart,
     );
     insert_chord(
@@ -598,27 +626,27 @@ fn bind_default_cursor(bindings: &mut HashMap<KeySequence, CommandId>) {
     insert_chord(bindings, KeyChord::ctrl('e'), CommandId::MoveLineEnd);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Right, KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Right).with_super(),
         CommandId::MoveLineEnd,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Home, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Home).with_ctrl(),
         CommandId::MoveCursorHome,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Up, KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Up).with_super(),
         CommandId::MoveCursorHome,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::End, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::End).with_ctrl(),
         CommandId::MoveCursorEnd,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Down, KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Down).with_super(),
         CommandId::MoveCursorEnd,
     );
 }
@@ -637,29 +665,29 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Backspace).with_ctrl(),
         CommandId::KillWordLeft,
     );
     insert_chord(bindings, KeyChord::ctrl('w'), CommandId::KillWordLeft);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Backspace, KeyModifiers::ALT),
+        KeyChord::plain(KeyCode::Backspace).with_alt(),
         CommandId::KillWordLeft,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Delete, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Delete).with_ctrl(),
         CommandId::KillWordRight,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Delete, KeyModifiers::ALT),
+        KeyChord::plain(KeyCode::Delete).with_alt(),
         CommandId::KillWordRight,
     );
     insert_chord(bindings, KeyChord::ctrl('u'), CommandId::KillToLineStart);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Backspace, KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Backspace).with_super(),
         CommandId::KillToLineStart,
     );
     insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
@@ -687,49 +715,37 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     insert_chord(bindings, KeyChord::plain(KeyCode::Enter), CommandId::Submit);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        KeyChord::plain(KeyCode::Enter).with_ctrl(),
         CommandId::SteerInterrupt,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        KeyChord::plain(KeyCode::Enter).with_shift(),
         CommandId::InsertNewline,
     );
     insert_chord(bindings, KeyChord::ctrl('j'), CommandId::InsertNewline);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Enter, KeyModifiers::ALT),
+        KeyChord::plain(KeyCode::Enter).with_alt(),
         CommandId::InsertNewline,
     );
 }
 
 fn bind_default_undo_redo(bindings: &mut HashMap<KeySequence, CommandId>) {
     insert_chord(bindings, KeyChord::ctrl('_'), CommandId::Undo);
-    insert_chord(
-        bindings,
-        KeyChord::new(
-            KeyCode::Char('-'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        ),
-        CommandId::Undo,
-    );
+    insert_chord(bindings, KeyChord::ctrl('-').with_shift(), CommandId::Undo);
     insert_chord(bindings, KeyChord::alt('z'), CommandId::Undo);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Char('z'), KeyModifiers::SUPER),
+        KeyChord::plain(KeyCode::Char('z')).with_super(),
         CommandId::Undo,
     );
+    insert_chord(bindings, KeyChord::alt('z').with_shift(), CommandId::Redo);
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Char('z'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        CommandId::Redo,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::new(
-            KeyCode::Char('z'),
-            KeyModifiers::SUPER | KeyModifiers::SHIFT,
-        ),
+        KeyChord::plain(KeyCode::Char('z'))
+            .with_super()
+            .with_shift(),
         CommandId::Redo,
     );
 }
@@ -738,12 +754,12 @@ fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Transcript scroll
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Up, KeyModifiers::SHIFT),
+        KeyChord::plain(KeyCode::Up).with_shift(),
         CommandId::ScrollUp,
     );
     insert_chord(
         bindings,
-        KeyChord::new(KeyCode::Down, KeyModifiers::SHIFT),
+        KeyChord::plain(KeyCode::Down).with_shift(),
         CommandId::ScrollDown,
     );
     insert_chord(
@@ -760,18 +776,14 @@ fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
     // Session and app
     insert_chord(
         bindings,
-        KeyChord::new(
-            KeyCode::Char('p'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-        ),
+        KeyChord::ctrl('p').with_shift(),
         CommandId::OpenPalette,
     );
     insert_chord(
         bindings,
-        KeyChord::new(
-            KeyCode::Char('p'),
-            KeyModifiers::SUPER | KeyModifiers::SHIFT,
-        ),
+        KeyChord::plain(KeyCode::Char('p'))
+            .with_super()
+            .with_shift(),
         CommandId::OpenPalette,
     );
     insert_chord(bindings, KeyChord::ctrl('g'), CommandId::OpenEditor);

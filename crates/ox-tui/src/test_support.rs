@@ -7,13 +7,57 @@ use ratatui::text::Line;
 
 use crate::app::App;
 
-pub(crate) fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
+pub(crate) trait IntoKeyEvent {
+    fn into_key_event(self) -> KeyEvent;
+}
+
+impl IntoKeyEvent for KeyEvent {
+    fn into_key_event(self) -> KeyEvent {
+        self
+    }
+}
+
+impl IntoKeyEvent for KeyCode {
+    fn into_key_event(self) -> KeyEvent {
+        KeyEvent::new(self, KeyModifiers::NONE)
+    }
+}
+
+impl IntoKeyEvent for char {
+    fn into_key_event(self) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(self), KeyModifiers::NONE)
+    }
+}
+
+pub(crate) fn key(k: impl IntoKeyEvent) -> KeyEvent {
+    k.into_key_event()
+}
+
+fn with_modifier(k: impl IntoKeyEvent, modifier: KeyModifiers) -> KeyEvent {
+    let mut event = k.into_key_event();
+    event.modifiers |= modifier;
+    event
+}
+
+pub(crate) fn ctrl(k: impl IntoKeyEvent) -> KeyEvent {
+    with_modifier(k, KeyModifiers::CONTROL)
+}
+
+pub(crate) fn alt(k: impl IntoKeyEvent) -> KeyEvent {
+    with_modifier(k, KeyModifiers::ALT)
+}
+
+pub(crate) fn shift(k: impl IntoKeyEvent) -> KeyEvent {
+    with_modifier(k, KeyModifiers::SHIFT)
+}
+
+pub(crate) fn super_key(k: impl IntoKeyEvent) -> KeyEvent {
+    with_modifier(k, KeyModifiers::SUPER)
 }
 
 pub(crate) fn type_text(app: &mut App, text: &str) {
     for ch in text.chars() {
-        app.handle_key(key(KeyCode::Char(ch)));
+        app.handle_key(key(ch));
     }
 }
 

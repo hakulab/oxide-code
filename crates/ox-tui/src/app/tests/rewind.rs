@@ -1,10 +1,10 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{ctrl, key, type_text};
+use super::{alt, ctrl, key, shift, type_text};
 
 const LONG_SECOND_PROMPT: &str =
     "second turn prompt with enough words to exceed sixty characters easily";
@@ -161,36 +161,24 @@ fn fullscreen_rewind_navigates_turns_and_scrolls_viewport() {
 
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 1);
-    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
+    assert_eq!(app.handle_key(key('k')), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 0);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 0);
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 1);
-    assert_eq!(app.handle_key(key(KeyCode::Char('j'))), None);
+    assert_eq!(app.handle_key(key('j')), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 2);
     assert_eq!(app.handle_key(key(KeyCode::BackTab)), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 1);
     assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
     assert_eq!(rewind_selected_and_scroll(&app).0, 2);
 
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
-        None
-    );
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
-        None
-    );
+    assert_eq!(app.handle_key(shift(KeyCode::Up)), None);
+    assert_eq!(app.handle_key(shift(KeyCode::Up)), None);
     assert_eq!(rewind_selected_and_scroll(&app).1, 2);
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
-        None
-    );
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
-        None
-    );
+    assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
+    assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
     assert_eq!(rewind_selected_and_scroll(&app).1, 0);
 }
 
@@ -215,10 +203,7 @@ fn fullscreen_rewind_f_forks_selected_turn_and_prefills_composer() {
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(
-        app.handle_key(key(KeyCode::Char('f'))),
-        Some(AppAction::Fork(Some(1)))
-    );
+    assert_eq!(app.handle_key(key('f')), Some(AppAction::Fork(Some(1))));
     assert!(app.fullscreen().is_none());
     assert_eq!(app.input(), "second turn");
 }
@@ -239,15 +224,15 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(rewind_viewport_state(&app), (1, 0, true));
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Up));
     app.handle_key(key(KeyCode::PageUp));
     app.handle_key(ctrl('o'));
     assert_eq!(rewind_viewport_state(&app), (1, 0, true));
     assert!(!app.expanded());
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+    app.handle_key(alt('k'));
     assert_eq!(rewind_viewport_state(&app), (1, 1, false));
-    app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+    app.handle_key(alt('j'));
     assert_eq!(rewind_viewport_state(&app), (1, 0, false));
 
     app.handle_key(ctrl('b'));
@@ -280,15 +265,15 @@ fn fullscreen_rewind_ignores_unbound_viewport_keys() {
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Up));
+    app.handle_key(shift(KeyCode::Down));
     app.handle_key(key(KeyCode::PageUp));
     app.handle_key(key(KeyCode::PageDown));
     app.handle_key(ctrl('o'));
     assert_eq!(rewind_viewport_state(&app), (1, 0, true));
     assert!(!app.expanded());
 
-    app.handle_key(key(KeyCode::Char('k')));
+    app.handle_key(key('k'));
     assert_eq!(rewind_viewport_state(&app).0, 0);
     app.handle_key(key(KeyCode::Esc));
     assert!(app.fullscreen().is_none());

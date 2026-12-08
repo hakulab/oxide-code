@@ -160,7 +160,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
     assert_eq!(popup_app.active_trigger().unwrap().selected, first);
 
     // Non-blocking typing narrows the popup.
-    popup_app.handle_key(key(KeyCode::Char('h')));
+    popup_app.handle_key(key('h'));
     assert_eq!(popup_app.input(), "/h");
     assert!(popup_app.active_trigger().is_some());
 
@@ -169,7 +169,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
     assert!(popup_app.active_trigger().is_none());
 
     // Re-open popup then call set_input -> clears active_trigger cleanly without panic.
-    popup_app.handle_key(key(KeyCode::Char('e')));
+    popup_app.handle_key(key('e'));
     assert!(popup_app.active_trigger().is_some());
     popup_app.set_input("x".into());
     assert!(popup_app.active_trigger().is_none());

@@ -512,11 +512,11 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::KeyCode;
 
     use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
     use crate::input::keymap::CommandId;
-    use crate::test_support::key;
+    use crate::test_support::{alt, ctrl, key};
 
     #[test]
     fn select_filters_navigates_and_picks_item() {
@@ -534,8 +534,8 @@ mod tests {
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
 
         // Filter to "gpt"
-        overlay.handle_key(key(KeyCode::Char('g')));
-        overlay.handle_key(key(KeyCode::Char('p')));
+        overlay.handle_key(key('g'));
+        overlay.handle_key(key('p'));
         assert_eq!(overlay.filtered_items(), vec!["gpt-6.2"]);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
@@ -565,11 +565,11 @@ mod tests {
             Some(OverlayOutcome::Confirmed(false))
         );
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Char('y'))),
+            overlay.handle_key(key('y')),
             Some(OverlayOutcome::Confirmed(true))
         );
         assert_eq!(
-            overlay.handle_key(key(KeyCode::Char('n'))),
+            overlay.handle_key(key('n')),
             Some(OverlayOutcome::Confirmed(false))
         );
     }
@@ -577,10 +577,10 @@ mod tests {
     #[test]
     fn input_edits_utf8_and_submits() {
         let mut overlay = Overlay::input("Rename");
-        overlay.handle_key(key(KeyCode::Char('a')));
-        overlay.handle_key(key(KeyCode::Char('é')));
+        overlay.handle_key(key('a'));
+        overlay.handle_key(key('é'));
         overlay.handle_key(key(KeyCode::Left));
-        overlay.handle_key(key(KeyCode::Char('b')));
+        overlay.handle_key(key('b'));
         overlay.handle_key(key(KeyCode::Home));
         overlay.handle_key(key(KeyCode::Delete));
         overlay.handle_key(key(KeyCode::End));
@@ -595,15 +595,15 @@ mod tests {
     fn input_supports_readline_chords_and_ignores_unbound_alt() {
         let mut overlay = Overlay::input("Prompt");
         for ch in "one two three".chars() {
-            overlay.handle_key(key(KeyCode::Char(ch)));
+            overlay.handle_key(key(ch));
         }
 
         // Unbound Alt+x must not insert `'x'`.
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        overlay.handle_key(alt('x'));
         // Move to start, forward one word, then kill to line end.
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        overlay.handle_key(ctrl('a'));
+        overlay.handle_key(alt('f'));
+        overlay.handle_key(ctrl('k'));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Submitted("one".into()))
@@ -611,14 +611,14 @@ mod tests {
 
         // Append more text, move word left, kill word right, kill word left, kill to line start.
         for ch in " two three".chars() {
-            overlay.handle_key(key(KeyCode::Char(ch)));
+            overlay.handle_key(key(ch));
         }
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        overlay.handle_key(ctrl('e'));
+        overlay.handle_key(ctrl('w'));
+        overlay.handle_key(alt('b'));
+        overlay.handle_key(alt('d'));
+        overlay.handle_key(ctrl('f'));
+        overlay.handle_key(ctrl('u'));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Submitted(String::new()))
@@ -633,12 +633,12 @@ mod tests {
         );
 
         // Unbound Alt+x must not modify the filter.
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        overlay.handle_key(alt('x'));
         assert_eq!(overlay.filtered_items(), vec!["alpha", "beta", "gamma"]);
 
         // Ctrl+R cycles through matches and wraps around.
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        overlay.handle_key(ctrl('r'));
+        overlay.handle_key(ctrl('r'));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Selected {
@@ -646,7 +646,7 @@ mod tests {
                 value: "gamma".into(),
             })
         );
-        overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        overlay.handle_key(ctrl('r'));
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Selected {
@@ -656,12 +656,9 @@ mod tests {
         );
 
         // Ctrl+R on an empty filter result is a safe no-op.
-        overlay.handle_key(key(KeyCode::Char('z')));
+        overlay.handle_key(key('z'));
         assert_eq!(overlay.filtered_items(), [] as [&str; 0]);
-        assert_eq!(
-            overlay.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
-            None
-        );
+        assert_eq!(overlay.handle_key(ctrl('r')), None);
     }
 
     #[test]
@@ -692,14 +689,8 @@ mod tests {
 
         // Navigate with Down / Ctrl+N and Up / Ctrl+P.
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
-        assert_eq!(
-            overlay.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
-            None
-        );
-        assert_eq!(
-            overlay.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
-            None
-        );
+        assert_eq!(overlay.handle_key(ctrl('n')), None);
+        assert_eq!(overlay.handle_key(ctrl('p')), None);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::PaletteSelected(PaletteTarget::KeyAction(
@@ -709,7 +700,7 @@ mod tests {
 
         // Typing resets selection and filters by shortcut, name, or description.
         for ch in "ctrl+l".chars() {
-            overlay.handle_key(key(KeyCode::Char(ch)));
+            overlay.handle_key(key(ch));
         }
         assert_eq!(overlay.filtered_palette_entries().len(), 1);
         assert_eq!(
