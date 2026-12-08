@@ -236,7 +236,7 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
 }
 
 #[test]
-fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
+fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
     struct SizedDeferredTool {
         name: &'static str,
         description: String,

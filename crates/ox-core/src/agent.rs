@@ -529,8 +529,17 @@ impl LoopState {
     }
 }
 
-fn is_cancelled(token: Option<&CancellationToken>) -> bool {
-    token.is_some_and(CancellationToken::is_cancelled)
+async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option<Vec<Message>> {
+    let Some(resolver) = &ctx.runtime.attachment_resolver else {
+        return Some(messages.to_vec());
+    };
+    match resolver.resolve_messages(messages).await {
+        Ok(wire_messages) => Some(wire_messages),
+        Err(err) => {
+            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
+            None
+        }
+    }
 }
 
 fn build_turn_request(
@@ -548,17 +557,8 @@ fn build_turn_request(
     }
 }
 
-async fn resolve_wire_messages(ctx: &RunContext, messages: &[Message]) -> Option<Vec<Message>> {
-    let Some(resolver) = &ctx.runtime.attachment_resolver else {
-        return Some(messages.to_vec());
-    };
-    match resolver.resolve_messages(messages).await {
-        Ok(wire_messages) => Some(wire_messages),
-        Err(err) => {
-            _ = ctx.tx.send(AgentEvent::Error(err.to_string()));
-            None
-        }
-    }
+fn is_cancelled(token: Option<&CancellationToken>) -> bool {
+    token.is_some_and(CancellationToken::is_cancelled)
 }
 
 pub(super) fn append_system_context(system: &mut Option<String>, ctx: &str) {

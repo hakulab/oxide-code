@@ -145,9 +145,11 @@ async fn read_bounded_tail<R: AsyncRead + Unpin>(
             continue;
         }
         if slice.len() >= limit {
+            if !buf.is_empty() || slice.len() > limit {
+                truncated = true;
+            }
             buf.clear();
             buf.extend(&slice[slice.len() - limit..]);
-            truncated = true;
         } else {
             let overflow = (buf.len() + slice.len()).saturating_sub(limit);
             if overflow > 0 {
@@ -373,6 +375,10 @@ mod tests {
         let (small, small_truncated) = read_bounded_tail(b"hello".as_slice(), 10).await.unwrap();
         assert_eq!(small, b"hello");
         assert!(!small_truncated);
+
+        let (exact, exact_truncated) = read_bounded_tail(b"hello".as_slice(), 5).await.unwrap();
+        assert_eq!(exact, b"hello");
+        assert!(!exact_truncated);
 
         let mut data = vec![b'x'; 20_000];
         data.extend_from_slice(b"TAIL_END");
