@@ -54,60 +54,6 @@
         };
 
         # ------------------------------------------------------------------------------------------
-        # Packages
-        # ------------------------------------------------------------------------------------------
-        mkPackage =
-          {
-            pname,
-            description,
-            buildInputs ? [ ],
-          }:
-          rustPlatform.buildRustPackage {
-            inherit pname version buildInputs;
-            src = pkgs.lib.cleanSource ./.;
-            cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [
-              "-p"
-              pname
-            ];
-            nativeBuildInputs = pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ];
-            # Tests run in CI via cargo test.
-            doCheck = false;
-            meta = {
-              inherit description;
-              homepage = "https://github.com/hakulab/oxide-code";
-              license = pkgs.lib.licenses.mit;
-              mainProgram = pname;
-            };
-          };
-
-        ox = mkPackage {
-          pname = "ox";
-          description = "Minimal Rust core AI coding agent harness";
-          buildInputs = [
-            pkgs.aws-lc
-            pkgs.sqlite
-          ];
-        };
-
-        ox-plugin-compaction = mkPackage {
-          pname = "ox-plugin-compaction";
-          description = "Conversation compaction plugin for oxide-code";
-        };
-
-        ox-plugin-mcp = mkPackage {
-          pname = "ox-plugin-mcp";
-          description = "MCP bridge plugin for oxide-code";
-          buildInputs = [ pkgs.aws-lc ];
-        };
-
-        ox-plugin-stats = mkPackage {
-          pname = "ox-plugin-stats";
-          description = "Usage statistics (/stats) plugin for oxide-code";
-          buildInputs = [ pkgs.sqlite ];
-        };
-
-        # ------------------------------------------------------------------------------------------
         # Pre-commit Hooks
         # ------------------------------------------------------------------------------------------
         dk = devkit.lib.mkLib pkgs;
@@ -153,14 +99,13 @@
         # ------------------------------------------------------------------------------------------
         # Packages
         # ------------------------------------------------------------------------------------------
-        packages = {
-          default = ox;
+        packages = import ./nix/packages.nix {
           inherit
-            ox
-            ox-plugin-compaction
-            ox-plugin-mcp
-            ox-plugin-stats
+            pkgs
+            rustPlatform
+            version
             ;
+          src = pkgs.lib.cleanSource ./.;
         };
 
         # ------------------------------------------------------------------------------------------
@@ -215,14 +160,8 @@
       # --------------------------------------------------------------------------------------------
       # Overlays
       # --------------------------------------------------------------------------------------------
-      overlays.default = _final: prev: {
-        inherit (self.packages.${prev.stdenv.hostPlatform.system})
-          ox
-          ox-plugin-compaction
-          ox-plugin-mcp
-          ox-plugin-stats
-          ;
-      };
+      overlays.default =
+        _final: prev: builtins.removeAttrs self.packages.${prev.stdenv.hostPlatform.system} [ "default" ];
 
       # --------------------------------------------------------------------------------------------
       # Home Manager Modules
