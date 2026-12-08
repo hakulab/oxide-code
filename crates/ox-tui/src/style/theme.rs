@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::config::SegmentStyle;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
@@ -534,23 +533,6 @@ pub struct RenderCtx<'a> {
     pub expanded: bool,
 }
 
-/// Resolves a [`SegmentStyle`] into a Ratatui [`Style`], ignoring unrecognized color strings.
-#[must_use]
-pub(crate) fn resolve_segment_style(spec: &SegmentStyle) -> Style {
-    let mut style = Style::default();
-    if let Some(fg) = spec.fg.as_deref().and_then(|raw| parse_color(raw).ok()) {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = spec.bg.as_deref().and_then(|raw| parse_color(raw).ok()) {
-        style = style.bg(bg);
-    }
-    style = apply_modifier(style, Modifier::BOLD, spec.bold);
-    style = apply_modifier(style, Modifier::ITALIC, spec.italic);
-    style = apply_modifier(style, Modifier::DIM, spec.dim);
-    style = apply_modifier(style, Modifier::UNDERLINED, spec.underlined);
-    style
-}
-
 fn apply_optional_style(target: &mut Style, spec: Option<&StyleSpec>) -> Result<()> {
     if let Some(spec) = spec {
         *target = apply_style_spec(*target, spec)?;
@@ -628,12 +610,11 @@ fn parse_color(raw: &str) -> Result<Color> {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use ox_core::config::SegmentStyle;
     use ratatui::style::{Color, Modifier};
 
     use super::{
         MarkdownThemePatch, RenderCtx, StatusLineThemePatch, StyleSpec, Theme, ThemePatch,
-        parse_color, resolve_segment_style,
+        parse_color,
     };
 
     #[test]
@@ -840,21 +821,6 @@ mod tests {
         let merged_model = theme.statusline.model.expect("merged model override");
         assert_eq!(merged_model.bg, Some(Color::Rgb(0xcb, 0xa6, 0xf7)));
         assert!(merged_model.add_modifier.contains(Modifier::ITALIC));
-
-        // resolve_segment_style resolves valid colors and ignores unrecognized color names.
-        let resolved = resolve_segment_style(&SegmentStyle {
-            fg: Some("#ff00aa".into()),
-            bg: Some("not-a-color".into()),
-            bold: Some(true),
-            dim: Some(false),
-            italic: None,
-            underlined: Some(true),
-        });
-        assert_eq!(resolved.fg, Some(Color::Rgb(0xff, 0x00, 0xaa)));
-        assert_eq!(resolved.bg, None);
-        assert!(resolved.add_modifier.contains(Modifier::BOLD));
-        assert!(resolved.add_modifier.contains(Modifier::UNDERLINED));
-        assert!(resolved.sub_modifier.contains(Modifier::DIM));
     }
 
     #[test]

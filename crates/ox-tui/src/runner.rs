@@ -237,6 +237,7 @@ impl BackgroundSenders {
 
 struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C> {
     terminal: &'ctx mut Terminal<B>,
+    terminal_width: &'ctx mut u16,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
     handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C>,
@@ -295,6 +296,7 @@ where
     W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
+    let mut terminal_width = terminal.size()?.width;
     let mut active_turn = ActiveTurn {
         stream: None,
         steering: None,
@@ -314,7 +316,7 @@ where
         sync_spinner_interval(app.needs_spinner(), &mut spinner_tick);
 
         if needs_redraw {
-            refresher.poll_refresh(app);
+            refresher.poll_refresh(app, terminal_width);
             draw_synchronized(terminal, app)?;
             needs_redraw = false;
             redraw_pending = false;
@@ -324,10 +326,12 @@ where
             break;
         }
 
+        let statusline_debounce = refresher.debounce_deadline();
         tokio::select! {
             maybe_event = events.next() => {
                 let mut ctx = LoopContext {
                     terminal,
+                    terminal_width: &mut terminal_width,
                     app,
                     active_turn: &mut active_turn,
                     handlers: &mut handlers,
@@ -389,21 +393,27 @@ where
                 needs_redraw = true;
             }
 
-            Some(output) = refresher.external_rx.recv(), if refresher.external_in_flight => {
-                refresher.external_in_flight = false;
-                app.set_external_statusline(output);
-                needs_redraw = true;
+            Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
+                if app.statusline_lines() != lines.as_slice() {
+                    app.set_statusline_lines(lines);
+                    needs_redraw = true;
+                }
+                refresher.complete_in_flight();
             }
 
-            Some((cmd, output)) = refresher.segment_rx.recv(), if refresher.segments_in_flight > 0 => {
-                refresher.segments_in_flight = refresher.segments_in_flight.saturating_sub(1);
-                app.set_command_segment_output(cmd, output);
-                needs_redraw = true;
+            () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {
+                refresher.flush_resize_debounce();
             }
         }
     }
 
     Ok(())
+}
+
+async fn sleep_until_optional(deadline: Option<Instant>) {
+    if let Some(at) = deadline {
+        tokio::time::sleep_until(at).await;
+    }
 }
 
 async fn handle_terminal_event<'a, B, F, R, E, K, W, C>(
@@ -440,6 +450,11 @@ where
 
         Event::Paste(text) => {
             ctx.app.handle_paste(text);
+            Ok(LoopControl::Continue)
+        }
+
+        Event::Resize(width, _) => {
+            *ctx.terminal_width = width;
             Ok(LoopControl::Continue)
         }
 

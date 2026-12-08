@@ -18,6 +18,7 @@ description: Workspace layout, dependency boundaries, and out-of-process extensi
 | `plugins/ox-plugin-compaction` | Conversation compaction plugin communicating with `ox-core` over stdio JSON-RPC.                                  |
 | `plugins/ox-plugin-mcp`        | MCP bridge plugin communicating with `ox-core` over stdio JSON-RPC.                                               |
 | `plugins/ox-plugin-stats`      | `/stats` usage statistics plugin communicating with `ox-core` over stdio JSON-RPC.                                |
+| `plugins/ox-plugin-statusline` | Bundled TUI statusline renderer running as a shared Unix-socket daemon or stdio JSON-RPC child.                   |
 
 ## Dependency Boundaries
 
@@ -31,7 +32,9 @@ flowchart LR
   ox["crates/ox"] --> ox_tui["crates/ox-tui"] --> ox_core["crates/ox-core"]
   ox --> ox_acp["crates/ox-acp"] --> ox_core
   ox --> ox_core
+  ox --> ox_jsonrpc
   ox_core --> ox_jsonrpc["crates/ox-jsonrpc"]
+  ox_tui --> ox_jsonrpc
   ox_acp --> ox_jsonrpc
   ox_core -. "stdio JSON-RPC" .-> compaction["plugins/ox-plugin-compaction"]
   compaction --> ox_jsonrpc
@@ -39,11 +42,13 @@ flowchart LR
   mcp --> ox_jsonrpc
   ox_core -. "stdio JSON-RPC" .-> stats["plugins/ox-plugin-stats"]
   stats --> ox_jsonrpc
+  ox_tui -. "Unix socket / stdio JSON-RPC" .-> statusline["plugins/ox-plugin-statusline"]
+  statusline --> ox_jsonrpc
   ox_tui -. "dev" .-> ox_tui_svg["crates/ox-tui-svg"]
 ```
 
 - `ox` is the only crate that parses CLI flags and bootstraps the runtime.
-- `ox-tui` depends on `ox-core` for domain types, events, and commands. It does not perform direct network I/O or CLI parsing.
+- `ox-tui` depends on `ox-core` for domain types, events, and commands, and `ox-jsonrpc` to talk to `ox-plugin-statusline`. It does not perform direct network I/O or CLI parsing.
 - `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
 - `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
 - `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox-core`, `ox-acp`, and the plugins under `plugins/`.

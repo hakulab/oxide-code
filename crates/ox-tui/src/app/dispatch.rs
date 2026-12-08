@@ -539,7 +539,7 @@ impl App {
                 self.last_click = None;
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
-                    Some(HitTarget::TranscriptToggleExpand | HitTarget::StatuslineToggleExpand) => {
+                    Some(HitTarget::TranscriptToggleExpand) => {
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     Some(HitTarget::AttachmentChip(idx))

@@ -23,10 +23,7 @@ pub use compaction::{
 pub use keybindings::{KeyBindingValue, KeybindingsConfig};
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
-pub use statusline::{
-    ContextThresholds, SegmentStyle, StatusLineConfig, StatusLineStyle, StatusSegment,
-    StatusSegmentKind, StatusSegmentRef,
-};
+pub use statusline::StatusLineConfig;
 pub use tui::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
     TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,

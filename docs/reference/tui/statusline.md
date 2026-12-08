@@ -1,18 +1,27 @@
 ---
 title: Statusline
-description: Built-in configurable statusline segments, styles, and external command mode.
+description: Bundled ox-plugin-statusline daemon, configurable segments and styles, and one-shot external command mode.
 ---
 
-The `ox` TUI renders a statusline at the bottom of the screen in one of two modes: single-row built-in configurable segments (the default) or external command replacement (up to four rows).
+The `ox` TUI delegates statusline rendering out of process to the bundled `ox-plugin-statusline` plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal; if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
 
-## Built-in Segment Mode
+## Shared Daemon Architecture
 
-By default, the statusline renders rounded pill badges split into left and right groups:
+On Unix systems, `ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket rather than spawning one plugin process per terminal:
+
+- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache for command segments such as `git branch`.
+- **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients.
+- **Socket path resolution**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `$TMPDIR/ox-<uid>/statusline.sock`.
+- **Automatic fallback**: If the Unix socket is unavailable (or on Windows), `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
+
+## Bundled Plugin Configuration
+
+By default, `ox-plugin-statusline` renders rounded pill badges split into left and right groups:
 
 - **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`).
 
-`StatusLineConfig` is deserialized from TOML by `ox-tui` and exposes `style`, `left`, and `right` fields so callers can choose a layout style and reorder or customize the bar.
+All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim to `ox-plugin-statusline` inside `StatusLineInput.config`.
 
 ### Layout Styles (`statusline.style`)
 
@@ -24,7 +33,7 @@ By default, the statusline renders rounded pill badges split into left and right
 | `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels           |
 | `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII)                           |
 
-### Built-in Segments
+### Segments
 
 | Segment                              | Description                                                |
 | ------------------------------------ | ---------------------------------------------------------- |
@@ -38,6 +47,7 @@ By default, the statusline renders rounded pill badges split into left and right
 
 ```toml
 [statusline]
+enabled = true
 style = "pill"
 left = [
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7" },
@@ -51,7 +61,12 @@ warn_pct = 50
 error_pct = 80
 ```
 
-To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`](tui.md#tuichrome).
+To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`](tui.md#tuichrome). To hide the bar completely, set:
+
+```toml
+[statusline]
+enabled = false
+```
 
 ### Segment Colors and Styling
 
@@ -59,28 +74,36 @@ Segment styles resolve in three layers, from highest to lowest priority:
 
 1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes](themes.md#color-values).
 2. **Theme `[statusline]` defaults**: optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
-3. **Built-in layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
+3. **Layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-## External Command Mode
+## One-Shot External Command Mode
 
-Setting `command` on `StatusLineConfig` replaces the built-in layout with stdout from an external command, rendering up to 4 lines (dropping empty trailing lines) and sizing the statusline slot to match:
+Setting `command` under `[statusline]` runs that command on each state change instead of calling `ox-plugin-statusline`, rendering up to 4 stdout lines (dropping empty trailing lines) and sizing the statusline slot to match:
 
 ```toml
 [statusline]
 command = ["my-statusline", "--compact"]
 ```
 
-`ox` writes a JSON snapshot of the current TUI state to the command's stdin (`model.display_name` is omitted when empty, and `context.window_size` is `null` when the active model's window size is unknown):
+`ox` sends the same enriched `StatusLineInput` JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin (`model.display_name` is omitted when empty, `context.window_size` is `null` when unknown, and `expanded` is omitted when `false`):
 
 ```json
 {
   "cwd": "/path/to/repo",
   "model": { "id": "gemini-4-hydrogen", "display_name": "Gemini 4 Hydrogen" },
   "context": { "used_tokens": 12000, "window_size": 1048576 },
-  "status": "idle"
+  "status": "idle",
+  "width": 104,
+  "expanded": true,
+  "theme": {
+    "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
+    "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true }
+  },
+  "glyphs": { "nerd": true, "status_separator": " · " },
+  "config": { "style": "pill" }
 }
 ```
 
-Each stdout line is parsed with a built-in ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
+Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.

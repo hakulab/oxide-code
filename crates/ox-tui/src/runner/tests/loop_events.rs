@@ -23,7 +23,7 @@ use super::{
     run_loop_with_noop_handlers,
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
-use crate::render::statusline::{StatusLineConfig, StatusSegment};
+use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{buffer_text, ctrl, key};
 
 #[tokio::test]
@@ -168,49 +168,29 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
 #[tokio::test]
 async fn run_loop_updates_async_statusline_sources() {
     let ext_cmd = vec!["sh".into(), "-c".into(), "printf 'async-status-ok'".into()];
-    let seg_cmd = vec!["sh".into(), "-c".into(), "printf 'async-seg-ok'".into()];
+    let expected = "async-status-ok";
+    let mut app =
+        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(ext_cmd));
 
-    let cases = [
-        (
-            "external command",
-            StatusLineConfig::with_command(ext_cmd),
-            "async-status-ok",
-            None,
-        ),
-        (
-            "command segment",
-            StatusLineConfig::with_segments(vec![StatusSegment::Command(seg_cmd.clone())], vec![]),
-            "async-seg-ok",
-            Some(seg_cmd),
-        ),
-    ];
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| text.contains(expected));
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
-    for (name, status_cfg, expected, segment_cmd) in cases {
-        let mut app = App::new("gemini-4-hydrogen").with_statusline(status_cfg);
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should quit once statusline renders")
+    .expect("run_loop should succeed");
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-        let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| text.contains(expected));
-        let mut terminal = Terminal::new(backend).expect("create test terminal");
-        let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
-
-        tokio::time::timeout(
-            RUN_LOOP_TEST_TIMEOUT,
-            run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{name}: run_loop should quit once statusline renders"))
-        .unwrap_or_else(|err| panic!("{name}: run_loop failed: {err}"));
-
-        if let Some(cmd) = segment_cmd {
-            assert_eq!(
-                app.command_segment_outputs().get(&cmd).map(String::as_str),
-                Some(expected),
-                "{name}"
-            );
-        } else {
-            assert_eq!(app.external_statusline(), Some(expected), "{name}");
-        }
-    }
+    let rendered: String = app
+        .statusline_lines()
+        .iter()
+        .flat_map(|line| line.spans.iter().map(|s| s.content.as_ref()))
+        .collect();
+    assert_eq!(rendered, expected);
 }
 
 #[tokio::test]

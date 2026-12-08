@@ -20,7 +20,7 @@ use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
 use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
-use crate::render::statusline::{render_statusline_with_hits, statusline_height};
+use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -177,7 +177,7 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
-                render_statusline_with_hits(app, ctx, frame, area, &mut hits);
+                render_statusline(app, frame, area);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {

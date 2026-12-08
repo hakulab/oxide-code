@@ -6,6 +6,9 @@ mod demo_frames;
 #[path = "../tests/common/preview_scenes.rs"]
 mod preview_scenes;
 
+#[path = "../tests/common/statusline_helper.rs"]
+mod statusline_helper;
+
 use std::env;
 use std::fs;
 use std::path::PathBuf;
