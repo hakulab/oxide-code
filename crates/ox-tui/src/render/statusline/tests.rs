@@ -256,7 +256,6 @@ fn build_statusline_applies_default_and_custom_context_thresholds() {
         }
     }
 
-    // Serde defaults populate 50 / 80 when omitted
     let parsed: StatusLineConfig = toml::from_str("").expect("deserialize empty config");
     assert_eq!(parsed.context_thresholds, ContextThresholds::default());
 }
@@ -277,7 +276,6 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
     // Latest context fill is input + output + cache_read + cache_write = 55_000 (55%).
     assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 55%");
 
-    // A subsequent smaller turn replaces latest_context_tokens rather than accumulating.
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 19_000,
         output_tokens: 1_000,
@@ -287,7 +285,6 @@ fn build_statusline_uses_latest_turn_context_fill_and_resets_on_compaction() {
     assert_eq!(app.usage().input_tokens, 59_000);
     assert_eq!(context_span_text_and_style(&app, &theme).0, "Ctx: 20%");
 
-    // Compaction resets latest_context_tokens to 0.
     app.apply_agent_event(AgentEvent::Compacted {
         before_messages: 10,
         after_messages: 3,
@@ -311,7 +308,6 @@ fn build_statusline_supports_cached_command_segment_and_full_external_mode() {
     let uncached_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert_eq!(uncached_text.trim(), "");
 
-    // Once cached, rendering reads the cached first line without spawning a subprocess.
     app.set_command_segment_output(cmd, Some("custom-seg\nsecond-line".into()));
     let text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
     assert!(text.contains("custom-seg"));
@@ -377,7 +373,6 @@ fn build_statusline_parses_ansi_in_command_segments_unless_color_overridden() {
         }
     }
 
-    // Explicit fg or bg override strips ANSI SGR and applies the configured color instead.
     let styled_cmd = StatusSegment::Command(cmd.clone()).with_style(SegmentStyle {
         bg: Some("#a6e3a1".into()),
         ..SegmentStyle::default()
@@ -396,7 +391,6 @@ fn build_statusline_parses_ansi_in_command_segments_unless_color_overridden() {
     assert_eq!(main_span.style.bg, Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
     assert_eq!(main_span.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
 
-    // ANSI-only whitespace output renders as empty and is omitted.
     let mut empty_app = App::new("m").with_statusline(
         StatusLineConfig::with_segments(vec![StatusSegment::Command(cmd.clone())], vec![])
             .with_style(StatusLineStyle::Pill),
@@ -413,7 +407,6 @@ fn build_statusline_truncates_ansi_command_segments_and_styles_ellipsis() {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
     let cmd = vec!["git".into(), "branch".into()];
 
-    // Truncating a multi-span ANSI command segment preserves prefix styling and fits width.
     let mut narrow_app = App::new("m").with_statusline(
         StatusLineConfig::with_segments(vec![StatusSegment::Command(cmd.clone())], vec![])
             .with_style(StatusLineStyle::Plain),
@@ -439,7 +432,6 @@ fn build_statusline_truncates_ansi_command_segments_and_styles_ellipsis() {
         .expect("truncated prefix span");
     assert_eq!(feat_span.style.fg, Some(Color::Cyan));
 
-    // ASCII truncation stops matching once truncated and applies modifier overrides to the ellipsis.
     let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii");
     let ascii_tui = resolve_tui_config(None, None, &ascii_patch);
     let italic_cmd = StatusSegment::Command(cmd.clone()).with_style(SegmentStyle {
@@ -528,7 +520,6 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         .with_style(style)
     };
 
-    // Plain style: 1-cell left+right margin, bold accent model fg with no bg fill.
     let mut plain_app = App::new("gemini-4")
         .with_context_window(100_000)
         .with_statusline(with_status_cfg(StatusLineStyle::Plain));
@@ -555,7 +546,6 @@ fn build_statusline_supports_plain_and_powerline_styles() {
             .contains(Modifier::BOLD)
     );
 
-    // Powerline style (Unicode): pill backgrounds and powerline chevrons.
     let mut pl_app = App::new("gemini-4")
         .with_context_window(100_000)
         .with_statusline(with_status_cfg(StatusLineStyle::Powerline));
@@ -584,7 +574,6 @@ fn build_statusline_supports_plain_and_powerline_styles() {
         .expect("latte powerline model span");
     assert_eq!(latte_model.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
 
-    // Powerline style (ASCII fallback): '>' and '<' chevrons.
     let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
     let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
     let mut ascii_app = App::new("gemini-4")
@@ -597,7 +586,6 @@ fn build_statusline_supports_plain_and_powerline_styles() {
     assert!(!ascii_text.contains('\u{e0b0}'));
     assert!(!ascii_text.contains('\u{e0b2}'));
 
-    // Serde deserialization for statusline styles and default.
     for (raw, expected) in [
         (r#"style = "pill""#, StatusLineStyle::Pill),
         (r#"style = "plain""#, StatusLineStyle::Plain),
@@ -631,7 +619,6 @@ fn build_statusline_applies_theme_and_segment_colors_in_plain_and_powerline() {
     .expect("theme with statusline overrides");
     let cmd = vec!["git".into(), "branch".into()];
 
-    // Plain: theme [statusline] overrides apply, and per-segment overrides win over theme.
     let mut plain_app = App::new("gemini-4").with_statusline(
         StatusLineConfig::with_segments(
             vec![
@@ -674,7 +661,6 @@ fn build_statusline_applies_theme_and_segment_colors_in_plain_and_powerline() {
     assert_eq!(expanded_span.style.fg, Some(Color::Rgb(0xf9, 0xe2, 0xaf)));
     assert!(expanded_span.style.add_modifier.contains(Modifier::ITALIC));
 
-    // Powerline: custom bg updates pill bg, contrast fg when fg omitted, and chevron transitions.
     let base_theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme");
     let command_bg = Color::Rgb(0xa6, 0xe3, 0xa1);
     let model_fg = Color::Rgb(0xf3, 0x8b, 0xa8);
@@ -755,7 +741,6 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     assert!(text.contains("\u{e0b6}◌ thinking\u{e0b4}"));
     assert_eq!(line.width(), 80);
 
-    // Model pill uses overlay.selected bg + fg + BOLD.
     let model_span = line
         .spans
         .iter()
@@ -765,7 +750,6 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     assert_eq!(model_span.style.fg, theme.overlay.selected.fg);
     assert!(model_span.style.add_modifier.contains(Modifier::BOLD));
 
-    // Context pill (62% >= 50%) uses tool.running fg as bg and overlay.selected.fg as fg.
     let ctx_span = line
         .spans
         .iter()
@@ -774,7 +758,6 @@ fn build_statusline_supports_pill_style_unicode_and_ascii() {
     assert_eq!(ctx_span.style.bg, theme.tool.running.fg);
     assert_eq!(ctx_span.style.fg, theme.overlay.selected.fg);
 
-    // ASCII fallback: square brackets and no Unicode icons.
     let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii");
     let ascii_tui = crate::style::config::resolve_tui_config(None, None, &ascii_patch);
     let mut ascii_app = App::new("gemini-4")
@@ -851,7 +834,7 @@ fn build_statusline_applies_theme_and_segment_colors_in_pill_style() {
 
     let line = build_statusline(&app, render_ctx(&theme, true), 100);
 
-    // Theme [statusline.model]: light bg gets dark contrast fg, bold=false removes BOLD, cap matches bg.
+    // Light bg picks dark contrast fg.
     let model_idx = line
         .spans
         .iter()
@@ -874,7 +857,7 @@ fn build_statusline_applies_theme_and_segment_colors_in_pill_style() {
     assert_eq!(line.spans[model_idx + 1].content.as_ref(), "\u{e0b4}");
     assert_eq!(line.spans[model_idx + 1].style.fg, Some(model_bg));
 
-    // Theme [statusline.command]: dark bg gets light contrast fg.
+    // Dark bg picks light contrast fg.
     let branch_span = line
         .spans
         .iter()
@@ -883,7 +866,6 @@ fn build_statusline_applies_theme_and_segment_colors_in_pill_style() {
     assert_eq!(branch_span.style.bg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
     assert_eq!(branch_span.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
 
-    // Per-segment override wins over theme [statusline.command] and preserves explicit fg + italic.
     let commit_span = line
         .spans
         .iter()
@@ -893,7 +875,7 @@ fn build_statusline_applies_theme_and_segment_colors_in_pill_style() {
     assert_eq!(commit_span.style.fg, Some(Color::Rgb(0xff, 0xff, 0xff)));
     assert!(commit_span.style.add_modifier.contains(Modifier::ITALIC));
 
-    // Per-segment bg-only override on built-in expanded segment picks dark contrast fg.
+    // Bg-only override picks dark contrast fg.
     let expanded_span = line
         .spans
         .iter()
@@ -1030,7 +1012,6 @@ fn build_statusline_handles_empty_segments_and_missing_external_output() {
         assert_eq!(text.trim(), "", "empty segments for style {style:?}");
     }
 
-    // External command configured with external_output = None falls back to built-in segments.
     let app = App::new("gemini-4-hydrogen")
         .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
     let fallback_text = line_text(&build_statusline(&app, render_ctx(&theme, false), 80));
