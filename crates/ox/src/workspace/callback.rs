@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
+use futures_util::StreamExt as _;
+use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::hooks::{HookInput, HookRunner, PermissionDecision};
+use ox_core::message::Message;
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
-    HostInvokeToolParams, HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest,
-    PluginHint, RpcError,
+    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
+    HostLogLevel, HostLogParams, HostRequest, PluginHint, RpcError,
 };
 use ox_core::tools::{ToolContext, ToolRegistry};
 use serde_json::{Value, json};
@@ -18,6 +21,7 @@ pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
+    completion: RwLock<Option<(Arc<dyn Wire>, String)>>,
     hint_tx: RwLock<Option<mpsc::UnboundedSender<(String, PluginHint)>>>,
 }
 
@@ -27,6 +31,7 @@ impl WorkspaceHostCallback {
             workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
+            completion: RwLock::new(None),
             hint_tx: RwLock::new(None),
         }
     }
@@ -52,6 +57,14 @@ impl WorkspaceHostCallback {
         *guard = Some(tools);
     }
 
+    pub(crate) fn set_completion(&self, wire: Arc<dyn Wire>, model: String) {
+        let mut guard = self
+            .completion
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some((wire, model));
+    }
+
     pub(crate) fn set_hint_sender(&self, tx: mpsc::UnboundedSender<(String, PluginHint)>) {
         let mut guard = self.hint_tx.write().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(tx);
@@ -67,8 +80,9 @@ impl WorkspaceHostCallback {
             Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
             Some(HostRequest::AskPermission(perm)) => self.handle_ask_permission(perm).await,
             Some(HostRequest::InvokeTool(invoke)) => self.handle_invoke_tool(invoke).await,
+            Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
-            Some(HostRequest::Complete(_)) | None => Err(RpcError::method_not_found(method)),
+            None => Err(RpcError::method_not_found(method)),
         }
     }
 
@@ -141,6 +155,43 @@ impl WorkspaceHostCallback {
         })
     }
 
+    async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
+        let completion = self
+            .completion
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some((wire, model)) = completion else {
+            return Err(RpcError::internal_error(
+                "completion wire is not initialized",
+            ));
+        };
+        let req = Request {
+            model,
+            system: complete.system,
+            messages: vec![Message::user(complete.prompt)],
+            tools: Vec::new(),
+            max_output_tokens: complete.max_tokens,
+            reasoning_effort: None,
+        };
+        let mut stream = wire
+            .stream(req)
+            .await
+            .map_err(|err| RpcError::internal_error(format!("completion request failed: {err}")))?;
+        let mut content = String::new();
+        while let Some(event) = stream.next().await {
+            let event = event.map_err(|err| {
+                RpcError::internal_error(format!("completion stream failed: {err}"))
+            })?;
+            if let ResponseEvent::TextDelta(delta) = event {
+                content.push_str(&delta);
+            }
+        }
+        serde_json::to_value(HostCompleteResult { content }).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize completion result: {err}"))
+        })
+    }
+
     fn handle_emit_hint(&self, plugin_name: &str, hint: PluginHint) -> Value {
         if hint.id.trim().is_empty()
             || hint.id.chars().any(char::is_control)
@@ -210,15 +261,19 @@ fn emit_plugin_log(params: &HostLogParams) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use async_trait::async_trait;
+    use ox_core::client::{ClientError, ResponseEvent, StopReason, Wire};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-    use ox_core::message::ToolSpec;
+    use ox_core::message::{Message, ToolSpec};
     use ox_core::plugin::{
-        HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-        HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionResult, HostCallback as _,
-        HostInvokeToolResult, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
+        CompactionRpcParams, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
+        HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionResult,
+        HostCallback, HostCompleteResult, HostInvokeToolResult, PluginClient, RPC_INVALID_PARAMS,
+        RPC_METHOD_NOT_FOUND,
     };
+    use ox_core::test_support::ScriptedWire;
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_jsonrpc::INTERNAL_ERROR;
     use serde_json::{Value, json};
@@ -486,21 +541,162 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_rejects_complete_and_unknown_methods() {
+    async fn workspace_host_callback_rejects_unknown_methods() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        let complete_err = callback
-            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
-            .await
-            .expect_err("host/complete should return method not found");
-        assert_eq!(complete_err.code, RPC_METHOD_NOT_FOUND);
 
         let unknown_err = callback
             .handle_request("host/does_not_exist", json!({}))
             .await
             .expect_err("unknown method should return method not found");
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_complete_errors_when_wire_uninitialized() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
+            .await
+            .expect_err("uninitialized completion wire should fail");
+        assert_eq!(err.code, INTERNAL_ERROR);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::ReasoningDelta {
+                text: "ignored".into(),
+                signature: None,
+            }),
+            Ok(ResponseEvent::TextDelta("Hello, ".into())),
+            Ok(ResponseEvent::TextDelta("world!".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+        callback.set_completion(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            "claude-sonnet-5-5".to_owned(),
+        );
+
+        let val = callback
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({
+                    "prompt": "Summarize this",
+                    "system": "Be concise",
+                    "max_tokens": 512,
+                }),
+            )
+            .await
+            .expect("host/complete should succeed");
+        let result: HostCompleteResult =
+            serde_json::from_value(val).expect("deserialize completion result");
+        assert_eq!(result.content, "Hello, world!");
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].model, "claude-sonnet-5-5");
+        assert_eq!(recorded[0].system.as_deref(), Some("Be concise"));
+        assert_eq!(recorded[0].max_output_tokens, Some(512));
+        assert_eq!(recorded[0].messages, vec![Message::user("Summarize this")]);
+        assert_eq!(recorded[0].tools, []);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let wire = Arc::new(ScriptedWire::new(vec![
+            Err(ClientError::StreamParse("connect boom".into())),
+            Ok(vec![
+                Ok(ResponseEvent::TextDelta("partial".into())),
+                Err(ClientError::StreamParse("mid-stream boom".into())),
+            ]),
+        ]));
+        callback.set_completion(wire, "mock-model".to_owned());
+
+        let wire_err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
+            .await
+            .expect_err("wire error should return internal error");
+        assert_eq!(wire_err.code, INTERNAL_ERROR);
+        assert!(wire_err.message.contains("connect boom"));
+
+        let stream_err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "two" }))
+            .await
+            .expect_err("stream error should return internal error");
+        assert_eq!(stream_err.code, INTERNAL_ERROR);
+        assert!(stream_err.message.contains("mid-stream boom"));
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+            Ok(ResponseEvent::TextDelta(
+                "<compaction-summary>\n## Goal\nShip fixes.\n</compaction-summary>".into(),
+            )),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])]));
+        callback.set_completion(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            "gemini-4-hydrogen".to_owned(),
+        );
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let plugin_task =
+            tokio::spawn(async move { ox_plugin_compaction::serve(plugin_rx, plugin_tx).await });
+
+        let host_callback: Arc<dyn HostCallback> = callback;
+        let client = PluginClient::from_io(
+            host_rx,
+            host_tx,
+            json!({ "max_tokens": 1024 }),
+            Duration::from_secs(5),
+            host_callback,
+        )
+        .await
+        .expect("initialize compaction plugin");
+        assert!(client.manifest().compaction);
+
+        let compacted = client
+            .compact(&CompactionRpcParams {
+                messages: vec![
+                    Message::user("Please fix the runtime bug"),
+                    Message::assistant("Working on it now."),
+                ],
+                previous_summary: None,
+                focus: Some("keep file paths".into()),
+                hook_guidance: None,
+                trigger: "manual".into(),
+                model: "gemini-4-hydrogen".into(),
+                cwd: Some(dir.path().to_path_buf()),
+                prompt_file: None,
+                prompt_override: None,
+                active_skills: None,
+            })
+            .await
+            .expect("compaction/compact should succeed via host/complete");
+        assert!(compacted.summary.contains("Ship fixes."));
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].model, "gemini-4-hydrogen");
+        assert_eq!(recorded[0].max_output_tokens, Some(1024));
+        assert!(recorded[0].system.is_some());
+
+        client.shutdown().await.expect("shutdown compaction plugin");
+        plugin_task
+            .await
+            .expect("join compaction plugin")
+            .expect("compaction plugin exits cleanly");
     }
 
     #[tokio::test]

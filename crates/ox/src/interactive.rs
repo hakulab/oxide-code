@@ -44,6 +44,8 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
         &ws.runtime.extensions.plugins,
         ws.runtime.extensions.hooks.clone(),
         state_db_path.as_deref(),
+        &ws.wire,
+        &ws.runtime.model.wire_model,
     )
     .await?;
     let plugin_sections = collect_plugin_prompt_sections(&plugins, &ws.workdir).await;

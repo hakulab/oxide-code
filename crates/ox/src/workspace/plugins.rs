@@ -14,7 +14,7 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginManager, PromptSectionsParams,
-    register_plugin_tools,
+    register_plugin_tools, resolve_plugin_binary_in,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
@@ -125,7 +125,7 @@ fn resolve_effective_plugins_with_ctx(
             }
         };
 
-        let Some(binary_path) = resolve_plugin_binary(spec.binary, ctx.exe_dir, ctx.path_env)
+        let Some(binary_path) = resolve_plugin_binary_in(spec.binary, ctx.exe_dir, ctx.path_env)
         else {
             if user_entry.is_some() {
                 tracing::warn!(
@@ -237,41 +237,6 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
-fn resolve_plugin_binary(
-    binary: &str,
-    exe_dir: Option<&Path>,
-    path_env: Option<&OsStr>,
-) -> Option<PathBuf> {
-    if let Some(dir) = exe_dir {
-        let candidate = dir.join(binary);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    let path_env = path_env?;
-    for dir in std::env::split_paths(path_env) {
-        if !dir.is_absolute() {
-            continue;
-        }
-        let candidate = dir.join(binary);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && meta.permissions().mode() & 0o111 != 0
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct ToolRegistryParams<'a> {
     pub(crate) plugins: &'a [Arc<PluginClient>],
@@ -302,6 +267,8 @@ pub(crate) async fn build_tools_and_plugins(
         params.plugins,
         params.hooks,
         params.state_db_path,
+        params.wire,
+        params.wire_model,
     )
     .await?;
     if let Some(tx) = params.hint_tx {
@@ -324,12 +291,15 @@ pub(crate) async fn spawn_plugins_and_hooks(
     plugins: &[PluginConfig],
     hooks: Vec<HookConfig>,
     state_db_path: Option<&Path>,
+    wire: &Arc<dyn Wire>,
+    wire_model: &str,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,
     HookRunner,
     Vec<Arc<PluginClient>>,
 )> {
     let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
+    callback.set_completion(Arc::clone(wire), wire_model.to_owned());
     let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
     let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
@@ -737,7 +707,11 @@ mod tests {
         ])
         .expect("join mixed PATH entries");
         assert_eq!(
-            super::resolve_plugin_binary("ox-plugin-stats", None, Some(mixed_path_env.as_os_str()),),
+            ox_core::plugin::resolve_plugin_binary_in(
+                "ox-plugin-stats",
+                None,
+                Some(mixed_path_env.as_os_str()),
+            ),
             Some(path_stats)
         );
     }

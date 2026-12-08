@@ -1,6 +1,7 @@
 //! Protocol-agnostic JSON-RPC 2.0 wire types and NDJSON async framing helpers.
 
 mod server;
+pub mod unix;
 
 use std::io;
 
@@ -231,16 +232,36 @@ pub async fn read_line<R>(reader: &mut R) -> io::Result<Option<String>>
 where
     R: AsyncBufRead + Unpin,
 {
-    let mut line = String::new();
+    let mut buf = Vec::new();
+    read_line_into(reader, &mut buf).await
+}
+
+/// Reads the next non-empty NDJSON line from `reader` using a caller-owned byte buffer, returning
+/// `Ok(None)` on EOF.
+///
+/// # Cancel safety
+///
+/// This function is cancel-safe when the caller preserves `buf` across cancellations (for example
+/// inside `tokio::select!`). Partial bytes already consumed from `reader` remain in `buf` and are
+/// completed on the next call; `buf` is only drained once a full line (or EOF) has been read.
+pub async fn read_line_into<R>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+{
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
+        let n = reader.read_until(b'\n', buf).await?;
+        if n == 0 && buf.is_empty() {
             return Ok(None);
         }
+        let bytes = std::mem::take(buf);
+        let line = String::from_utf8(bytes)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         let trimmed = line.trim();
         if !trimmed.is_empty() {
             return Ok(Some(trimmed.to_owned()));
+        }
+        if n == 0 {
+            return Ok(None);
         }
     }
 }
@@ -256,6 +277,47 @@ where
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
     writer.flush().await
+}
+
+/// Sends a single JSON-RPC 2.0 [`Request`] over NDJSON, reads the [`Response`] line, and validates
+/// that `response.id` matches `req.id`.
+///
+/// Returns `io::ErrorKind::InvalidData` when `req.id` is `None`, the response is not valid JSON,
+/// or `response.id` does not match `req.id`, and `io::ErrorKind::UnexpectedEof` on EOF.
+pub async fn send_request<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    req: &Request,
+) -> io::Result<Response>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let expected_id = req.id.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "JSON-RPC request must include an id",
+        )
+    })?;
+    write_message(writer, req).await?;
+    let line = read_line(reader).await?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "connection closed before receiving JSON-RPC response",
+        )
+    })?;
+    let response: Response = serde_json::from_str(&line)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if &response.id != expected_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "JSON-RPC response id mismatch: expected {expected_id}, got {}",
+                response.id
+            ),
+        ));
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -365,6 +427,146 @@ mod tests {
 
         let eof = read_line(&mut reader).await.expect("read eof");
         assert_eq!(eof, None);
+    }
+
+    #[tokio::test]
+    async fn read_line_into_preserves_partial_bytes_across_cancellation_and_handles_eof() {
+        let (mut writer, reader) = tokio::io::duplex(1024);
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+
+        // Write first half of a line (including split multi-byte UTF-8 "é" = [0xC3, 0xA9]).
+        writer
+            .write_all(b"{\"text\":\"caf\xC3")
+            .await
+            .expect("write first half");
+
+        // Poll read_line_into, then cancel it via select! once partial bytes have been buffered.
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            _ = cancel_tx.send(());
+        });
+        let cancelled = tokio::select! {
+            _ = read_line_into(&mut reader, &mut buf) => false,
+            _ = cancel_rx => true,
+        };
+        assert!(cancelled, "read_line_into should be cancelled mid-line");
+        assert!(
+            !buf.is_empty(),
+            "partial bytes should remain in caller buffer"
+        );
+
+        // Send the remaining bytes and complete the line without data loss.
+        writer
+            .write_all(b"\xA9\"}\n")
+            .await
+            .expect("write second half");
+        let line = read_line_into(&mut reader, &mut buf)
+            .await
+            .expect("read completed line");
+        assert_eq!(line.as_deref(), Some("{\"text\":\"café\"}"));
+        assert_eq!(buf, Vec::<u8>::new());
+
+        // Line terminated by EOF without trailing newline.
+        writer
+            .write_all(b"  {\"eof\":true}  ")
+            .await
+            .expect("write");
+        drop(writer);
+        let final_line = read_line_into(&mut reader, &mut buf)
+            .await
+            .expect("read eof line");
+        assert_eq!(final_line.as_deref(), Some("{\"eof\":true}"));
+        assert_eq!(
+            read_line_into(&mut reader, &mut buf).await.expect("eof"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn send_request_validates_id_and_handles_errors() {
+        let (mut client_tx, server_rx) = tokio::io::duplex(1024);
+        let (mut server_tx, client_rx) = tokio::io::duplex(1024);
+        let mut client_reader = BufReader::new(client_rx);
+        let mut server_reader = BufReader::new(server_rx);
+
+        let server = tokio::spawn(async move {
+            // 1. Matching id
+            let req1 = read_line(&mut server_reader)
+                .await
+                .expect("req1")
+                .expect("line");
+            assert!(req1.contains("\"ping\""));
+            write_message(&mut server_tx, &Response::ok(1, json!({ "pong": true })))
+                .await
+                .expect("write resp1");
+
+            // 2. Mismatched id
+            _ = read_line(&mut server_reader).await.expect("req2");
+            write_message(&mut server_tx, &Response::ok(99, json!({})))
+                .await
+                .expect("write resp2");
+
+            // 3. Invalid JSON
+            _ = read_line(&mut server_reader).await.expect("req3");
+            server_tx
+                .write_all(b"not-json\n")
+                .await
+                .expect("write bad json");
+
+            // 4. EOF before response
+            _ = read_line(&mut server_reader).await.expect("req4");
+            drop(server_tx);
+        });
+
+        let ok = send_request(
+            &mut client_reader,
+            &mut client_tx,
+            &Request::new(1, "ping", json!({})),
+        )
+        .await
+        .expect("matching response");
+        assert_eq!(ok.result, Some(json!({ "pong": true })));
+
+        let mismatch = send_request(
+            &mut client_reader,
+            &mut client_tx,
+            &Request::new(2, "ping", json!({})),
+        )
+        .await
+        .expect_err("mismatched id should fail");
+        assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
+        assert!(mismatch.to_string().contains("id mismatch"));
+
+        let bad_json = send_request(
+            &mut client_reader,
+            &mut client_tx,
+            &Request::new(3, "ping", json!({})),
+        )
+        .await
+        .expect_err("invalid json should fail");
+        assert_eq!(bad_json.kind(), io::ErrorKind::InvalidData);
+
+        let eof = send_request(
+            &mut client_reader,
+            &mut client_tx,
+            &Request::new(4, "ping", json!({})),
+        )
+        .await
+        .expect_err("eof should fail");
+        assert_eq!(eof.kind(), io::ErrorKind::UnexpectedEof);
+
+        let missing_id = send_request(
+            &mut client_reader,
+            &mut client_tx,
+            &Request::notification("notify", json!({})),
+        )
+        .await
+        .expect_err("notification without id should fail");
+        assert_eq!(missing_id.kind(), io::ErrorKind::InvalidData);
+
+        server.await.expect("server");
     }
 
     #[tokio::test]
