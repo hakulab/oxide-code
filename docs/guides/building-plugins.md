@@ -12,7 +12,7 @@ See [Plugin Protocol](../reference/extensions/plugin-protocol.md) for the full w
 - **Zero language lock-in**: Each plugin is a standalone executable spawned by the host over stdio NDJSON, with no Rust crate dependency on `ox-core` internals.
 - **One protocol for every surface**: A single plugin process can provide tools, slash commands, lifecycle hooks, system prompt sections, attachment converters, compaction, and contextual hints.
 - **Declarative configuration**: Users configure plugins under `[[plugins]]` in `config.toml`, passing custom `env` variables and an arbitrary `config` object that `ox` forwards in `initialize`.
-- **Safe defaults and graceful lifecycle**: The host inherits plugin stderr for diagnostics, enforces per-request timeouts (`timeout_ms`), sends `shutdown` on exit, and terminates the child process on exit.
+- **Safe defaults and graceful lifecycle**: The host pipes plugin stderr and forwards lines to diagnostic logs, enforces per-request timeouts (`timeout_ms`), sends `shutdown`, and terminates the child process on exit.
 
 ## Configuring a Plugin
 
@@ -44,7 +44,7 @@ Declare slash commands in `PluginManifest.commands` (with optional `default_keyb
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction](../reference/core/compaction.md) via [`compaction/compact`](../reference/extensions/plugin-protocol.md#compactioncompact). The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. If a plugin declines or returns an error, `ox` falls back automatically to its built-in LLM summarizer.
+Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction](../reference/core/compaction.md) via [`compaction/compact`](../reference/extensions/plugin-protocol.md#compactioncompact). The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. When no compaction plugin is available or compaction fails, manual `/compact` returns an error, while automatic compaction logs a warning and continues without compacting.
 
 ### Lifecycle Hooks
 
