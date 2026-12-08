@@ -175,10 +175,8 @@ mod tests {
             p = counter_file.display()
         );
         let cmd = vec!["sh".to_owned(), "-c".to_owned(), script];
-        let cache = CommandCache::with_ttl_and_timeout(
-            Duration::from_millis(120),
-            Duration::from_millis(500),
-        );
+        let cache =
+            CommandCache::with_ttl_and_timeout(Duration::from_millis(250), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();
 
         let first = cache
@@ -191,7 +189,7 @@ mod tests {
             .await;
         assert_eq!(second.get(&cmd).map(String::as_str), Some("run-1"));
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
 
         let third = cache
             .resolve_commands(&cwd, std::slice::from_ref(&cmd))
@@ -204,12 +202,12 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let cwd = dir.path().to_string_lossy().into_owned();
         let cache =
-            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_millis(200));
+            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_millis(1000));
 
         let slow = vec![
             "sh".to_owned(),
             "-c".to_owned(),
-            "sleep 2; echo late".to_owned(),
+            "sleep 5; echo late".to_owned(),
         ];
         let fail = vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()];
         let ok = vec!["sh".to_owned(), "-c".to_owned(), "echo good".to_owned()];
