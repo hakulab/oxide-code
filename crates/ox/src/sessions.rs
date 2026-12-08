@@ -391,18 +391,27 @@ mod tests {
     use ox_core::session::SessionStore;
 
     use super::{
-        SessionContext, SessionMode, default_session_db_path_from, derive_session_title,
-        format_timestamp_millis, generate_session_id, persist_new_messages, prepare_session,
-        resolve_session_db_path, run_sessions_delete, run_sessions_list, run_sessions_show,
+        ActiveSession, SessionContext, SessionMode, default_session_db_path_from,
+        derive_session_title, format_timestamp_millis, generate_session_id, persist_new_messages,
+        prepare_session, resolve_session_db_path, run_sessions_delete, run_sessions_list,
+        run_sessions_show,
     };
     use crate::SessionShowArgs;
 
-    fn session_ctx<'a>(workdir: &'a Path, prompt: &'a str) -> SessionContext<'a> {
-        SessionContext {
+    fn run_prepare(
+        store: &SessionStore,
+        mode: &SessionMode,
+        prompt: &str,
+    ) -> anyhow::Result<(ActiveSession, String)> {
+        let mut stderr = Vec::new();
+        let ctx = SessionContext {
             model: "gemini-4-hydrogen",
-            workdir,
+            workdir: Path::new("/tmp/workspace"),
             prompt,
-        }
+        };
+        let session = prepare_session(store, mode, &ctx, &mut stderr)?;
+        let stderr = String::from_utf8(stderr).expect("utf8");
+        Ok((session, stderr))
     }
 
     #[test]
@@ -466,21 +475,11 @@ mod tests {
     #[test]
     fn prepare_session_creates_resumes_and_continues() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
-        let workdir = Path::new("/tmp/workspace");
 
-        let mut stderr = Vec::new();
-        let created = prepare_session(
-            &store,
-            &SessionMode::New,
-            &session_ctx(workdir, "explain rust ownership"),
-            &mut stderr,
-        )
-        .expect("create session");
+        let (created, stderr) = run_prepare(&store, &SessionMode::New, "explain rust ownership")
+            .expect("create session");
         assert_eq!(created.prior_messages, Vec::new());
-        assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
-            format!("[session] created {}\n", created.id)
-        );
+        assert_eq!(stderr, format!("[session] created {}\n", created.id));
 
         persist_new_messages(
             &store,
@@ -497,67 +496,37 @@ mod tests {
         )
         .expect("persist messages");
 
-        let mut stderr = Vec::new();
-        let resumed = prepare_session(
+        let (resumed, stderr) = run_prepare(
             &store,
             &SessionMode::Resume(created.id.clone()),
-            &session_ctx(workdir, "follow up"),
-            &mut stderr,
+            "follow up",
         )
         .expect("resume session");
         assert_eq!(resumed.id, created.id);
         assert_eq!(resumed.prior_messages.len(), 2);
-        assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
-            format!("[session] resumed {}\n", created.id)
-        );
+        assert_eq!(stderr, format!("[session] resumed {}\n", created.id));
 
-        let mut stderr = Vec::new();
-        let continued = prepare_session(
-            &store,
-            &SessionMode::Continue,
-            &session_ctx(workdir, "another follow up"),
-            &mut stderr,
-        )
-        .expect("continue session");
+        let (continued, _) = run_prepare(&store, &SessionMode::Continue, "another follow up")
+            .expect("continue session");
         assert_eq!(continued.id, created.id);
         assert_eq!(continued.prior_messages.len(), 2);
 
-        let mut stderr = Vec::new();
-        let err = prepare_session(
-            &store,
-            &SessionMode::Resume("missing-id".into()),
-            &session_ctx(workdir, "hi"),
-            &mut stderr,
-        )
-        .expect_err("missing session must fail");
+        let err = run_prepare(&store, &SessionMode::Resume("missing-id".into()), "hi")
+            .expect_err("missing session must fail");
         assert!(err.to_string().contains("session not found: missing-id"));
 
         let empty_store = SessionStore::open_in_memory().expect("open empty store");
-        let mut stderr = Vec::new();
-        let err = prepare_session(
-            &empty_store,
-            &SessionMode::Continue,
-            &session_ctx(workdir, "hi"),
-            &mut stderr,
-        )
-        .expect_err("continue on empty store must fail");
+        let err = run_prepare(&empty_store, &SessionMode::Continue, "hi")
+            .expect_err("continue on empty store must fail");
         assert!(err.to_string().contains("no sessions found"));
     }
 
     #[test]
     fn prepare_session_forks_by_id_and_latest() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
-        let workdir = Path::new("/tmp/workspace");
 
-        let mut stderr = Vec::new();
-        let created = prepare_session(
-            &store,
-            &SessionMode::New,
-            &session_ctx(workdir, "explain rust ownership"),
-            &mut stderr,
-        )
-        .expect("create session");
+        let (created, _) = run_prepare(&store, &SessionMode::New, "explain rust ownership")
+            .expect("create session");
         persist_new_messages(
             &store,
             &created.id,
@@ -568,57 +537,36 @@ mod tests {
         )
         .expect("persist messages");
 
-        let mut stderr = Vec::new();
-        let forked = prepare_session(
+        let (forked, stderr) = run_prepare(
             &store,
             &SessionMode::Fork(created.id.clone()),
-            &session_ctx(workdir, "forked follow up"),
-            &mut stderr,
+            "forked follow up",
         )
         .expect("fork session by id");
         assert_ne!(forked.id, created.id);
         assert_eq!(forked.prior_messages.len(), 2);
         assert_eq!(
-            String::from_utf8(stderr).expect("utf8"),
+            stderr,
             format!("[session] forked {} -> {}\n", created.id, forked.id)
         );
 
-        let mut stderr = Vec::new();
-        let forked_latest = prepare_session(
-            &store,
-            &SessionMode::ForkLatest,
-            &session_ctx(workdir, "fork latest"),
-            &mut stderr,
-        )
-        .expect("fork latest session");
+        let (forked_latest, _) = run_prepare(&store, &SessionMode::ForkLatest, "fork latest")
+            .expect("fork latest session");
         assert_ne!(forked_latest.id, created.id);
         assert_eq!(forked_latest.prior_messages.len(), 2);
 
         let empty_store = SessionStore::open_in_memory().expect("open empty store");
-        let mut stderr = Vec::new();
-        let err = prepare_session(
-            &empty_store,
-            &SessionMode::ForkLatest,
-            &session_ctx(workdir, "hi"),
-            &mut stderr,
-        )
-        .expect_err("fork latest on empty store must fail");
+        let err = run_prepare(&empty_store, &SessionMode::ForkLatest, "hi")
+            .expect_err("fork latest on empty store must fail");
         assert!(err.to_string().contains("no sessions found"));
     }
 
     #[test]
     fn prepare_session_hydrates_attachments_on_resume_and_fork() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
-        let workdir = Path::new("/tmp/workspace");
 
-        let mut stderr = Vec::new();
-        let created = prepare_session(
-            &store,
-            &SessionMode::New,
-            &session_ctx(workdir, "inspect image"),
-            &mut stderr,
-        )
-        .expect("create session");
+        let (created, _) =
+            run_prepare(&store, &SessionMode::New, "inspect image").expect("create session");
 
         let attachment = ContentBlock::Attachment {
             media_type: "image/png".into(),
@@ -652,40 +600,25 @@ mod tests {
             }
         ));
 
-        let mut stderr = Vec::new();
-        let resumed = prepare_session(
+        let (resumed, _) = run_prepare(
             &store,
             &SessionMode::Resume(created.id.clone()),
-            &session_ctx(workdir, "follow up"),
-            &mut stderr,
+            "follow up",
         )
         .expect("resume session");
         assert_eq!(resumed.prior_messages[0].content[1], attachment);
 
-        let mut stderr = Vec::new();
-        let forked = prepare_session(
-            &store,
-            &SessionMode::Fork(created.id),
-            &session_ctx(workdir, "forked follow up"),
-            &mut stderr,
-        )
-        .expect("fork session");
+        let (forked, _) = run_prepare(&store, &SessionMode::Fork(created.id), "forked follow up")
+            .expect("fork session");
         assert_eq!(forked.prior_messages[0].content[1], attachment);
     }
 
     #[test]
     fn prepare_session_resume_and_fork_respect_compaction_boundary() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
-        let workdir = Path::new("/tmp/workspace");
 
-        let mut stderr = Vec::new();
-        let created = prepare_session(
-            &store,
-            &SessionMode::New,
-            &session_ctx(workdir, "initial task"),
-            &mut stderr,
-        )
-        .expect("create session");
+        let (created, _) =
+            run_prepare(&store, &SessionMode::New, "initial task").expect("create session");
 
         persist_new_messages(
             &store,
@@ -719,10 +652,8 @@ mod tests {
             ("resume", SessionMode::Resume(created.id.clone()), true),
             ("fork", SessionMode::Fork(created.id.clone()), false),
         ] {
-            let mut stderr = Vec::new();
-            let prepared =
-                prepare_session(&store, &mode, &session_ctx(workdir, "turn 3"), &mut stderr)
-                    .expect("prepare compacted session");
+            let (prepared, _) =
+                run_prepare(&store, &mode, "turn 3").expect("prepare compacted session");
 
             assert_eq!(prepared.id == created.id, expect_same_id, "mode `{label}`");
             assert_eq!(prepared.prior_messages, expected, "mode `{label}`");

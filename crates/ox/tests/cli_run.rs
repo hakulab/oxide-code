@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -47,27 +48,95 @@ fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
     "#}
 }
 
-fn list_session_ids(db_path: &std::path::Path) -> Vec<String> {
-    let output = Command::new(ox_bin())
-        .args(["sessions", "list"])
-        .arg("--session-db")
-        .arg(db_path)
-        .output()
-        .expect("list sessions");
-    assert!(output.status.success(), "sessions list failed");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|id| !id.is_empty() && *id != "ID")
-        .map(str::to_owned)
-        .collect()
+struct CliHarness {
+    server: MockServer,
+    tmp: TempDir,
+    config: PathBuf,
+}
+
+impl CliHarness {
+    async fn new() -> Self {
+        Self::with_extra_toml("").await
+    }
+
+    async fn with_extra_toml(extra_toml: &str) -> Self {
+        Self::with_extra_toml_fn(|_| extra_toml.to_owned()).await
+    }
+
+    async fn with_extra_toml_fn(extra_toml: impl FnOnce(&Path) -> String) -> Self {
+        let server = MockServer::start().await;
+        let tmp = TempDir::new().expect("create temp dir");
+        let extra = extra_toml(tmp.path());
+        let config = write_anthropic_config(tmp.path(), &server.uri(), &extra);
+        Self {
+            server,
+            tmp,
+            config,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn server(&self) -> &MockServer {
+        &self.server
+    }
+
+    fn run_cmd(&self, prompt: &str) -> Command {
+        let mut cmd = Command::new(ox_bin());
+        cmd.args(["run", "-p", prompt])
+            .arg("--config")
+            .arg(&self.config)
+            .arg("-C")
+            .arg(self.tmp.path());
+        cmd
+    }
+
+    fn run_ok(&self, prompt: &str, extra_args: &[&str]) -> Output {
+        let output = self
+            .run_cmd(prompt)
+            .args(extra_args)
+            .output()
+            .expect("run ox");
+        assert!(
+            output.status.success(),
+            "ox run failed: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn sessions_ok(db_path: &Path, args: &[&str]) -> Output {
+        let output = Command::new(ox_bin())
+            .arg("sessions")
+            .args(args)
+            .arg("--session-db")
+            .arg(db_path)
+            .output()
+            .expect("run ox sessions");
+        assert!(
+            output.status.success(),
+            "ox sessions {args:?} failed: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn list_session_ids(db_path: &Path) -> Vec<String> {
+        let output = Self::sessions_ok(db_path, &["list"]);
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|id| !id.is_empty() && *id != "ID")
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let harness = CliHarness::new().await;
 
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = Arc::clone(&calls);
@@ -103,55 +172,37 @@ async fn run_text_and_tool_roundtrip() {
                 sse_response(anthropic_text_sse("done reading hello.txt"))
             }
         })
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "write and read hello.txt", "--no-session"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .output()
-        .expect("run ox");
-
-    assert!(
-        output.status.success(),
-        "ox run failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = harness.run_ok("write and read hello.txt", &["--no-session"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("done reading hello.txt"), "stdout={stdout}");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(
-        std::fs::read_to_string(tmp.path().join("hello.txt")).expect("read written file"),
+        std::fs::read_to_string(harness.path().join("hello.txt")).expect("read written file"),
         "hello from tool\n"
     );
 }
 
 #[tokio::test]
 async fn run_with_attachments() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let harness = CliHarness::new().await;
 
-    let pdf_path = tmp.path().join("doc.pdf");
+    let pdf_path = harness.path().join("doc.pdf");
     std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").expect("write doc.pdf");
-    let png_path = tmp.path().join("pixel.png");
+    let png_path = harness.path().join("pixel.png");
     std::fs::write(&png_path, TINY_PNG).expect("write pixel.png");
 
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(sse_response(anthropic_text_sse("saw attachments")))
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "inspect these files", "--no-session"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
+    let output = harness
+        .run_cmd("inspect these files")
+        .arg("--no-session")
         .arg("-a")
         .arg(&pdf_path)
         .arg("--attach")
@@ -165,7 +216,11 @@ async fn run_with_attachments() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let received = server.received_requests().await.expect("received requests");
+    let received = harness
+        .server()
+        .received_requests()
+        .await
+        .expect("received requests");
     assert_eq!(received.len(), 1);
     let body: Value = serde_json::from_slice(&received[0].body).expect("parse request body");
     let content = body["messages"][0]["content"]
@@ -187,10 +242,9 @@ async fn run_with_attachments() {
 
 #[tokio::test]
 async fn run_session_lifecycle() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
-    let db_path = tmp.path().join("sessions.db");
+    let harness = CliHarness::new().await;
+    let db_path = harness.path().join("sessions.db");
+    let db_arg = db_path.to_str().expect("utf8 db path");
 
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = Arc::clone(&calls);
@@ -218,94 +272,35 @@ async fn run_session_lifecycle() {
                 sse_response(anthropic_text_sse("reply three"))
             }
         })
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    // Turn 1: create a new persisted session.
-    let turn1 = Command::new(ox_bin())
-        .args(["run", "-p", "first turn"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .arg("--session-db")
-        .arg(&db_path)
-        .output()
-        .expect("run turn 1");
-    assert!(turn1.status.success(), "turn 1 failed");
+    harness.run_ok("first turn", &["--session-db", db_arg]);
+    harness.run_ok("second turn", &["--continue", "--session-db", db_arg]);
+    harness.run_ok("third turn", &["--fork", "--session-db", db_arg]);
 
-    // Turn 2: continue the latest session.
-    let turn2 = Command::new(ox_bin())
-        .args(["run", "-p", "second turn", "--continue"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .arg("--session-db")
-        .arg(&db_path)
-        .output()
-        .expect("run turn 2");
-    assert!(turn2.status.success(), "turn 2 failed");
-
-    // Turn 3: fork the latest session into a new session.
-    let turn3 = Command::new(ox_bin())
-        .args(["run", "-p", "third turn", "--fork"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .arg("--session-db")
-        .arg(&db_path)
-        .output()
-        .expect("run turn 3");
-    assert!(turn3.status.success(), "turn 3 failed");
-
-    // List sessions: should have 2 sessions (original + forked).
-    let session_ids = list_session_ids(&db_path);
+    let session_ids = CliHarness::list_session_ids(&db_path);
     assert_eq!(session_ids.len(), 2, "expected 2 sessions after fork");
 
-    // Delete one session and verify only 1 remains.
-    let delete = Command::new(ox_bin())
-        .args(["sessions", "delete", &session_ids[0]])
-        .arg("--session-db")
-        .arg(&db_path)
-        .output()
-        .expect("delete session");
-    assert!(delete.status.success(), "sessions delete failed");
+    CliHarness::sessions_ok(&db_path, &["delete", &session_ids[0]]);
 
-    let remaining = list_session_ids(&db_path);
+    let remaining = CliHarness::list_session_ids(&db_path);
     assert_eq!(remaining.len(), 1, "expected 1 remaining session");
 }
 
 #[tokio::test]
 async fn run_no_session_does_not_create_session_db() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
-    let db_path = tmp.path().join("nonexistent-sessions.db");
+    let harness = CliHarness::new().await;
+    let db_path = harness.path().join("nonexistent-sessions.db");
+    let db_arg = db_path.to_str().expect("utf8 db path");
 
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(sse_response(anthropic_text_sse("ephemeral reply")))
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "hello", "--no-session"])
-        .arg("--session-db")
-        .arg(&db_path)
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .output()
-        .expect("run ox --no-session");
-
-    assert!(
-        output.status.success(),
-        "ox run --no-session failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    harness.run_ok("hello", &["--no-session", "--session-db", db_arg]);
     assert!(
         !db_path.exists(),
         "--no-session must not create session DB at {}",
@@ -315,18 +310,18 @@ async fn run_no_session_does_not_create_session_db() {
 
 #[tokio::test]
 async fn run_with_hooks() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let marker = tmp.path().join("hook-ran.txt");
-    let marker_str = marker.display().to_string();
-
-    let extra_toml = formatdoc! {r#"
-        [[hooks]]
-        event = "PreToolUse"
-        matcher = "write"
-        command = ["sh", "-c", "echo blocked > '{marker_str}'; echo 'write blocked by hook' >&2; exit 2"]
-    "#};
-    let config = write_anthropic_config(tmp.path(), &server.uri(), &extra_toml);
+    let harness = CliHarness::with_extra_toml_fn(|dir| {
+        let marker = dir.join("hook-ran.txt");
+        let marker_str = marker.display().to_string();
+        formatdoc! {r#"
+            [[hooks]]
+            event = "PreToolUse"
+            matcher = "write"
+            command = ["sh", "-c", "echo blocked > '{marker_str}'; echo 'write blocked by hook' >&2; exit 2"]
+        "#}
+    })
+    .await;
+    let marker = harness.path().join("hook-ran.txt");
 
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = Arc::clone(&calls);
@@ -354,37 +349,22 @@ async fn run_with_hooks() {
                 sse_response(anthropic_text_sse("acknowledged hook block"))
             }
         })
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "try writing", "--no-session", "--trust"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .output()
-        .expect("run ox with hook");
-
-    assert!(
-        output.status.success(),
-        "ox run with hook failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    harness.run_ok("try writing", &["--no-session", "--trust"]);
     assert!(marker.exists(), "expected PreToolUse hook to execute");
     assert!(
-        !tmp.path().join("forbidden.txt").exists(),
+        !harness.path().join("forbidden.txt").exists(),
         "blocked write tool must not create file"
     );
 }
 
 #[tokio::test]
 async fn run_without_trust_ignores_project_local_ox_overrides() {
-    let server = MockServer::start().await;
-    let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let harness = CliHarness::new().await;
 
-    let ox_dir = tmp.path().join(".ox");
+    let ox_dir = harness.path().join(".ox");
     let skill_dir = ox_dir.join("skills").join("secret-skill");
     let memory_dir = ox_dir.join("memory");
     let prompts_dir = ox_dir.join("prompts");
@@ -429,25 +409,16 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(sse_response(anthropic_text_sse("clean reply")))
-        .mount(&server)
+        .mount(harness.server())
         .await;
 
-    let output = Command::new(ox_bin())
-        .args(["run", "-p", "hello", "--no-session"])
-        .arg("--config")
-        .arg(&config)
-        .arg("-C")
-        .arg(tmp.path())
-        .output()
-        .expect("run ox without --trust");
+    harness.run_ok("hello", &["--no-session"]);
 
-    assert!(
-        output.status.success(),
-        "ox run without --trust failed: stderr={}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let received = server.received_requests().await.expect("received requests");
+    let received = harness
+        .server()
+        .received_requests()
+        .await
+        .expect("received requests");
     assert_eq!(received.len(), 1);
     let req_text = String::from_utf8_lossy(&received[0].body);
     assert!(
