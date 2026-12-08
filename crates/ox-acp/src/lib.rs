@@ -186,6 +186,24 @@ mod tests {
                 .to_owned())
         }
 
+        async fn send_prompt(&mut self, id: u64, session_id: &str, prompt: Value) -> Result<()> {
+            self.send_rpc(
+                id,
+                "session/prompt",
+                Some(json!({ "sessionId": session_id, "prompt": prompt })),
+            )
+            .await
+        }
+
+        async fn send_cancel(&mut self, id: u64, session_id: &str) -> Result<()> {
+            self.send_rpc(
+                id,
+                "session/cancel",
+                Some(json!({ "sessionId": session_id })),
+            )
+            .await
+        }
+
         async fn send_raw(&mut self, bytes: &[u8]) -> Result<()> {
             let tx = self
                 .client_tx
@@ -238,13 +256,10 @@ mod tests {
         assert_eq!(created["result"]["sessionId"], "session-1");
 
         harness
-            .send_rpc(
+            .send_prompt(
                 3,
-                "session/prompt",
-                Some(json!({
-                    "sessionId": "session-1",
-                    "prompt": [{ "type": "text", "text": "say hi" }],
-                })),
+                "session-1",
+                json!([{ "type": "text", "text": "say hi" }]),
             )
             .await?;
 
@@ -304,11 +319,7 @@ mod tests {
         let session_id = harness.new_session(1).await?;
 
         harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "read note.txt" })),
-            )
+            .send_prompt(2, &session_id, json!("read note.txt"))
             .await?;
 
         let start = harness.read().await?;
@@ -372,13 +383,7 @@ mod tests {
                 json!({ "type": "resource_link", "uri": "file://remotehost/a.png" }),
             ),
         ] {
-            harness
-                .send_rpc(
-                    id,
-                    "session/prompt",
-                    Some(json!({ "sessionId": session_id, "prompt": [block] })),
-                )
-                .await?;
+            harness.send_prompt(id, &session_id, json!([block])).await?;
             let err_resp = harness.read().await?;
             assert_eq!(err_resp["error"]["code"], INVALID_PARAMS);
         }
@@ -386,20 +391,17 @@ mod tests {
         // Valid multimodal prompt with all five block kinds succeeds with clean history.
         let file_uri = format!("file://{}", png_path.display());
         harness
-            .send_rpc(
+            .send_prompt(
                 6,
-                "session/prompt",
-                Some(json!({
-                    "sessionId": session_id,
-                    "prompt": [
-                        { "type": "text", "text": "inspect" },
-                        { "type": "image", "data": "aW1n", "mimeType": "image/png" },
-                        { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
-                        { "type": "resource", "resource": { "uri": "file:///note.md", "text": "ctx" } },
-                        { "type": "resource", "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" } },
-                        { "type": "resource_link", "uri": file_uri },
-                    ],
-                })),
+                &session_id,
+                json!([
+                    { "type": "text", "text": "inspect" },
+                    { "type": "image", "data": "aW1n", "mimeType": "image/png" },
+                    { "type": "audio", "data": "YXVk", "mimeType": "audio/wav" },
+                    { "type": "resource", "resource": { "uri": "file:///note.md", "text": "ctx" } },
+                    { "type": "resource", "resource": { "uri": "file:///doc.pdf", "mimeType": "application/pdf", "blob": "cGRm" } },
+                    { "type": "resource_link", "uri": file_uri },
+                ]),
             )
             .await?;
         _ = harness.read().await?;
@@ -469,24 +471,12 @@ mod tests {
         let session_id = harness.new_session(9).await?;
 
         // Idle cancel succeeds.
-        harness
-            .send_rpc(
-                10,
-                "session/cancel",
-                Some(json!({ "sessionId": session_id })),
-            )
-            .await?;
+        harness.send_cancel(10, &session_id).await?;
         let idle_cancel = harness.read().await?;
         assert_eq!(idle_cancel["result"], json!({}));
 
         // Factory error becomes internal error.
-        harness
-            .send_rpc(
-                11,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "hi" })),
-            )
-            .await?;
+        harness.send_prompt(11, &session_id, json!("hi")).await?;
         let internal_err = harness.read().await?;
         assert_eq!(internal_err["error"]["code"], INTERNAL_ERROR);
 
@@ -503,13 +493,7 @@ mod tests {
 
         let session_id = harness.new_session(1).await?;
 
-        harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "fail" })),
-            )
-            .await?;
+        harness.send_prompt(2, &session_id, json!("fail")).await?;
         let err_resp = harness.read().await?;
         assert_eq!(err_resp["id"], 2);
         assert_eq!(err_resp["error"]["code"], INTERNAL_ERROR);
@@ -536,13 +520,7 @@ mod tests {
         let session_id = harness.new_session(1).await?;
 
         // Start a hanging prompt, then send `shutdown` mid-prompt.
-        harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "hang" })),
-            )
-            .await?;
+        harness.send_prompt(2, &session_id, json!("hang")).await?;
         harness.send_rpc(3, "shutdown", None).await?;
 
         let prompt_resp = harness.read().await?;
@@ -565,13 +543,7 @@ mod tests {
 
         let session_id = harness.new_session(1).await?;
 
-        harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "hang" })),
-            )
-            .await?;
+        harness.send_prompt(2, &session_id, json!("hang")).await?;
 
         // Invalid jsonrpc version while a prompt is in flight.
         harness
@@ -593,13 +565,7 @@ mod tests {
         assert_eq!(concurrent_err["error"]["code"], INVALID_REQUEST);
 
         // Cancel the in-flight prompt and shut down cleanly.
-        harness
-            .send_rpc(
-                5,
-                "session/cancel",
-                Some(json!({ "sessionId": session_id })),
-            )
-            .await?;
+        harness.send_cancel(5, &session_id).await?;
         let cancel_resp = harness.read().await?;
         assert_eq!(cancel_resp["id"], 5);
         assert_eq!(cancel_resp["result"], json!({}));
@@ -623,13 +589,7 @@ mod tests {
 
         let session_id = harness.new_session(1).await?;
 
-        harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "hang" })),
-            )
-            .await?;
+        harness.send_prompt(2, &session_id, json!("hang")).await?;
 
         harness.send_raw(b"\n").await?;
         harness.close();
@@ -676,11 +636,7 @@ mod tests {
         let session_id = harness.new_session(1).await?;
 
         harness
-            .send_rpc(
-                2,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": "run tool" })),
-            )
+            .send_prompt(2, &session_id, json!("run tool"))
             .await?;
 
         let tool_update = harness.read().await?;
@@ -690,13 +646,7 @@ mod tests {
         );
         started_rx.await?;
 
-        harness
-            .send_rpc(
-                3,
-                "session/cancel",
-                Some(json!({ "sessionId": session_id })),
-            )
-            .await?;
+        harness.send_cancel(3, &session_id).await?;
 
         let cancel_resp = harness.read().await?;
         assert_eq!(cancel_resp["id"], 3);

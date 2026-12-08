@@ -407,9 +407,22 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, build_wire, resolve_default_config_path_from, resolve_provider,
-        resolve_provider_with_default, resolve_theme, resolve_tui_preset, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, build_wire, resolve_default_config_path_from,
+        resolve_provider, resolve_provider_with_default, resolve_theme, resolve_tui_preset,
+        resolve_workdir,
     };
+
+    async fn resolve_provider_from_toml(
+        toml: &str,
+        mut lookup: ProviderLookup<'_>,
+    ) -> anyhow::Result<ResolvedRuntime> {
+        let file = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+        lookup.config_path = Some(file.path().to_path_buf());
+        resolve_provider(lookup).await
+    }
 
     #[test]
     fn resolve_workdir_validates_directory() {
@@ -596,7 +609,6 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_loads_config_and_applies_overrides() {
-        let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
             default_model = "fast"
             theme = "catppuccin-mocha"
@@ -627,17 +639,16 @@ mod tests {
             name = "demo"
             command = ["sh", "-c", "exit 0"]
         "#};
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
 
         // Uses default_model, overrides base_url, and applies fallback api_key when config has none
-        let runtime = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            base_url: Some("https://override.invalid".into()),
-            api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
-        })
+        let runtime = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                base_url: Some("https://override.invalid".into()),
+                api_key: Some("cli-key".into()),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect("resolve default model");
         assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
@@ -655,12 +666,14 @@ mod tests {
         assert_eq!(runtime.extensions.plugins.len(), 1);
 
         // Explicit model with existing config credentials does not get overwritten by cli api_key
-        let runtime = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            model_arg: Some("claude"),
-            api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
-        })
+        let runtime = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                model_arg: Some("claude"),
+                api_key: Some("cli-key".into()),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect("resolve explicit model");
         assert_eq!(runtime.model.provider.wire, ProviderWire::Anthropic);
@@ -945,7 +958,6 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_supports_profiles_catalog_and_statusline() {
-        let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
             default_model = "fast"
 
@@ -971,15 +983,14 @@ mod tests {
             [statusline]
             command = ["echo", "custom-status"]
         "#};
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
 
-        let by_profile = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            profile_arg: Some("flagship"),
-            ..ProviderLookup::default()
-        })
+        let by_profile = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                profile_arg: Some("flagship"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect("resolve via --profile");
         assert_eq!(by_profile.model.wire_model, "claude-sonnet-5-5");
@@ -990,25 +1001,28 @@ mod tests {
             Some(vec!["echo".into(), "custom-status".into()])
         );
 
-        let by_model_alias = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            model_arg: Some("flagship"),
-            ..ProviderLookup::default()
-        })
+        let by_model_alias = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                model_arg: Some("flagship"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect("resolve profile name via --model");
         assert_eq!(by_model_alias.model.wire_model, "claude-sonnet-5-5");
 
-        let fallback_profile = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            profile_arg: Some("unknown-profile"),
-            ..ProviderLookup::default()
-        })
+        let fallback_profile = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                profile_arg: Some("unknown-profile"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect("unknown profile falls back to default_model");
         assert_eq!(fallback_profile.model.wire_model, "gemini-4-hydrogen");
 
-        let no_default = NamedTempFile::new().expect("create temp config without default_model");
         let toml_no_default = indoc! {r#"
             [providers.google]
             wire = "google"
@@ -1018,15 +1032,14 @@ mod tests {
             provider = "google"
             model = "gemini-4-hydrogen"
         "#};
-        tokio::fs::write(no_default.path(), toml_no_default)
-            .await
-            .expect("write config without default_model");
 
-        let err = resolve_provider(ProviderLookup {
-            config_path: Some(no_default.path().to_path_buf()),
-            profile_arg: Some("missing-profile"),
-            ..ProviderLookup::default()
-        })
+        let err = resolve_provider_from_toml(
+            toml_no_default,
+            ProviderLookup {
+                profile_arg: Some("missing-profile"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect_err("unknown profile without default_model should error");
         assert!(
@@ -1038,30 +1051,30 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_reports_config_and_lookup_errors() {
-        let file = NamedTempFile::new().expect("create temp config");
         let toml = indoc! {r#"
             [models.orphan]
             provider = "missing-provider"
             model = "x"
         "#};
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
 
-        let err = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            model_arg: Some("unknown"),
-            ..ProviderLookup::default()
-        })
+        let err = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                model_arg: Some("unknown"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect_err("unknown model must fail");
         assert!(err.to_string().contains("model `unknown` not found"));
 
-        let err = resolve_provider(ProviderLookup {
-            config_path: Some(file.path().to_path_buf()),
-            model_arg: Some("orphan"),
-            ..ProviderLookup::default()
-        })
+        let err = resolve_provider_from_toml(
+            toml,
+            ProviderLookup {
+                model_arg: Some("orphan"),
+                ..ProviderLookup::default()
+            },
+        )
         .await
         .expect_err("unknown provider must fail");
         assert!(
@@ -1077,16 +1090,9 @@ mod tests {
         .expect_err("missing config file must fail");
         assert!(err.to_string().contains("failed to read config"));
 
-        let no_default = NamedTempFile::new().expect("create temp config");
-        tokio::fs::write(no_default.path(), "")
+        let err = resolve_provider_from_toml("", ProviderLookup::default())
             .await
-            .expect("write empty config");
-        let err = resolve_provider(ProviderLookup {
-            config_path: Some(no_default.path().to_path_buf()),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect_err("missing default_model must fail");
+            .expect_err("missing default_model must fail");
         assert!(err.to_string().contains("no default_model set"));
     }
 

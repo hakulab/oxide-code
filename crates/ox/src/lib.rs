@@ -404,7 +404,10 @@ mod tests {
 
             other => panic!("expected Chat command, got {other:?}"),
         }
+    }
 
+    #[test]
+    fn cli_defaults_to_interactive_chat_without_subcommand() {
         let cli = Cli::try_parse_from(["ox", "-m", "gpt-6.2"]).expect("parse default interactive");
         assert!(cli.command.is_none());
         assert_eq!(
@@ -415,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_run_and_complete_subcommands() {
+    fn cli_parses_run_subcommand_with_all_flags() {
         let cli = Cli::try_parse_from([
             "ox",
             "run",
@@ -466,7 +469,10 @@ mod tests {
 
             other => panic!("expected Run command, got {other:?}"),
         }
+    }
 
+    #[test]
+    fn cli_parses_run_subcommand_defaults() {
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
         assert!(matches!(
             cli.command,
@@ -486,7 +492,10 @@ mod tests {
                 ..
             }))
         ));
+    }
 
+    #[test]
+    fn cli_parses_run_continue_and_no_session_flags() {
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
             .expect("parse ox run --continue");
         assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.continue_session));
@@ -494,7 +503,10 @@ mod tests {
         let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
             .expect("parse ox run --no-session");
         assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.no_session));
+    }
 
+    #[test]
+    fn cli_run_rejects_conflicting_session_flags() {
         assert!(
             Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--continue"])
                 .is_err(),
@@ -509,7 +521,10 @@ mod tests {
                 .is_err(),
             "--session and --no-session must conflict"
         );
+    }
 
+    #[test]
+    fn cli_parses_complete_subcommand() {
         let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
         assert!(matches!(cli.command, Some(Command::Complete { .. })));
     }
@@ -556,7 +571,10 @@ mod tests {
             .expect("parse interactive ox --fork");
         assert!(cli.command.is_none());
         assert_eq!(cli.chat.session.to_mode(), Some(SessionMode::ForkLatest));
+    }
 
+    #[test]
+    fn cli_run_rejects_fork_with_no_session() {
         assert!(
             Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork", "--no-session"]).is_err(),
             "--fork and --no-session must conflict"
@@ -610,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_sessions_subcommands() {
+    fn cli_parses_sessions_list_subcommand() {
         let cli = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
             .expect("parse ox sessions list");
         assert!(matches!(
@@ -620,7 +638,10 @@ mod tests {
                 session_db: Some(ref path),
             }) if path == &PathBuf::from("/tmp/ox.db")
         ));
+    }
 
+    #[test]
+    fn cli_parses_sessions_show_full_and_grep() {
         let cli = Cli::try_parse_from([
             "ox",
             "sessions",
@@ -643,7 +664,10 @@ mod tests {
                 session_db: None,
             }) if id == "session-42" && pattern == "needle"
         ));
+    }
 
+    #[test]
+    fn cli_parses_sessions_show_epoch() {
         let cli = Cli::try_parse_from(["ox", "sessions", "show", "session-42", "--epoch", "2"])
             .expect("parse ox sessions show --epoch");
         assert!(matches!(
@@ -658,7 +682,10 @@ mod tests {
                 session_db: None,
             }) if id == "session-42"
         ));
+    }
 
+    #[test]
+    fn cli_sessions_show_rejects_full_with_epoch() {
         assert!(
             Cli::try_parse_from([
                 "ox",
@@ -672,7 +699,10 @@ mod tests {
             .is_err(),
             "--full and --epoch must conflict"
         );
+    }
 
+    #[test]
+    fn cli_parses_sessions_delete_subcommand() {
         let cli = Cli::try_parse_from(["ox", "sessions", "delete", "session-42"])
             .expect("parse ox sessions delete");
         assert!(matches!(

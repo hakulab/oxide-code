@@ -217,9 +217,9 @@ mod tests {
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::message::ToolSpec;
     use ox_core::plugin::{
-        HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG,
-        HostAskPermissionResult, HostCallback as _, HostInvokeToolResult, RPC_INVALID_PARAMS,
-        RPC_METHOD_NOT_FOUND,
+        HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+        HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionResult, HostCallback as _,
+        HostInvokeToolResult, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
     };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use serde_json::{Value, json};
@@ -257,7 +257,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_handles_log_requests_and_notifications() {
+    async fn workspace_host_callback_handles_log_requests_for_all_levels() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
@@ -275,6 +275,12 @@ mod tests {
                 .expect("host/log request should succeed");
             assert_eq!(result, json!({}));
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_ignores_log_and_unknown_notifications() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
         callback
             .handle_notification(
@@ -289,6 +295,12 @@ mod tests {
             .handle_notification(HOST_METHOD_LOG, json!({ "level": "invalid" }))
             .await;
         callback.handle_notification("host/other", json!({})).await;
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_rejects_invalid_log_params() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
         let err = callback
             .handle_request(HOST_METHOD_LOG, json!({ "level": "bogus", "message": "x" }))
@@ -298,9 +310,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_delegates_ask_permission_to_hooks() {
+    async fn workspace_host_callback_ask_permission_defaults_to_ask_without_hooks() {
         let dir = TempDir::new().expect("create temp dir");
-
         let unset = WorkspaceHostCallback::new(dir.path().to_path_buf());
         let unset_val = unset
             .handle_request(
@@ -316,7 +327,11 @@ mod tests {
             serde_json::from_value(unset_val).expect("deserialize ask result");
         assert_eq!(unset_res.decision, PermissionDecision::Ask);
         assert_eq!(unset_res.reason, None);
+    }
 
+    #[tokio::test]
+    async fn workspace_host_callback_ask_permission_delegates_to_hooks() {
+        let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
         let hooks = HookRunner::new(vec![
             HookConfig {
@@ -394,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_invokes_tools_and_rejects_unknown_methods() {
+    async fn workspace_host_callback_invoke_tool_errors_when_registry_uninitialized() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
@@ -406,6 +421,12 @@ mod tests {
             .await
             .expect_err("uninitialized tool registry should fail");
         assert_eq!(uninit_err.code, -32603);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_executes_registered_tools() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool {
@@ -441,6 +462,13 @@ mod tests {
             serde_json::from_value(err_val).expect("deserialize error tool result");
         assert!(err_res.is_error);
         assert!(err_res.content.contains("stub tool failed"));
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_rejects_missing_tool_and_bad_params() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        callback.set_tools(Arc::new(ToolRegistry::new()));
 
         let missing_err = callback
             .handle_request(
@@ -450,6 +478,18 @@ mod tests {
             .await
             .expect_err("unknown tool should return invalid params");
         assert_eq!(missing_err.code, RPC_INVALID_PARAMS);
+
+        let bad_params_err = callback
+            .handle_request(HOST_METHOD_INVOKE_TOOL, json!({ "wrong": 123 }))
+            .await
+            .expect_err("malformed params should return invalid params");
+        assert_eq!(bad_params_err.code, RPC_INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_rejects_complete_and_unknown_methods() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
         let complete_err = callback
             .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
@@ -462,12 +502,6 @@ mod tests {
             .await
             .expect_err("unknown method should return method not found");
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
-
-        let bad_params_err = callback
-            .handle_request(HOST_METHOD_INVOKE_TOOL, json!({ "wrong": 123 }))
-            .await
-            .expect_err("malformed params should return invalid params");
-        assert_eq!(bad_params_err.code, RPC_INVALID_PARAMS);
     }
 
     #[tokio::test]
@@ -518,28 +552,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_host_callback_forwards_and_rejects_emit_hint() {
+    async fn scoped_host_callback_emit_hint_rejects_when_channel_unavailable() {
         let dir = TempDir::new().expect("create temp workspace");
         let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let scoped = ScopedHostCallback {
             plugin_name: "git-helper".to_owned(),
-            inner: Arc::clone(&inner),
+            inner,
         };
 
-        // Without a TUI hint channel, valid hints are rejected cleanly.
         let unavailable = scoped
             .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                HOST_METHOD_EMIT_HINT,
                 json!({ "id": "diff", "text": "Run /diff", "priority": 10 }),
             )
             .await
             .expect("emit_hint without channel");
         assert_eq!(unavailable["accepted"], false);
         assert_eq!(unavailable["reason"], "tui hint channel unavailable");
+    }
 
-        // Attach a hint channel and verify invalid hints are rejected before sending.
+    #[tokio::test]
+    async fn scoped_host_callback_emit_hint_rejects_invalid_hints() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         inner.set_hint_sender(tx);
+        let scoped = ScopedHostCallback {
+            plugin_name: "git-helper".to_owned(),
+            inner,
+        };
 
         for (label, params) in [
             ("empty id", json!({ "id": "  ", "text": "Run /diff" })),
@@ -554,18 +595,29 @@ mod tests {
             ),
         ] {
             let rejected = scoped
-                .handle_request(ox_core::plugin::HOST_METHOD_EMIT_HINT, params)
+                .handle_request(HOST_METHOD_EMIT_HINT, params)
                 .await
                 .expect("emit_hint invalid");
             assert_eq!(rejected["accepted"], false, "case `{label}`");
             assert_eq!(rejected["reason"], "invalid hint", "case `{label}`");
         }
         assert!(rx.try_recv().is_err());
+    }
 
-        // Valid hint is forwarded with the scoped plugin name.
+    #[tokio::test]
+    async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        inner.set_hint_sender(tx);
+        let scoped = ScopedHostCallback {
+            plugin_name: "git-helper".to_owned(),
+            inner,
+        };
+
         let accepted = scoped
             .handle_request(
-                ox_core::plugin::HOST_METHOD_EMIT_HINT,
+                HOST_METHOD_EMIT_HINT,
                 json!({ "id": "diff", "text": "Run /diff", "priority": 15 }),
             )
             .await
