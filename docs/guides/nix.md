@@ -60,7 +60,7 @@ Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.o
 Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.homeManagerModules.oxide-code`) in your Home Manager configuration to enable `programs.oxide-code`. Official plugins (`compaction`, `mcp`, and `stats`) are installed by default and can be disabled individually:
 
 ```nix
-{ inputs, pkgs, ... }:
+{ inputs, ... }:
 {
   imports = [ inputs.oxide-code.homeManagerModules.default ];
 

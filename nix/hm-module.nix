@@ -60,7 +60,7 @@ self: {
           plugins = lib.mkOption {
             type = lib.types.listOf lib.types.package;
             default = [ ];
-            example = lib.literalExpression "[ pkgs.ox-plugin-mcp ]";
+            example = lib.literalExpression "[ pkgs.my-ox-plugin ]";
             description = "Extra plugin packages to install alongside oxide-code.";
           };
 

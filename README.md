@@ -73,7 +73,7 @@ Run `ox` directly from the flake (binary cache hosted at `https://hakula.cachix.
 nix run github:hakulab/oxide-code
 ```
 
-The flake exports `packages.<system>.default` (`ox`), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `plugins`, and `settings` options).
+The flake exports `packages.<system>.default` (`ox` bundled with the official plugins), `packages.<system>.ox` (minimal core), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `defaultPlugins`, `plugins`, and `settings` options).
 
 ### Build from Source
 
