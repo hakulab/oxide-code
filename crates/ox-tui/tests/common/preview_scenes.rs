@@ -600,7 +600,7 @@ fn mocha_theme() -> Theme {
     Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve")
 }
 
-fn mocha_canvas() -> CanvasPalette {
+pub(crate) fn mocha_canvas() -> CanvasPalette {
     canvas_for_theme("catppuccin-mocha")
 }
 

@@ -120,7 +120,7 @@ fn locate_statusline_binary() -> Option<PathBuf> {
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
             let candidate = dir.join(PLUGIN_BINARY_BASE);
-            if is_file(&candidate) {
+            if candidate.is_file() {
                 return Some(candidate);
             }
         }
@@ -168,8 +168,4 @@ fn ensure_workspace_statusline_binary(bin_name: &str) -> Option<PathBuf> {
             (status.success() && built_bin.is_file()).then_some(built_bin)
         })
         .clone()
-}
-
-fn is_file(path: &Path) -> bool {
-    path.is_file()
 }

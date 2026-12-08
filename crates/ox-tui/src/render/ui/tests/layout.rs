@@ -553,15 +553,14 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     assert!(app.needs_spinner());
 }
 
-#[test]
-fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("ascii"));
-    app.submit_user_message("run ascii".into(), Vec::new());
-    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(2)));
+fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    app.submit_user_message(prompt.into(), Vec::new());
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(elapsed_secs)));
 
-    for expected_frame in ["|", "/", "-", "\\", "|"] {
+    for expected_frame in frames {
         let screen = render_to_string(&app, 80, 14);
-        let expected = format!("{expected_frame} Thinking... (2s)");
+        let expected = format!("{expected_frame} Thinking... ({elapsed_secs}s)");
         assert!(
             screen.contains(&expected),
             "expected `{expected}` in:\n{screen}"
@@ -571,37 +570,25 @@ fn render_activity_indicator_uses_ascii_spinner_frames_in_ascii_preset() {
 }
 
 #[test]
-fn render_activity_indicator_uses_nerd_and_custom_spinner_frames() {
-    let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("nerd"));
-    nerd_app.submit_user_message("run nerd".into(), Vec::new());
-    nerd_app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(3)));
-
-    for expected_frame in [
-        "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
-    ] {
-        let screen = render_to_string(&nerd_app, 80, 14);
-        let expected = format!("{expected_frame} Thinking... (3s)");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        nerd_app.tick_spinner();
-    }
+fn render_activity_indicator_uses_preset_and_custom_spinner_frames() {
+    assert_spinner_frames(
+        preset_config("ascii"),
+        "run ascii",
+        2,
+        &["|", "/", "-", "\\", "|"],
+    );
+    assert_spinner_frames(
+        preset_config("nerd"),
+        "run nerd",
+        3,
+        &[
+            "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+        ],
+    );
 
     let mut cfg = TuiConfig::default();
     cfg.glyphs.spinner = GlyphFrames::Single("*".into());
-    let mut static_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-    static_app.submit_user_message("run static".into(), Vec::new());
-    static_app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(1)));
-
-    for _ in 0..3 {
-        let screen = render_to_string(&static_app, 80, 14);
-        assert!(
-            screen.contains("* Thinking... (1s)"),
-            "expected static spinner in:\n{screen}"
-        );
-        static_app.tick_spinner();
-    }
+    assert_spinner_frames(cfg, "run static", 1, &["*", "*", "*"]);
 }
 
 #[test]
