@@ -1,6 +1,8 @@
 //! Plugin lifecycle, tool registry construction, and attachment resolver wiring.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -18,9 +20,265 @@ use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::ToolRegistry;
+use ox_core::trust::TrustDecision;
+use ox_core::xdg;
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::callback::{ScopedHostCallback, WorkspaceHostCallback};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoEnablePolicy {
+    Always,
+    WhenMcpConfigured,
+}
+
+#[derive(Clone, Copy)]
+struct OfficialPluginSpec {
+    name: &'static str,
+    binary: &'static str,
+    policy: AutoEnablePolicy,
+}
+
+const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
+    OfficialPluginSpec {
+        name: "compaction",
+        binary: "ox-plugin-compaction",
+        policy: AutoEnablePolicy::Always,
+    },
+    OfficialPluginSpec {
+        name: "stats",
+        binary: "ox-plugin-stats",
+        policy: AutoEnablePolicy::Always,
+    },
+    OfficialPluginSpec {
+        name: "mcp",
+        binary: "ox-plugin-mcp",
+        policy: AutoEnablePolicy::WhenMcpConfigured,
+    },
+];
+
+struct PluginDiscoveryContext<'a> {
+    workdir: &'a Path,
+    trust: TrustDecision,
+    exe_dir: Option<&'a Path>,
+    path_env: Option<&'a OsStr>,
+    xdg_config_home: Option<&'a Path>,
+}
+
+pub(crate) fn resolve_effective_plugins(
+    configured: &[PluginConfig],
+    workdir: &Path,
+    trust: TrustDecision,
+) -> Vec<PluginConfig> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let path_env = std::env::var_os("PATH");
+    let xdg_config_home = xdg::config_home();
+    let ctx = PluginDiscoveryContext {
+        workdir,
+        trust,
+        exe_dir: exe_dir.as_deref(),
+        path_env: path_env.as_deref(),
+        xdg_config_home: xdg_config_home.as_deref(),
+    };
+    resolve_effective_plugins_with_ctx(configured, &ctx)
+}
+
+fn resolve_effective_plugins_with_ctx(
+    configured: &[PluginConfig],
+    ctx: &PluginDiscoveryContext<'_>,
+) -> Vec<PluginConfig> {
+    let mut folded = fold_configured_plugins(configured);
+    let mut effective = Vec::with_capacity(OFFICIAL_PLUGINS.len() + folded.len());
+
+    for spec in OFFICIAL_PLUGINS {
+        let user_entry = take_folded_plugin(&mut folded, spec.name);
+        if user_entry
+            .as_ref()
+            .is_some_and(|entry| entry.enabled == Some(false))
+        {
+            continue;
+        }
+        if let Some(entry) = user_entry
+            .as_ref()
+            .filter(|entry| !entry.command.is_empty())
+        {
+            effective.push(entry.clone());
+            continue;
+        }
+
+        let discovered_mcp_config = match spec.policy {
+            AutoEnablePolicy::Always => None,
+
+            AutoEnablePolicy::WhenMcpConfigured => {
+                let discovered = discover_mcp_config(ctx);
+                let active = discovered.is_some()
+                    || user_entry.as_ref().is_some_and(|entry| {
+                        entry.enabled == Some(true) || is_non_empty_config(&entry.config)
+                    });
+                if !active {
+                    continue;
+                }
+                discovered
+            }
+        };
+
+        let Some(binary_path) = resolve_plugin_binary(spec.binary, ctx.exe_dir, ctx.path_env)
+        else {
+            if user_entry.is_some() {
+                tracing::warn!(
+                    plugin = spec.name,
+                    binary = spec.binary,
+                    "official plugin binary not found; skipping configured override"
+                );
+            } else {
+                tracing::debug!(
+                    plugin = spec.name,
+                    binary = spec.binary,
+                    "official plugin binary not found; skipping auto-enable"
+                );
+            }
+            continue;
+        };
+
+        let mut command = vec![binary_path.to_string_lossy().into_owned()];
+        if let Some(mcp_path) = discovered_mcp_config {
+            command.push("--config".to_owned());
+            command.push(mcp_path.to_string_lossy().into_owned());
+        }
+
+        let resolved = match user_entry {
+            Some(mut entry) => {
+                entry.command = command;
+                entry
+            }
+
+            None => PluginConfig {
+                name: spec.name.to_owned(),
+                command,
+                enabled: None,
+                timeout_ms: None,
+                env: BTreeMap::new(),
+                config: Value::Null,
+            },
+        };
+        effective.push(resolved);
+    }
+
+    for entry in folded {
+        if entry.is_enabled() {
+            effective.push(entry);
+        }
+    }
+
+    effective
+}
+
+fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
+    let mut folded: Vec<PluginConfig> = Vec::with_capacity(configured.len());
+    for cfg in configured {
+        if let Some(existing) = folded.iter_mut().find(|entry| entry.name == cfg.name) {
+            if !cfg.command.is_empty() {
+                existing.command.clone_from(&cfg.command);
+            }
+            if cfg.enabled.is_some() {
+                existing.enabled = cfg.enabled;
+            }
+            if cfg.timeout_ms.is_some() {
+                existing.timeout_ms = cfg.timeout_ms;
+            }
+            existing
+                .env
+                .extend(cfg.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+            if !cfg.config.is_null() {
+                existing.config.clone_from(&cfg.config);
+            }
+        } else {
+            folded.push(cfg.clone());
+        }
+    }
+    folded
+}
+
+fn take_folded_plugin(folded: &mut Vec<PluginConfig>, name: &str) -> Option<PluginConfig> {
+    let idx = folded.iter().position(|entry| entry.name == name)?;
+    Some(folded.remove(idx))
+}
+
+fn discover_mcp_config(ctx: &PluginDiscoveryContext<'_>) -> Option<PathBuf> {
+    if ctx.trust == TrustDecision::Allowed {
+        let project_dir = ctx.workdir.join(".ox");
+        for filename in ["mcp.toml", "mcp.json"] {
+            let candidate = project_dir.join(filename);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let xdg_dir = ctx.xdg_config_home?.join("ox");
+    for filename in ["mcp.toml", "mcp.json"] {
+        let candidate = xdg_dir.join(filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn is_non_empty_config(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    }
+}
+
+fn resolve_plugin_binary(
+    binary: &str,
+    exe_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let filename = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join(&filename);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        let candidate = dir.join(&filename);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ToolRegistryParams<'a> {
@@ -94,6 +352,9 @@ pub(crate) async fn spawn_plugins(
     let mut clients = Vec::with_capacity(plugins.len());
 
     for plugin_cfg in plugins {
+        if !plugin_cfg.is_enabled() {
+            continue;
+        }
         let scoped: Arc<dyn HostCallback> = Arc::new(ScopedHostCallback {
             plugin_name: plugin_cfg.name.clone(),
             inner: Arc::clone(&callback),
@@ -137,12 +398,7 @@ pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolReg
     .with_max_turns(params.max_turns)
     .with_hooks(params.hooks.clone());
 
-    let mut root_registry = ToolRegistry::new();
-    for spec in base_tools.specs() {
-        if let Some(tool) = base_tools.get(&spec.name) {
-            root_registry.register(tool);
-        }
-    }
+    let mut root_registry = (*base_tools).clone();
     root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
 
     Arc::new(root_registry)
@@ -384,6 +640,7 @@ mod tests {
         let bad = vec![PluginConfig {
             name: "broken-plugin".into(),
             command: Vec::new(),
+            enabled: None,
             timeout_ms: None,
             env: BTreeMap::new(),
             config: Value::Null,
@@ -395,5 +652,245 @@ mod tests {
             err.to_string()
                 .contains("failed to start plugin `broken-plugin`")
         );
+    }
+
+    fn write_executable(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let path = dir.join(filename);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod executable");
+        }
+        path
+    }
+
+    fn plugin_entry(name: &str) -> PluginConfig {
+        PluginConfig {
+            name: name.to_owned(),
+            command: Vec::new(),
+            enabled: None,
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        }
+    }
+
+    #[test]
+    fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let path_dir = TempDir::new().expect("path dir");
+
+        let sibling_compaction = write_executable(exe_dir.path(), "ox-plugin-compaction");
+        _ = write_executable(path_dir.path(), "ox-plugin-compaction");
+        let path_stats = write_executable(path_dir.path(), "ox-plugin-stats");
+        _ = write_executable(exe_dir.path(), "ox-plugin-evil");
+        _ = write_executable(path_dir.path(), "ox-plugin-evil");
+
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: Some(path_dir.path().as_os_str()),
+            xdg_config_home: None,
+        };
+
+        let resolved = super::resolve_effective_plugins_with_ctx(&[], &ctx);
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].name, "compaction");
+        assert_eq!(
+            resolved[0].command,
+            vec![sibling_compaction.to_string_lossy().into_owned()]
+        );
+        assert_eq!(resolved[1].name, "stats");
+        assert_eq!(
+            resolved[1].command,
+            vec![path_stats.to_string_lossy().into_owned()]
+        );
+
+        let empty_ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: None,
+            path_env: None,
+            xdg_config_home: None,
+        };
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &empty_ctx),
+            []
+        );
+    }
+
+    #[test]
+    fn resolve_effective_plugins_supports_opt_out_config_only_and_explicit_command() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let compaction_bin = write_executable(exe_dir.path(), "ox-plugin-compaction");
+        _ = write_executable(exe_dir.path(), "ox-plugin-stats");
+
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: None,
+        };
+
+        let configured = vec![
+            PluginConfig {
+                enabled: Some(false),
+                ..plugin_entry("stats")
+            },
+            PluginConfig {
+                timeout_ms: Some(45_000),
+                env: BTreeMap::from([("A".to_owned(), "1".to_owned())]),
+                config: json!({ "max_tokens": 2048 }),
+                ..plugin_entry("compaction")
+            },
+            PluginConfig {
+                env: BTreeMap::from([("B".to_owned(), "2".to_owned())]),
+                ..plugin_entry("compaction")
+            },
+            PluginConfig {
+                command: vec!["/custom/mcp".to_owned()],
+                ..plugin_entry("mcp")
+            },
+            PluginConfig {
+                enabled: Some(false),
+                command: vec!["/custom/disabled".to_owned()],
+                ..plugin_entry("disabled-custom")
+            },
+            PluginConfig {
+                command: Vec::new(),
+                ..plugin_entry("broken-custom")
+            },
+        ];
+
+        let resolved = super::resolve_effective_plugins_with_ctx(&configured, &ctx);
+        let names: Vec<&str> = resolved.iter().map(|cfg| cfg.name.as_str()).collect();
+        assert_eq!(names, vec!["compaction", "mcp", "broken-custom"]);
+
+        assert_eq!(
+            resolved[0].command,
+            vec![compaction_bin.to_string_lossy().into_owned()]
+        );
+        assert_eq!(resolved[0].timeout_ms, Some(45_000));
+        assert_eq!(resolved[0].env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(resolved[0].env.get("B").map(String::as_str), Some("2"));
+        assert_eq!(resolved[0].config, json!({ "max_tokens": 2048 }));
+
+        assert_eq!(resolved[1].command, vec!["/custom/mcp"]);
+        assert_eq!(resolved[2].command, Vec::<String>::new());
+    }
+
+    #[test]
+    fn resolve_effective_plugins_gates_mcp_on_trust_config_files_inline_config_and_enabled() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let xdg_dir = TempDir::new().expect("xdg dir");
+        let mcp_bin = write_executable(exe_dir.path(), "ox-plugin-mcp");
+        let mcp_bin_str = mcp_bin.to_string_lossy().into_owned();
+
+        let base_ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &base_ctx),
+            []
+        );
+
+        let project_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        let project_mcp = project_ox.join("mcp.toml");
+        std::fs::write(&project_mcp, "[servers]\n").expect("write project mcp.toml");
+
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &base_ctx),
+            []
+        );
+
+        let trusted_ctx = super::PluginDiscoveryContext {
+            trust: TrustDecision::Allowed,
+            ..base_ctx
+        };
+        let trusted_resolved = super::resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(trusted_resolved.len(), 1);
+        assert_eq!(trusted_resolved[0].name, "mcp");
+        assert_eq!(
+            trusted_resolved[0].command,
+            vec![
+                mcp_bin_str.clone(),
+                "--config".to_owned(),
+                project_mcp.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let user_ox = xdg_dir.path().join("ox");
+        std::fs::create_dir_all(&user_ox).expect("create user ox dir");
+        let user_mcp_json = user_ox.join("mcp.json");
+        std::fs::write(&user_mcp_json, "{}").expect("write user mcp.json");
+
+        let xdg_resolved = super::resolve_effective_plugins_with_ctx(&[], &base_ctx);
+        assert_eq!(xdg_resolved.len(), 1);
+        assert_eq!(
+            xdg_resolved[0].command,
+            vec![
+                mcp_bin_str.clone(),
+                "--config".to_owned(),
+                user_mcp_json.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("mcp")
+        }];
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
+            []
+        );
+
+        let no_files_ctx = super::PluginDiscoveryContext {
+            xdg_config_home: None,
+            ..base_ctx
+        };
+        let inline_cfg = vec![PluginConfig {
+            config: json!({ "servers": { "local": { "command": "echo" } } }),
+            ..plugin_entry("mcp")
+        }];
+        let inline_resolved = super::resolve_effective_plugins_with_ctx(&inline_cfg, &no_files_ctx);
+        assert_eq!(inline_resolved.len(), 1);
+        assert_eq!(inline_resolved[0].command, vec![mcp_bin_str.clone()]);
+
+        let force_enabled = vec![PluginConfig {
+            enabled: Some(true),
+            ..plugin_entry("mcp")
+        }];
+        let forced_resolved =
+            super::resolve_effective_plugins_with_ctx(&force_enabled, &no_files_ctx);
+        assert_eq!(forced_resolved.len(), 1);
+        assert_eq!(forced_resolved[0].command, vec![mcp_bin_str]);
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("disabled-plugin")
+        }];
+        let clients = spawn_plugins(&disabled, callback, None)
+            .await
+            .expect("disabled plugin should be skipped");
+        assert!(clients.is_empty());
     }
 }

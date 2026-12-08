@@ -24,12 +24,12 @@ use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
-use self::plugins::attach_optional_plugins;
 pub(crate) use self::plugins::{
     ToolRegistryParams, ToolsAndPluginsParams, build_attachment_resolver, build_tool_registry,
     build_tools_and_plugins, collect_plugin_prompt_sections, shutdown_plugins,
     spawn_plugins_and_hooks,
 };
+use self::plugins::{attach_optional_plugins, resolve_effective_plugins};
 pub(crate) use self::prompt::{
     SystemPromptInputs, build_system_prompt, discover_skills, make_system_refresher,
 };
@@ -71,13 +71,15 @@ impl WorkspaceRuntime {
         if options.clear_reasoning_effort {
             lookup.reasoning_effort_arg = None;
         }
-        let runtime = match options.default_config {
+        let mut runtime = match options.default_config {
             DefaultConfigResolution::Standard => resolve_provider(lookup).await?,
             DefaultConfigResolution::WithDefault(default_config_path) => {
                 lookup.default_config_path = default_config_path;
                 resolve_provider_with_default(lookup).await?
             }
         };
+        runtime.extensions.plugins =
+            resolve_effective_plugins(&runtime.extensions.plugins, &workdir, trust);
         let wire = build_wire(runtime.model.provider.clone())?;
         Ok(Self {
             workdir,

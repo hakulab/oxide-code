@@ -474,6 +474,7 @@ mod tests {
         let plugins = vec![PluginConfig {
             name: "demo".into(),
             command: vec!["sh".into(), "-c".into(), plugin_script],
+            enabled: None,
             timeout_ms: Some(5_000),
             env: BTreeMap::new(),
             config: serde_json::Value::Null,
@@ -555,6 +556,7 @@ mod tests {
         let plugins = vec![PluginConfig {
             name: "ext".into(),
             command: vec!["sh".into(), "-c".into(), plugin_script],
+            enabled: None,
             timeout_ms: Some(5_000),
             env: BTreeMap::new(),
             config: serde_json::Value::Null,

@@ -22,6 +22,7 @@ async fn spawn_tool_call_and_shutdown() {
     let config = PluginConfig {
         name: "sh-echo".to_owned(),
         command: fixture_command("echo_plugin.sh"),
+        enabled: None,
         timeout_ms: Some(5_000),
         env,
         config: Value::Null,
@@ -50,6 +51,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     let crash_config = PluginConfig {
         name: "sh-crash".to_owned(),
         command: fixture_command("crash_plugin.sh"),
+        enabled: None,
         timeout_ms: Some(5_000),
         env: BTreeMap::new(),
         config: Value::Null,
@@ -71,6 +73,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     let hang_config = PluginConfig {
         name: "sh-hang".to_owned(),
         command: fixture_command("hang_plugin.sh"),
+        enabled: None,
         timeout_ms: Some(200),
         env: BTreeMap::new(),
         config: Value::Null,

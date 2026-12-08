@@ -78,6 +78,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
             "--http".to_owned(),
             format!("remote={}", server.uri()),
         ],
+        enabled: None,
         timeout_ms: Some(10_000),
         env: BTreeMap::new(),
         config: Value::Null,

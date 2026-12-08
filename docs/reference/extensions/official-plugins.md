@@ -40,13 +40,51 @@ programs.oxide-code = {
 
 See the [Nix](../../guides/nix.md) guide for flake, overlay, and Home Manager setup.
 
-## Configuring Official Plugins
+## Auto-Enablement and Configuration
 
-Register any official plugin under `[[plugins]]` in `config.toml`. When a plugin binary is on `PATH`, you can reference it by binary name. Otherwise, specify its absolute path in `command`. See [Configuration](../core/configuration.md) for the full `[[plugins]]` schema.
+`ox` automatically enables shipped official plugins from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`:
+
+| Name         | Binary                 | Auto-enable policy                                                                                                                                   |
+| ------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `compaction` | `ox-plugin-compaction` | Always enabled when installed                                                                                                                        |
+| `stats`      | `ox-plugin-stats`      | Always enabled when installed                                                                                                                        |
+| `mcp`        | `ox-plugin-mcp`        | Enabled when `mcp.toml` / `mcp.json` is discovered (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true` |
+
+Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
+
+To opt out of an official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
+
+```toml
+[[plugins]]
+name = "stats"
+enabled = false
+```
+
+To customize options, environment variables, or timeouts without repeating the binary path, omit `command`:
+
+```toml
+[[plugins]]
+name = "compaction"
+config = { max_tokens = 2048 }
+```
+
+Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration](../core/configuration.md) for the full `[[plugins]]` schema.
 
 ### `ox-plugin-mcp`
 
 Bridges local stdio and remote Streamable HTTP Model Context Protocol (MCP) servers into the `ox` tool and command registries, namespacing tools as `<server>__<tool>` and prompts as `<server>:<prompt>`. Discovered tools default to deferred loading (`defer_tools = true`) with a compact `mcp_tools` prompt section.
+
+```toml
+# Auto-enabled when ~/.config/ox/mcp.toml (or trusted .ox/mcp.toml) exists,
+# or with inline server configuration:
+[[plugins]]
+name = "mcp"
+
+[plugins.config.servers.local]
+command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+```
+
+You can also configure `ox-plugin-mcp` with an explicit `command` and CLI flags:
 
 ```toml
 [[plugins]]
@@ -61,16 +99,18 @@ Key CLI flags:
 - `--http <NAME=URL>`: Add a Streamable HTTP MCP server (repeatable).
 - `--listen <PATH>`: Expose a local Unix domain socket (also read from `OX_MCP_SOCK`) for `ox mcp`.
 
-See [MCP Plugin](mcp-plugin.md) for the full configuration file schema, deferred tool discovery rules, and protocol behavior.
+Inline `[[plugins]].config` tables are merged on top of `--config` during `initialize`. See [MCP Plugin](mcp-plugin.md) for the full configuration file schema, deferred tool discovery rules, and protocol behavior.
 
 ### `ox-plugin-stats`
 
 Overrides the built-in `/stats` slash command by opening the host SQLite state database in read-only mode, aggregating rows from `usage_events`, and rendering a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost. It also advertises a static contextual TUI hint (`stats_command`) reminding users about `/stats`.
 
+`ox-plugin-stats` is auto-enabled whenever installed. To disable it:
+
 ```toml
 [[plugins]]
 name = "stats"
-command = ["ox-plugin-stats"]
+enabled = false
 ```
 
 `ox-plugin-stats` accepts no CLI flags or `[[plugins]].config` options. It resolves the SQLite database path in precedence order:
@@ -86,10 +126,11 @@ Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours
 
 Implements `compaction/compact` (`"compaction": true` in its manifest) to handle automatic and manual (`/compact`) conversation compaction. It formats the older messages (truncating individual tool outputs at `8,000` characters), any `PreCompact` hook guidance, and optional user focus instructions into a structured handoff prompt (`## Goal`, `## Progress`, `## Remaining`, `## Constraints`), then calls the host `host/complete` callback to generate the summary. When `previous_summary` is present, it switches to an incremental merge prompt.
 
+`ox-plugin-compaction` is auto-enabled whenever installed. Configure it without repeating `command`:
+
 ```toml
 [[plugins]]
 name = "compaction"
-command = ["ox-plugin-compaction"]
 config = { max_tokens = 2048 }
 ```
 

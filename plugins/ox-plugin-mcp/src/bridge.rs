@@ -60,7 +60,13 @@ impl McpBridge {
         };
 
         match req.method.as_str() {
-            "initialize" => (Some(self.handle_initialize(id).await), false),
+            "initialize" => (
+                Some(
+                    self.handle_initialize(id, req.params.unwrap_or(Value::Null))
+                        .await,
+                ),
+                false,
+            ),
             "tools/list" => (Some(self.handle_tools_list(id).await), false),
             "tool/call" => (
                 Some(
@@ -89,11 +95,38 @@ impl McpBridge {
         }
     }
 
-    async fn handle_initialize(&mut self, id: Value) -> RpcResponse {
+    async fn handle_initialize(&mut self, id: Value, params: Value) -> RpcResponse {
+        if let Err(err) = self.merge_initialize_config(&params) {
+            return RpcResponse::err(id, err);
+        }
         match self.initialize().await {
             Ok(manifest) => json_response(id, manifest),
             Err(err) => RpcResponse::err(id, RpcError::internal_error(err)),
         }
+    }
+
+    fn merge_initialize_config(&mut self, params: &Value) -> Result<(), RpcError> {
+        let Some(raw_config) = params.get("config") else {
+            return Ok(());
+        };
+        let Some(obj) = raw_config.as_object() else {
+            return Ok(());
+        };
+        if obj.is_empty() {
+            return Ok(());
+        }
+
+        let inline_cfg: McpConfig = serde_json::from_value(raw_config.clone())
+            .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
+        inline_cfg
+            .validate()
+            .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
+
+        if obj.contains_key("defer_tools") {
+            self.config.defer_tools = inline_cfg.defer_tools;
+        }
+        self.config.servers.extend(inline_cfg.servers);
+        Ok(())
     }
 
     async fn handle_tools_list(&mut self, id: Value) -> RpcResponse {
@@ -1060,5 +1093,84 @@ mod tests {
         .await
         .expect_err("Unix sockets should be rejected on non-Unix platforms");
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    }
+
+    #[tokio::test]
+    async fn initialize_merges_inline_params_config_servers() {
+        let server = MockServer::start().await;
+        MockMcpServerBuilder::new()
+            .path("/file")
+            .tool("from_file", "File tool")
+            .mount(&server)
+            .await;
+        MockMcpServerBuilder::new()
+            .path("/inline")
+            .tool("from_inline", "Inline tool")
+            .mount(&server)
+            .await;
+
+        let mut base_servers = BTreeMap::new();
+        base_servers.insert(
+            "file_srv".to_owned(),
+            McpServerConfig::Http(HttpServerConfig {
+                url: format!("{}/file", server.uri()),
+                headers: BTreeMap::new(),
+                timeout_ms: Some(5_000),
+                defer_tools: None,
+            }),
+        );
+
+        let mut bridge = McpBridge::new(McpConfig {
+            defer_tools: false,
+            servers: base_servers,
+        });
+
+        let (bad_resp, _) = bridge
+            .handle_request(RpcRequest::new(
+                1,
+                "initialize",
+                json!({
+                    "config": {
+                        "servers": {
+                            "bad_srv": { "url": "ftp://invalid.example.com" }
+                        }
+                    }
+                }),
+            ))
+            .await;
+        let bad_err = bad_resp.expect("response").error.expect("invalid config");
+        assert_eq!(bad_err.code, ox_jsonrpc::INVALID_PARAMS);
+
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(
+                2,
+                "initialize",
+                json!({
+                    "protocol_version": 1,
+                    "config": {
+                        "servers": {
+                            "inline_srv": {
+                                "url": format!("{}/inline", server.uri()),
+                                "timeout_ms": 5000
+                            }
+                        }
+                    }
+                }),
+            ))
+            .await;
+        let manifest: PluginManifest =
+            serde_json::from_value(resp.expect("response").result.expect("manifest"))
+                .expect("deserialize manifest");
+        let tool_names: Vec<&str> = manifest
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(
+            tool_names,
+            vec!["file_srv__from_file", "inline_srv__from_inline"]
+        );
+        assert!(manifest.tools.iter().all(|tool| !tool.deferred));
+        bridge.shutdown().await;
     }
 }
