@@ -82,7 +82,7 @@ pub enum ContentBlock {
         /// Serialized textual output from the tool.
         content: String,
         /// Whether the tool execution failed.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
     },
 }
@@ -161,27 +161,6 @@ mod tests {
         let json = serde_json::to_string_pretty(&msg).unwrap();
         let decoded: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, msg);
-    }
-
-    #[test]
-    fn message_constructors_set_role_and_text() {
-        let user = Message::user("hello");
-        assert_eq!(user.role, Role::User);
-        assert_eq!(
-            user.content,
-            vec![ContentBlock::Text {
-                text: "hello".into(),
-            }]
-        );
-
-        let assistant = Message::assistant("world");
-        assert_eq!(assistant.role, Role::Assistant);
-        assert_eq!(
-            assistant.content,
-            vec![ContentBlock::Text {
-                text: "world".into(),
-            }]
-        );
     }
 
     #[test]

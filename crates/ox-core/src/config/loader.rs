@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::compaction::RawCompactionConfig;
 use super::{
-    AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, KeybindingsConfig,
-    ModelConfig, ProviderConfig, StatusLineConfig, TuiConfigPatch,
+    AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, ModelConfig,
+    ProviderConfig,
 };
 use crate::hooks::HookConfig;
 use crate::memory::MemoryMode;
@@ -44,7 +44,7 @@ pub struct PackageRoot {
 }
 
 /// Result of loading a layered configuration root and any declared package roots.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct LoadedConfig {
     /// Final merged configuration.
     pub config: Config,
@@ -124,10 +124,12 @@ pub(super) struct RawConfig {
     pub(super) profiles: BTreeMap<String, String>,
     pub(super) default_model: Option<String>,
     pub(super) theme: Option<String>,
-    pub(super) tui: Option<TuiConfigPatch>,
-    pub(super) statusline: Option<StatusLineConfig>,
     #[serde(default)]
-    pub(super) keybindings: KeybindingsConfig,
+    pub(super) tui: toml::Table,
+    #[serde(default)]
+    pub(super) statusline: toml::Table,
+    #[serde(default)]
+    pub(super) keybindings: toml::Table,
     #[serde(default)]
     pub(super) hooks: Vec<HookConfig>,
     #[serde(default)]
@@ -159,8 +161,6 @@ impl From<Config> for RawConfig {
             converters: cfg.attachments.converters,
         });
         let compaction = cfg.compaction.into_raw();
-        let statusline = (cfg.statusline != StatusLineConfig::default()).then_some(cfg.statusline);
-        let tui = (!cfg.tui.is_empty()).then_some(cfg.tui);
 
         Self {
             providers: cfg.providers,
@@ -168,8 +168,8 @@ impl From<Config> for RawConfig {
             profiles: cfg.profiles,
             default_model: cfg.default_model,
             theme: cfg.theme,
-            tui,
-            statusline,
+            tui: cfg.tui,
+            statusline: cfg.statusline,
             keybindings: cfg.keybindings,
             hooks: cfg.hooks,
             plugins: cfg.plugins,
@@ -179,6 +179,15 @@ impl From<Config> for RawConfig {
             package_roots: cfg.package_roots,
         }
     }
+}
+
+enum ConfigLayer {
+    Raw(Box<RawConfig>),
+    Provider(String, ProviderConfig),
+    Model(String, ModelConfig),
+    Profile(String, String),
+    Hook(HookConfig),
+    Plugin(PluginConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -201,25 +210,36 @@ fn load_layered_root(
     root_dir: &Path,
     config_file: Option<&Path>,
 ) -> Result<LoadedConfig, ConfigError> {
-    let mut user_cfg = Config::default();
+    let mut user_layers = Vec::new();
     let mut user_sources = Vec::new();
     let mut user_themes = BTreeMap::new();
     let mut user_tui_presets = BTreeMap::new();
 
     if let Some(path) = config_file {
         let parsed: RawConfig = read_toml_file(path)?;
-        user_cfg.apply_raw(parsed);
+        user_layers.push(ConfigLayer::Raw(Box::new(parsed)));
         user_sources.push(path.to_path_buf());
     }
 
     load_root_fragments(
         root_dir,
         None,
-        &mut user_cfg,
+        &mut user_layers,
         &mut user_sources,
         &mut user_themes,
         &mut user_tui_presets,
     )?;
+
+    let mut user_package_roots = Vec::new();
+    for layer in &user_layers {
+        if let ConfigLayer::Raw(raw) = layer {
+            for root in &raw.package_roots {
+                if !user_package_roots.contains(root) {
+                    user_package_roots.push(root.clone());
+                }
+            }
+        }
+    }
 
     let mut final_cfg = Config::default();
     let mut all_sources = Vec::new();
@@ -228,7 +248,7 @@ fn load_layered_root(
     let mut discovered_packages = Vec::new();
     let mut seen_canonical = BTreeSet::new();
 
-    for raw_pkg_path in &user_cfg.package_roots {
+    for raw_pkg_path in &user_package_roots {
         let resolved = if raw_pkg_path.is_absolute() {
             raw_pkg_path.clone()
         } else {
@@ -248,7 +268,12 @@ fn load_layered_root(
         discovered_packages.push(pkg);
     }
 
-    final_cfg.merge(user_cfg);
+    // Apply user layers directly onto package defaults without round-tripping through `Config`
+    // so explicit user fields equal to `Default` (e.g. `[compaction] enabled = true`) still
+    // override package settings.
+    for layer in user_layers {
+        apply_layer(&mut final_cfg, layer);
+    }
     all_sources.extend(user_sources);
     all_themes.extend(user_themes);
     all_tui_presets.extend(user_tui_presets);
@@ -260,6 +285,23 @@ fn load_layered_root(
         themes: all_themes,
         tui_presets: all_tui_presets,
     })
+}
+
+fn apply_layer(target_cfg: &mut Config, layer: ConfigLayer) {
+    match layer {
+        ConfigLayer::Raw(raw) => target_cfg.apply_raw(*raw),
+        ConfigLayer::Provider(stem, provider) => {
+            target_cfg.providers.insert(stem, provider);
+        }
+        ConfigLayer::Model(stem, model) => {
+            target_cfg.models.insert(stem, model);
+        }
+        ConfigLayer::Profile(stem, model) => {
+            target_cfg.profiles.insert(stem, model);
+        }
+        ConfigLayer::Hook(hook) => target_cfg.hooks.push(hook),
+        ConfigLayer::Plugin(plugin) => target_cfg.plugins.push(plugin),
+    }
 }
 
 fn load_package_root(
@@ -284,11 +326,12 @@ fn load_package_root(
         })
         .unwrap_or_else(|| root.display().to_string());
 
+    let mut layers = Vec::new();
     let pkg_config_path = root.join("config.toml");
     if path_entry_exists(&pkg_config_path) {
         let parsed: RawConfig = read_toml_file(&pkg_config_path)?;
         reject_package_scalars(&name, &pkg_config_path, &parsed)?;
-        target_cfg.apply_raw(parsed);
+        layers.push(ConfigLayer::Raw(Box::new(parsed)));
         sources.push(pkg_config_path);
     }
 
@@ -297,11 +340,15 @@ fn load_package_root(
     load_root_fragments(
         root,
         Some(&name),
-        target_cfg,
+        &mut layers,
         sources,
         &mut themes,
         &mut tui_presets,
     )?;
+
+    for layer in layers {
+        apply_layer(target_cfg, layer);
+    }
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
@@ -322,7 +369,7 @@ fn load_package_root(
 fn load_root_fragments(
     root_dir: &Path,
     package_name: Option<&str>,
-    target_cfg: &mut Config,
+    layers: &mut Vec<ConfigLayer>,
     sources: &mut Vec<PathBuf>,
     themes: &mut BTreeMap<String, PathBuf>,
     tui_presets: &mut BTreeMap<String, PathBuf>,
@@ -332,37 +379,37 @@ fn load_root_fragments(
         if let Some(pkg) = package_name {
             reject_package_scalars(pkg, &path, &parsed)?;
         }
-        target_cfg.apply_raw(parsed);
+        layers.push(ConfigLayer::Raw(Box::new(parsed)));
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("providers"))? {
         let provider: ProviderConfig = read_toml_file(&path)?;
-        target_cfg.providers.insert(stem, provider);
+        layers.push(ConfigLayer::Provider(stem, provider));
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("models"))? {
         let model: ModelConfig = read_toml_file(&path)?;
-        target_cfg.models.insert(stem, model);
+        layers.push(ConfigLayer::Model(stem, model));
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("profiles"))? {
         let profile: ProfileFile = read_toml_file(&path)?;
-        target_cfg.profiles.insert(stem, profile.model);
+        layers.push(ConfigLayer::Profile(stem, profile.model));
         sources.push(path);
     }
 
     for path in list_toml_files(&root_dir.join("hooks"))? {
         let hook: HookConfig = read_toml_file(&path)?;
-        target_cfg.hooks.push(hook);
+        layers.push(ConfigLayer::Hook(hook));
         sources.push(path);
     }
 
     for path in list_toml_files(&root_dir.join("plugins"))? {
         let plugin: PluginConfig = read_toml_file(&path)?;
-        target_cfg.plugins.push(plugin);
+        layers.push(ConfigLayer::Plugin(plugin));
         sources.push(path);
     }
 
@@ -377,6 +424,9 @@ fn load_root_fragments(
     Ok(())
 }
 
+// Packages may contribute additive/mergeable tables (`providers`, `models`, `profiles`, `hooks`,
+// `plugins`, `tui`, `statusline`, `keybindings`, `compaction`, `attachments.converters`) but must
+// not hijack user-owned top-level scalars or workspace-wide policies.
 fn reject_package_scalars(package: &str, path: &Path, cfg: &RawConfig) -> Result<(), ConfigError> {
     let disallowed: [(&'static str, bool); 6] = [
         ("default_model", cfg.default_model.is_some()),
@@ -483,579 +533,4 @@ fn existing_file(path: PathBuf) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use indoc::{formatdoc, indoc};
-
-    use super::super::ProviderWire;
-    use super::*;
-
-    #[test]
-    fn load_layered_config_with_drop_ins_and_per_kind_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::write(
-            root.join("config.toml"),
-            indoc! {r#"
-                default_model = "base-model"
-                theme = "default"
-
-                [memory]
-                mode = "global"
-            "#},
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("config.d")).unwrap();
-        fs::write(
-            root.join("config.d/10-override.toml"),
-            indoc! {r#"
-                default_model = "fast"
-                theme = "solarized"
-
-                [memory]
-                mode = "local"
-                dir = ".ox/custom-memory"
-            "#},
-        )
-        .unwrap();
-        // Hidden files and non-toml files are skipped.
-        fs::write(
-            root.join("config.d/.hidden.toml"),
-            r#"default_model = "bad""#,
-        )
-        .unwrap();
-        fs::write(root.join("config.d/README.md"), "not toml").unwrap();
-
-        fs::create_dir_all(root.join("providers")).unwrap();
-        fs::write(
-            root.join("providers/corp.toml"),
-            indoc! {r#"
-                wire = "openai"
-                base_url = "https://corp.invalid/v1"
-                timeout_ms = 20000
-            "#},
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("models")).unwrap();
-        fs::write(
-            root.join("models/fast.toml"),
-            indoc! {r#"
-                provider = "corp"
-                model = "corp-fast-1"
-                max_output_tokens = 2048
-            "#},
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("profiles")).unwrap();
-        fs::write(root.join("profiles/daily.toml"), r#"model = "fast""#).unwrap();
-
-        fs::create_dir_all(root.join("hooks")).unwrap();
-        fs::write(
-            root.join("hooks/01-gate.toml"),
-            indoc! {r#"
-                event = "PreToolUse"
-                matcher = "bash"
-                command = ["/bin/true"]
-            "#},
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("plugins")).unwrap();
-        fs::write(
-            root.join("plugins/01-mcp.toml"),
-            indoc! {r#"
-                name = "mcp"
-                command = ["ox-plugin-mcp"]
-            "#},
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("themes")).unwrap();
-        fs::write(root.join("themes/solarized.toml"), "# theme").unwrap();
-
-        let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("fast"));
-        assert_eq!(loaded.config.theme.as_deref(), Some("solarized"));
-        assert_eq!(loaded.config.memory.mode, MemoryMode::Local);
-        assert_eq!(
-            loaded.config.memory.dir,
-            Some(PathBuf::from(".ox/custom-memory"))
-        );
-        assert_eq!(loaded.config.providers["corp"].wire, ProviderWire::OpenAi);
-        assert_eq!(loaded.config.models["fast"].model, "corp-fast-1");
-        assert_eq!(loaded.config.resolve_profile("daily"), Some("fast"));
-        assert_eq!(loaded.config.hooks.len(), 1);
-        assert_eq!(loaded.config.plugins.len(), 1);
-        assert_eq!(
-            loaded.resolve_theme("solarized"),
-            Some(root.join("themes/solarized.toml").as_path())
-        );
-        assert_eq!(loaded.resolve_theme("missing"), None);
-        assert!(loaded.sources.len() >= 7);
-    }
-
-    #[test]
-    fn load_from_dir_works_without_config_toml() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::create_dir_all(root.join("providers")).unwrap();
-        fs::write(root.join("providers/google.toml"), r#"wire = "google""#).unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-        assert_eq!(loaded.config.providers["google"].wire, ProviderWire::Google);
-        assert_eq!(loaded.sources, vec![root.join("providers/google.toml")]);
-    }
-
-    #[test]
-    fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::create_dir_all(root.join("config.d/subdir.toml")).unwrap();
-        fs::write(
-            root.join("config.d/02-second.toml"),
-            r#"default_model = "second""#,
-        )
-        .unwrap();
-        fs::write(
-            root.join("config.d/01-first.toml"),
-            r#"default_model = "first""#,
-        )
-        .unwrap();
-
-        fs::create_dir_all(root.join("hooks")).unwrap();
-        fs::write(
-            root.join("hooks/02-second.toml"),
-            indoc! {r#"
-                event = "PostToolUse"
-                command = ["/bin/true"]
-            "#},
-        )
-        .unwrap();
-        fs::write(
-            root.join("hooks/01-first.toml"),
-            indoc! {r#"
-                event = "PreToolUse"
-                command = ["/bin/true"]
-            "#},
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("second"));
-        assert_eq!(
-            loaded.sources,
-            vec![
-                root.join("config.d/01-first.toml"),
-                root.join("config.d/02-second.toml"),
-                root.join("hooks/01-first.toml"),
-                root.join("hooks/02-second.toml"),
-            ]
-        );
-        assert_eq!(loaded.config.hooks.len(), 2);
-
-        // Dangling symlinks in fragment directories surface ConfigError::ReadFile.
-        let broken = root.join("config.d/03-broken.toml");
-        std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
-        let err = Config::load_from_dir(root).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
-        assert!(err.to_string().contains("03-broken.toml"));
-        fs::remove_file(&broken).unwrap();
-
-        // Non-directory fragment path returns ConfigError::ReadDir.
-        fs::write(root.join("providers"), "not a dir").unwrap();
-        let err = Config::load_from_dir(root).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadDir { .. }));
-        assert!(err.to_string().contains("providers"));
-    }
-
-    #[test]
-    fn load_from_read_only_directory_and_symlinked_config() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("nix-store");
-        let ro_root = dir.path().join("ro-ox");
-        fs::create_dir_all(&store).unwrap();
-        fs::create_dir_all(&ro_root).unwrap();
-
-        let store_cfg = store.join("config.toml");
-        fs::write(&store_cfg, r#"default_model = "ro-model""#).unwrap();
-        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o444)).unwrap();
-
-        let linked_cfg = ro_root.join("config.toml");
-        std::os::unix::fs::symlink(&store_cfg, &linked_cfg).unwrap();
-        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).unwrap();
-
-        let loaded = Config::load_from_file(&linked_cfg).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("ro-model"));
-
-        // Restore write bit so tempdir cleanup succeeds.
-        fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-
-    #[test]
-    fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-
-        fs::write(
-            root.join("config.toml"),
-            indoc! {r#"
-                default_model = "primary"
-                theme = "catppuccin-mocha"
-
-                [memory]
-                mode = "local"
-            "#},
-        )
-        .unwrap();
-        fs::create_dir_all(root.join("config.d")).unwrap();
-        fs::write(
-            root.join("config.d/10-override.toml"),
-            indoc! {r#"
-                default_model = "   "
-                theme = ""
-
-                [memory]
-                mode = "global"
-            "#},
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-        assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
-        assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
-        assert_eq!(loaded.config.memory.mode, MemoryMode::Global);
-    }
-
-    #[test]
-    fn load_package_roots_precedence_resources_and_dedup() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg_a = dir.path().join("pkg-a");
-        let pkg_b = dir.path().join("pkg-b");
-        let user_root = dir.path().join("user");
-
-        fs::create_dir_all(pkg_a.join("providers")).unwrap();
-        fs::create_dir_all(pkg_a.join("skills")).unwrap();
-        fs::create_dir_all(pkg_a.join("prompts")).unwrap();
-        fs::create_dir_all(pkg_a.join("themes")).unwrap();
-        fs::write(pkg_a.join("package.toml"), r#"name = "alpha""#).unwrap();
-        fs::write(
-            pkg_a.join("providers/shared.toml"),
-            indoc! {r#"
-                wire = "google"
-                timeout_ms = 1000
-            "#},
-        )
-        .unwrap();
-        fs::write(pkg_a.join("AGENTS.md"), "# Alpha instructions").unwrap();
-        fs::write(pkg_a.join("themes/custom.toml"), "# alpha theme").unwrap();
-
-        fs::create_dir_all(pkg_b.join("providers")).unwrap();
-        fs::create_dir_all(pkg_b.join("themes")).unwrap();
-        fs::write(
-            pkg_b.join("providers/shared.toml"),
-            indoc! {r#"
-                wire = "anthropic"
-                timeout_ms = 2000
-            "#},
-        )
-        .unwrap();
-        fs::write(pkg_b.join("themes/custom.toml"), "# beta theme").unwrap();
-
-        let pkg_a_link = dir.path().join("pkg-a-link");
-        std::os::unix::fs::symlink(&pkg_a, &pkg_a_link).unwrap();
-
-        fs::create_dir_all(&user_root).unwrap();
-        let first_pkg = pkg_a.display();
-        let linked_pkg = pkg_a_link.display();
-        let second_pkg = pkg_b.display();
-        let packages_toml = formatdoc! {r#"
-            package_roots = ["{first_pkg}", "{linked_pkg}", "{second_pkg}"]
-            default_model = "m1"
-        "#};
-        fs::write(user_root.join("config.toml"), packages_toml).unwrap();
-
-        let loaded = Config::load_from_dir(&user_root).unwrap();
-        assert_eq!(loaded.package_roots.len(), 2);
-        assert_eq!(loaded.package_roots[0].name, "alpha");
-        assert_eq!(loaded.package_roots[1].name, "pkg-b");
-
-        // pkg_b overrides pkg_a for shared provider and theme.
-        assert_eq!(
-            loaded.config.providers["shared"].wire,
-            ProviderWire::Anthropic
-        );
-        assert_eq!(loaded.config.providers["shared"].timeout_ms, Some(2000));
-        assert_eq!(
-            loaded.resolve_theme("custom"),
-            Some(pkg_b.join("themes/custom.toml").as_path())
-        );
-
-        assert_eq!(loaded.skill_dirs(), vec![pkg_a.join("skills")]);
-        assert_eq!(loaded.prompt_dirs(), vec![pkg_a.join("prompts")]);
-        assert_eq!(loaded.instruction_files(), vec![pkg_a.join("AGENTS.md")]);
-    }
-
-    #[test]
-    fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg = dir.path().join("pkg-rel");
-        let user_root = dir.path().join("user");
-        fs::create_dir_all(pkg.join("config.d")).unwrap();
-        fs::create_dir_all(&user_root).unwrap();
-
-        fs::write(
-            pkg.join("config.toml"),
-            indoc! {r#"
-                [providers.rel]
-                wire = "openai"
-            "#},
-        )
-        .unwrap();
-        fs::write(
-            user_root.join("config.toml"),
-            r#"package_roots = ["../pkg-rel"]"#,
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(&user_root).unwrap();
-        assert_eq!(loaded.package_roots.len(), 1);
-        assert_eq!(loaded.config.providers["rel"].wire, ProviderWire::OpenAi);
-        assert!(
-            loaded
-                .sources
-                .iter()
-                .any(|p| p.ends_with("pkg-rel/config.toml"))
-        );
-
-        // Package config.d drop-ins must also reject top-level scalars.
-        let bad_drop_in = pkg.join("config.d/01-bad.toml");
-        fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride { field: "theme", .. }
-        ));
-        assert!(err.to_string().contains("01-bad.toml"));
-    }
-
-    #[test]
-    fn package_root_rejects_scalar_overrides() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg = dir.path().join("bad-pkg");
-        let user_root = dir.path().join("user");
-        fs::create_dir_all(&pkg).unwrap();
-        fs::create_dir_all(&user_root).unwrap();
-
-        fs::write(pkg.join("config.toml"), r#"default_model = "hijack""#).unwrap();
-        fs::write(
-            user_root.join("config.toml"),
-            format!(r#"package_roots = ["{}"]"#, pkg.display()),
-        )
-        .unwrap();
-
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride {
-                field: "default_model",
-                ..
-            }
-        ));
-
-        fs::write(pkg.join("config.toml"), r#"theme = "hijack""#).unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride { field: "theme", .. }
-        ));
-
-        fs::write(
-            pkg.join("config.toml"),
-            indoc! {r#"
-                [memory]
-                mode = "global"
-            "#},
-        )
-        .unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride {
-                field: "memory",
-                ..
-            }
-        ));
-
-        fs::write(
-            pkg.join("config.toml"),
-            r#"package_roots = ["/tmp/nested"]"#,
-        )
-        .unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::PackageScalarOverride {
-                field: "package_roots",
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn load_package_roots_reports_broken_and_cyclic_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        let user_root = dir.path().join("user");
-        fs::create_dir_all(&user_root).unwrap();
-
-        let broken = dir.path().join("broken-pkg");
-        std::os::unix::fs::symlink(dir.path().join("missing-target"), &broken).unwrap();
-        fs::write(
-            user_root.join("config.toml"),
-            format!(r#"package_roots = ["{}"]"#, broken.display()),
-        )
-        .unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadDir { .. }));
-        assert!(err.to_string().contains(&broken.display().to_string()));
-
-        let loop_a = dir.path().join("loop-a");
-        let loop_b = dir.path().join("loop-b");
-        std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
-        std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
-        fs::write(
-            user_root.join("config.toml"),
-            format!(r#"package_roots = ["{}"]"#, loop_a.display()),
-        )
-        .unwrap();
-        let err = Config::load_from_dir(&user_root).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadDir { .. }));
-    }
-
-    #[test]
-    fn load_plugins_parses_opaque_config_and_defaults_omitted_to_null() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("plugins")).unwrap();
-
-        fs::write(
-            root.join("config.toml"),
-            indoc! {r#"
-                [[plugins]]
-                name = "inline-configured"
-                command = ["ox-plugin-inline"]
-
-                [plugins.config]
-                endpoint = "https://example.com/api"
-                retries = 3
-                tags = ["alpha", "beta"]
-
-                [[plugins]]
-                name = "inline-bare"
-                command = ["ox-plugin-bare"]
-            "#},
-        )
-        .unwrap();
-        fs::write(
-            root.join("plugins/fragment.toml"),
-            indoc! {r#"
-                name = "fragment-configured"
-                command = ["ox-plugin-fragment"]
-
-                [config]
-                enabled = true
-                nested = { mode = "strict" }
-            "#},
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(root).unwrap();
-
-        assert_eq!(loaded.config.plugins.len(), 3);
-        assert_eq!(loaded.config.plugins[0].name, "inline-configured");
-        assert_eq!(
-            loaded.config.plugins[0].config,
-            serde_json::json!({
-                "endpoint": "https://example.com/api",
-                "retries": 3,
-                "tags": ["alpha", "beta"],
-            })
-        );
-        assert_eq!(loaded.config.plugins[1].name, "inline-bare");
-        assert_eq!(loaded.config.plugins[1].config, serde_json::Value::Null);
-        assert_eq!(loaded.config.plugins[2].name, "fragment-configured");
-        assert_eq!(
-            loaded.config.plugins[2].config,
-            serde_json::json!({
-                "enabled": true,
-                "nested": { "mode": "strict" },
-            })
-        );
-    }
-
-    #[test]
-    fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg_a = dir.path().join("pkg-a");
-        let pkg_b = dir.path().join("pkg-b");
-        let user_root = dir.path().join("user");
-
-        fs::create_dir_all(pkg_a.join("tui")).unwrap();
-        fs::create_dir_all(pkg_b.join("tui")).unwrap();
-        fs::create_dir_all(user_root.join("tui")).unwrap();
-
-        fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset").unwrap();
-        fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared").unwrap();
-        fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared").unwrap();
-        fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override").unwrap();
-        fs::write(user_root.join("tui/override-me.toml"), "# user override").unwrap();
-        fs::write(user_root.join("tui/user-only.toml"), "# user only").unwrap();
-
-        let first_pkg = pkg_a.display();
-        let second_pkg = pkg_b.display();
-        fs::write(
-            user_root.join("config.toml"),
-            format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
-        )
-        .unwrap();
-
-        let loaded = Config::load_from_dir(&user_root).unwrap();
-
-        let expected = [
-            ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
-            ("shared", Some(pkg_b.join("tui/shared.toml"))),
-            ("override-me", Some(user_root.join("tui/override-me.toml"))),
-            ("user-only", Some(user_root.join("tui/user-only.toml"))),
-            ("missing", None),
-        ];
-        for (stem, expected_path) in expected {
-            assert_eq!(
-                loaded.resolve_tui_preset(stem),
-                expected_path.as_deref(),
-                "stem `{stem}`"
-            );
-        }
-    }
-
-    #[test]
-    fn load_reports_missing_and_malformed_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.toml");
-        let err = Config::load_from_file(&missing).unwrap_err();
-        assert!(matches!(err, ConfigError::ReadFile { .. }));
-        assert!(err.to_string().contains(&missing.display().to_string()));
-
-        let bad = dir.path().join("bad.toml");
-        fs::write(&bad, "default_model = [unclosed").unwrap();
-        let err = Config::load_from_file(&bad).unwrap_err();
-        assert!(matches!(err, ConfigError::ParseFile { .. }));
-        assert!(err.to_string().contains(&bad.display().to_string()));
-    }
-}
+mod tests;

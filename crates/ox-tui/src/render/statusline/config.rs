@@ -20,7 +20,7 @@ pub struct StatusLineConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Optional one-shot external command replacement (`statusline.command`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
     /// Plugin-specific options forwarded verbatim to `ox-plugin-statusline`.
     #[serde(flatten, default)]
@@ -38,6 +38,11 @@ impl Default for StatusLineConfig {
 }
 
 impl StatusLineConfig {
+    /// Deserializes a [`StatusLineConfig`] from a merged `[statusline]` TOML table.
+    pub fn from_toml_table(table: toml::Table) -> Result<Self, toml::de::Error> {
+        toml::Value::Table(table).try_into()
+    }
+
     /// Creates a statusline configuration that replaces the bar with a one-shot external command.
     #[must_use]
     pub fn with_command(command: Vec<String>) -> Self {
@@ -59,6 +64,7 @@ impl StatusLineConfig {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
 
     use super::StatusLineConfig;
@@ -72,11 +78,17 @@ mod tests {
 
         let parsed: StatusLineConfig = toml::from_str("").expect("parse empty statusline config");
         assert_eq!(parsed, cfg);
+
+        let from_table = StatusLineConfig::from_toml_table(toml::Table::new()).unwrap();
+        assert_eq!(from_table, cfg);
+
+        let invalid: toml::Table = toml::from_str(r#"enabled = "yes""#).unwrap();
+        assert!(StatusLineConfig::from_toml_table(invalid).is_err());
     }
 
     #[test]
     fn statusline_config_parses_enabled_command_and_flattened_options() {
-        let raw = r#"
+        let raw = indoc! {r#"
             enabled = true
             style = "powerline"
             left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
@@ -85,7 +97,7 @@ mod tests {
             [context_thresholds]
             warn_pct = 60
             error_pct = 85
-        "#;
+        "#};
         let cfg: StatusLineConfig = toml::from_str(raw).expect("parse statusline config");
         assert!(cfg.enabled);
         assert_eq!(cfg.command, None);

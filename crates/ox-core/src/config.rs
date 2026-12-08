@@ -1,11 +1,8 @@
 //! Provider, model, and workspace configuration with redacted secret handling.
 
 mod compaction;
-mod keybindings;
 mod loader;
 mod provider;
-mod statusline;
-mod tui;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,15 +17,8 @@ use crate::plugin::PluginConfig;
 pub use compaction::{
     CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_RESERVE_TOKENS,
 };
-pub use keybindings::{KeyBindingValue, KeybindingsConfig};
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
-pub use statusline::StatusLineConfig;
-pub use tui::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
-    TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
-    TuiPastePatch, TuiTriggerPatch,
-};
 
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
@@ -165,7 +155,7 @@ impl Default for AttachmentsConfig {
 }
 
 /// Top-level `oxide-code` configuration.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Named provider definitions.
     #[serde(default)]
@@ -181,15 +171,18 @@ pub struct Config {
     pub default_model: Option<String>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,
-    /// Declarative TUI layout, input, chrome, and glyph overrides (`[tui]` in `config.toml`).
+    /// Opaque layered TUI configuration table (`[tui]` in `config.toml`), decoded by the TUI
+    /// frontend.
     #[serde(default)]
-    pub tui: TuiConfigPatch,
-    /// TUI statusline configuration (`[statusline]` in `config.toml`).
+    pub tui: toml::Table,
+    /// Opaque layered statusline configuration table (`[statusline]` in `config.toml`), decoded by
+    /// the TUI frontend.
     #[serde(default)]
-    pub statusline: StatusLineConfig,
-    /// Declarative TUI keybinding overrides (`[keybindings]` in `config.toml`).
+    pub statusline: toml::Table,
+    /// Opaque layered keybinding overrides table (`[keybindings]` in `config.toml`), decoded by
+    /// the TUI frontend.
     #[serde(default)]
-    pub keybindings: KeybindingsConfig,
+    pub keybindings: toml::Table,
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
@@ -219,11 +212,14 @@ impl Config {
 
     /// Merges `overlay` on top of `self` with deterministic precedence:
     ///
-    /// - Map entries (`providers`, `models`, `profiles`, `keybindings`) are inserted / overridden
-    ///   by key.
-    /// - Lists (`hooks`, `plugins`, `package_roots`) append overlay items in order.
+    /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
+    /// - Opaque TOML tables (`tui`, `statusline`, `keybindings`) merge recursively by key, with
+    ///   overlay arrays and non-table values replacing base entries.
+    /// - Lists (`hooks`, `plugins`) append overlay items in order.
+    /// - `package_roots` appends unique paths while preserving first-seen order.
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
-    /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
+    /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
+    ///   and `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
         self.apply_raw(loader::RawConfig::from(overlay));
     }
@@ -263,13 +259,9 @@ impl Config {
         if let Some(compaction) = overlay.compaction {
             self.compaction.apply_raw(compaction);
         }
-        if let Some(statusline) = overlay.statusline {
-            self.statusline = statusline;
-        }
-        self.keybindings.extend(overlay.keybindings);
-        if let Some(tui) = overlay.tui {
-            self.tui.merge(tui);
-        }
+        merge_toml_table(&mut self.statusline, overlay.statusline);
+        merge_toml_table(&mut self.keybindings, overlay.keybindings);
+        merge_toml_table(&mut self.tui, overlay.tui);
 
         for root in overlay.package_roots {
             if !self.package_roots.contains(&root) {
@@ -304,6 +296,19 @@ impl Config {
             .get(name)
             .map(String::as_str)
             .or(self.default_model.as_deref())
+    }
+}
+
+fn merge_toml_table(base: &mut toml::Table, overlay: toml::Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_table)), toml::Value::Table(overlay_table)) => {
+                merge_toml_table(base_table, overlay_table);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
     }
 }
 

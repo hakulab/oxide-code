@@ -47,7 +47,7 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub extra_ca_certs: Vec<PathBuf>,
     /// Disable system and environment HTTP proxies when talking to this provider.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_proxy: bool,
     /// Optional per-request HTTP timeout in milliseconds.
     pub timeout_ms: Option<u64>,
@@ -178,22 +178,6 @@ mod tests {
     use crate::test_support::test_provider_config;
 
     #[tokio::test]
-    async fn resolve_api_key_trims_file_contents() {
-        let file = NamedTempFile::new().unwrap();
-        tokio::fs::write(file.path(), "  my-test-key \n")
-            .await
-            .unwrap();
-
-        let cfg = ProviderConfig {
-            api_key_file: Some(file.path().to_path_buf()),
-            ..test_provider_config(ProviderWire::Google)
-        };
-
-        let key = cfg.resolve_api_key().await.unwrap();
-        assert_eq!(key.as_deref(), Some("my-test-key"));
-    }
-
-    #[tokio::test]
     async fn resolve_api_key_handles_inline_whitespace_and_missing_file() {
         let mut cfg = ProviderConfig {
             api_key: Some("  inline-key \n".into()),
@@ -204,17 +188,24 @@ mod tests {
             Some("inline-key")
         );
 
-        // Whitespace-only inline key falls through to None when nothing else is configured.
         cfg.api_key = Some("   \t\n ".into());
         assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
 
-        // Whitespace-only key file also falls through to None.
+        let key_file = NamedTempFile::new().unwrap();
+        tokio::fs::write(key_file.path(), "  my-test-key \n")
+            .await
+            .unwrap();
+        cfg.api_key_file = Some(key_file.path().to_path_buf());
+        assert_eq!(
+            cfg.resolve_api_key().await.unwrap().as_deref(),
+            Some("my-test-key")
+        );
+
         let empty_file = NamedTempFile::new().unwrap();
         tokio::fs::write(empty_file.path(), "  \n ").await.unwrap();
         cfg.api_key_file = Some(empty_file.path().to_path_buf());
         assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
 
-        // Missing key file returns ConfigError::KeyFile.
         cfg.api_key_file = Some(PathBuf::from("/nonexistent/path/to/api.key"));
         let err = cfg.resolve_api_key().await.unwrap_err();
         assert!(matches!(err, ConfigError::KeyFile { .. }));

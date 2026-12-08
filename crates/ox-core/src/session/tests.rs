@@ -504,6 +504,62 @@ fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
 }
 
 #[test]
+fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("session-c", "Compacted", "model-a", "/work")
+        .expect("create session-c");
+
+    let m0 = store
+        .append_message("session-c", &Message::user("turn 0"))
+        .expect("append m0");
+    let m1 = store
+        .append_message("session-c", &Message::assistant("reply 0"))
+        .expect("append m1");
+    let _m2 = store
+        .append_message("session-c", &Message::user("turn 1"))
+        .expect("append m2");
+    let _m3 = store
+        .append_message("session-c", &Message::assistant("reply 1"))
+        .expect("append m3");
+
+    store
+        .record_compaction("session-c", m1.seq, "summary up to 1", "manual")
+        .expect("record compaction at seq 1");
+
+    store
+        .rewind_to_message("session-c", m1.id)
+        .expect("inclusive rewind to m1");
+    let retained = store
+        .latest_compaction("session-c")
+        .expect("query compaction after rewind_to_message")
+        .expect("compaction at target_seq must be retained");
+    assert_eq!(retained.up_to_seq, m1.seq);
+
+    store
+        .record_compaction("session-c", m0.seq, "summary up to 0", "manual")
+        .expect("record compaction at seq 0");
+    store
+        .rewind_to_user_turn("session-c", 0)
+        .expect("inclusive rewind to user turn 0");
+    let retained_turn = store
+        .latest_compaction("session-c")
+        .expect("query compaction after rewind_to_user_turn")
+        .expect("compaction at turn 0 seq must be retained");
+    assert_eq!(retained_turn.up_to_seq, m0.seq);
+
+    store
+        .rewind_before_user_turn("session-c", 0)
+        .expect("exclusive rewind before user turn 0");
+    assert_eq!(
+        store
+            .latest_compaction("session-c")
+            .expect("query compaction after rewind_before_user_turn"),
+        None
+    );
+}
+
+#[test]
 fn append_message_deduplicates_blobs_and_hydrates_round_trip() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -707,6 +763,28 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
             .len(),
         3
     );
+
+    let seq_fork = store
+        .fork_session_at_seq("parent-1", 1)
+        .expect("fork at seq 1");
+    assert_ne!(seq_fork.id, "parent-1");
+    assert_eq!(seq_fork.title, "Original");
+    assert_eq!(seq_fork.model, "claude-sonnet");
+    assert_eq!(seq_fork.working_dir, "/work");
+    assert_eq!(seq_fork.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(seq_fork.forked_from_seq, Some(1));
+    assert_eq!(
+        store
+            .load_messages(&seq_fork.id)
+            .expect("load seq fork")
+            .len(),
+        2
+    );
+
+    let missing = store
+        .fork_session_at_seq("missing", 1)
+        .expect_err("missing source must fail");
+    assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 }
 
 #[test]
@@ -734,43 +812,6 @@ fn fork_session_handles_empty_source_and_missing_source() {
         .fork_session("nonexistent", None)
         .expect_err("missing source must fail");
     assert!(matches!(err, SessionError::NotFound { id } if id == "nonexistent"));
-}
-
-#[test]
-fn fork_session_at_seq_returns_record_and_errors_on_missing_source() {
-    let store = SessionStore::open_in_memory().expect("open in-memory store");
-    store
-        .create_session("parent-seq", "Epoch Fork", "model-a", "/work")
-        .expect("create parent");
-    store
-        .append_message("parent-seq", &Message::user("u0"))
-        .expect("append u0");
-    store
-        .append_message("parent-seq", &Message::assistant("a0"))
-        .expect("append a0");
-    store
-        .append_message("parent-seq", &Message::user("u1"))
-        .expect("append u1");
-
-    let forked = store
-        .fork_session_at_seq("parent-seq", 1)
-        .expect("fork at seq 1");
-    assert_ne!(forked.id, "parent-seq");
-    assert_eq!(forked.title, "Epoch Fork");
-    assert_eq!(forked.model, "model-a");
-    assert_eq!(forked.working_dir, "/work");
-    assert_eq!(forked.parent_session_id.as_deref(), Some("parent-seq"));
-    assert_eq!(forked.forked_from_seq, Some(1));
-
-    let msgs = store.load_messages(&forked.id).expect("load forked msgs");
-    assert_eq!(msgs.len(), 2);
-    assert_eq!(msgs[0].message, Message::user("u0"));
-    assert_eq!(msgs[1].message, Message::assistant("a0"));
-
-    let missing = store
-        .fork_session_at_seq("missing", 1)
-        .expect_err("missing source must fail");
-    assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 }
 
 #[test]

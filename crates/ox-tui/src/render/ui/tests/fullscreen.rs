@@ -1,11 +1,12 @@
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
-use ox_core::config::TuiConfigPatch;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
 use crate::app::{App, FullscreenMode, ResumeState};
-use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::style::config::{
+    TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
+};
 
 fn resume_state(app: &App) -> &ResumeState {
     match app.fullscreen() {

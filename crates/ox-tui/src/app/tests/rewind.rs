@@ -66,8 +66,7 @@ fn rewind_viewport_state(app: &App) -> (usize, u16, bool) {
 }
 
 fn app_with_keymap_and_two_turns(toml_src: &str) -> App {
-    let cfg: ox_core::config::KeybindingsConfig =
-        toml::from_str(toml_src).expect("parse keybindings");
+    let cfg: crate::KeybindingsConfig = toml::from_str(toml_src).expect("parse keybindings");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap");
     let mut app = App::new("gemini-4-hydrogen").with_keymap(keymap);
     app.set_viewport_height(24);

@@ -1,10 +1,11 @@
 //! Plugin-backed and external-command TUI statusline wire types and rendering.
 
+mod config;
+
 use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::StatusLineConfig;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -15,6 +16,8 @@ use serde_json::Value;
 use crate::app::{App, AppStatus};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::Theme;
+
+pub use self::config::StatusLineConfig;
 
 /// Maximum number of lines rendered in the statusline bar.
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;

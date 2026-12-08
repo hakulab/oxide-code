@@ -21,7 +21,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::config::{ConfigError, ProviderConfig};
-use crate::message::{Message, ToolSpec};
+use crate::message::{AttachmentSource, Message, ToolSpec};
 
 /// Errors produced while building a client or streaming a response.
 #[derive(Debug, Error)]
@@ -234,7 +234,7 @@ pub const DEFAULT_MAX_RETRIES: u32 = 2;
 pub const DEFAULT_RETRY_BASE_DELAY_MS: u64 = 250;
 
 /// Maximum byte length of a single SSE line before failing with [`ClientError::StreamParse`].
-pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default TCP / TLS connection timeout applied by [`build_http_client`].
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -339,6 +339,25 @@ pub(crate) trait SseParser: Send + 'static {
 
     /// Called once after the underlying byte stream reaches EOF and any trailing line is flushed.
     fn on_eof(&mut self, _pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {}
+}
+
+/// Extracts a base64 attachment's normalized MIME media type and payload for wire serialization.
+pub(crate) fn extract_base64_attachment<'a>(
+    wire_name: &str,
+    media_type: &str,
+    source: &'a AttachmentSource,
+) -> Result<(String, &'a str), ClientError> {
+    let AttachmentSource::Base64 { data } = source else {
+        return Err(ClientError::UnsupportedContent(format!(
+            "unresolved blob_ref attachment cannot be serialized on the {wire_name} wire"
+        )));
+    };
+    let Some(normalized) = normalize_media_type(media_type) else {
+        return Err(ClientError::UnsupportedContent(format!(
+            "unsupported attachment media type `{media_type}` on the {wire_name} wire"
+        )));
+    };
+    Ok((normalized, data.as_str()))
 }
 
 /// Normalizes a MIME media type to its lowercase `type/subtype` essence.
