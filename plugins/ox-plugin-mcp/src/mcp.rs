@@ -305,61 +305,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     use indoc::indoc;
-    use wiremock::matchers::{header, method};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::MockServer;
 
     use super::*;
     use crate::config::{CommandSpec, HttpServerConfig, StdioServerConfig};
+    use crate::test_support::MockMcpServerBuilder;
 
     #[tokio::test]
     async fn http_client_completes_handshake_list_and_call() {
         let server = MockServer::start().await;
 
-        Mock::given(method("POST"))
-            .and(header("x-api-key", "secret"))
-            .respond_with(|req: &wiremock::Request| {
-                let body: Value = serde_json::from_slice(&req.body).expect("json body");
-                let rpc_method = body["method"].as_str().unwrap_or("");
-                let id = body.get("id").cloned().unwrap_or(Value::Null);
-                match rpc_method {
-                    "initialize" => ResponseTemplate::new(200)
-                        .insert_header("mcp-session-id", "session-123")
-                        .set_body_json(json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "protocolVersion": MCP_PROTOCOL_VERSION,
-                                "capabilities": {"tools": {}},
-                                "serverInfo": {"name": "mock", "version": "1.0.0"}
-                            }
-                        })),
-
-                    "notifications/initialized" => ResponseTemplate::new(202),
-
-                    "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "tools": [{
-                                "name": "ping",
-                                "description": "Ping the server",
-                                "inputSchema": {"type": "object"}
-                            }]
-                        }
-                    })),
-
-                    "tools/call" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{"type": "text", "text": "pong"}],
-                            "isError": false
-                        }
-                    })),
-
-                    _ => ResponseTemplate::new(400),
-                }
-            })
+        MockMcpServerBuilder::new()
+            .require_header("x-api-key", "secret")
+            .session_id("session-123")
+            .tool("ping", "Ping the server")
+            .call_text_reply("pong")
             .mount(&server)
             .await;
 
@@ -398,40 +358,9 @@ mod tests {
     async fn list_tools_stops_on_repeated_cursor() {
         let server = MockServer::start().await;
 
-        Mock::given(method("POST"))
-            .respond_with(|req: &wiremock::Request| {
-                let body: Value = serde_json::from_slice(&req.body).expect("json body");
-                let rpc_method = body["method"].as_str().unwrap_or("");
-                let id = body.get("id").cloned().unwrap_or(Value::Null);
-                match rpc_method {
-                    "initialize" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "protocolVersion": MCP_PROTOCOL_VERSION,
-                            "capabilities": {"tools": {}},
-                            "serverInfo": {"name": "mock", "version": "1.0.0"}
-                        }
-                    })),
-
-                    "notifications/initialized" => ResponseTemplate::new(202),
-
-                    "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "tools": [{
-                                "name": "ping",
-                                "description": "Ping",
-                                "inputSchema": {"type": "object"}
-                            }],
-                            "nextCursor": "loop-cursor"
-                        }
-                    })),
-
-                    _ => ResponseTemplate::new(400),
-                }
-            })
+        MockMcpServerBuilder::new()
+            .tool("ping", "Ping")
+            .next_cursor("loop-cursor")
             .mount(&server)
             .await;
 
