@@ -55,29 +55,29 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ### Prebuilt Binaries
 
-Download prebuilt `.tar.gz` archives for macOS Apple Silicon (`aarch64-apple-darwin`) and Linux x86_64 (`x86_64-unknown-linux-gnu`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the four official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
+```bash
+curl -fsSL https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz | tar -xz
+```
+
+Replace `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64). Each archive on [GitHub Releases](https://github.com/hakulab/oxide-code/releases) bundles `ox` and the official plugins, with `.sha256` checksums and build attestations.
 
 ### Homebrew
-
-Install on macOS or Linux via the Homebrew tap:
 
 ```bash
 brew install hakulab/tap/oxide-code
 ```
 
-### Nix and Home Manager
+Available on macOS and Linux.
 
-Run `ox` directly from the flake (binary cache hosted at `https://hakula.cachix.org`):
+### Nix
 
 ```bash
 nix run github:hakulab/oxide-code
 ```
 
-The flake exports `packages.<system>.default` (`ox` bundled with the official plugins), `packages.<system>.ox` (minimal core), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `defaultPlugins`, `plugins`, and `settings` options).
+See the [Nix guide](docs/guides/nix.md) for flake outputs, overlays, and Home Manager.
 
 ### Build from Source
-
-Building from source requires Rust 1.96 or newer (matching `rust-version` in `Cargo.toml`):
 
 ```bash
 git clone https://github.com/hakulab/oxide-code.git
@@ -85,7 +85,7 @@ cd oxide-code
 cargo build --release --locked
 ```
 
-Compiled binaries (`ox` and the four official plugins) are placed in `target/release/`.
+Requires Rust 1.96 or newer. Compiled binaries are written to `target/release/`.
 
 ## Documentation
 
