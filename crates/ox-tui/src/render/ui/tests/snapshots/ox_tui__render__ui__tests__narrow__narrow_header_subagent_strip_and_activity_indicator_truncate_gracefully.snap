@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/narrow.rs
+expression: "render_snapshot(&app, 30, 16)"
+---
+ox · claude-sonnet-4-5-202509…
+❯ run checks
+
+▸ ⣾
+very_long_diagnostic_tool_name
+
+
+
+
+
+⣾ reviewer: auditing narrow w…
+⣾ Running very_long_diagnosti…
+──────────────────────────────
+❯ Working...
+──────────────────────────────
+claude-sonnet-4-5-20… ◐ 0k

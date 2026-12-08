@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/layout.rs
+expression: "render_snapshot(&app, 80, 16)"
+---
+❯ hello
+
+  read  ok
+
+
+
+
+
+
+
+
+ Thinking...
+────────────────────────────────────────────────────────────────────────────────
+❯ Working...
+────────────────────────────────────────────────────────────────────────────────
+ gemini-4-hydrogen · Ctx: 0k

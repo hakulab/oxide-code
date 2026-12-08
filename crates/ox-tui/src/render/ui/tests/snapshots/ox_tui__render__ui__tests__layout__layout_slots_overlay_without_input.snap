@@ -1,0 +1,18 @@
+---
+source: crates/ox-tui/src/render/ui/tests/layout.rs
+expression: "render_snapshot(&app, 90, 14)"
+---
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+gemini-4-hydrogen ◐ 0k
+╭ Quit (y/n, Esc cancel) ────────────────────────────────────────────────────────────────╮
+│ Exit now?                                                                              │
+│                                                                                        │
+│  [Yes]    [No]                                                                         │
+╰────────────────────────────────────────────────────────────────────────────────────────╯

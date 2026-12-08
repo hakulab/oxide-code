@@ -1,9 +1,9 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
+use insta::assert_snapshot;
+use ox_core::config::TuiConfigPatch;
 use unicode_width::UnicodeWidthStr as _;
 
-use ox_core::config::TuiConfigPatch;
-
-use super::{key, render_buffer, render_to_string, row_text, type_text};
+use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
 use crate::app::App;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
@@ -19,20 +19,10 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
     type_text(&mut app, "/rewind");
     app.handle_key(key(KeyCode::Enter));
 
-    let rendered = render_to_string(&app, 104, 16);
-    assert!(rendered.contains("first prompt"));
-    assert!(rendered.contains("second prompt"));
-    assert!(rendered.contains("Rewind [turn 2/2]"));
-    assert!(rendered.contains("↑/↓ turn"));
-    assert!(rendered.contains("Shift+↑/↓ scroll"));
-    assert!(rendered.contains("Enter rewind"));
-    assert!(rendered.contains("f fork"));
-    assert!(rendered.contains("Esc cancel"));
-    assert!(!rendered.contains("gemini-4-hydrogen"));
+    assert_snapshot!("rewind_turn_2", render_snapshot(&app, 104, 16));
 
     app.handle_key(key(KeyCode::Up));
-    let rendered_prev = render_to_string(&app, 104, 16);
-    assert!(rendered_prev.contains("Rewind [turn 1/2]"));
+    assert_snapshot!("rewind_turn_1", render_snapshot(&app, 104, 16));
 }
 
 #[test]
@@ -67,31 +57,14 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Wide terminal (>= 100 cols): shows both list and preview side by side with transcript
-    // formatting, dot separators, and horizontal dividers.
-    let wide = render_to_string(&app, 110, 16);
-    assert!(wide.contains("[Current Folder]"));
-    assert!(wide.contains("Refactor TUI"));
-    assert!(wide.contains("[current]"));
-    assert!(wide.contains("preview hello"));
-    assert!(wide.contains("preview reply"));
-    assert!(!wide.contains("You: "));
-    assert!(!wide.contains("Assistant: "));
-    assert!(!wide.contains('`'));
-    assert!(wide.contains("Enter resume"));
-    assert!(wide.contains(" · "));
-    assert!(wide.contains('┬'));
-    assert!(wide.contains('┴'));
+    // Wide terminal (>= 100 cols): shows both list and preview side by side.
+    assert_snapshot!("resume_wide_split", render_snapshot(&app, 110, 16));
 
     // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
-    let narrow_list = render_to_string(&app, 80, 16);
-    assert!(narrow_list.contains("Refactor TUI"));
-    assert!(narrow_list.contains("Ctrl+E preview"));
-    assert!(!narrow_list.contains("preview hello"));
+    assert_snapshot!("resume_narrow_list", render_snapshot(&app, 80, 16));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    let narrow_preview = render_to_string(&app, 80, 16);
-    assert!(narrow_preview.contains("preview hello"));
+    app.handle_key(ctrl('e'));
+    assert_snapshot!("resume_narrow_preview", render_snapshot(&app, 80, 16));
 }
 
 #[test]
@@ -102,20 +75,19 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     let fork_id = {
         let guard = store.lock().unwrap();
         guard
+            .create_session("s-empty", "Empty Session", "claude-sonnet", "/a/b/c/ox")
+            .unwrap();
+        guard
             .create_session("s-active", "", "claude-sonnet", "/a/b/c/ox")
             .unwrap();
         guard
             .append_message("s-active", &ox_core::message::Message::user("only one"))
             .unwrap();
-        let forked = guard.fork_session("s-active", None).unwrap();
-        guard
-            .create_session("s-empty", "Empty Session", "claude-sonnet", "/a/b/c/ox")
-            .unwrap();
-        forked
+        guard.fork_session("s-active", None).unwrap()
     };
 
     let mut ascii_cfg = TuiConfig::default();
-    let ascii_patch = crate::style::config::load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
     ascii_cfg.apply(&ascii_patch);
 
     let mut app = App::new("claude-sonnet")
@@ -128,52 +100,51 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     app.handle_key(key(KeyCode::Enter));
 
     // Wide layout with ASCII border, untitled session, fork badge, and shortened path.
-    let wide = render_to_string(&app, 110, 16);
-    assert!(wide.contains("(untitled)"));
-    assert!(wide.contains("[fork]"));
-    assert!(wide.contains("1 msg"));
-    assert!(wide.contains("…/c/ox"));
-    assert!(wide.contains(" | "));
-    assert!(wide.contains("---+---"));
+    assert_snapshot!(
+        "resume_ascii_wide",
+        render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>")
+    );
 
     // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
     type_text(&mut app, "s-empty");
-    let wide_empty = render_to_string(&app, 110, 16);
-    assert!(wide_empty.contains("No messages in this session yet."));
+    assert_snapshot!(
+        "resume_ascii_empty_preview_wide",
+        render_snapshot(&app, 110, 16)
+    );
 
     // Narrow preview-only mode on the empty session.
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
-    let narrow_empty_preview = render_to_string(&app, 80, 16);
-    assert!(narrow_empty_preview.contains("Empty Session"));
-    assert!(narrow_empty_preview.contains("No messages in this session yet."));
-    app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('e'));
+    assert_snapshot!(
+        "resume_ascii_empty_preview_narrow",
+        render_snapshot(&app, 80, 16)
+    );
+    app.handle_key(ctrl('e'));
 
     // Rename footer (ASCII preset uses `|` separator).
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-    let rename_screen = render_to_string(&app, 100, 16);
-    assert!(rename_screen.contains("Rename: Empty Session_"));
-    assert!(rename_screen.contains("(Enter save | Esc cancel)"));
+    app.handle_key(ctrl('r'));
+    assert_snapshot!("resume_ascii_rename_footer", render_snapshot(&app, 100, 16));
     app.handle_key(key(KeyCode::Esc));
 
     // Delete-confirm footer (on non-active session).
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    let delete_screen = render_to_string(&app, 100, 16);
-    assert!(delete_screen.contains("Delete session s-empty? [y/N]"));
+    app.handle_key(ctrl('d'));
+    assert_snapshot!("resume_ascii_delete_footer", render_snapshot(&app, 100, 16));
     app.handle_key(key(KeyCode::Esc));
 
     // Clear query, then filter to s-active for the notice footer.
     app.handle_key(key(KeyCode::Esc));
     type_text(&mut app, "s-active");
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-    let notice_screen = render_to_string(&app, 100, 16);
-    assert!(notice_screen.contains("Cannot delete the active session."));
+    app.handle_key(ctrl('d'));
+    assert_snapshot!(
+        "resume_ascii_active_delete_notice",
+        render_snapshot(&app, 100, 16)
+    );
 
-    // Empty filtered list in both narrow and wide layouts.
+    // Empty filtered list in wide layout.
     type_text(&mut app, "zzz-no-match");
-    let empty_wide = render_to_string(&app, 110, 16);
-    assert!(empty_wide.contains("No matching sessions."));
-    assert!(empty_wide.contains("Press Tab to search all projects."));
-    assert!(empty_wide.contains("No session selected."));
+    assert_snapshot!(
+        "resume_ascii_empty_filtered",
+        render_snapshot(&app, 110, 16)
+    );
     assert_ne!(fork_id, "");
 }
 
@@ -323,11 +294,5 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
     }
 
     // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
-    let rendered_5 = render_to_string(&app, 110, 5);
-    assert!(rendered_5.contains('┬'), "height=5:\n{rendered_5}");
-    assert!(rendered_5.contains('┴'), "height=5:\n{rendered_5}");
-    assert!(
-        rendered_5.contains("Short Viewport"),
-        "height=5:\n{rendered_5}"
-    );
+    assert_snapshot!(render_snapshot(&app, 110, 5));
 }

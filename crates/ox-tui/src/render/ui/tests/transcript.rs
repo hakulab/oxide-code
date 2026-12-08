@@ -1,8 +1,9 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
+use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
-use super::{key, render_to_string, type_text};
+use super::{ctrl, key, render_snapshot, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, GlyphFrames, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
@@ -19,10 +20,9 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         name: "read".into(),
         arguments: serde_json::json!({"path": "Cargo.toml"}),
     });
+    app.set_turn_started_at(None);
 
-    let running_screen = render_to_string(&app, 90, 16);
-    assert!(running_screen.contains("▸ ⣾ read"));
-    assert!(running_screen.contains("Working..."));
+    assert_snapshot!("transcript_running", render_snapshot(&app, 90, 16));
 
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
@@ -48,25 +48,11 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         messages: Vec::new(),
     });
 
-    let compact_screen = render_to_string(&app, 90, 24);
-    assert!(compact_screen.contains("❯ check files"));
-    assert!(compact_screen.contains("  line two"));
-    assert!(compact_screen.contains("▎ reading repo"));
-    assert!(compact_screen.contains("▸ ✓ read  first line"));
-    assert!(!compact_screen.contains("second line"));
-    assert!(compact_screen.contains("▸ ✗ bash  permission denied"));
-    assert!(compact_screen.contains("Done"));
-    assert!(compact_screen.contains("• item ok"));
-    assert!(compact_screen.contains("· max turns (2) reached"));
-    assert!(compact_screen.contains("◐ 0.1k"));
+    assert_snapshot!("transcript_compact", render_snapshot(&app, 90, 24));
 
     // Toggle Ctrl+O to expand tool arguments and full output
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    let expanded_screen = render_to_string(&app, 90, 28);
-    assert!(expanded_screen.contains("expanded"));
-    assert!(expanded_screen.contains("▾ ✓ read"));
-    assert!(expanded_screen.contains(r#"args: {"path":"Cargo.toml"}"#));
-    assert!(expanded_screen.contains("second line"));
+    app.handle_key(ctrl('o'));
+    assert_snapshot!("transcript_expanded", render_snapshot(&app, 90, 28));
 }
 
 #[test]
@@ -108,24 +94,15 @@ fn render_displays_hidden_turns_divider_after_clear_screen() {
 
     // Default keeps 2 turns, hiding 1 earlier turn.
     app.clear_screen(None);
-    let one_hidden = render_to_string(&app, 80, 16);
-    assert!(one_hidden.contains("── 1 earlier turn hidden ──"));
-    assert!(!one_hidden.contains("turn-1"));
-    assert!(one_hidden.contains("turn-2"));
-    assert!(one_hidden.contains("turn-3"));
+    assert_snapshot!("hidden_turns_one", render_snapshot(&app, 80, 16));
 
     // Keeping 1 turn hides 2 earlier turns (plural label).
     app.clear_screen(Some(1));
-    let two_hidden = render_to_string(&app, 80, 16);
-    assert!(two_hidden.contains("── 2 earlier turns hidden ──"));
-    assert!(!two_hidden.contains("turn-2"));
-    assert!(two_hidden.contains("turn-3"));
+    assert_snapshot!("hidden_turns_two", render_snapshot(&app, 80, 16));
 
     // Keeping 0 turns still renders the divider instead of the empty placeholder.
     app.clear_screen(Some(0));
-    let all_hidden = render_to_string(&app, 80, 16);
-    assert!(all_hidden.contains("── 3 earlier turns hidden ──"));
-    assert!(!all_hidden.contains("Type a prompt below"));
+    assert_snapshot!("hidden_turns_all", render_snapshot(&app, 80, 16));
 }
 
 #[test]
@@ -153,41 +130,13 @@ fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
 #[test]
 fn render_message_styles_cover_all_variants() {
     let cases = [
-        (
-            "accent_bar",
-            MessageStyle::AccentBar,
-            "▎ hello",
-            "▎ plan",
-            "reply",
-            "· max turns (1) reached",
-        ),
-        (
-            "prompt",
-            MessageStyle::Prompt,
-            "❯ hello",
-            "▎ plan",
-            "reply",
-            "· max turns (1) reached",
-        ),
-        (
-            "prefix",
-            MessageStyle::Prefix,
-            "you> hello",
-            "thinking> plan",
-            "ox> reply",
-            "[system] max turns (1) reached",
-        ),
-        (
-            "box",
-            MessageStyle::Box,
-            "╭───",
-            "▎ plan",
-            "reply",
-            "· max turns (1) reached",
-        ),
+        ("accent_bar", MessageStyle::AccentBar),
+        ("prompt", MessageStyle::Prompt),
+        ("prefix", MessageStyle::Prefix),
+        ("box", MessageStyle::Box),
     ];
 
-    for (name, style, expected_user, expected_thinking, expected_asst, expected_sys) in cases {
+    for (name, style) in cases {
         let mut cfg = TuiConfig::default();
         cfg.chrome.message_style = style;
 
@@ -201,54 +150,23 @@ fn render_message_styles_cover_all_variants() {
             messages: Vec::new(),
         });
 
-        let screen = render_to_string(&app, 80, 22);
-
-        assert!(screen.contains(expected_user), "{name}");
-        assert!(screen.contains("line two"), "{name}");
-        assert!(screen.contains(expected_thinking), "{name}");
-        assert!(screen.contains(expected_asst), "{name}");
-        assert!(screen.contains(expected_sys), "{name}");
+        assert_snapshot!(
+            format!("message_style_{name}"),
+            render_snapshot(&app, 80, 22)
+        );
     }
 }
 
 #[test]
 fn render_tool_styles_cover_compact_and_card_states() {
     let cases = [
-        (
-            "compact collapsed",
-            ToolStyle::Compact,
-            false,
-            "▸ ⣾ scan",
-            "▸ ✓ read  out1",
-            "▸ ✗ bash  err1",
-        ),
-        (
-            "compact expanded",
-            ToolStyle::Compact,
-            true,
-            "▾ ⣾ scan",
-            "  │ out: out1",
-            "  │ err: err1",
-        ),
-        (
-            "card collapsed",
-            ToolStyle::Card,
-            false,
-            "╭─ ▸ ⣾ scan",
-            "╭─ ▸ ✓ read",
-            "╭─ ▸ ✗ bash",
-        ),
-        (
-            "card expanded",
-            ToolStyle::Card,
-            true,
-            r#"│ args: {"k":1}"#,
-            "│ out: out1",
-            "│ err: err1",
-        ),
+        ("compact_collapsed", ToolStyle::Compact, false),
+        ("compact_expanded", ToolStyle::Compact, true),
+        ("card_collapsed", ToolStyle::Card, false),
+        ("card_expanded", ToolStyle::Card, true),
     ];
 
-    for (name, tool_style, expanded, expect_running, expect_ok, expect_err) in cases {
+    for (name, tool_style, expanded) in cases {
         let mut cfg = TuiConfig::default();
         cfg.chrome.tool_style = tool_style;
 
@@ -282,43 +200,24 @@ fn render_tool_styles_cover_compact_and_card_states() {
         });
 
         if expanded {
-            app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+            app.handle_key(ctrl('o'));
         }
+        app.set_turn_started_at(None);
 
-        let screen = render_to_string(&app, 80, 32);
-
-        assert!(screen.contains(expect_running), "{name}: {screen}");
-        assert!(screen.contains(expect_ok), "{name}: {screen}");
-        assert!(screen.contains(expect_err), "{name}: {screen}");
-        if expanded {
-            assert!(screen.contains("out2"), "{name}");
-            assert!(screen.contains("err2"), "{name}");
-        }
+        assert_snapshot!(format!("tool_style_{name}"), render_snapshot(&app, 80, 32));
     }
 }
 
 #[test]
 fn render_density_and_dividers_control_entry_spacing() {
     let cases = [
-        (
-            "compact without dividers",
-            Density::Compact,
-            false,
-            1,
-            false,
-        ),
-        ("normal without dividers", Density::Normal, false, 2, false),
-        (
-            "relaxed without dividers",
-            Density::Relaxed,
-            false,
-            3,
-            false,
-        ),
-        ("normal with dividers", Density::Normal, true, 3, true),
+        ("compact", Density::Compact, false),
+        ("normal", Density::Normal, false),
+        ("relaxed", Density::Relaxed, false),
+        ("normal_dividers", Density::Normal, true),
     ];
 
-    for (name, density, show_dividers, expected_row_delta, expect_divider) in cases {
+    for (name, density, show_dividers) in cases {
         let mut cfg = TuiConfig::default();
         cfg.chrome.density = density;
         cfg.chrome.show_dividers = show_dividers;
@@ -332,23 +231,7 @@ fn render_density_and_dividers_control_entry_spacing() {
             messages: Vec::new(),
         });
 
-        let screen = render_to_string(&app, 60, 14);
-        let rows: Vec<&str> = screen.lines().collect();
-        let first_row = rows
-            .iter()
-            .position(|r| r.contains("first"))
-            .expect("first row");
-        let second_row = rows
-            .iter()
-            .position(|r| r.contains("second"))
-            .expect("second row");
-
-        assert_eq!(second_row - first_row, expected_row_delta, "{name}");
-        assert_eq!(
-            rows[first_row + 1].contains("────────"),
-            expect_divider,
-            "{name}"
-        );
+        assert_snapshot!(format!("density_{name}"), render_snapshot(&app, 60, 14));
     }
 }
 
@@ -358,16 +241,9 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
     app.submit_user_message("hi".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
     app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+    app.set_turn_started_at(None);
 
-    let screen = render_to_string(&app, 60, 14);
-    let accent_rows: Vec<&str> = screen
-        .lines()
-        .filter(|row| row.trim_start().starts_with('▎'))
-        .collect();
-    // Only the thinking block ("step one") uses the accent bar, without trailing empty rows.
-    assert!(screen.contains("❯ hi"), "missing user prompt:\n{screen}");
-    assert_eq!(accent_rows.len(), 1, "unexpected accent rows:\n{screen}");
-    assert!(accent_rows[0].contains("step one"));
+    assert_snapshot!(render_snapshot(&app, 60, 14));
 }
 
 #[test]
@@ -382,116 +258,46 @@ fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "first second third fourth fifth sixth seventh".into(),
     ));
+    app.set_turn_started_at(None);
 
     // Narrow width (24 cols, padding_x=1 -> inner_width=22, content_width=20) forces wrapping.
-    let screen = render_to_string(&app, 24, 16);
-    let rows: Vec<&str> = screen.lines().collect();
-
-    let alpha_idx = rows
-        .iter()
-        .position(|r| r.contains("alpha"))
-        .expect("alpha row");
-    let theta_idx = rows
-        .iter()
-        .position(|r| r.contains("theta"))
-        .expect("theta row");
-    assert!(theta_idx > alpha_idx, "user message should wrap:\n{screen}");
-    for row in &rows[alpha_idx..=theta_idx] {
-        assert!(
-            row.trim_start().starts_with("▎ "),
-            "wrapped user row lost accent bar: {row:?}\n{screen}"
-        );
-    }
-
-    let first_idx = rows
-        .iter()
-        .position(|r| r.contains("first"))
-        .expect("first row");
-    let seventh_idx = rows
-        .iter()
-        .position(|r| r.contains("seventh"))
-        .expect("seventh row");
-    assert!(
-        seventh_idx > first_idx,
-        "thinking block should wrap:\n{screen}"
-    );
-    for row in &rows[first_idx..=seventh_idx] {
-        assert!(
-            row.trim_start().starts_with("▎ "),
-            "wrapped thinking row lost accent bar: {row:?}\n{screen}"
-        );
-    }
+    assert_snapshot!(render_snapshot(&app, 24, 16));
 }
 
 #[test]
 fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
-    struct ThinkingCase {
-        name: &'static str,
-        message_style: MessageStyle,
-        thinking: &'static str,
-        expected_collapsed: &'static str,
-        hidden_when_collapsed: &'static [&'static str],
-        expected_expanded: &'static [&'static str],
-        collapsed_suffix: &'static str,
-    }
-
     let cases = [
-        ThinkingCase {
-            name: "default style plural lines",
-            message_style: MessageStyle::Prompt,
-            thinking: "step one\nstep two\nstep three",
-            expected_collapsed: "▎ ▸ step one (+2 lines)",
-            hidden_when_collapsed: &["step two", "step three"],
-            expected_expanded: &["▎ step one", "▎ step two", "▎ step three"],
-            collapsed_suffix: "(+2 lines)",
-        },
-        ThinkingCase {
-            name: "prefix style singular line",
-            message_style: MessageStyle::Prefix,
-            thinking: "first line\nsecond line",
-            expected_collapsed: "thinking> ▸ first line (+1 line)",
-            hidden_when_collapsed: &["second line"],
-            expected_expanded: &["thinking> first line", "second line"],
-            collapsed_suffix: "(+1 line)",
-        },
+        (
+            "default_plural",
+            MessageStyle::Prompt,
+            "step one\nstep two\nstep three",
+        ),
+        (
+            "prefix_singular",
+            MessageStyle::Prefix,
+            "first line\nsecond line",
+        ),
     ];
 
-    for case in cases {
+    for (name, message_style, thinking) in cases {
         let mut cfg = TuiConfig::default();
-        cfg.chrome.message_style = case.message_style;
+        cfg.chrome.message_style = message_style;
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
         app.submit_user_message("inspect workspace".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::ThinkingDelta(case.thinking.to_owned()));
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
         app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+        app.set_turn_started_at(None);
 
-        let collapsed = render_to_string(&app, 80, 16);
-        assert!(
-            collapsed.contains(case.expected_collapsed),
-            "{}: expected collapsed thinking preview:\n{collapsed}",
-            case.name
+        assert_snapshot!(
+            format!("thinking_{name}_collapsed"),
+            render_snapshot(&app, 80, 16)
         );
-        for hidden in case.hidden_when_collapsed {
-            assert!(
-                !collapsed.contains(hidden),
-                "{}: collapsed thinking should hide {hidden:?}:\n{collapsed}",
-                case.name
-            );
-        }
 
-        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-        let expanded = render_to_string(&app, 80, 18);
-        assert!(
-            !expanded.contains(case.collapsed_suffix),
-            "{}: expanded thinking should not show collapsed summary:\n{expanded}",
-            case.name
+        app.handle_key(ctrl('o'));
+        assert_snapshot!(
+            format!("thinking_{name}_expanded"),
+            render_snapshot(&app, 80, 18)
         );
-        for line in case.expected_expanded {
-            assert!(
-                expanded.contains(line),
-                "{}: expected {line:?} in:\n{expanded}",
-                case.name
-            );
-        }
     }
 }
 
@@ -500,45 +306,36 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
     let exact_60 = "é".repeat(60);
     let over_60 = "é".repeat(61);
     let cases = [
-        (
-            "exact 60 multi-byte chars",
-            format!("{exact_60}\nsecond"),
-            format!("▎ ▸ {exact_60} (+1 line)"),
-            false,
-        ),
-        (
-            "61 multi-byte chars truncated",
-            format!("{over_60}\nsecond"),
-            format!("▎ ▸ {exact_60}... (+1 line)"),
-            true,
-        ),
-        (
-            "leading blank line falls back to first non-empty line",
-            "\nfirst real line\nsecond".to_owned(),
-            "▎ ▸ first real line (+2 lines)".to_owned(),
-            false,
-        ),
+        ("exact_60", format!("{exact_60}\nsecond")),
+        ("over_60", format!("{over_60}\nsecond")),
+        ("leading_blank", "\nfirst real line\nsecond".to_owned()),
     ];
 
-    for (name, thinking, expected, expect_ellipsis) in cases {
-        let mut app = App::new("gemini-4-hydrogen");
-        app.submit_user_message("hi".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+    let summary = cases
+        .into_iter()
+        .map(|(name, thinking)| {
+            let mut app = App::new("gemini-4-hydrogen");
+            app.submit_user_message("hi".into(), Vec::new());
+            app.set_turn_started_at(None);
+            app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
 
-        let screen = render_to_string(&app, 100, 12);
-        let thinking_row = screen
-            .lines()
-            .find(|row| row.contains("▎ ▸"))
-            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+            let screen = render_snapshot(&app, 100, 12);
+            assert!(!screen.contains("second"), "{name}:\n{screen}");
+            let thinking_row = screen
+                .lines()
+                .find(|row| row.contains("▎ ▸"))
+                .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+            format!("{name}: {thinking_row}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-        assert!(thinking_row.contains(&expected), "{name}:\n{screen}");
-        assert_eq!(
-            thinking_row.contains("..."),
-            expect_ellipsis,
-            "{name}:\n{screen}"
-        );
-        assert!(!screen.contains("second"), "{name}:\n{screen}");
-    }
+    // cspell:ignore éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé
+    assert_snapshot!(summary, @"
+    exact_60: ▎ ▸ éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé (+1 line)
+    over_60: ▎ ▸ éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé... (+1 line)
+    leading_blank: ▎ ▸ first real line (+2 lines)
+    ");
 }
 
 #[test]

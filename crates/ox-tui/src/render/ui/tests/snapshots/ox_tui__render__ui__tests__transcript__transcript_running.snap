@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/transcript.rs
+expression: "render_snapshot(&app, 90, 16)"
+---
+❯ check files
+  line two
+
+▎ reading repo
+
+▸ ⣾ read
+
+
+
+
+
+⣾ Running read...
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Working...
+──────────────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k

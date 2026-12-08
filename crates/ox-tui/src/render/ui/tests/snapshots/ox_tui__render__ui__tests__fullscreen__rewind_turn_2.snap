@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: "render_snapshot(&app, 104, 16)"
+---
+❯ first prompt
+
+first answer
+
+❯ second prompt
+
+second answer
+
+
+
+
+
+
+
+
+Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc cancel

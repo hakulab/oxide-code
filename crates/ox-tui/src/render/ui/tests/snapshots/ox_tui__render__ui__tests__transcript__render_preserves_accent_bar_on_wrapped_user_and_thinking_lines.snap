@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/transcript.rs
+expression: "render_snapshot(&app, 24, 16)"
+---
+▎ alpha beta gamma delta
+▎ epsilon zeta eta theta
+
+▎ first second third
+▎ fourth fifth sixth
+▎ seventh
+
+
+
+
+
+⣾ Thinking...
+────────────────────────
+❯ Working...
+────────────────────────
+gemini-4-hydro… ◐ 0k
