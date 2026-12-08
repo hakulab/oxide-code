@@ -149,7 +149,7 @@ fn render_layout_slot_combinations() {
 }
 
 #[test]
-fn nerd_preset_renders_nerd_font_tool_and_status_glyphs() {
+fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
     let mut app = App::new("gemini-4-hydrogen")
         .with_tui_config(preset_config("nerd"))
         .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
@@ -170,8 +170,12 @@ fn nerd_preset_renders_nerd_font_tool_and_status_glyphs() {
         "expected Nerd Font tool glyphs in screen:\n{screen}"
     );
     assert!(
-        screen.contains('\u{e0b1}'),
-        "expected Nerd Font status separator in screen:\n{screen}"
+        screen.contains(" · "),
+        "expected inherited default status separator in screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains('\u{e0b1}'),
+        "did not expect Powerline chevron separator in plain statusline:\n{screen}"
     );
 }
 
