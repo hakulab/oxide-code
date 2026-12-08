@@ -15,6 +15,8 @@ use ratatui::backend::TestBackend;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use crate::statusline_helper::StatuslineHelper;
+
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
 const SPINNER_FRAME_MS: u32 = 120;
@@ -69,17 +71,20 @@ pub fn render_demo_frames() -> DemoFrames {
 struct FrameRecorder {
     frames: Vec<(String, String)>,
     manifest: String,
+    statusline: StatuslineHelper,
 }
 
 impl FrameRecorder {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             frames: Vec::new(),
             manifest: String::new(),
+            statusline: StatuslineHelper::spawn(),
         }
     }
 
-    fn capture(&mut self, app: &App, duration_ms: u32) {
+    fn capture(&mut self, app: &mut App, duration_ms: u32) {
+        self.statusline.populate(app, COLS);
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
         let backend = TestBackend::new(COLS, ROWS);

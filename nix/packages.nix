@@ -64,6 +64,11 @@ let
     buildInputs = [ pkgs.sqlite ];
   };
 
+  ox-plugin-statusline = mkPackage {
+    pname = "ox-plugin-statusline";
+    description = "Bundled statusline renderer plugin for oxide-code";
+  };
+
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";
     paths = [
@@ -71,6 +76,7 @@ let
       ox-plugin-compaction
       ox-plugin-mcp
       ox-plugin-stats
+      ox-plugin-statusline
     ];
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     postBuild = ''
@@ -88,5 +94,6 @@ in
     ox-plugin-compaction
     ox-plugin-mcp
     ox-plugin-stats
+    ox-plugin-statusline
     ;
 }

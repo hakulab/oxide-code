@@ -7,6 +7,7 @@ Type a prompt below
 and press Enter to
 begin (/help for
 commands).
+
 ╭ Approve tool ex… ╮
 │ Allow bash       │
 │ to run a very    │
@@ -18,10 +19,10 @@ commands).
 ────────────────────
 ❯ Ask anything...
 ────────────────────
-gemini-4-h… ◐ 0k
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
+
 
 
 
@@ -35,10 +36,10 @@ begin (/help for commands).
 ────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k
 === width 50 ===
 Type a prompt below and press Enter to begin
 (/help for commands).
+
 
 
 
@@ -52,10 +53,10 @@ Type a prompt below and press Enter to begin
 ──────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k
 === width 60 ===
 Type a prompt below and press Enter to begin (/help for
 commands).
+
 
 
 
@@ -69,9 +70,9 @@ commands).
 ────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -86,9 +87,9 @@ Type a prompt below and press Enter to begin (/help for commands).
 ────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k
 === width 100 ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -103,4 +104,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k

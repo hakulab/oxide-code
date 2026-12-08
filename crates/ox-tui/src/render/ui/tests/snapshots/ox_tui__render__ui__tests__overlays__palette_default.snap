@@ -2,6 +2,7 @@
 source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot(&app, 90, 24)"
 ---
+│ page-up            │ PageUp                          │ Scroll transcript up by page    │
 │ page-down          │ PageDown                        │ Scroll transcript down by page  │
 │ open-palette       │ Ctrl+Shift+P, Shift+Cmd+P       │ Open command palette            │
 │ open-editor        │ Ctrl+G, Ctrl+X Ctrl+E           │ Edit prompt in $VISUAL / $EDIT… │
@@ -25,4 +26,3 @@ expression: "render_snapshot(&app, 90, 24)"
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k

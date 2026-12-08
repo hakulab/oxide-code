@@ -104,7 +104,7 @@ jobs:
         id: binary
         uses: taiki-e/upload-rust-binary-action@v1
         with:
-          bin: ox,ox-plugin-compaction,ox-plugin-mcp,ox-plugin-stats
+          bin: ox,ox-plugin-compaction,ox-plugin-mcp,ox-plugin-stats,ox-plugin-statusline
           include: LICENSE,THIRD-PARTY-NOTICES
           archive: oxide-code-$target
           target: ${{ matrix.target }}
@@ -140,7 +140,7 @@ jobs:
           fi
 
           test "$(smoke/ox --version)" = "ox $expected"
-          for bin in ox ox-plugin-compaction ox-plugin-mcp ox-plugin-stats; do
+          for bin in ox ox-plugin-compaction ox-plugin-mcp ox-plugin-stats ox-plugin-statusline; do
             test -x "smoke/${bin}${exe}"
           done
           test -f smoke/LICENSE

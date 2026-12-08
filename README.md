@@ -44,7 +44,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Composable, declarative TUI**
 
   - Mix TOML color palettes with glyph and layout presets (`default`, `nerd`, `ascii`, `compact`).
-  - Configurable statusline styles (`pill`, `plain`, `powerline`) with external command segments.
+  - Out-of-process statusline (`ox-plugin-statusline`) running as a shared Unix-socket daemon across concurrent TUI sessions with `pill`, `plain`, and `powerline` styles and custom command segments.
 
 - **Native ACP and headless modes**
 
@@ -55,7 +55,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ### Prebuilt Binaries
 
-Download prebuilt archives for macOS Apple Silicon (`aarch64-apple-darwin`), Linux x86_64 (`x86_64-unknown-linux-gnu`), and Windows x86_64 (`x86_64-pc-windows-msvc`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the three official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
+Download prebuilt archives for macOS Apple Silicon (`aarch64-apple-darwin`), Linux x86_64 (`x86_64-unknown-linux-gnu`), and Windows x86_64 (`x86_64-pc-windows-msvc`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the four official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
 
 ### Homebrew
 
@@ -73,7 +73,7 @@ Run `ox` directly from the flake (binary cache hosted at `https://hakula.cachix.
 nix run github:hakulab/oxide-code
 ```
 
-The flake exports `packages.<system>.default` (`ox` bundled with the official plugins), `packages.<system>.ox` (minimal core), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `defaultPlugins`, `plugins`, and `settings` options).
+The flake exports `packages.<system>.default` (`ox` bundled with the official plugins), `packages.<system>.ox` (minimal core), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `defaultPlugins`, `plugins`, and `settings` options).
 
 ### Build from Source
 
@@ -85,7 +85,7 @@ cd oxide-code
 cargo build --release --locked
 ```
 
-Compiled binaries (`ox` and the three official plugins) are placed in `target/release/`.
+Compiled binaries (`ox` and the four official plugins) are placed in `target/release/`.
 
 ## Documentation
 

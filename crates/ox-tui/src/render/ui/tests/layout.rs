@@ -12,7 +12,7 @@ use super::{
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
-use crate::render::statusline::{StatusLineConfig, StatusLineStyle, StatusSegment};
+use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
     load_builtin_tui_preset,
@@ -93,9 +93,7 @@ fn render_layout_slot_combinations() {
 
 #[test]
 fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
-    let mut app = App::new("gemini-4-hydrogen")
-        .with_tui_config(preset_config("nerd"))
-        .with_statusline(StatusLineConfig::default().with_style(StatusLineStyle::Plain));
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("nerd"));
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
@@ -111,10 +109,10 @@ fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
 #[test]
 fn render_input_border_styles_and_cursor_positioning() {
     let cases = [
-        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 1, 3, 11),
-        ("rounded", InputBorderStyle::Rounded, "» ", 2, 6, 11),
-        ("plain", InputBorderStyle::Plain, "> ", 1, 5, 11),
-        ("none", InputBorderStyle::None, "$ ", 2, 4, 12),
+        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 1, 3, 12),
+        ("rounded", InputBorderStyle::Rounded, "» ", 2, 6, 12),
+        ("plain", InputBorderStyle::Plain, "> ", 1, 5, 12),
+        ("none", InputBorderStyle::None, "$ ", 2, 4, 13),
     ];
 
     for (name, border, prompt, padding_x, base_x, expected_y) in cases {
@@ -224,13 +222,13 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
     let (_, cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(cursor, Position::new(9, 9));
+    assert_eq!(cursor, Position::new(9, 10));
 
     for _ in 0..7 {
         app.handle_key(key(KeyCode::Left));
     }
     let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(mid_cursor, Position::new(2, 9));
+    assert_eq!(mid_cursor, Position::new(2, 10));
 }
 
 #[test]
@@ -291,6 +289,7 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 #[test]
 fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
     let mut app = App::new("gemini-4-hydrogen");
+    app.set_statusline_lines(parse_ansi_lines("gemini-4-hydrogen"));
     let without_hint = render_snapshot(&app, 100, 20);
     let input_y_without = find_row(&without_hint, "Ask anything...");
     let status_y_without = find_row(&without_hint, "gemini-4-hydrogen");
@@ -395,99 +394,54 @@ fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs
 }
 
 #[test]
-fn render_aligns_main_surfaces_on_col_0_and_statusline_edges() {
-    let with_status = |style| {
-        StatusLineConfig::with_segments(
-            vec![StatusSegment::Model, StatusSegment::Context],
-            vec![StatusSegment::Expanded, StatusSegment::Status],
-        )
-        .with_style(style)
-    };
+fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.set_statusline_lines(parse_ansi_lines("status-left"));
+    app.submit_user_message("hello world".into(), Vec::new());
 
-    for (style, expected_first_col, expected_first_ch, expected_last_col, expected_last_ch) in [
-        (StatusLineStyle::Pill, 0, '\u{e0b6}', 79, '\u{e0b4}'),
-        (StatusLineStyle::Plain, 1, 'g', 78, 'g'),
-    ] {
-        let mut app = App::new("gemini-4-hydrogen").with_statusline(with_status(style));
-        app.submit_user_message("hello world".into(), Vec::new());
+    let screen = render_to_string(&app, 80, 12);
+    let rows: Vec<&str> = screen.lines().collect();
 
-        let screen = render_to_string(&app, 80, 12);
-        let rows: Vec<&str> = screen.lines().collect();
+    let transcript_user_row = rows
+        .iter()
+        .find(|r| r.contains("hello world"))
+        .expect("transcript user row");
+    let transcript_prompt_col = transcript_user_row
+        .chars()
+        .position(|c| c == '❯')
+        .expect("transcript prompt glyph");
+    assert_eq!(transcript_prompt_col, 0, "transcript ❯ at col 0");
 
-        let transcript_user_row = rows
-            .iter()
-            .find(|r| r.contains("hello world"))
-            .expect("transcript user row");
-        let transcript_prompt_col = transcript_user_row
-            .chars()
-            .position(|c| c == '❯')
-            .expect("transcript prompt glyph");
-        assert_eq!(transcript_prompt_col, 0, "{style:?}: transcript ❯ at col 0");
+    let activity_row = rows
+        .iter()
+        .find(|r| r.contains("Thinking..."))
+        .expect("activity indicator row");
+    let activity_col = activity_row
+        .chars()
+        .position(|c| c == '⣾')
+        .expect("activity spinner glyph");
+    assert_eq!(activity_col, 0, "activity spinner at col 0");
 
-        let activity_row = rows
-            .iter()
-            .find(|r| r.contains("Thinking..."))
-            .expect("activity indicator row");
-        let activity_col = activity_row
-            .chars()
-            .position(|c| c == '⣾')
-            .expect("activity spinner glyph");
-        assert_eq!(activity_col, 0, "{style:?}: activity spinner at col 0");
+    let rule_rows: Vec<&&str> = rows
+        .iter()
+        .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
+        .collect();
+    assert_eq!(rule_rows.len(), 2, "full-width top/bottom rules");
 
-        let rule_rows: Vec<&&str> = rows
-            .iter()
-            .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
-            .collect();
-        assert_eq!(rule_rows.len(), 2, "{style:?}: full-width top/bottom rules");
+    let input_row = rows
+        .iter()
+        .find(|r| r.contains("Working..."))
+        .expect("input row");
+    let input_prompt_col = input_row
+        .chars()
+        .position(|c| c == '❯')
+        .expect("input prompt glyph");
+    assert_eq!(input_prompt_col, 0, "input ❯ at col 0");
 
-        let input_row = rows
-            .iter()
-            .find(|r| r.contains("Working..."))
-            .expect("input row");
-        let input_prompt_col = input_row
-            .chars()
-            .position(|c| c == '❯')
-            .expect("input prompt glyph");
-        assert_eq!(input_prompt_col, 0, "{style:?}: input ❯ at col 0");
-
-        let status_row = rows.last().expect("statusline row");
-        let status_first_col = status_row
-            .chars()
-            .position(|c| c != ' ')
-            .expect("non-space statusline cell");
-        assert_eq!(
-            status_first_col, expected_first_col,
-            "{style:?}: statusline start col"
-        );
-        assert_eq!(
-            status_row.chars().nth(expected_first_col),
-            Some(expected_first_ch),
-            "{style:?}: statusline first char"
-        );
-        assert_eq!(
-            status_row.chars().nth(expected_last_col),
-            Some(expected_last_ch),
-            "{style:?}: statusline last char"
-        );
-        if style == StatusLineStyle::Plain {
-            assert_eq!(
-                status_row.chars().last(),
-                Some(' '),
-                "plain statusline keeps 1-cell right bar padding"
-            );
-        }
-    }
-
-    let mut pl_app =
-        App::new("gemini-4-hydrogen").with_statusline(with_status(StatusLineStyle::Powerline));
-    pl_app.submit_user_message("hello world".into(), Vec::new());
-    let pl_screen = render_to_string(&pl_app, 80, 12);
-    let pl_status_row = pl_screen.lines().last().expect("powerline statusline row");
-    assert_eq!(pl_status_row.chars().nth(1), Some('g'));
-    assert_eq!(
-        pl_status_row.chars().nth(78),
-        Some('g'),
-        "powerline right pill text ends at col 78 with pill background extending to right edge col 79"
+    let status_row = rows.last().expect("statusline row");
+    assert!(
+        status_row.starts_with("status-left"),
+        "expected cached statusline on bottom row, got: {status_row:?}"
     );
 }
 
@@ -656,22 +610,21 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
         .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
 
     // Two-line ANSI external statusline allocates 2 bottom rows and renders both lines.
-    app.set_external_statusline(Some(
-        concat!(
-            "\x1b[32m",
-            "ext-row-1\x1b[0m\n",
-            "\x1b[34m",
-            "ext-row-2\x1b[0m\n\n",
-        )
-        .into(),
-    ));
+    app.set_statusline_lines(parse_ansi_lines(concat!(
+        "\x1b[32m",
+        "ext-row-1\x1b[0m\n",
+        "\x1b[34m",
+        "ext-row-2\x1b[0m\n\n",
+    )));
     assert_snapshot!(
         "external_statusline_two_rows",
         render_snapshot(&app, 60, 12)
     );
 
     // Output exceeding 4 lines caps the statusline slot height at 4 rows.
-    app.set_external_statusline(Some("line-1\nline-2\nline-3\nline-4\nline-5\n\n".into()));
+    app.set_statusline_lines(parse_ansi_lines(
+        "line-1\nline-2\nline-3\nline-4\nline-5\n\n",
+    ));
     assert_snapshot!(
         "external_statusline_capped_four_rows",
         render_snapshot(&app, 60, 14)

@@ -21,7 +21,8 @@ self: {
         defaultPluginPackages =
           lib.optional cfg.defaultPlugins.compaction selfPkgs.ox-plugin-compaction
           ++ lib.optional cfg.defaultPlugins.mcp selfPkgs.ox-plugin-mcp
-          ++ lib.optional cfg.defaultPlugins.stats selfPkgs.ox-plugin-stats;
+          ++ lib.optional cfg.defaultPlugins.stats selfPkgs.ox-plugin-stats
+          ++ lib.optional cfg.defaultPlugins.statusline selfPkgs.ox-plugin-statusline;
       in
       {
         # ------------------------------------------------------------------------------------------
@@ -54,6 +55,12 @@ self: {
               type = lib.types.bool;
               default = true;
               description = "Whether to install the official usage statistics plugin (`ox-plugin-stats`).";
+            };
+
+            statusline = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Whether to install the official statusline plugin (`ox-plugin-statusline`).";
             };
           };
 

@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{key, render_buffer, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
-use crate::render::statusline::{StatusLineConfig, StatusLineStyle};
+use crate::render::statusline::parse_ansi_lines;
 use crate::style::config::{ToolStyle, TuiConfig};
 use crate::test_support::buffer_text;
 
@@ -211,19 +211,6 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
     assert!(
         app.expanded(),
         "outside click dismissing confirm overlay must not click through to transcript"
-    );
-
-    app.open_overlay(Overlay::confirm("Approve", "Proceed with operation?"));
-    let buf = render_buffer(&app, 90, 18);
-    let (badge_col, badge_row) = find_text(&buf, "expanded");
-
-    assert_eq!(app.handle_mouse(left_click(badge_col, badge_row)), None);
-
-    assert!(app.overlay().is_none());
-    assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
-    assert!(
-        app.expanded(),
-        "outside click dismissing confirm overlay must not click through to statusline"
     );
 }
 
@@ -903,49 +890,20 @@ fn composer_attachment_chips_click_removes_target_across_wrapped_rows_unless_bus
 }
 
 #[test]
-fn statusline_expanded_indicator_toggles_across_styles_and_noop_when_dropped_at_narrow_width() {
-    let styles = [
-        ("pill", StatusLineStyle::Pill),
-        ("plain", StatusLineStyle::Plain),
-        ("powerline", StatusLineStyle::Powerline),
-    ];
+fn clicking_readonly_statusline_does_not_toggle_expanded() {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.set_statusline_lines(parse_ansi_lines("model  expanded"));
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.expanded(), "starts expanded");
 
-    for (label, style) in styles {
-        let status_cfg = StatusLineConfig {
-            style,
-            ..StatusLineConfig::default()
-        };
-        let mut app = App::new("gemini-4-hydrogen").with_statusline(status_cfg);
-        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-        assert!(app.expanded(), "{label}: starts expanded");
+    let buf = render_buffer(&app, 80, 12);
+    let (exp_col, exp_row) = find_text(&buf, "expanded");
 
-        let buf = render_buffer(&app, 80, 12);
-        let (exp_col, exp_row) = find_text(&buf, "expanded");
-
-        assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
-        assert!(
-            !app.expanded(),
-            "{label}: clicking expanded indicator must toggle expanded off"
-        );
-
-        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-        assert!(app.expanded());
-
-        let narrow_buf = render_buffer(&app, 22, 12);
-        assert!(
-            try_find_text(&narrow_buf, "expanded").is_none(),
-            "{label}: narrow width should drop expanded segment:\n{}",
-            buffer_text(&narrow_buf)
-        );
-        let status_row = narrow_buf.area.height - 1;
-        for col in 0..narrow_buf.area.width {
-            assert_eq!(app.handle_mouse(left_click(col, status_row)), None);
-        }
-        assert!(
-            app.expanded(),
-            "{label}: clicking narrow statusline without expanded segment must not toggle"
-        );
-    }
+    assert_eq!(app.handle_mouse(left_click(exp_col, exp_row)), None);
+    assert!(
+        app.expanded(),
+        "statusline is read-only and clicking it must not toggle expanded"
+    );
 }
 
 #[test]

@@ -6,7 +6,6 @@ mod resume;
 mod types;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,6 +18,7 @@ use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
+use ratatui::text::Line;
 use tokio::sync::mpsc;
 
 pub(crate) use self::events::format_attachment_label;
@@ -37,9 +37,9 @@ use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
-use crate::render::statusline::{StatusContext, StatusLineConfig, StatusLineInput};
+use crate::render::statusline::{StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
-use crate::style::theme::{RenderCtx, Theme};
+use crate::style::theme::Theme;
 
 /// Session identity, persistence, and extension handles.
 #[derive(Debug)]
@@ -86,12 +86,11 @@ struct ComposerState {
     cached_trigger_files: Option<Vec<String>>,
 }
 
-/// Statusline configuration and cached external command outputs.
+/// Statusline configuration and cached pre-parsed ANSI lines.
 #[derive(Debug, Default)]
 struct StatuslineState {
     config: StatusLineConfig,
-    external_output: Option<String>,
-    command_outputs: BTreeMap<Vec<String>, String>,
+    cached_lines: Vec<Line<'static>>,
 }
 
 /// Cumulative token usage and context window fill tracking.
@@ -486,6 +485,11 @@ impl App {
         self.transcript.expanded
     }
 
+    /// Sets whether collapsible thinking blocks and tool outputs are expanded.
+    pub const fn set_expanded(&mut self, expanded: bool) {
+        self.transcript.expanded = expanded;
+    }
+
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
         &self.transcript.markdown_caches
     }
@@ -691,45 +695,21 @@ impl App {
         &self.statusline.config
     }
 
-    /// Returns the latest cached stdout from an external statusline command, if any.
-    pub fn external_statusline(&self) -> Option<&str> {
-        self.statusline.external_output.as_deref()
+    /// Returns the cached pre-parsed statusline [`Line`]s rendered on each frame.
+    #[must_use]
+    pub fn statusline_lines(&self) -> &[Line<'static>] {
+        &self.statusline.cached_lines
     }
 
-    /// Updates the cached stdout rendered when `statusline.command` is configured.
-    pub fn set_external_statusline(&mut self, output: Option<String>) {
-        self.statusline.external_output = output;
+    /// Replaces the cached pre-parsed statusline [`Line`]s.
+    pub fn set_statusline_lines(&mut self, lines: Vec<Line<'static>>) {
+        self.statusline.cached_lines = lines;
     }
 
-    /// Returns cached stdout values for configured `StatusSegment::Command` entries.
-    pub const fn command_segment_outputs(&self) -> &BTreeMap<Vec<String>, String> {
-        &self.statusline.command_outputs
-    }
-
-    /// Updates or removes the cached stdout for a configured command statusline segment.
-    pub fn set_command_segment_output(&mut self, command: Vec<String>, output: Option<String>) {
-        match output {
-            Some(text) => {
-                self.statusline.command_outputs.insert(command, text);
-            }
-            None => {
-                self.statusline.command_outputs.remove(&command);
-            }
-        }
-    }
-
-    /// Builds a [`StatusLineInput`] JSON payload describing the current UI state.
-    pub fn statusline_input(&self) -> StatusLineInput {
-        StatusContext::from_app(
-            self,
-            RenderCtx {
-                width: 0,
-                theme: &self.theme,
-                expanded: self.transcript.expanded,
-            },
-            0,
-        )
-        .to_input()
+    /// Builds a [`StatusLineInput`] JSON payload describing the current UI state at `width`.
+    #[must_use]
+    pub fn statusline_input(&self, width: u16) -> StatusLineInput {
+        StatusLineInput::from_app(self, width)
     }
 
     /// Returns the currently active contextual hint, if any.

@@ -1,45 +1,36 @@
-//! Dual-mode TUI statusline: built-in configurable segments and external ANSI command mode.
+//! Plugin-backed and external-command TUI statusline wire types and rendering.
 
-use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write as _};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-pub use ox_core::config::{
-    ContextThresholds, SegmentStyle, StatusLineConfig, StatusLineStyle, StatusSegment,
-    StatusSegmentKind, StatusSegmentRef,
-};
+pub use ox_core::config::StatusLineConfig;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
-use unicode_width::UnicodeWidthStr as _;
+use serde_json::Value;
 
 use crate::app::{App, AppStatus};
-use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::truncate_to_width;
-use crate::style::theme::{RenderCtx, Theme, resolve_segment_style};
+use crate::style::config::TuiGlyphsConfig;
+use crate::style::theme::Theme;
 
-mod pill;
-mod plain;
-mod powerline;
-
-/// Maximum number of lines rendered from an external `statusline.command`.
+/// Maximum number of lines rendered in the statusline bar.
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
 
-/// Model metadata passed to external statusline commands.
+/// Model metadata passed in [`StatusLineInput`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInput {
-    /// Active model identifier.
+    /// Active wire model identifier.
     pub id: String,
     /// Human-friendly model display name, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 }
 
-/// Context window usage passed to external statusline commands.
+/// Context window usage passed in [`StatusLineInput`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextInput {
     /// Latest-turn context tokens used.
@@ -48,7 +39,128 @@ pub struct ContextInput {
     pub window_size: Option<u64>,
 }
 
-/// JSON payload written to stdin of external statusline commands.
+/// Serializable style slot passed inside [`ThemeInput`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeStyle {
+    /// Foreground color (`#RRGGBB` hex or ANSI color name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    /// Background color (`#RRGGBB` hex or ANSI color name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    /// Bold text modifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    /// Dim text modifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dim: Option<bool>,
+    /// Italic text modifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    /// Underlined text modifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underlined: Option<bool>,
+}
+
+impl ThemeStyle {
+    /// Converts a Ratatui [`Style`] into a wire [`ThemeStyle`].
+    #[must_use]
+    pub fn from_style(style: Style) -> Self {
+        Self {
+            fg: style.fg.and_then(format_color),
+            bg: style.bg.and_then(format_color),
+            bold: modifier_flag(style, Modifier::BOLD),
+            dim: modifier_flag(style, Modifier::DIM),
+            italic: modifier_flag(style, Modifier::ITALIC),
+            underlined: modifier_flag(style, Modifier::UNDERLINED),
+        }
+    }
+}
+
+/// Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeInput {
+    /// Status bar background and default foreground.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_bar: Option<ThemeStyle>,
+    /// Muted separator and secondary metadata style.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<ThemeStyle>,
+    /// Neutral border color used for neutral pill backgrounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border: Option<ThemeStyle>,
+    /// Focused border accent used for the plain model label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_focused: Option<ThemeStyle>,
+    /// Highlighted selection style used for the primary model pill and alternating powerline pills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<ThemeStyle>,
+    /// Healthy / ok semantic color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_ok: Option<ThemeStyle>,
+    /// Active / warning semantic color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_running: Option<ThemeStyle>,
+    /// Error / critical semantic color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_error: Option<ThemeStyle>,
+    /// Optional theme-level override for the `model` segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ThemeStyle>,
+    /// Optional theme-level override for the `expanded` segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<ThemeStyle>,
+    /// Optional theme-level override for `{ command = [...] }` segments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<ThemeStyle>,
+}
+
+impl ThemeInput {
+    /// Builds a [`ThemeInput`] from the active TUI [`Theme`].
+    #[must_use]
+    pub fn from_theme(theme: &Theme) -> Self {
+        Self {
+            status_bar: Some(ThemeStyle::from_style(theme.chrome.status_bar)),
+            muted: Some(ThemeStyle::from_style(theme.chrome.muted)),
+            border: Some(ThemeStyle::from_style(theme.chrome.border)),
+            border_focused: Some(ThemeStyle::from_style(theme.chrome.border_focused)),
+            selected: Some(ThemeStyle::from_style(theme.overlay.selected)),
+            tool_ok: Some(ThemeStyle::from_style(theme.tool.ok)),
+            tool_running: Some(ThemeStyle::from_style(theme.tool.running)),
+            tool_error: Some(ThemeStyle::from_style(theme.tool.error)),
+            model: theme.statusline.model.map(ThemeStyle::from_style),
+            expanded: theme.statusline.expanded.map(ThemeStyle::from_style),
+            command: theme.statusline.command.map(ThemeStyle::from_style),
+        }
+    }
+}
+
+/// Glyph capabilities and separator settings passed in [`StatusLineInput`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlyphsInput {
+    /// Whether ASCII-only fallback glyphs should be used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ascii: bool,
+    /// Whether Nerd Font icons are active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nerd: bool,
+    /// Separator placed between adjacent plain-mode segments.
+    pub status_separator: String,
+}
+
+impl GlyphsInput {
+    /// Builds a [`GlyphsInput`] from the resolved [`TuiGlyphsConfig`].
+    #[must_use]
+    pub fn from_glyphs(glyphs: &TuiGlyphsConfig) -> Self {
+        Self {
+            ascii: glyphs.is_ascii(),
+            nerd: glyphs.is_nerd(),
+            status_separator: glyphs.status_separator.clone(),
+        }
+    }
+}
+
+/// JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusLineInput {
     /// Active working directory path.
@@ -59,9 +171,70 @@ pub struct StatusLineInput {
     pub context: ContextInput,
     /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
     pub status: String,
+    /// Available terminal width in display columns.
+    pub width: u16,
+    /// Whether collapsible tool outputs are currently expanded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expanded: bool,
+    /// Semantic theme palette and optional statusline overrides.
+    pub theme: ThemeInput,
+    /// Glyph capability flags and separator string.
+    pub glyphs: GlyphsInput,
+    /// Raw statusline plugin options forwarded from `[statusline]`.
+    pub config: Value,
 }
 
-/// Runs an external statusline command, passing `input` as JSON on stdin and returning stdout.
+impl StatusLineInput {
+    /// Builds a [`StatusLineInput`] snapshot from `app` and the live terminal `width`.
+    #[must_use]
+    pub fn from_app(app: &App, width: u16) -> Self {
+        let cwd = app.cwd().map_or_else(
+            || {
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            },
+            str::to_owned,
+        );
+        let status = match app.status() {
+            AppStatus::Idle => "idle".to_owned(),
+            AppStatus::Thinking => "thinking".to_owned(),
+            AppStatus::Streaming => "streaming".to_owned(),
+            AppStatus::RunningTool(name) => format!("tool:{name}"),
+        };
+        let display_name =
+            (!app.model_display_name().is_empty()).then(|| app.model_display_name().to_owned());
+        let config = serde_json::to_value(&app.statusline().options).unwrap_or(Value::Null);
+
+        Self {
+            cwd,
+            model: ModelInput {
+                id: app.model().to_owned(),
+                display_name,
+            },
+            context: ContextInput {
+                used_tokens: app.latest_context_tokens(),
+                window_size: app.context_window(),
+            },
+            status,
+            width,
+            expanded: app.expanded(),
+            theme: ThemeInput::from_theme(app.theme()),
+            glyphs: GlyphsInput::from_glyphs(&app.tui_config().glyphs),
+            config,
+        }
+    }
+}
+
+/// Rendered statusline response payload returned by `ox-plugin-statusline` `render` RPC calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLineOutput {
+    /// ANSI SGR-styled lines to render in the status bar.
+    pub lines: Vec<String>,
+}
+
+/// Runs a one-shot external statusline command with `input` as JSON on stdin, returning stdout.
 ///
 /// # Errors
 ///
@@ -103,579 +276,35 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
     Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// Snapshot of UI state passed to statusline rendering helpers.
-#[derive(Debug, Clone)]
-pub struct StatusContext<'a> {
-    /// Active wire model identifier.
-    pub model: &'a str,
-    /// Human-friendly model display name shown in the built-in statusline.
-    pub model_display: &'a str,
-    /// Active working directory path, if configured.
-    pub cwd: Option<&'a str>,
-    /// Latest-turn context tokens used.
-    pub used_tokens: u64,
-    /// Maximum context window size in tokens, when known.
-    pub context_window: Option<u64>,
-    /// Current agent activity state.
-    pub status: &'a AppStatus,
-    /// Whether collapsible tool details are expanded.
-    pub expanded: bool,
-    /// Available statusline width in terminal cells.
-    pub width: u16,
-    /// Separator placed between adjacent statusline segments.
-    pub separator: &'a str,
-    /// Whether ASCII-only fallback glyphs should be used instead of Unicode/Powerline symbols.
-    pub ascii: bool,
-    /// Whether Nerd Font glyphs are active in the current glyph preset.
-    pub nerd: bool,
-    /// Cached stdout from an external statusline command, if any.
-    pub external_output: Option<&'a str>,
-    /// Cached stdout values for configured [`StatusSegment::Command`] entries.
-    pub command_outputs: &'a BTreeMap<Vec<String>, String>,
-}
-
-impl<'a> StatusContext<'a> {
-    /// Builds a [`StatusContext`] from `app`, `ctx`, and `width`.
-    #[must_use]
-    pub fn from_app(app: &'a App, ctx: RenderCtx<'_>, width: u16) -> Self {
-        Self {
-            model: app.model(),
-            model_display: app.model_display_name(),
-            cwd: app.cwd(),
-            used_tokens: app.latest_context_tokens(),
-            context_window: app.context_window(),
-            status: app.status(),
-            expanded: ctx.expanded,
-            width,
-            separator: app.tui_config().glyphs.status_separator.as_str(),
-            ascii: app.tui_config().glyphs.is_ascii(),
-            nerd: app.tui_config().glyphs.is_nerd(),
-            external_output: app.external_statusline(),
-            command_outputs: app.command_segment_outputs(),
-        }
-    }
-
-    /// Converts this snapshot into the JSON payload expected by external statusline commands.
-    #[must_use]
-    pub fn to_input(&self) -> StatusLineInput {
-        let cwd = self.cwd.map_or_else(
-            || {
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            },
-            str::to_owned,
-        );
-        let status = match self.status {
-            AppStatus::Idle => "idle".to_owned(),
-            AppStatus::Thinking => "thinking".to_owned(),
-            AppStatus::Streaming => "streaming".to_owned(),
-            AppStatus::RunningTool(name) => format!("tool:{name}"),
-        };
-        let display_name = (!self.model_display.is_empty()).then(|| self.model_display.to_owned());
-        StatusLineInput {
-            cwd,
-            model: ModelInput {
-                id: self.model.to_owned(),
-                display_name,
-            },
-            context: ContextInput {
-                used_tokens: self.used_tokens,
-                window_size: self.context_window,
-            },
-            status,
-        }
-    }
-}
-
-/// Computes the vertical row height required for the active statusline mode.
+/// Computes the vertical row height required for the statusline bar.
 ///
-/// Built-in single-line styles always return `1`. Active external `statusline.command` output
-/// sizes to its line count, clamped to `1..=MAX_EXTERNAL_STATUSLINE_LINES`.
+/// Returns `0` when the statusline is disabled or no rendered lines are cached, collapsing the
+/// slot completely. Otherwise returns the cached line count clamped to
+/// `1..=MAX_EXTERNAL_STATUSLINE_LINES`.
 #[must_use]
 pub(crate) fn statusline_height(app: &App) -> u16 {
-    if app.statusline().command.is_some()
-        && let Some(raw) = app.external_statusline()
-    {
-        let count = split_external_lines(raw).len().max(1);
-        return u16::try_from(count).unwrap_or(1);
-    }
-    1
-}
-
-/// Renders the statusline for `app` into `area`.
-pub fn render_statusline(app: &App, ctx: RenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let mut unused_hits = HitMap::default();
-    render_statusline_with_hits(app, ctx, frame, area, &mut unused_hits);
-}
-
-pub(crate) fn render_statusline_with_hits(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let (lines, hit_spans) = build_statusline_lines_with_hits(app, ctx, area.width);
-    if area.height > 0 {
-        for span in hit_spans {
-            let rect = Rect::new(area.x.saturating_add(span.col), area.y, span.width, 1)
-                .intersection(area);
-            hits.push(rect, span.target);
-        }
-    }
-    let uses_external = app.statusline().command.is_some() && app.external_statusline().is_some();
-    let bar_style = if !uses_external && app.statusline().style == StatusLineStyle::Pill {
-        pill::track_style(ctx.theme)
-    } else {
-        ctx.theme.chrome.status_bar
-    };
-    let widget = Paragraph::new(lines).style(bar_style);
-    frame.render_widget(widget, area);
-}
-
-/// Builds a single Ratatui [`Line`] for the current statusline mode and state.
-///
-/// For multi-line external command output, returns the first line. Use [`build_statusline_lines`]
-/// to inspect all rendered lines.
-#[must_use]
-pub fn build_statusline(app: &App, ctx: RenderCtx<'_>, width: u16) -> Line<'static> {
-    build_statusline_lines_with_hits(app, ctx, width)
-        .0
-        .into_iter()
-        .next()
-        .unwrap_or_default()
-}
-
-/// Builds all Ratatui [`Line`]s for the current statusline mode and state.
-#[must_use]
-pub fn build_statusline_lines(app: &App, ctx: RenderCtx<'_>, width: u16) -> Vec<Line<'static>> {
-    build_statusline_lines_with_hits(app, ctx, width).0
-}
-
-fn build_statusline_lines_with_hits(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    width: u16,
-) -> (Vec<Line<'static>>, Vec<StatusHitSpan>) {
-    let status_ctx = StatusContext::from_app(app, ctx, width);
-    if app.statusline().command.is_some()
-        && let Some(raw) = status_ctx.external_output
-    {
-        let lines = parse_ansi_lines(raw);
-        let lines = if lines.is_empty() {
-            vec![Line::default()]
-        } else {
-            lines
-        };
-        return (lines, Vec::new());
-    }
-    let (line, hits) = render_segment_statusline(app.statusline(), &status_ctx, ctx.theme);
-    (vec![line], hits)
-}
-
-fn render_segment_statusline(
-    config: &StatusLineConfig,
-    ctx: &StatusContext<'_>,
-    theme: &Theme,
-) -> (Line<'static>, Vec<StatusHitSpan>) {
-    match config.style {
-        StatusLineStyle::Pill => pill::render_pill_bar(config, ctx, theme),
-        StatusLineStyle::Plain => plain::render_plain_bar(config, ctx, theme),
-        StatusLineStyle::Powerline => powerline::render_powerline_bar(config, ctx, theme),
-    }
-}
-
-#[derive(Clone, Copy)]
-struct StatusHitSpan {
-    col: u16,
-    width: u16,
-    target: HitTarget,
-}
-
-#[derive(Clone, Copy)]
-struct RightAlignOpts {
-    width: u16,
-    trailing_pad: usize,
-    min_gap: usize,
-    gap_style: Option<Style>,
-}
-
-const MIN_TRUNCATED_LABEL_WIDTH: usize = 4;
-
-struct SegmentSlot<T> {
-    label: String,
-    overhead: usize,
-    can_truncate: bool,
-    drop_priority: u8,
-    interactive: Option<HitTarget>,
-    payload: T,
-}
-
-#[derive(Clone, Copy)]
-struct FitBudget {
-    available: usize,
-    sep_width: usize,
-    min_gap: usize,
-    ascii: bool,
-}
-
-fn collect_segment_slots<T>(
-    segments: &[StatusSegment],
-    mut build: impl FnMut(&StatusSegment) -> Option<(String, usize, T)>,
-) -> Vec<SegmentSlot<T>> {
-    segments
-        .iter()
-        .filter_map(|segment| {
-            let (label, overhead, payload) = build(segment)?;
-            Some(SegmentSlot {
-                label,
-                overhead,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
-                interactive: segment_interactive(segment),
-                payload,
-            })
-        })
-        .collect()
-}
-
-fn segment_can_truncate(segment: &StatusSegment) -> bool {
-    matches!(
-        segment.kind_ref(),
-        StatusSegmentRef::Model | StatusSegmentRef::Command(_)
-    )
-}
-
-fn segment_drop_priority(segment: &StatusSegment) -> u8 {
-    match segment.kind_ref() {
-        StatusSegmentRef::Model => 0,
-        StatusSegmentRef::Context | StatusSegmentRef::Status | StatusSegmentRef::Command(_) => 1,
-        StatusSegmentRef::Expanded => 2,
-    }
-}
-
-fn segment_interactive(segment: &StatusSegment) -> Option<HitTarget> {
-    match segment.kind_ref() {
-        StatusSegmentRef::Expanded => Some(HitTarget::StatuslineToggleExpand),
-        StatusSegmentRef::Model
-        | StatusSegmentRef::Context
-        | StatusSegmentRef::Status
-        | StatusSegmentRef::Command(_) => None,
-    }
-}
-
-fn resolved_segment_override(segment: &StatusSegment, theme: &Theme) -> Option<Style> {
-    let theme_override = match segment.kind_ref() {
-        StatusSegmentRef::Model => theme.statusline.model,
-        StatusSegmentRef::Expanded => theme.statusline.expanded,
-        StatusSegmentRef::Command(_) => theme.statusline.command,
-        StatusSegmentRef::Context | StatusSegmentRef::Status => None,
-    };
-    let segment_override = segment.style().map(resolve_segment_style);
-    match (theme_override, segment_override) {
-        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
-        (Some(theme_style), None) => Some(theme_style),
-        (None, Some(seg_style)) => Some(seg_style),
-        (None, None) => None,
-    }
-}
-
-fn has_explicit_color(style: Option<Style>) -> bool {
-    style.is_some_and(|s| s.fg.is_some() || s.bg.is_some())
-}
-
-fn parse_command_output(output: &str) -> Option<(String, Vec<Span<'static>>)> {
-    let first_line = output.lines().next().unwrap_or_default().trim();
-    if first_line.is_empty() {
-        return None;
-    }
-    let parsed = parse_ansi_line(first_line);
-    let plain: String = parsed.spans.iter().map(|s| s.content.as_ref()).collect();
-    if plain.trim().is_empty() {
-        return None;
-    }
-    let has_ansi_style = parsed.spans.iter().any(|s| s.style != Style::default());
-    let spans = if has_ansi_style {
-        parsed.spans
-    } else {
-        Vec::new()
-    };
-    Some((plain, spans))
-}
-
-fn render_label_spans(
-    label: &str,
-    ansi_spans: &[Span<'static>],
-    base_style: Style,
-    modifier_override: Option<Style>,
-) -> Vec<Span<'static>> {
-    if ansi_spans.is_empty() {
-        return vec![Span::styled(label.to_owned(), base_style)];
-    }
-    let mut out = Vec::new();
-    let mut label_chars = label.chars().peekable();
-    let mut truncated = false;
-    for span in ansi_spans {
-        let mut chunk = String::new();
-        for ch in span.content.chars() {
-            if label_chars.peek() == Some(&ch) {
-                chunk.push(ch);
-                _ = label_chars.next();
-            } else {
-                truncated = true;
-                break;
-            }
-        }
-        if !chunk.is_empty() {
-            out.push(Span::styled(
-                chunk,
-                merge_ansi_style(base_style, span.style, modifier_override),
-            ));
-        }
-        if truncated || label_chars.peek().is_none() {
-            break;
-        }
-    }
-    let tail: String = label_chars.collect();
-    if !tail.is_empty() {
-        out.push(Span::styled(
-            tail,
-            merge_ansi_style(base_style, Style::default(), modifier_override),
-        ));
-    }
-    out
-}
-
-fn merge_ansi_style(
-    base_style: Style,
-    ansi_style: Style,
-    modifier_override: Option<Style>,
-) -> Style {
-    let style = base_style.patch(ansi_style);
-    match modifier_override {
-        Some(ov) => style.patch(ov),
-        None => style,
-    }
-}
-
-fn group_width<T>(items: &[SegmentSlot<T>], sep_width: usize) -> usize {
-    if items.is_empty() {
+    if !app.statusline().enabled {
         return 0;
     }
-    let content: usize = items.iter().map(|i| i.label.width() + i.overhead).sum();
-    content + sep_width.saturating_mul(items.len() - 1)
-}
-
-fn combined_width<T>(
-    left: &[SegmentSlot<T>],
-    right: &[SegmentSlot<T>],
-    budget: FitBudget,
-) -> usize {
-    let lw = group_width(left, budget.sep_width);
-    let rw = group_width(right, budget.sep_width);
-    if !left.is_empty() && !right.is_empty() {
-        lw + budget.min_gap + rw
-    } else {
-        lw + rw
+    let cached = app.statusline_lines();
+    if cached.is_empty() {
+        return 0;
     }
+    u16::try_from(cached.len().min(MAX_EXTERNAL_STATUSLINE_LINES)).unwrap_or(1)
 }
 
-fn fit_status_segments<T>(
-    left: &mut Vec<SegmentSlot<T>>,
-    right: &mut Vec<SegmentSlot<T>>,
-    budget: FitBudget,
-) {
-    if budget.available == 0 {
-        left.clear();
-        right.clear();
+/// Renders the cached statusline lines for `app` into `area`.
+pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
+    if area.height == 0 || !app.statusline().enabled {
         return;
     }
-    if combined_width(left, right, budget) <= budget.available {
+    let cached = app.statusline_lines();
+    if cached.is_empty() {
         return;
     }
-
-    while combined_width(left, right, budget) > budget.available && !right.is_empty() {
-        if left.is_empty() && right.len() == 1 {
-            break;
-        }
-        if let Some((drop_idx, _)) = right
-            .iter()
-            .enumerate()
-            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
-        {
-            right.remove(drop_idx);
-        }
-    }
-
-    if combined_width(left, right, budget) <= budget.available {
-        return;
-    }
-
-    let primary = if left.is_empty() { right } else { left };
-
-    while primary.len() > 1 {
-        let current = group_width(primary, budget.sep_width);
-        if current <= budget.available {
-            return;
-        }
-        let total_reducible: usize = primary
-            .iter()
-            .filter(|slot| slot.can_truncate)
-            .map(|slot| slot.label.width().saturating_sub(MIN_TRUNCATED_LABEL_WIDTH))
-            .sum();
-        if current.saturating_sub(total_reducible) <= budget.available {
-            break;
-        }
-        if let Some((drop_idx, _)) = primary
-            .iter()
-            .enumerate()
-            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
-        {
-            primary.remove(drop_idx);
-        }
-    }
-
-    if primary.len() > 1 {
-        for idx in 0..primary.len() {
-            let current = group_width(primary, budget.sep_width);
-            if current <= budget.available {
-                return;
-            }
-            let slot = &mut primary[idx];
-            if !slot.can_truncate {
-                continue;
-            }
-            let label_w = slot.label.width();
-            if label_w <= MIN_TRUNCATED_LABEL_WIDTH {
-                continue;
-            }
-            let overflow = current - budget.available;
-            let reducible = label_w - MIN_TRUNCATED_LABEL_WIDTH;
-            let target = label_w - overflow.min(reducible);
-            slot.label = truncate_to_width(&slot.label, target, budget.ascii);
-        }
-    } else if primary.len() == 1 && group_width(primary, budget.sep_width) > budget.available {
-        if primary[0].overhead >= budget.available {
-            primary.clear();
-        } else {
-            let max_label = budget.available - primary[0].overhead;
-            primary[0].label = truncate_to_width(&primary[0].label, max_label, budget.ascii);
-        }
-    }
-}
-
-const DARK_CONTRAST_FG: Color = Color::Rgb(0x1e, 0x1e, 0x2e);
-const LIGHT_CONTRAST_FG: Color = Color::Rgb(0xef, 0xf1, 0xf5);
-
-fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
-    fn linearize(channel: u8) -> f64 {
-        let s = f64::from(channel) / 255.0;
-        if s <= 0.03928 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
-}
-
-fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
-    match bg {
-        Color::Rgb(r, g, b) => {
-            let needs_dark = relative_luminance(r, g, b) > 0.35;
-            if let Some(pref @ Color::Rgb(pr, pg, pb)) = preferred {
-                let pref_is_dark = relative_luminance(pr, pg, pb) <= 0.179;
-                if pref_is_dark == needs_dark {
-                    return pref;
-                }
-            }
-            if needs_dark {
-                DARK_CONTRAST_FG
-            } else {
-                LIGHT_CONTRAST_FG
-            }
-        }
-        Color::Black | Color::Blue | Color::Red | Color::Magenta | Color::DarkGray => Color::White,
-        _ => Color::Black,
-    }
-}
-
-fn append_right_aligned(
-    spans: &mut Vec<Span<'static>>,
-    right_spans: Vec<Span<'static>>,
-    opts: RightAlignOpts,
-) -> usize {
-    let left_width: usize = spans.iter().map(Span::width).sum();
-    if right_spans.is_empty() {
-        return left_width;
-    }
-    let right_width: usize = right_spans.iter().map(Span::width).sum();
-    let total = usize::from(opts.width);
-    let pad = total
-        .saturating_sub(left_width)
-        .saturating_sub(right_width)
-        .saturating_sub(opts.trailing_pad);
-    let gap_len = pad.max(opts.min_gap);
-    if gap_len > 0 {
-        let gap = " ".repeat(gap_len);
-        spans.push(match opts.gap_style {
-            Some(style) => Span::styled(gap, style),
-            None => Span::raw(gap),
-        });
-    }
-    spans.extend(right_spans);
-    left_width.saturating_add(gap_len)
-}
-
-fn shift_hit_spans(spans: &mut [StatusHitSpan], offset: usize) {
-    let offset_u16 = u16::try_from(offset).unwrap_or(u16::MAX);
-    for span in spans {
-        span.col = span.col.saturating_add(offset_u16);
-    }
-}
-
-fn context_tier_style(pct: u64, thresholds: ContextThresholds, theme: &Theme) -> Style {
-    if pct >= u64::from(thresholds.error_pct) {
-        theme.tool.error
-    } else if pct >= u64::from(thresholds.warn_pct) {
-        theme.tool.running
-    } else {
-        theme.tool.ok
-    }
-}
-
-fn format_tokens_k(tokens: u64) -> String {
-    if tokens == 0 {
-        return "0k".to_owned();
-    }
-    if tokens.is_multiple_of(1000) {
-        return format!("{}k", tokens / 1000);
-    }
-    let whole = tokens / 1000;
-    let tenths = (tokens % 1000) / 100;
-    if whole >= 10 || tenths == 0 {
-        format!("{whole}k")
-    } else {
-        format!("{whole}.{tenths}k")
-    }
-}
-
-fn split_external_lines(input: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = input.lines().collect();
-    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
-    while lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    lines
-}
-
-fn parse_single_ansi_line(line: &str) -> Line<'static> {
-    ansi_to_tui::IntoText::into_text(&line)
-        .ok()
-        .and_then(|text| text.lines.into_iter().next())
-        .unwrap_or_else(|| Line::raw(line.to_owned()))
+    let count = cached.len().min(MAX_EXTERNAL_STATUSLINE_LINES);
+    let widget = Paragraph::new(cached[..count].to_vec()).style(Style::default());
+    frame.render_widget(widget, area);
 }
 
 /// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
@@ -697,6 +326,71 @@ pub fn parse_ansi_lines(input: &str) -> Vec<Line<'static>> {
         .into_iter()
         .map(parse_single_ansi_line)
         .collect()
+}
+
+/// Parses a slice of pre-split ANSI SGR-styled lines (for example from [`StatusLineOutput::lines`])
+/// into Ratatui [`Line`]s, capped at [`MAX_EXTERNAL_STATUSLINE_LINES`].
+#[must_use]
+pub fn parse_ansi_line_slice(lines: &[String]) -> Vec<Line<'static>> {
+    let mut end = lines.len().min(MAX_EXTERNAL_STATUSLINE_LINES);
+    while end > 0 && lines[end - 1].is_empty() {
+        end -= 1;
+    }
+    lines[..end]
+        .iter()
+        .map(|line| parse_single_ansi_line(line))
+        .collect()
+}
+
+fn split_external_lines(input: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = input.lines().collect();
+    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn parse_single_ansi_line(line: &str) -> Line<'static> {
+    ansi_to_tui::IntoText::into_text(&line)
+        .ok()
+        .and_then(|text| text.lines.into_iter().next())
+        .unwrap_or_else(|| Line::raw(line.to_owned()))
+}
+
+fn format_color(color: Color) -> Option<String> {
+    let name = match color {
+        Color::Rgb(r, g, b) => return Some(format!("#{r:02x}{g:02x}{b:02x}")),
+        Color::Black => "black",
+        Color::Red => "red",
+        Color::Green => "green",
+        Color::Yellow => "yellow",
+        Color::Blue => "blue",
+        Color::Magenta => "magenta",
+        Color::Cyan => "cyan",
+        Color::Gray => "gray",
+        Color::DarkGray => "dark_gray",
+        Color::LightRed => "light_red",
+        Color::LightGreen => "light_green",
+        Color::LightYellow => "light_yellow",
+        Color::LightBlue => "light_blue",
+        Color::LightMagenta => "light_magenta",
+        Color::LightCyan => "light_cyan",
+        Color::White => "white",
+        Color::Reset => "reset",
+        Color::Indexed(_) => return None,
+    };
+    Some(name.to_owned())
+}
+
+const fn modifier_flag(style: Style, modifier: Modifier) -> Option<bool> {
+    if style.add_modifier.contains(modifier) {
+        Some(true)
+    } else if style.sub_modifier.contains(modifier) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

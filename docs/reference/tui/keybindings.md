@@ -117,7 +117,6 @@ When mouse capture is enabled (the default), left-clicking and scrolling work ac
 | Transcript               | Wheel up / down                       | Scroll transcript up or down                                  |
 | Transcript               | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details         |
 | Composer attachments     | Click attachment chip                 | Remove the clicked staged attachment while idle               |
-| Statusline               | Click `expanded` badge                | Toggle expanded thinking blocks and tool call details         |
 | Completion popup         | Wheel up / down                       | Move through candidates                                       |
 | Completion popup         | Click row                             | Accept the clicked candidate                                  |
 | Completion popup         | Click outside                         | Dismiss the popup                                             |

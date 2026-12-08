@@ -9,6 +9,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ╭ Clear (y/n, Esc cancel) ───────────────────────────────────────────────────────────────╮
 │ Discard history?                                                                       │
 │                                                                                        │
@@ -17,4 +18,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k

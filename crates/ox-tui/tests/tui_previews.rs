@@ -6,6 +6,9 @@ mod demo_frames;
 #[path = "common/preview_scenes.rs"]
 mod preview_scenes;
 
+#[path = "common/statusline_helper.rs"]
+mod statusline_helper;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

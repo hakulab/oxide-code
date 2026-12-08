@@ -8,6 +8,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ╭ Pick (Enter select, Esc cancel) ───────────────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
@@ -21,4 +22,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-gemini-4-hydrogen ◐ 0k

@@ -12,9 +12,9 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::state::now_millis;
 use ox_tui::{
-    ActiveTrigger, App, HintContext, Overlay, PendingAttachment, RenderCtx, StatusLineConfig,
-    StatusLineStyle, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
-    render_statusline, resolve_tui_config,
+    ActiveTrigger, App, HintContext, Overlay, PendingAttachment, StatusLineConfig, Theme,
+    TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render, render_statusline,
+    resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -24,6 +24,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
+
+use crate::statusline_helper::StatuslineHelper;
 
 const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
@@ -54,13 +56,15 @@ impl StaticPreviews {
 /// Renders all deterministic static theme and feature preview SVGs in memory.
 #[must_use]
 pub fn render_static_previews() -> StaticPreviews {
+    let mut statusline = StatuslineHelper::spawn();
     let mut previews = Vec::new();
 
     for &name in Theme::builtin_names() {
         let theme = Theme::by_name(name).expect("built-in theme name must resolve");
-        let app = build_theme_preview_app(theme);
+        let mut app = build_theme_preview_app(theme);
         let svg = render_app_svg(
-            &app,
+            &mut app,
+            &mut statusline,
             THEME_ROWS,
             &format!("ox - {name}"),
             canvas_for_theme(name),
@@ -69,13 +73,34 @@ pub fn render_static_previews() -> StaticPreviews {
     }
 
     let feature_scenes = [
-        ("tui/command-palette.svg", build_command_palette_svg()),
-        ("tui/composer-chrome.svg", build_composer_chrome_svg()),
-        ("tui/permission-confirm.svg", build_permission_confirm_svg()),
-        ("tui/resume-picker.svg", build_resume_picker_svg()),
-        ("tui/rewind-picker.svg", build_rewind_picker_svg()),
-        ("tui/statusline-styles.svg", build_statusline_styles_svg()),
-        ("tui/trigger-completion.svg", build_trigger_completion_svg()),
+        (
+            "tui/command-palette.svg",
+            build_command_palette_svg(&mut statusline),
+        ),
+        (
+            "tui/composer-chrome.svg",
+            build_composer_chrome_svg(&mut statusline),
+        ),
+        (
+            "tui/permission-confirm.svg",
+            build_permission_confirm_svg(&mut statusline),
+        ),
+        (
+            "tui/resume-picker.svg",
+            build_resume_picker_svg(&mut statusline),
+        ),
+        (
+            "tui/rewind-picker.svg",
+            build_rewind_picker_svg(&mut statusline),
+        ),
+        (
+            "tui/statusline-styles.svg",
+            build_statusline_styles_svg(&mut statusline),
+        ),
+        (
+            "tui/trigger-completion.svg",
+            build_trigger_completion_svg(&mut statusline),
+        ),
     ];
     for (rel_path, svg) in feature_scenes {
         previews.push((rel_path.to_owned(), svg));
@@ -147,7 +172,14 @@ fn build_theme_preview_app(theme: Theme) -> App {
     app
 }
 
-fn render_app_svg(app: &App, rows: u16, title: &str, canvas: CanvasPalette) -> String {
+fn render_app_svg(
+    app: &mut App,
+    statusline: &mut StatuslineHelper,
+    rows: u16,
+    title: &str,
+    canvas: CanvasPalette,
+) -> String {
+    statusline.populate(app, PREVIEW_COLS);
     let backend = TestBackend::new(PREVIEW_COLS, rows);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
@@ -195,7 +227,7 @@ fn canvas_for_theme(name: &str) -> CanvasPalette {
     }
 }
 
-fn build_command_palette_svg() -> String {
+fn build_command_palette_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
         &mut app,
@@ -209,10 +241,16 @@ fn build_command_palette_svg() -> String {
     }
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
-    render_app_svg(&app, 22, "ox - command palette", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        22,
+        "ox - command palette",
+        mocha_canvas(),
+    )
 }
 
-fn build_composer_chrome_svg() -> String {
+fn build_composer_chrome_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), true);
     apply_completed_turn(
         &mut app,
@@ -248,10 +286,16 @@ fn build_composer_chrome_svg() -> String {
         None,
     );
 
-    render_app_svg(&app, 18, "ox - composer chrome", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        18,
+        "ox - composer chrome",
+        mocha_canvas(),
+    )
 }
 
-fn build_permission_confirm_svg() -> String {
+fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: CONTEXT_TOKENS_26_PCT,
@@ -275,10 +319,16 @@ fn build_permission_confirm_svg() -> String {
         "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",
     ));
 
-    render_app_svg(&app, 20, "ox - permission confirm", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        20,
+        "ox - permission confirm",
+        mocha_canvas(),
+    )
 }
 
-fn build_resume_picker_svg() -> String {
+fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("in-memory session store must open"),
     ));
@@ -328,7 +378,13 @@ fn build_resume_picker_svg() -> String {
     app.open_resume_picker(summaries);
     _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
-    render_app_svg(&app, 24, "ox - resume picker", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        24,
+        "ox - resume picker",
+        mocha_canvas(),
+    )
 }
 
 fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
@@ -391,7 +447,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
     ]
 }
 
-fn build_rewind_picker_svg() -> String {
+fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
         &mut app,
@@ -418,15 +474,21 @@ fn build_rewind_picker_svg() -> String {
     _ = app.handle_key_at(esc, now);
     _ = app.handle_key_at(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), now);
 
-    render_app_svg(&app, 22, "ox - rewind picker", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        22,
+        "ox - rewind picker",
+        mocha_canvas(),
+    )
 }
 
-fn build_statusline_styles_svg() -> String {
+fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
     let theme = mocha_theme();
     let rows = [
-        ("pill (default)", StatusLineStyle::Pill, 1_u16),
-        ("plain", StatusLineStyle::Plain, 4_u16),
-        ("powerline", StatusLineStyle::Powerline, 7_u16),
+        ("pill (default)", "pill", 1_u16),
+        ("plain", "plain", 4_u16),
+        ("powerline", "powerline", 7_u16),
     ];
 
     let backend = TestBackend::new(PREVIEW_COLS, 10);
@@ -434,16 +496,11 @@ fn build_statusline_styles_svg() -> String {
     _ = terminal
         .draw(|frame| {
             let label_style = theme.chrome.muted;
-            let render_ctx = RenderCtx {
-                theme: &theme,
-                width: PREVIEW_COLS,
-                expanded: true,
-            };
             for (label, style, y) in rows {
-                let mut app = base_app(theme.clone(), false).with_statusline(StatusLineConfig {
-                    style,
-                    ..StatusLineConfig::default()
-                });
+                let mut cfg = StatusLineConfig::default();
+                cfg.options.insert("style".to_owned(), json!(style));
+                let mut app = base_app(theme.clone(), false).with_statusline(cfg);
+                app.set_expanded(true);
                 _ = app.submit_user_message("inspect statusline".to_owned(), Vec::new());
                 app.apply_agent_event(AgentEvent::TurnUsage(Usage {
                     input_tokens: 124_000,
@@ -452,16 +509,12 @@ fn build_statusline_styles_svg() -> String {
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
                 }));
+                statusline.populate(&mut app, PREVIEW_COLS);
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(label, label_style))),
                     Rect::new(0, y, PREVIEW_COLS, 1),
                 );
-                render_statusline(
-                    &app,
-                    render_ctx,
-                    frame,
-                    Rect::new(0, y + 1, PREVIEW_COLS, 1),
-                );
+                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 1));
             }
         })
         .expect("statusline comparison frame must render");
@@ -473,7 +526,7 @@ fn build_statusline_styles_svg() -> String {
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }
 
-fn build_trigger_completion_svg() -> String {
+fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     apply_completed_turn(
         &mut app,
@@ -522,7 +575,13 @@ fn build_trigger_completion_svg() -> String {
         selected: 1,
     }));
 
-    render_app_svg(&app, 20, "ox - trigger completion", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        20,
+        "ox - trigger completion",
+        mocha_canvas(),
+    )
 }
 
 fn base_app(theme: Theme, hints_enabled: bool) -> App {

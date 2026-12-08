@@ -1915,6 +1915,7 @@ dependencies = [
  "indoc",
  "insta",
  "ox-core",
+ "ox-jsonrpc",
  "ox-tui-svg",
  "pulldown-cmark",
  "ratatui",
