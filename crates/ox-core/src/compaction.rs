@@ -853,7 +853,7 @@ fn unescape_xml_attr(value: &str) -> String {
 }
 
 fn parse_seq_range(raw: &str) -> Option<(i64, i64)> {
-    let (start, end) = raw.split_once("..=").or_else(|| raw.split_once(".."))?;
+    let (start, end) = raw.split_once("..=")?;
     let start = start.trim().parse::<i64>().ok()?;
     let end = end.trim().parse::<i64>().ok()?;
     if start <= end {
