@@ -1,11 +1,14 @@
 //! Data-driven keymap resolving terminal key chords to semantic command IDs.
 
+mod config;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::config::KeybindingsConfig;
+
+pub use config::{KeyBindingValue, KeybindingsConfig, parse_keybindings_table};
 
 /// Errors produced while parsing or applying keybinding configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -353,6 +353,11 @@ macro_rules! merge_nested {
 }
 
 impl TuiConfigPatch {
+    /// Deserializes a [`TuiConfigPatch`] from a merged `[tui]` TOML table.
+    pub fn from_toml_table(table: toml::Table) -> Result<Self, toml::de::Error> {
+        toml::Value::Table(table).try_into()
+    }
+
     /// Returns `true` when no override field is set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -458,6 +463,23 @@ mod tests {
     use indoc::indoc;
 
     use super::*;
+
+    #[test]
+    fn from_toml_table_parses_valid_and_rejects_unknown_fields() {
+        let valid: toml::Table = toml::from_str(indoc! {r#"
+            preset = "nerd"
+
+            [chrome]
+            density = "compact"
+        "#})
+        .unwrap();
+        let patch = TuiConfigPatch::from_toml_table(valid).unwrap();
+        assert_eq!(patch.preset.as_deref(), Some("nerd"));
+        assert_eq!(patch.chrome.unwrap().density, Some(Density::Compact));
+
+        let invalid: toml::Table = toml::from_str("unknown_field = true").unwrap();
+        assert!(TuiConfigPatch::from_toml_table(invalid).is_err());
+    }
 
     #[test]
     fn tui_config_patch_merge_layers_all_fields() {

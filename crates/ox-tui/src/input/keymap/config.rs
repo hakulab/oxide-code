@@ -30,12 +30,17 @@ impl KeyBindingValue {
 /// Mapping from kebab-case TUI action names to one or more key chord strings.
 pub type KeybindingsConfig = BTreeMap<String, KeyBindingValue>;
 
+/// Deserializes a [`KeybindingsConfig`] from a merged `[keybindings]` TOML table.
+pub fn parse_keybindings_table(table: toml::Table) -> Result<KeybindingsConfig, toml::de::Error> {
+    toml::Value::Table(table).try_into()
+}
+
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
     use serde::Deserialize;
 
-    use super::{KeyBindingValue, KeybindingsConfig};
+    use super::{KeyBindingValue, KeybindingsConfig, parse_keybindings_table};
 
     #[derive(Debug, Deserialize)]
     struct Wrapper {
@@ -76,5 +81,13 @@ mod tests {
             parsed.keybindings["toggle-expand"].chords(),
             [] as [&str; 0]
         );
+
+        let table: toml::Table = toml::from_str(indoc! {r#"
+            quit = "Ctrl+Q"
+            toggle-expand = []
+        "#})
+        .unwrap();
+        let from_table = parse_keybindings_table(table).unwrap();
+        assert_eq!(from_table["quit"], KeyBindingValue::Single("Ctrl+Q".into()));
     }
 }

@@ -1,12 +1,12 @@
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
-use ox_core::config::TuiConfigPatch;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
+use crate::style::config::TuiConfigPatch;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 fn candidate(

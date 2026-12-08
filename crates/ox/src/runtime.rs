@@ -13,13 +13,15 @@ use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    AttachmentsConfig, CompactionConfig, Config, KeybindingsConfig, LoadedConfig, ProviderConfig,
-    ProviderWire, StatusLineConfig, TuiConfigPatch,
+    AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ProviderConfig, ProviderWire,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
-use ox_tui::{Theme, load_builtin_tui_preset, load_tui_preset_file};
+use ox_tui::{
+    KeybindingsConfig, StatusLineConfig, Theme, TuiConfigPatch, load_builtin_tui_preset,
+    load_tui_preset_file, parse_keybindings_table,
+};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -242,7 +244,7 @@ pub(crate) async fn resolve_provider_with_default(
 }
 
 fn resolve_runtime_from_config(
-    loaded: LoadedConfig,
+    mut loaded: LoadedConfig,
     path: &Path,
     lookup: ProviderLookup<'_>,
     catalog: &ModelCatalog,
@@ -252,7 +254,9 @@ fn resolve_runtime_from_config(
             .resolve_theme(theme)
             .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
     });
-    let resolved_tui_preset = loaded.config.tui.preset.as_deref().map(|preset| {
+    let tui_config = TuiConfigPatch::from_toml_table(std::mem::take(&mut loaded.config.tui))
+        .with_context(|| format!("invalid `[tui]` configuration in {}", path.display()))?;
+    let resolved_tui_preset = tui_config.preset.as_deref().map(|preset| {
         loaded
             .resolve_tui_preset(preset)
             .map_or_else(|| preset.to_owned(), |p| p.display().to_string())
@@ -287,6 +291,15 @@ fn resolve_runtime_from_config(
         lookup.reasoning_effort_arg.or(model_cfg.reasoning_effort),
     );
 
+    let statusline = StatusLineConfig::from_toml_table(cfg.statusline)
+        .with_context(|| format!("invalid `[statusline]` configuration in {}", path.display()))?;
+    let keybindings = parse_keybindings_table(cfg.keybindings).with_context(|| {
+        format!(
+            "invalid `[keybindings]` configuration in {}",
+            path.display()
+        )
+    })?;
+
     Ok(ResolvedRuntime {
         model: ModelRuntime {
             provider: provider_cfg,
@@ -307,9 +320,9 @@ fn resolve_runtime_from_config(
         tui: TuiRuntime {
             theme: resolved_theme,
             preset: resolved_tui_preset,
-            statusline: cfg.statusline,
-            keybindings: cfg.keybindings,
-            config: cfg.tui,
+            statusline,
+            keybindings,
+            config: tui_config,
         },
     })
 }

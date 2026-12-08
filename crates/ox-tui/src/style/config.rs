@@ -3,14 +3,14 @@
 use std::path::Path;
 
 use anyhow::Result;
-pub use ox_core::config::{
+use serde::{Deserialize, Serialize};
+
+use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
+pub use crate::style::patch::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
     TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
     TuiPastePatch, TuiTriggerPatch,
 };
-use serde::{Deserialize, Serialize};
-
-use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");

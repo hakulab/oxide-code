@@ -1,0 +1,697 @@
+use std::fs;
+use std::path::PathBuf;
+
+use indoc::{formatdoc, indoc};
+
+use super::super::ProviderWire;
+use super::*;
+
+#[test]
+fn load_layered_config_with_drop_ins_and_per_kind_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            default_model = "base-model"
+            theme = "default"
+
+            [memory]
+            mode = "global"
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("config.d")).unwrap();
+    fs::write(
+        root.join("config.d/10-override.toml"),
+        indoc! {r#"
+            default_model = "fast"
+            theme = "solarized"
+
+            [memory]
+            mode = "local"
+            dir = ".ox/custom-memory"
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        root.join("config.d/.hidden.toml"),
+        r#"default_model = "bad""#,
+    )
+    .unwrap();
+    fs::write(root.join("config.d/README.md"), "not toml").unwrap();
+
+    fs::create_dir_all(root.join("providers")).unwrap();
+    fs::write(
+        root.join("providers/corp.toml"),
+        indoc! {r#"
+            wire = "openai"
+            base_url = "https://corp.invalid/v1"
+            timeout_ms = 20000
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("models")).unwrap();
+    fs::write(
+        root.join("models/fast.toml"),
+        indoc! {r#"
+            provider = "corp"
+            model = "corp-fast-1"
+            max_output_tokens = 2048
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("profiles")).unwrap();
+    fs::write(root.join("profiles/daily.toml"), r#"model = "fast""#).unwrap();
+
+    fs::create_dir_all(root.join("hooks")).unwrap();
+    fs::write(
+        root.join("hooks/01-gate.toml"),
+        indoc! {r#"
+            event = "PreToolUse"
+            matcher = "bash"
+            command = ["/bin/true"]
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("plugins")).unwrap();
+    fs::write(
+        root.join("plugins/01-mcp.toml"),
+        indoc! {r#"
+            name = "mcp"
+            command = ["ox-plugin-mcp"]
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("themes")).unwrap();
+    fs::write(root.join("themes/solarized.toml"), "# theme").unwrap();
+
+    let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
+    assert_eq!(loaded.config.default_model.as_deref(), Some("fast"));
+    assert_eq!(loaded.config.theme.as_deref(), Some("solarized"));
+    assert_eq!(loaded.config.memory.mode, MemoryMode::Local);
+    assert_eq!(
+        loaded.config.memory.dir,
+        Some(PathBuf::from(".ox/custom-memory"))
+    );
+    assert_eq!(loaded.config.providers["corp"].wire, ProviderWire::OpenAi);
+    assert_eq!(loaded.config.models["fast"].model, "corp-fast-1");
+    assert_eq!(loaded.config.resolve_profile("daily"), Some("fast"));
+    assert_eq!(loaded.config.hooks.len(), 1);
+    assert_eq!(loaded.config.plugins.len(), 1);
+    assert_eq!(
+        loaded.resolve_theme("solarized"),
+        Some(root.join("themes/solarized.toml").as_path())
+    );
+    assert_eq!(loaded.resolve_theme("missing"), None);
+    assert!(loaded.sources.len() >= 7);
+}
+
+#[test]
+fn load_from_dir_works_without_config_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("providers")).unwrap();
+    fs::write(root.join("providers/google.toml"), r#"wire = "google""#).unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(loaded.config.providers["google"].wire, ProviderWire::Google);
+    assert_eq!(loaded.sources, vec![root.join("providers/google.toml")]);
+}
+
+#[test]
+fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("config.d/subdir.toml")).unwrap();
+    fs::write(
+        root.join("config.d/02-second.toml"),
+        r#"default_model = "second""#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("config.d/01-first.toml"),
+        r#"default_model = "first""#,
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("hooks")).unwrap();
+    fs::write(
+        root.join("hooks/02-second.toml"),
+        indoc! {r#"
+            event = "PostToolUse"
+            command = ["/bin/true"]
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        root.join("hooks/01-first.toml"),
+        indoc! {r#"
+            event = "PreToolUse"
+            command = ["/bin/true"]
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(loaded.config.default_model.as_deref(), Some("second"));
+    assert_eq!(
+        loaded.sources,
+        vec![
+            root.join("config.d/01-first.toml"),
+            root.join("config.d/02-second.toml"),
+            root.join("hooks/01-first.toml"),
+            root.join("hooks/02-second.toml"),
+        ]
+    );
+    assert_eq!(loaded.config.hooks.len(), 2);
+
+    let broken = root.join("config.d/03-broken.toml");
+    std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
+    let err = Config::load_from_dir(root).unwrap_err();
+    assert!(matches!(err, ConfigError::ReadFile { .. }));
+    assert!(err.to_string().contains("03-broken.toml"));
+    fs::remove_file(&broken).unwrap();
+
+    fs::write(root.join("providers"), "not a dir").unwrap();
+    let err = Config::load_from_dir(root).unwrap_err();
+    assert!(matches!(err, ConfigError::ReadDir { .. }));
+    assert!(err.to_string().contains("providers"));
+}
+
+#[test]
+fn load_from_read_only_directory_and_symlinked_config() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("nix-store");
+    let ro_root = dir.path().join("ro-ox");
+    fs::create_dir_all(&store).unwrap();
+    fs::create_dir_all(&ro_root).unwrap();
+
+    let store_cfg = store.join("config.toml");
+    fs::write(&store_cfg, r#"default_model = "ro-model""#).unwrap();
+    fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let linked_cfg = ro_root.join("config.toml");
+    std::os::unix::fs::symlink(&store_cfg, &linked_cfg).unwrap();
+    fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let loaded = Config::load_from_file(&linked_cfg).unwrap();
+    assert_eq!(loaded.config.default_model.as_deref(), Some("ro-model"));
+
+    // Restore write bit so tempdir cleanup succeeds.
+    fs::set_permissions(&ro_root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&store_cfg, fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[test]
+fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            default_model = "primary"
+            theme = "catppuccin-mocha"
+
+            [memory]
+            mode = "local"
+        "#},
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("config.d")).unwrap();
+    fs::write(
+        root.join("config.d/10-override.toml"),
+        indoc! {r#"
+            default_model = "   "
+            theme = ""
+
+            [memory]
+            mode = "global"
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
+    assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
+    assert_eq!(loaded.config.memory.mode, MemoryMode::Global);
+}
+
+#[test]
+fn statusline_and_tui_tables_deep_merge_across_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config.d")).unwrap();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            [statusline]
+            style = "powerline"
+
+            [statusline.context_thresholds]
+            warn_pct = 60
+            error_pct = 85
+
+            [tui.chrome]
+            density = "compact"
+            show_dividers = true
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        root.join("config.d/10-override.toml"),
+        indoc! {"
+            [statusline]
+            enabled = false
+
+            [statusline.context_thresholds]
+            error_pct = 95
+
+            [tui.chrome]
+            show_dividers = false
+        "},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(
+        loaded.config.statusline.get("enabled"),
+        Some(&toml::Value::Boolean(false))
+    );
+    assert_eq!(
+        loaded.config.statusline.get("style"),
+        Some(&toml::Value::String("powerline".into()))
+    );
+    let thresholds = loaded.config.statusline["context_thresholds"]
+        .as_table()
+        .unwrap();
+    assert_eq!(thresholds.get("warn_pct"), Some(&toml::Value::Integer(60)));
+    assert_eq!(thresholds.get("error_pct"), Some(&toml::Value::Integer(95)));
+
+    let chrome = loaded.config.tui["chrome"].as_table().unwrap();
+    assert_eq!(
+        chrome.get("density"),
+        Some(&toml::Value::String("compact".into()))
+    );
+    assert_eq!(
+        chrome.get("show_dividers"),
+        Some(&toml::Value::Boolean(false))
+    );
+}
+
+#[test]
+fn user_explicit_default_compaction_overrides_package_disable() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg-compaction");
+    let user_root = dir.path().join("user");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&user_root).unwrap();
+
+    fs::write(
+        pkg.join("config.toml"),
+        indoc! {"
+            [compaction]
+            enabled = false
+            auto_compact_pct = 95
+        "},
+    )
+    .unwrap();
+
+    let pkg_path = pkg.display();
+    fs::write(
+        user_root.join("config.toml"),
+        formatdoc! {r#"
+            package_roots = ["{pkg_path}"]
+
+            [compaction]
+            enabled = true
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert!(loaded.config.compaction.enabled);
+    assert_eq!(loaded.config.compaction.auto_compact_pct, 95);
+}
+
+#[test]
+fn load_package_roots_precedence_resources_and_dedup() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_a = dir.path().join("pkg-a");
+    let pkg_b = dir.path().join("pkg-b");
+    let user_root = dir.path().join("user");
+
+    fs::create_dir_all(pkg_a.join("providers")).unwrap();
+    fs::create_dir_all(pkg_a.join("skills")).unwrap();
+    fs::create_dir_all(pkg_a.join("prompts")).unwrap();
+    fs::create_dir_all(pkg_a.join("themes")).unwrap();
+    fs::write(pkg_a.join("package.toml"), r#"name = "alpha""#).unwrap();
+    fs::write(
+        pkg_a.join("providers/shared.toml"),
+        indoc! {r#"
+            wire = "google"
+            timeout_ms = 1000
+        "#},
+    )
+    .unwrap();
+    fs::write(pkg_a.join("AGENTS.md"), "# Alpha instructions").unwrap();
+    fs::write(pkg_a.join("themes/custom.toml"), "# alpha theme").unwrap();
+
+    fs::create_dir_all(pkg_b.join("providers")).unwrap();
+    fs::create_dir_all(pkg_b.join("themes")).unwrap();
+    fs::write(
+        pkg_b.join("providers/shared.toml"),
+        indoc! {r#"
+            wire = "anthropic"
+            timeout_ms = 2000
+        "#},
+    )
+    .unwrap();
+    fs::write(pkg_b.join("themes/custom.toml"), "# beta theme").unwrap();
+
+    let pkg_a_link = dir.path().join("pkg-a-link");
+    std::os::unix::fs::symlink(&pkg_a, &pkg_a_link).unwrap();
+
+    fs::create_dir_all(&user_root).unwrap();
+    let first_pkg = pkg_a.display();
+    let linked_pkg = pkg_a_link.display();
+    let second_pkg = pkg_b.display();
+    let packages_toml = formatdoc! {r#"
+        package_roots = ["{first_pkg}", "{linked_pkg}", "{second_pkg}"]
+        default_model = "m1"
+    "#};
+    fs::write(user_root.join("config.toml"), packages_toml).unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert_eq!(loaded.package_roots.len(), 2);
+    assert_eq!(loaded.package_roots[0].name, "alpha");
+    assert_eq!(loaded.package_roots[1].name, "pkg-b");
+
+    assert_eq!(
+        loaded.config.providers["shared"].wire,
+        ProviderWire::Anthropic
+    );
+    assert_eq!(loaded.config.providers["shared"].timeout_ms, Some(2000));
+    assert_eq!(
+        loaded.resolve_theme("custom"),
+        Some(pkg_b.join("themes/custom.toml").as_path())
+    );
+    assert_eq!(loaded.skill_dirs(), vec![pkg_a.join("skills")]);
+    assert_eq!(loaded.prompt_dirs(), vec![pkg_a.join("prompts")]);
+    assert_eq!(loaded.instruction_files(), vec![pkg_a.join("AGENTS.md")]);
+}
+
+#[test]
+fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("pkg-rel");
+    let user_root = dir.path().join("user");
+    fs::create_dir_all(pkg.join("config.d")).unwrap();
+    fs::create_dir_all(&user_root).unwrap();
+
+    fs::write(
+        pkg.join("config.toml"),
+        indoc! {r#"
+            [providers.rel]
+            wire = "openai"
+
+            [tui]
+            preset = "nerd"
+
+            [statusline]
+            style = "minimal"
+
+            [keybindings]
+            quit = "Ctrl+Q"
+
+            [compaction]
+            auto_compact_pct = 80
+
+            [attachments.converters]
+            "application/pdf" = "pdf-plugin"
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        r#"package_roots = ["../pkg-rel"]"#,
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert_eq!(loaded.package_roots.len(), 1);
+    assert_eq!(loaded.config.providers["rel"].wire, ProviderWire::OpenAi);
+    assert_eq!(
+        loaded.config.tui.get("preset"),
+        Some(&toml::Value::String("nerd".into()))
+    );
+    assert_eq!(
+        loaded.config.statusline.get("style"),
+        Some(&toml::Value::String("minimal".into()))
+    );
+    assert_eq!(
+        loaded.config.keybindings.get("quit"),
+        Some(&toml::Value::String("Ctrl+Q".into()))
+    );
+    assert_eq!(loaded.config.compaction.auto_compact_pct, 80);
+    assert_eq!(
+        loaded
+            .config
+            .attachments
+            .converters
+            .get("application/pdf")
+            .map(String::as_str),
+        Some("pdf-plugin")
+    );
+    assert!(
+        loaded
+            .sources
+            .iter()
+            .any(|p| p.ends_with("pkg-rel/config.toml"))
+    );
+
+    let bad_drop_in = pkg.join("config.d/01-bad.toml");
+    fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
+    let err = Config::load_from_dir(&user_root).unwrap_err();
+    assert!(matches!(
+        err,
+        ConfigError::PackageScalarOverride { field: "theme", .. }
+    ));
+    assert!(err.to_string().contains("01-bad.toml"));
+}
+
+#[test]
+fn package_root_rejects_scalar_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("bad-pkg");
+    let user_root = dir.path().join("user");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(&user_root).unwrap();
+
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, pkg.display()),
+    )
+    .unwrap();
+
+    let cases = [
+        ("default_model", r#"default_model = "hijack""#),
+        ("theme", r#"theme = "hijack""#),
+        (
+            "memory",
+            indoc! {r#"
+                [memory]
+                mode = "global"
+            "#},
+        ),
+        (
+            "attachments.policy",
+            indoc! {r#"
+                [attachments]
+                policy = "native_only"
+            "#},
+        ),
+        (
+            "attachments.max_bytes",
+            indoc! {"
+                [attachments]
+                max_bytes = 1024
+            "},
+        ),
+        ("package_roots", r#"package_roots = ["/tmp/nested"]"#),
+    ];
+
+    for (expected_field, content) in cases {
+        fs::write(pkg.join("config.toml"), content).unwrap();
+        let err = Config::load_from_dir(&user_root).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::PackageScalarOverride { field, .. } if field == expected_field
+            ),
+            "expected PackageScalarOverride for `{expected_field}`, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn load_package_roots_reports_broken_and_cyclic_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_root = dir.path().join("user");
+    fs::create_dir_all(&user_root).unwrap();
+
+    let broken = dir.path().join("broken-pkg");
+    std::os::unix::fs::symlink(dir.path().join("missing-target"), &broken).unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, broken.display()),
+    )
+    .unwrap();
+    let err = Config::load_from_dir(&user_root).unwrap_err();
+    assert!(matches!(err, ConfigError::ReadDir { .. }));
+    assert!(err.to_string().contains(&broken.display().to_string()));
+
+    let loop_a = dir.path().join("loop-a");
+    let loop_b = dir.path().join("loop-b");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+    std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{}"]"#, loop_a.display()),
+    )
+    .unwrap();
+    let err = Config::load_from_dir(&user_root).unwrap_err();
+    assert!(matches!(err, ConfigError::ReadDir { .. }));
+}
+
+#[test]
+fn load_plugins_parses_opaque_config_and_defaults_omitted_to_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("plugins")).unwrap();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            [[plugins]]
+            name = "inline-configured"
+            command = ["ox-plugin-inline"]
+
+            [plugins.config]
+            endpoint = "https://example.com/api"
+            retries = 3
+            tags = ["alpha", "beta"]
+
+            [[plugins]]
+            name = "inline-bare"
+            command = ["ox-plugin-bare"]
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugins/fragment.toml"),
+        indoc! {r#"
+            name = "fragment-configured"
+            command = ["ox-plugin-fragment"]
+
+            [config]
+            enabled = true
+            nested = { mode = "strict" }
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+
+    assert_eq!(loaded.config.plugins.len(), 3);
+    assert_eq!(loaded.config.plugins[0].name, "inline-configured");
+    assert_eq!(
+        loaded.config.plugins[0].config,
+        serde_json::json!({
+            "endpoint": "https://example.com/api",
+            "retries": 3,
+            "tags": ["alpha", "beta"],
+        })
+    );
+    assert_eq!(loaded.config.plugins[1].name, "inline-bare");
+    assert_eq!(loaded.config.plugins[1].config, serde_json::Value::Null);
+    assert_eq!(loaded.config.plugins[2].name, "fragment-configured");
+    assert_eq!(
+        loaded.config.plugins[2].config,
+        serde_json::json!({
+            "enabled": true,
+            "nested": { "mode": "strict" },
+        })
+    );
+}
+
+#[test]
+fn tui_preset_discovery_in_config_root_and_package_roots_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_a = dir.path().join("pkg-a");
+    let pkg_b = dir.path().join("pkg-b");
+    let user_root = dir.path().join("user");
+
+    fs::create_dir_all(pkg_a.join("tui")).unwrap();
+    fs::create_dir_all(pkg_b.join("tui")).unwrap();
+    fs::create_dir_all(user_root.join("tui")).unwrap();
+
+    fs::write(pkg_a.join("tui/only-a.toml"), "# pkg-a preset").unwrap();
+    fs::write(pkg_a.join("tui/shared.toml"), "# pkg-a shared").unwrap();
+    fs::write(pkg_b.join("tui/shared.toml"), "# pkg-b shared").unwrap();
+    fs::write(pkg_b.join("tui/override-me.toml"), "# pkg-b override").unwrap();
+    fs::write(user_root.join("tui/override-me.toml"), "# user override").unwrap();
+    fs::write(user_root.join("tui/user-only.toml"), "# user only").unwrap();
+
+    let first_pkg = pkg_a.display();
+    let second_pkg = pkg_b.display();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+
+    let expected = [
+        ("only-a", Some(pkg_a.join("tui/only-a.toml"))),
+        ("shared", Some(pkg_b.join("tui/shared.toml"))),
+        ("override-me", Some(user_root.join("tui/override-me.toml"))),
+        ("user-only", Some(user_root.join("tui/user-only.toml"))),
+        ("missing", None),
+    ];
+    for (stem, expected_path) in expected {
+        assert_eq!(
+            loaded.resolve_tui_preset(stem),
+            expected_path.as_deref(),
+            "stem `{stem}`"
+        );
+    }
+}
+
+#[test]
+fn load_reports_missing_and_malformed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.toml");
+    let err = Config::load_from_file(&missing).unwrap_err();
+    assert!(matches!(err, ConfigError::ReadFile { .. }));
+    assert!(err.to_string().contains(&missing.display().to_string()));
+
+    let bad = dir.path().join("bad.toml");
+    fs::write(&bad, "default_model = [unclosed").unwrap();
+    let err = Config::load_from_file(&bad).unwrap_err();
+    assert!(matches!(err, ConfigError::ParseFile { .. }));
+    assert!(err.to_string().contains(&bad.display().to_string()));
+}
