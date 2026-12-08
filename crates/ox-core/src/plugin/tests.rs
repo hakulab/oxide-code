@@ -356,6 +356,10 @@ async fn compaction_rpc_and_find_compactor() {
                 assert_eq!(params["trigger"], "manual");
                 assert_eq!(params["model"], "mock-model");
                 assert_eq!(params["focus"], "keep errors");
+                assert_eq!(params["cwd"], "/workspace");
+                assert_eq!(params["active_skills"], "<active-skills>\n</active-skills>");
+                assert!(params.get("prompt_file").is_none());
+                assert!(params.get("prompt_override").is_none());
                 ScriptedReply::Result(json!({ "summary": "## Goal\nPlugin summary" }))
             })
             .connect()
@@ -375,6 +379,10 @@ async fn compaction_rpc_and_find_compactor() {
             hook_guidance: None,
             trigger: "manual".into(),
             model: "mock-model".into(),
+            cwd: Some(PathBuf::from("/workspace")),
+            prompt_file: None,
+            prompt_override: None,
+            active_skills: Some("<active-skills>\n</active-skills>".into()),
         })
         .await
         .unwrap();

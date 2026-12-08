@@ -43,7 +43,6 @@ impl Agent {
     ) -> Result<CompactionOutcome, CompactionError> {
         let hook_guidance = self.run_pre_compact_hooks(trigger, focus).await;
         let req = CompactRequest {
-            wire: &*self.runtime.wire,
             model: &self.config.model,
             cwd: &self.runtime.tool_ctx.cwd,
             config: &self.config.compaction,
@@ -91,7 +90,6 @@ pub(super) async fn maybe_auto_compact(
     .await;
 
     let req = CompactRequest {
-        wire: &*ctx.runtime.wire,
         model: &config.model,
         cwd: &ctx.runtime.tool_ctx.cwd,
         config: &config.compaction,

@@ -247,6 +247,18 @@ pub struct CompactionRpcParams {
     pub trigger: String,
     /// Active wire model identifier.
     pub model: String,
+    /// Active workspace directory used for prompt resolution and `{{cwd}}` rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Optional custom compaction prompt file path from `[compaction].prompt_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_file: Option<PathBuf>,
+    /// Optional inline compaction prompt override from `[compaction].prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_override: Option<String>,
+    /// Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_skills: Option<String>,
 }
 
 /// Result returned by a compaction plugin in response to `compaction/compact`.

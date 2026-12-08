@@ -222,7 +222,7 @@ Response:
 
 ### `compaction/compact`
 
-Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. When no plugin handles compaction or a plugin returns an error, the host falls back to its built-in LLM summarizer.
+Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. When no compaction plugin is available, manual `/compact` returns an unavailable error and automatic compaction logs a warning and continues without compacting.
 
 Request:
 
@@ -239,10 +239,16 @@ Request:
     "focus": "Preserve file paths and error messages",
     "hook_guidance": "Optional guidance from PreCompact hooks",
     "trigger": "manual",
-    "model": "claude-sonnet-5-5"
+    "model": "claude-sonnet-5-5",
+    "cwd": "/workspace",
+    "prompt_file": "/workspace/prompts/compact.md",
+    "prompt_override": "Optional inline compaction prompt override",
+    "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>"
   }
 }
 ```
+
+`previous_summary`, `focus`, `hook_guidance`, `cwd`, `prompt_file`, `prompt_override`, and `active_skills` are optional and omitted when unset.
 
 Response:
 
@@ -251,10 +257,12 @@ Response:
   "jsonrpc": "2.0",
   "id": 9,
   "result": {
-    "summary": "## Goal\nFix the failing parser test..."
+    "summary": "<compaction-summary>\n## Goal\nFix the failing parser test...\n</compaction-summary>"
   }
 }
 ```
+
+If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it.
 
 ### `shutdown`
 

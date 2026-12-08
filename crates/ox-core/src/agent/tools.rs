@@ -305,7 +305,7 @@ fn record_explicit_skill_load(
     }
 }
 
-pub(crate) fn extract_file_path(arguments: &Value) -> Option<&str> {
+fn extract_file_path(arguments: &Value) -> Option<&str> {
     arguments
         .get("path")
         .or_else(|| arguments.get("file_path"))

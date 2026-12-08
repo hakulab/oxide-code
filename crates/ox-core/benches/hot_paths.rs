@@ -9,7 +9,9 @@ use indoc::{formatdoc, indoc, writedoc};
 use ox_core::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ClientError, anthropic, openai};
-use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, extract_files, find_cut_point};
+use ox_core::compaction::{
+    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, find_cut_point, parse_compaction_summary,
+};
 use ox_core::frontmatter;
 use ox_core::message::{ContentBlock, Message, Role};
 use serde_json::json;
@@ -59,8 +61,8 @@ fn bench_compaction(c: &mut Criterion) {
     });
 
     let prior = sample_prior_summary();
-    group.bench_function("extract_files_xml_and_prefix", |b| {
-        b.iter(|| extract_files(black_box(&messages), black_box(Some(prior.as_str()))));
+    group.bench_function("parse_compaction_summary", |b| {
+        b.iter(|| parse_compaction_summary(black_box(prior.as_str())));
     });
 
     group.finish();
@@ -215,7 +217,7 @@ fn sample_prior_summary() -> String {
         .map(|idx| format!("crates/ox-core/src/read_{idx}.rs"))
         .collect::<Vec<_>>()
         .join("\n");
-    formatdoc! {"
+    formatdoc! {r#"
         {SUMMARY_OPEN_TAG}
         ## Goal
         Refactor streaming parsers.
@@ -227,7 +229,9 @@ fn sample_prior_summary() -> String {
         <read-files>
         {read}
         </read-files>
-        {SUMMARY_CLOSE_TAG}"
+
+        <archived-transcript session="bench-session" seq="0..=47" command="ox sessions show bench-session --full" />
+        {SUMMARY_CLOSE_TAG}"#
     }
 }
 

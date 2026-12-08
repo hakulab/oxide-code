@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use indoc::{formatdoc, indoc};
@@ -9,17 +9,16 @@ use tempfile::tempdir;
 
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
-    CompactionTrigger, MAX_COMPACTION_TOOL_OUTPUTS_CHARS, MAX_PRESERVED_SKILLS_CHARS,
-    attach_archive_pointer, compact_messages, default_compaction_prompt, estimate_message_tokens,
-    extract_active_skills_block, extract_files, find_cut_point,
-    format_active_skills_block_with_budget, format_transcript, parse_compaction_summary,
-    prune_deferred_tools, resolve_compaction_prompt, resolve_compaction_prompt_with_model,
+    CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
+    attach_archive_pointer, compact_messages, ensure_summary_wrapped, estimate_message_tokens,
+    extract_active_skills_block, find_cut_point, format_active_skills_block_with_budget,
+    parse_compaction_summary, prune_deferred_tools,
 };
-use crate::client::{ResponseEvent, StopReason};
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::skills::SkillRegistry;
-use crate::test_support::ScriptedWire;
+use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 fn write_skill(
@@ -31,85 +30,25 @@ fn write_skill(
 ) {
     let dir = skills_root.join(name);
     std::fs::create_dir_all(&dir).expect("create skill dir");
-    let extra = if extra_frontmatter.is_empty() {
-        String::new()
+    let content = if extra_frontmatter.is_empty() {
+        formatdoc! {"
+            ---
+            name: {name}
+            description: {description}
+            ---
+            {body}
+        "}
     } else {
-        format!("{extra_frontmatter}\n")
+        formatdoc! {"
+            ---
+            name: {name}
+            description: {description}
+            {extra_frontmatter}
+            ---
+            {body}
+        "}
     };
-    let content = formatdoc! {"
-        ---
-        name: {name}
-        description: {description}
-        {extra}---
-        {body}
-    "};
     std::fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-}
-
-#[test]
-fn resolve_compaction_prompt_follows_precedence() {
-    let dir = tempdir().expect("create tempdir");
-    let custom_file = dir.path().join("custom.md");
-    std::fs::write(&custom_file, "from prompt_file").unwrap();
-
-    let default_cfg = CompactionConfig::default();
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &default_cfg, false).unwrap(),
-        default_compaction_prompt(false)
-    );
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &default_cfg, true).unwrap(),
-        default_compaction_prompt(true)
-    );
-
-    let inline_cfg = CompactionConfig {
-        prompt: Some("inline prompt".into()),
-        ..CompactionConfig::default()
-    };
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &inline_cfg, false).unwrap(),
-        "inline prompt"
-    );
-
-    let file_cfg = CompactionConfig {
-        prompt: Some("inline prompt".into()),
-        prompt_file: Some(custom_file),
-        ..CompactionConfig::default()
-    };
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-        "from prompt_file"
-    );
-
-    let project_prompt = dir.path().join(".ox/prompts/compact.md");
-    std::fs::create_dir_all(project_prompt.parent().unwrap()).unwrap();
-    std::fs::write(&project_prompt, "from project").unwrap();
-    assert_eq!(
-        resolve_compaction_prompt(dir.path(), &file_cfg, false).unwrap(),
-        "from project"
-    );
-}
-
-#[test]
-fn resolve_compaction_prompt_with_model_renders_placeholders() {
-    let dir = tempdir().unwrap();
-    let cfg = CompactionConfig {
-        prompt: Some(
-            indoc! {"
-                {{default}}
-
-                CWD={{cwd}} MODEL={{model}}"
-            }
-            .to_owned(),
-        ),
-        ..CompactionConfig::default()
-    };
-
-    let rendered =
-        resolve_compaction_prompt_with_model(dir.path(), Some("gpt-test"), &cfg, false).unwrap();
-    assert!(rendered.contains("compacting an ongoing coding agent conversation"));
-    assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
-    assert!(rendered.contains("MODEL=gpt-test"));
 }
 
 #[test]
@@ -217,76 +156,6 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
 }
 
 #[test]
-fn format_transcript_fairly_budgets_tool_outputs() {
-    let small_output = "small tool output";
-    let large_output = "y".repeat(MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 1_000);
-    let prefix = vec![Message {
-        role: Role::User,
-        content: vec![
-            ContentBlock::ToolResult {
-                call_id: "c1".into(),
-                content: small_output.to_owned(),
-                is_error: false,
-            },
-            ContentBlock::ToolResult {
-                call_id: "c2".into(),
-                content: large_output,
-                is_error: false,
-            },
-        ],
-    }];
-
-    let transcript = format_transcript(&prefix, None, None);
-    assert!(transcript.contains(small_output));
-    assert!(transcript.contains("\n[truncated]"));
-    assert!(transcript.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
-}
-
-#[test]
-fn extract_files_tracks_modified_read_and_prior_summary() {
-    let prior = indoc! {"
-        ## Goal
-        Ship compaction.
-
-        <modified-files>
-        src/old_mod.rs
-        </modified-files>
-
-        <read-files>
-        src/old_read.rs
-        src/promoted.rs
-        </read-files>
-    "};
-    let prefix = vec![Message {
-        role: Role::Assistant,
-        content: vec![
-            ContentBlock::ToolCall {
-                id: "1".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "src/fresh_read.rs" }),
-                thought_signature: None,
-            },
-            ContentBlock::ToolCall {
-                id: "2".into(),
-                name: "edit".into(),
-                arguments: json!({ "path": "src/promoted.rs" }),
-                thought_signature: None,
-            },
-        ],
-    }];
-
-    let files = extract_files(&prefix, Some(prior));
-    assert_eq!(
-        files.modified,
-        BTreeSet::from(["src/old_mod.rs".into(), "src/promoted.rs".into()])
-    );
-    assert_eq!(
-        files.read,
-        BTreeSet::from(["src/fresh_read.rs".into(), "src/old_read.rs".into()])
-    );
-}
-
-#[test]
 fn extract_active_skills_skips_always_and_respects_budget() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
@@ -382,7 +251,7 @@ fn extract_active_skills_truncates_oversized_skill_and_preserves_prior_skills() 
 
 #[test]
 fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
-    let dir = tempdir().unwrap();
+    let dir = tempdir().expect("create tempdir");
     let skills_root = dir.path().join("skills");
     let body = "z".repeat(256);
     write_skill(&skills_root, "big-skill", "Oversized skill", "", &body);
@@ -472,8 +341,50 @@ fn prune_deferred_tools_applies_fair_budgeting_and_evicts_oversized() {
     assert_eq!(kept_tie.get("srv__alpha"), Some(&5));
 }
 
+#[test]
+fn ensure_summary_wrapped_wraps_bare_and_preserves_prewrapped_summary() {
+    assert_eq!(
+        ensure_summary_wrapped("## Goal\nPlain body"),
+        formatdoc! {"
+            {SUMMARY_OPEN_TAG}
+            ## Goal
+            Plain body
+            {SUMMARY_CLOSE_TAG}"
+        }
+    );
+
+    let prewrapped = formatdoc! {"
+        {SUMMARY_OPEN_TAG}
+        ## Goal
+        Already wrapped
+        {SUMMARY_CLOSE_TAG}"
+    };
+    assert_eq!(ensure_summary_wrapped(&prewrapped), prewrapped);
+}
+
+async fn capturing_compactor_plugin(
+    summary: &'static str,
+) -> (PluginManager, Arc<StdMutex<Option<Value>>>) {
+    let captured = Arc::new(StdMutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+    let compactor = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |params| {
+            *captured_ref.lock().expect("lock captured params") = Some(params);
+            ScriptedReply::Result(json!({ "summary": summary }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    (PluginManager::from_clients(vec![compactor]), captured)
+}
+
 #[tokio::test]
-async fn incremental_compaction_preserves_prior_files_and_active_skills() {
+async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     write_skill(
@@ -485,35 +396,41 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     );
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    let wire = ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("## Goal\nMerged summary".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]);
+    let (plugins, captured) = capturing_compactor_plugin(indoc! {r#"
+        <compaction-summary>
+        ## Goal
+        Merged summary
+
+        <active-skills>
+        <skill name="rust-style">
+        Use indoc for multiline strings.
+        </skill>
+        </active-skills>
+        </compaction-summary>"#
+    })
+    .await;
 
     let cfg = CompactionConfig {
         keep_recent_tokens: 0,
+        prompt: Some("inline override".into()),
+        prompt_file: Some(dir.path().join("custom.md")),
         ..CompactionConfig::default()
     };
     let req = CompactRequest {
-        wire: &wire,
         model: "mock-model",
         cwd: dir.path(),
         config: &cfg,
         skills: &skills,
-        plugins: None,
+        plugins: Some(&plugins),
         trigger: CompactionTrigger::Auto,
-        focus: None,
-        hook_guidance: None,
+        focus: Some("keep errors"),
+        hook_guidance: Some("preserve paths"),
     };
 
     let prior_msg = Message::user(indoc! {r#"
         <compaction-summary>
         ## Goal
         Initial summary
-
-        <modified-files>
-        src/lib.rs
-        </modified-files>
 
         <active-skills>
         <skill name="rust-style">
@@ -524,15 +441,7 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     "#});
     let messages = vec![
         prior_msg,
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolCall {
-                id: "c1".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "src/main.rs" }),
-                thought_signature: None,
-            }],
-        },
+        Message::assistant("checked src/main.rs"),
         Message::user("latest user turn"),
     ];
 
@@ -542,24 +451,50 @@ async fn incremental_compaction_preserves_prior_files_and_active_skills() {
     assert_eq!(next.len(), 2);
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
+    assert!(outcome.summary.starts_with(SUMMARY_OPEN_TAG));
+    assert!(outcome.summary.ends_with(SUMMARY_CLOSE_TAG));
     assert!(outcome.summary.contains("Merged summary"));
-    assert!(outcome.summary.contains("src/lib.rs"));
-    assert!(outcome.summary.contains("src/main.rs"));
     assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
-    assert!(outcome.summary.contains("Use indoc for multiline strings."));
+
+    let sent = captured
+        .lock()
+        .expect("lock captured params")
+        .clone()
+        .expect("plugin should have received compaction/compact");
+    assert_eq!(sent["model"], "mock-model");
+    assert_eq!(sent["trigger"], "auto");
+    assert_eq!(sent["focus"], "keep errors");
+    assert_eq!(sent["hook_guidance"], "preserve paths");
+    assert_eq!(sent["cwd"], dir.path().display().to_string());
+    assert_eq!(
+        sent["prompt_file"],
+        dir.path().join("custom.md").display().to_string()
+    );
+    assert_eq!(sent["prompt_override"], "inline override");
+    assert!(
+        sent["previous_summary"]
+            .as_str()
+            .expect("previous_summary string")
+            .contains("Initial summary")
+    );
+    assert!(
+        sent["active_skills"]
+            .as_str()
+            .expect("active_skills string")
+            .contains("Use indoc for multiline strings.")
+    );
 }
 
 #[tokio::test]
-async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
+async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_plugin_rpc() {
     let dir = tempdir().expect("create tempdir");
-    let wire = ScriptedWire::new(Vec::new());
     let cfg = CompactionConfig {
         keep_recent_tokens: 0,
         ..CompactionConfig::default()
     };
     let skills = SkillRegistry::new();
-    let req = CompactRequest {
-        wire: &wire,
+
+    let base_req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
         config: &cfg,
@@ -570,6 +505,50 @@ async fn compact_messages_returns_nothing_to_compact_on_single_turn() {
         hook_guidance: None,
     };
 
-    let err = compact_messages(&req, &[Message::user("only one")]).await;
+    let err = compact_messages(&base_req, &[Message::user("only one")]).await;
     assert!(matches!(err, Err(CompactionError::NothingToCompact)));
+
+    let two_turns = vec![Message::user("first"), Message::user("second")];
+    let err = compact_messages(&base_req, &two_turns).await;
+    assert!(matches!(err, Err(CompactionError::Unavailable)));
+
+    let empty_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("empty-compactor")
+        })
+        .on_request("compaction/compact", |_| {
+            ScriptedReply::Result(json!({ "summary": "   \n\t  " }))
+        })
+        .connect()
+        .await
+        .expect("connect empty plugin"),
+    );
+    let empty_plugins = PluginManager::from_clients(vec![empty_plugin]);
+    let empty_req = CompactRequest {
+        plugins: Some(&empty_plugins),
+        ..base_req
+    };
+    let err = compact_messages(&empty_req, &two_turns).await;
+    assert!(matches!(err, Err(CompactionError::EmptySummary)));
+
+    let err_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("err-compactor")
+        })
+        .on_request("compaction/compact", |_| {
+            ScriptedReply::Error(RpcError::internal_error("boom"))
+        })
+        .connect()
+        .await
+        .expect("connect failing plugin"),
+    );
+    let err_plugins = PluginManager::from_clients(vec![err_plugin]);
+    let err_req = CompactRequest {
+        plugins: Some(&err_plugins),
+        ..base_req
+    };
+    let err = compact_messages(&err_req, &two_turns).await;
+    assert!(matches!(err, Err(CompactionError::Plugin(_))));
 }
