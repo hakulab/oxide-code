@@ -23,3 +23,7 @@ result-*
 **/.claude/agent-memory-local/
 **/.claude/plans
 **/.claude/settings.local.json
+
+# Snapshot testing (insta pending snapshots)
+*.snap.new
+*.pending-snap

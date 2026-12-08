@@ -12,5 +12,5 @@
     }
   ],
   "dictionaries": ["project-words"],
-  "ignorePaths": ["Cargo.lock", "website/pnpm-lock.yaml"]
+  "ignorePaths": ["Cargo.lock", "website/pnpm-lock.yaml", "**/*.snap"]
 }

@@ -20,6 +20,7 @@ hakula
 hakulattic
 idna
 indoc
+insta
 isom
 kbytes
 killpg
