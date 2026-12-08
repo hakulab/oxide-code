@@ -3,7 +3,7 @@ title: Statusline
 description: Bundled ox-plugin-statusline daemon, configurable segments and styles, and one-shot external command mode.
 ---
 
-The `ox` TUI delegates statusline rendering out of process to the bundled `ox-plugin-statusline` plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal; if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
+The `ox` TUI delegates statusline rendering out of process to the bundled [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal, and if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well. See the [`ox-plugin-statusline` README](../../../plugins/ox-plugin-statusline/README.md) for standalone CLI flags and `render` RPC details.
 
 ## Shared Daemon Architecture
 

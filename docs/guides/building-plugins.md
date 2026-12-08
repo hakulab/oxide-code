@@ -81,7 +81,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 ## Official Plugins
 
-The workspace ships three official plugins (`ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-compaction`) under `plugins/`. See [Official Plugins](../reference/extensions/official-plugins.md) for installation, configuration, and usage.
+The workspace ships four official plugins under `plugins/`: `ox-plugin-compaction`, `ox-plugin-mcp`, and `ox-plugin-stats` implement the `ox-core` plugin protocol, while `ox-plugin-statusline` serves `ox-tui` `render` RPC requests. See [Official Plugins](../reference/extensions/official-plugins.md) for installation, configuration, and usage.
 
 ## Next Steps
 

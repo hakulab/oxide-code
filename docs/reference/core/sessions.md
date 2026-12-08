@@ -76,6 +76,13 @@ Forking creates a new independent session from an existing parent session withou
 Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages.
 
 - `SessionStore::list_session_epochs(session_id)` derives 1-based `SessionEpoch` entries from `compactions` and `messages`, returning a single current epoch when no compaction records exist or `[Epoch 1, ..., Epoch k, Current]` when compaction boundaries exist.
+
 - `SessionStore::load_epoch_messages(session_id, start_seq, end_seq)` loads raw messages in the inclusive sequence range `start_seq..=end_seq` ordered by `seq ASC`.
+
 - `SessionSummary::compaction_count` reports the number of persisted compaction records for each session in `SessionStore::list_session_summaries`.
-- When compaction persists a summary for a session, `ox-core` appends an `<archived-transcript session="<id>" seq="<start>..=<end>" command="ox sessions show <id> --full" />` pointer inside `<compaction-summary>`, which `parse_compaction_summary` extracts into a `CompactionSummaryView`.
+
+- When compaction persists a summary for a session, `ox-core` appends an `<archived-transcript>` pointer inside `<compaction-summary>`, which `parse_compaction_summary` extracts into a `CompactionSummaryView`:
+
+  ```xml
+  <archived-transcript session="<id>" seq="<start>..=<end>" command="ox sessions show <id> --full" />
+  ```
