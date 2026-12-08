@@ -77,7 +77,7 @@ The flake exports `packages.<system>.default` (`ox`), `ox-plugin-compaction`, `o
 
 ### Build from Source
 
-Building from source requires Rust 1.96 or newer (matching `rust-toolchain.toml`):
+Building from source requires Rust 1.96 or newer (matching `rust-version` in `Cargo.toml`):
 
 ```bash
 git clone https://github.com/hakulab/oxide-code.git
