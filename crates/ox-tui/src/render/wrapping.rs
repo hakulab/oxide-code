@@ -1,5 +1,7 @@
 //! Styled Ratatui line wrapping backed by `textwrap`.
 
+use std::borrow::Cow;
+
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use textwrap::wrap_algorithms::Penalties;
@@ -92,26 +94,7 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
 
 /// Wraps a styled Ratatui [`Line`] into owned visual lines according to `options`.
 pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
-    let mut is_empty = true;
-    let mut can_fast_path = options.width > 0;
-    let mut line_width = 0usize;
-    let mut last_char: Option<char> = None;
-
-    for span in &line.spans {
-        let text = span.content.as_ref();
-        if text.is_empty() {
-            continue;
-        }
-        is_empty = false;
-        if can_fast_path {
-            if text.bytes().any(|b| b < b' ') {
-                can_fast_path = false;
-            } else {
-                line_width = line_width.saturating_add(text.width());
-                last_char = text.chars().next_back();
-            }
-        }
-    }
+    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(line, options.width);
 
     if options.width == 0 || is_empty {
         let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
@@ -136,6 +119,120 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
         return vec![build_line(row_spans, line)];
     }
 
+    wrap_line_slow(line, options, initial_width)
+}
+
+/// Wraps an owned Ratatui [`Line`], moving it directly without cloning spans when it already fits.
+pub(crate) fn wrap_owned_line(
+    mut line: Line<'static>,
+    options: &WrapOptions<'_>,
+) -> Vec<Line<'static>> {
+    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(&line, options.width);
+
+    if options.width == 0 || is_empty {
+        if options.initial_indent.is_empty() {
+            return vec![line];
+        }
+        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+        push_cloned_spans(&options.initial_indent, &mut row_spans);
+        row_spans.extend(line.spans);
+        line.spans = row_spans;
+        return vec![line];
+    }
+
+    let initial_width = spans_width(&options.initial_indent);
+    // Match `textwrap::wrap` by falling back when trailing whitespace would be trimmed.
+    if can_fast_path
+        && !last_char.is_some_and(char::is_whitespace)
+        && initial_width.saturating_add(line_width) <= options.width
+    {
+        if options.initial_indent.is_empty() {
+            line.spans.retain(|span| !span.content.is_empty());
+            return vec![line];
+        }
+        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+        push_cloned_spans(&options.initial_indent, &mut row_spans);
+        row_spans.extend(
+            line.spans
+                .into_iter()
+                .filter(|span| !span.content.is_empty()),
+        );
+        line.spans = row_spans;
+        return vec![line];
+    }
+
+    wrap_line_slow(&line, options, initial_width)
+}
+
+/// Wraps every line in `lines` to `width` display columns.
+pub(crate) fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
+    let options = WrapOptions::new(width);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.extend(wrap_line(line, &options));
+    }
+    out
+}
+
+/// Truncates `wrapped` to at most `max_rows` visual rows, collapsing any overflow onto the last
+/// row with an ellipsis.
+pub(crate) fn clamp_wrapped_lines(
+    wrapped: &mut Vec<Line<'static>>,
+    max_rows: usize,
+    width: usize,
+    style: Style,
+    ascii: bool,
+) {
+    if max_rows == 0 || wrapped.len() <= max_rows {
+        return;
+    }
+    let overflow_text = wrapped[max_rows - 1..]
+        .iter()
+        .map(|row| {
+            row.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    wrapped.truncate(max_rows - 1);
+    wrapped.push(Line::from(Span::styled(
+        truncate_to_width(&overflow_text, width, ascii),
+        style,
+    )));
+}
+
+fn inspect_line(line: &Line<'_>, width: usize) -> (bool, bool, usize, Option<char>) {
+    let mut is_empty = true;
+    let mut can_fast_path = width > 0;
+    let mut line_width = 0usize;
+    let mut last_char: Option<char> = None;
+
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        if text.is_empty() {
+            continue;
+        }
+        is_empty = false;
+        if can_fast_path {
+            if text.bytes().any(|b| b < b' ') {
+                can_fast_path = false;
+            } else {
+                line_width = line_width.saturating_add(text.width());
+                last_char = text.chars().next_back();
+            }
+        }
+    }
+
+    (is_empty, can_fast_path, line_width, last_char)
+}
+
+fn wrap_line_slow(
+    line: &Line<'_>,
+    options: &WrapOptions<'_>,
+    initial_width: usize,
+) -> Vec<Line<'static>> {
     let mut full_text = String::new();
     let mut span_bounds: Vec<(usize, usize, Style)> = Vec::with_capacity(line.spans.len());
 
@@ -177,19 +274,9 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
         .collect()
 }
 
-/// Wraps every line in `lines` to `width` display columns.
-pub(crate) fn wrap_lines(lines: &[Line<'_>], width: usize) -> Vec<Line<'static>> {
-    let options = WrapOptions::new(width);
-    let mut out = Vec::with_capacity(lines.len());
-    for line in lines {
-        out.extend(wrap_line(line, &options));
-    }
-    out
-}
-
 fn recover_ranges(
     raw_line: &str,
-    wrapped: &[std::borrow::Cow<'_, str>],
+    wrapped: &[Cow<'_, str>],
     initial_pad: &str,
     subsequent_pad: &str,
 ) -> Vec<(usize, usize)> {
@@ -274,8 +361,36 @@ mod tests {
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
 
-    use super::{WrapOptions, truncate_to_width, wrap_line, wrap_lines, wrap_raw_line_ranges};
+    use super::{
+        WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_lines,
+        wrap_owned_line, wrap_raw_line_ranges,
+    };
     use crate::test_support::line_text;
+
+    #[test]
+    fn truncate_to_width_handles_unicode_ascii_cjk_and_tiny_widths() {
+        let cases = [
+            ("hello", 10, false, "hello"),
+            ("hello", 5, false, "hello"),
+            ("hello", 4, false, "hel…"),
+            ("hello", 1, false, "…"),
+            ("hello", 0, false, ""),
+            ("hello world", 8, true, "hello..."),
+            ("hello", 3, true, "..."),
+            ("hello", 2, true, ".."),
+            ("hello", 1, true, "."),
+            ("你好世界", 4, false, "你…"),
+            ("你好世界", 5, false, "你好…"),
+        ];
+
+        for (input, max_width, ascii, expected) in cases {
+            let actual = truncate_to_width(input, max_width, ascii);
+            assert_eq!(
+                actual, expected,
+                "input={input:?}, max_width={max_width}, ascii={ascii}"
+            );
+        }
+    }
 
     #[test]
     fn wrap_raw_line_ranges_handles_ascii_words_and_mid_word_breaks() {
@@ -448,6 +563,35 @@ mod tests {
     }
 
     #[test]
+    fn wrap_owned_line_matches_wrap_line_across_fast_and_slow_paths() {
+        let accent = Style::default().fg(Color::Cyan);
+        let gutter = vec![Span::styled("▎ ", accent)];
+        let cases = [
+            (Line::from("fits"), WrapOptions::new(10)),
+            (
+                Line::from(vec![Span::raw("a"), Span::raw(""), Span::raw("b")]),
+                WrapOptions::new(10).initial_indent(gutter.clone()),
+            ),
+            (Line::default(), WrapOptions::new(10)),
+            (
+                Line::default(),
+                WrapOptions::new(10).initial_indent(gutter.clone()),
+            ),
+            (Line::from("hello world foo"), WrapOptions::new(8)),
+            (
+                Line::from("hello world foo"),
+                WrapOptions::new(8).initial_indent(gutter),
+            ),
+        ];
+
+        for (line, options) in cases {
+            let expected = wrap_line(&line, &options);
+            let actual = wrap_owned_line(line, &options);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn wrap_lines_wraps_multiple_lines_and_preserves_empty_rows() {
         let lines = vec![Line::from("hello world"), Line::default(), Line::from("ok")];
         let wrapped = wrap_lines(&lines, 6);
@@ -456,27 +600,20 @@ mod tests {
     }
 
     #[test]
-    fn truncate_to_width_handles_unicode_ascii_cjk_and_tiny_widths() {
-        let cases = [
-            ("hello", 10, false, "hello"),
-            ("hello", 5, false, "hello"),
-            ("hello", 4, false, "hel…"),
-            ("hello", 1, false, "…"),
-            ("hello", 0, false, ""),
-            ("hello world", 8, true, "hello..."),
-            ("hello", 3, true, "..."),
-            ("hello", 2, true, ".."),
-            ("hello", 1, true, "."),
-            ("你好世界", 4, false, "你…"),
-            ("你好世界", 5, false, "你好…"),
+    fn clamp_wrapped_lines_truncates_overflow_onto_last_row() {
+        let style = Style::default().fg(Color::Yellow);
+        let mut lines = vec![
+            Line::from("first"),
+            Line::from("second"),
+            Line::from("third"),
         ];
+        clamp_wrapped_lines(&mut lines, 2, 10, style, false);
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(texts, vec!["first", "second th…"]);
+        assert_eq!(lines[1].spans[0].style, style);
 
-        for (input, max_width, ascii, expected) in cases {
-            let actual = truncate_to_width(input, max_width, ascii);
-            assert_eq!(
-                actual, expected,
-                "input={input:?}, max_width={max_width}, ascii={ascii}"
-            );
-        }
+        let mut short = vec![Line::from("only")];
+        clamp_wrapped_lines(&mut short, 2, 10, style, true);
+        assert_eq!(short.len(), 1);
     }
 }

@@ -1,9 +1,13 @@
 //! Priority-fitting single-line hint and footer bar layout.
 
+use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
 
 /// A single hint bar entry with display text and selection priority (lower = higher priority).
@@ -40,9 +44,38 @@ pub(super) fn fit_hint_bar(
     fit_hint_bar_with_rects(prefix, items, hint_style, max_width, ascii).0
 }
 
+/// Fits a hint bar into `inner`, records hit regions for items paired with `Some` targets, and
+/// renders the resulting [`Line`] into `frame`.
+pub(super) fn render_interactive_hint_bar(
+    prefix: Option<(&str, Style)>,
+    items: &[(HintItem<'_>, Option<HitTarget>)],
+    hint_style: Style,
+    ascii: bool,
+    frame: &mut Frame,
+    inner: Rect,
+    hits: &mut HitMap,
+) {
+    let hint_items: Vec<HintItem<'_>> = items.iter().map(|&(item, _)| item).collect();
+    let (line, item_rects) = fit_hint_bar_with_rects(
+        prefix,
+        &hint_items,
+        hint_style,
+        usize::from(inner.width),
+        ascii,
+    );
+    for (item_idx, x_off, width) in item_rects {
+        if let Some(target) = items.get(item_idx).and_then(|&(_, target)| target) {
+            let rect =
+                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
+            hits.push(rect, target);
+        }
+    }
+    frame.render_widget(Paragraph::new(line), inner);
+}
+
 /// Fits a hint bar like [`fit_hint_bar`] and returns `(item_index, x_offset, width)` display
 /// column spans for each included item.
-pub(super) fn fit_hint_bar_with_rects(
+fn fit_hint_bar_with_rects(
     prefix: Option<(&str, Style)>,
     items: &[HintItem<'_>],
     hint_style: Style,
@@ -86,7 +119,7 @@ pub(super) fn fit_hint_bar_with_rects(
     let mut item_rects = Vec::with_capacity(included_count);
     if included_count > 0 {
         let mut col = if has_prefix {
-            spans.push(Span::styled(separator.to_owned(), hint_style));
+            spans.push(Span::styled(separator, hint_style));
             spans[0].width() + sep_width
         } else {
             0

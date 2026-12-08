@@ -80,12 +80,7 @@ impl HitMap {
 
     /// Returns the topmost [`HitTarget`] covering `(col, row)` in reverse painter's order.
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {
-        let pos = Position::new(col, row);
-        self.regions
-            .iter()
-            .rev()
-            .find(|region| region.area.contains(pos))
-            .map(|region| region.target)
+        self.hit_test_matching(col, row, |_| true)
     }
 
     /// Returns the topmost [`HitTarget`] covering `(col, row)` that satisfies `predicate`.

@@ -5,13 +5,13 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthStr;
 
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::render_markdown_with_base_style;
-use crate::render::wrapping::{truncate_to_width, wrap_lines};
+use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
 
 /// Maximum visible rows inside a select overlay.
@@ -163,23 +163,13 @@ fn confirm_message_lines(
     if wrapped.is_empty() {
         return vec![Line::default()];
     }
-    if wrapped.len() > MAX_CONFIRM_MESSAGE_LINES {
-        let overflow_text = wrapped[MAX_CONFIRM_MESSAGE_LINES - 1..]
-            .iter()
-            .map(|row| {
-                row.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        wrapped.truncate(MAX_CONFIRM_MESSAGE_LINES - 1);
-        wrapped.push(Line::from(Span::styled(
-            truncate_to_width(&overflow_text, usize::from(content_width), ascii),
-            ctx.theme.overlay.title,
-        )));
-    }
+    clamp_wrapped_lines(
+        &mut wrapped,
+        MAX_CONFIRM_MESSAGE_LINES,
+        usize::from(content_width),
+        ctx.theme.overlay.title,
+        ascii,
+    );
     wrapped
 }
 
@@ -507,9 +497,7 @@ fn fit_palette_row(
 ) -> Line<'static> {
     let prefix_w = prefix.width();
     let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
-    let shortcut_w = shortcut_text
-        .as_deref()
-        .map_or(0, unicode_width::UnicodeWidthStr::width);
+    let shortcut_w = shortcut_text.as_deref().map_or(0, UnicodeWidthStr::width);
     let full_width = prefix_w + name_col_width + 2 + entry.description.width() + shortcut_w;
 
     if full_width <= inner_width {

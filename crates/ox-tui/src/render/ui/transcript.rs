@@ -13,7 +13,7 @@ use super::{bordered_block, inset_horizontal};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
-use crate::render::wrapping::{WrapOptions, wrap_line};
+use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -54,6 +54,120 @@ struct PreparedTranscript<'a> {
     ctx: TranscriptCtx<'a>,
 }
 
+pub(super) fn render_transcript(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    hits.push(area, HitTarget::TranscriptPane);
+    let prepared = prepare_transcript_frame(app, ctx, config, area);
+    let mut caches = app.markdown_caches().borrow_mut();
+    let (raw_lines, _, raw_spans) = build_transcript_lines(
+        app.visible_entries(),
+        app.hidden_turns(),
+        None,
+        prepared.ctx,
+        &mut caches,
+    );
+    let (lines, raw_to_wrapped) =
+        wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
+
+    let max_scroll = lines.len().saturating_sub(prepared.inner_height);
+    let scroll_offset = usize::from(app.scroll()).min(max_scroll);
+    let start = max_scroll.saturating_sub(scroll_offset);
+
+    finish_transcript_render(
+        prepared,
+        lines,
+        &raw_spans,
+        &raw_to_wrapped,
+        start,
+        frame,
+        hits,
+    );
+}
+
+pub(super) fn render_rewind_transcript(
+    app: &App,
+    state: &RewindState,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    hits.push(area, HitTarget::RewindTranscriptPane);
+    let prepared = prepare_transcript_frame(app, ctx, config, area);
+    let mut caches = app.markdown_caches().borrow_mut();
+    let (raw_lines, selected_raw_range, raw_spans) = build_transcript_lines(
+        app.entries(),
+        0,
+        Some(state.selected_turn),
+        prepared.ctx,
+        &mut caches,
+    );
+    let (lines, raw_to_wrapped) =
+        wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
+    let selected_wrapped_start = selected_raw_range.map(|range| raw_to_wrapped[range.start]);
+
+    let max_scroll = lines.len().saturating_sub(prepared.inner_height);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+
+    if state.needs_scroll_to_selected.get() {
+        if let Some(target_y) = selected_wrapped_start {
+            let desired_start = target_y.saturating_sub(2).min(max_scroll);
+            let desired_scroll = max_scroll.saturating_sub(desired_start);
+            state
+                .scroll
+                .set(u16::try_from(desired_scroll).unwrap_or(u16::MAX));
+        }
+        state.needs_scroll_to_selected.set(false);
+    }
+
+    let clamped_scroll = state.scroll.get().min(max_scroll_u16);
+    state.scroll.set(clamped_scroll);
+    let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
+
+    finish_transcript_render(
+        prepared,
+        lines,
+        &raw_spans,
+        &raw_to_wrapped,
+        start,
+        frame,
+        hits,
+    );
+}
+
+/// Renders `entries` as styled transcript lines for a read-only preview surface.
+pub(super) fn render_preview_entries(
+    entries: &[TranscriptEntry],
+    render: RenderCtx<'_>,
+    config: &TuiConfig,
+    inner_width: u16,
+) -> Vec<Line<'static>> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let ctx = TranscriptCtx {
+        render: RenderCtx {
+            width: inner_width,
+            expanded: false,
+            ..render
+        },
+        config,
+        running_glyph: config.glyphs.tool_running_frame(0),
+        inner_width,
+        ascii: config.glyphs.is_ascii(),
+    };
+    let mut caches = Vec::new();
+    let (lines, _, _) = build_transcript_lines(entries, 0, None, ctx, &mut caches);
+    lines
+}
+
 fn prepare_transcript_frame<'a>(
     app: &'a App,
     ctx: RenderCtx<'a>,
@@ -89,8 +203,8 @@ fn prepare_transcript_frame<'a>(
     }
 }
 
-fn wrap_lines_with_offsets(
-    raw_lines: &[Line<'_>],
+fn wrap_owned_lines_with_offsets(
+    raw_lines: Vec<Line<'static>>,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<usize>) {
     let options = WrapOptions::new(width);
@@ -98,10 +212,36 @@ fn wrap_lines_with_offsets(
     let mut offsets = Vec::with_capacity(raw_lines.len() + 1);
     for line in raw_lines {
         offsets.push(wrapped.len());
-        wrapped.extend(wrap_line(line, &options));
+        wrapped.extend(wrap_owned_line(line, &options));
     }
     offsets.push(wrapped.len());
     (wrapped, offsets)
+}
+
+fn finish_transcript_render(
+    prepared: PreparedTranscript<'_>,
+    lines: Vec<Line<'static>>,
+    raw_spans: &[RawEntrySpan],
+    raw_to_wrapped: &[usize],
+    start: usize,
+    frame: &mut Frame,
+    hits: &mut HitMap,
+) {
+    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
+    record_visible_entry_hits(
+        raw_spans,
+        raw_to_wrapped,
+        start,
+        prepared.inner_height,
+        prepared.content_rect,
+        hits,
+    );
+
+    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
+    if let Some(block) = prepared.block {
+        widget = widget.block(block);
+    }
+    frame.render_widget(widget, prepared.render_area);
 }
 
 fn record_visible_entry_hits(
@@ -132,134 +272,6 @@ fn record_visible_entry_hits(
             );
         }
     }
-}
-
-pub(super) fn render_transcript(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    hits.push(area, HitTarget::TranscriptPane);
-    let prepared = prepare_transcript_frame(app, ctx, config, area);
-    let mut caches = app.markdown_caches().borrow_mut();
-    let (raw_lines, _, raw_spans) = build_transcript_lines(
-        app.visible_entries(),
-        app.hidden_turns(),
-        None,
-        prepared.ctx,
-        &mut caches,
-    );
-    let (lines, raw_to_wrapped) =
-        wrap_lines_with_offsets(&raw_lines, usize::from(prepared.ctx.inner_width));
-
-    let total_lines = lines.len();
-    let max_scroll = total_lines.saturating_sub(prepared.inner_height);
-    let scroll_offset = usize::from(app.scroll()).min(max_scroll);
-    let start = max_scroll.saturating_sub(scroll_offset);
-    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
-
-    record_visible_entry_hits(
-        &raw_spans,
-        &raw_to_wrapped,
-        start,
-        prepared.inner_height,
-        prepared.content_rect,
-        hits,
-    );
-
-    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    if let Some(block) = prepared.block {
-        widget = widget.block(block);
-    }
-    frame.render_widget(widget, prepared.render_area);
-}
-
-pub(super) fn render_rewind_transcript(
-    app: &App,
-    state: &RewindState,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    hits.push(area, HitTarget::RewindTranscriptPane);
-    let prepared = prepare_transcript_frame(app, ctx, config, area);
-    let mut caches = app.markdown_caches().borrow_mut();
-    let (raw_lines, selected_raw_range, raw_spans) = build_transcript_lines(
-        app.entries(),
-        0,
-        Some(state.selected_turn),
-        prepared.ctx,
-        &mut caches,
-    );
-    let width = usize::from(prepared.ctx.inner_width);
-    let (lines, raw_to_wrapped) = wrap_lines_with_offsets(&raw_lines, width);
-    let selected_wrapped_start = selected_raw_range.map(|range| raw_to_wrapped[range.start]);
-
-    let total_lines = lines.len();
-    let max_scroll = total_lines.saturating_sub(prepared.inner_height);
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-
-    if state.needs_scroll_to_selected.get() {
-        if let Some(target_y) = selected_wrapped_start {
-            let desired_start = target_y.saturating_sub(2).min(max_scroll);
-            let desired_scroll = max_scroll.saturating_sub(desired_start);
-            state
-                .scroll
-                .set(u16::try_from(desired_scroll).unwrap_or(u16::MAX));
-        }
-        state.needs_scroll_to_selected.set(false);
-    }
-
-    let clamped_scroll = state.scroll.get().min(max_scroll_u16);
-    state.scroll.set(clamped_scroll);
-    let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
-    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
-
-    record_visible_entry_hits(
-        &raw_spans,
-        &raw_to_wrapped,
-        start,
-        prepared.inner_height,
-        prepared.content_rect,
-        hits,
-    );
-
-    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    if let Some(block) = prepared.block {
-        widget = widget.block(block);
-    }
-    frame.render_widget(widget, prepared.render_area);
-}
-
-/// Renders `entries` as styled transcript lines for a read-only preview surface.
-pub(super) fn render_preview_entries(
-    entries: &[TranscriptEntry],
-    render: RenderCtx<'_>,
-    config: &TuiConfig,
-    inner_width: u16,
-) -> Vec<Line<'static>> {
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    let ctx = TranscriptCtx {
-        render: RenderCtx {
-            width: inner_width,
-            expanded: false,
-            ..render
-        },
-        config,
-        running_glyph: config.glyphs.tool_running_frame(0),
-        inner_width,
-        ascii: config.glyphs.is_ascii(),
-    };
-    let mut caches = Vec::new();
-    let (lines, _, _) = build_transcript_lines(entries, 0, None, ctx, &mut caches);
-    lines
 }
 
 fn build_transcript_lines(
@@ -354,61 +366,6 @@ fn build_transcript_lines(
     (lines, selected_range, raw_spans)
 }
 
-fn render_assistant_entry(
-    out: &mut Vec<Line<'static>>,
-    text: &str,
-    cache: &mut MarkdownCache,
-    ctx: TranscriptCtx<'_>,
-) {
-    let first_prefix = match ctx.config.chrome.message_style {
-        MessageStyle::Prefix => Some(("ox> ", ctx.render.theme.message.assistant_prefix)),
-        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
-    };
-    out.extend(render_markdown_incremental_with_options(
-        cache,
-        text,
-        first_prefix,
-        ctx.render.theme,
-        Some(ctx.inner_width),
-        ctx.ascii,
-    ));
-}
-
-fn render_markdown_entry(
-    out: &mut Vec<Line<'static>>,
-    text: &str,
-    cache: &mut MarkdownCache,
-    ctx: TranscriptCtx<'_>,
-) {
-    out.extend(render_markdown_incremental_with_options(
-        cache,
-        text,
-        None,
-        ctx.render.theme,
-        Some(ctx.inner_width),
-        ctx.ascii,
-    ));
-}
-
-fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) {
-    if ctx.config.chrome.show_dividers {
-        let rule_len = usize::from(ctx.inner_width).clamp(1, 80);
-        let rule = if ctx.ascii { "-" } else { "─" };
-        lines.push(Line::from(Span::styled(
-            rule.repeat(rule_len),
-            ctx.render.theme.chrome.border,
-        )));
-    }
-    let gap_lines = match ctx.config.chrome.density {
-        Density::Compact => 0,
-        Density::Normal => 1,
-        Density::Relaxed => 2,
-    };
-    for _ in 0..gap_lines {
-        lines.push(Line::default());
-    }
-}
-
 fn push_hidden_turns_banner(
     lines: &mut Vec<Line<'static>>,
     hidden_turns: usize,
@@ -433,6 +390,25 @@ fn push_hidden_turns_banner(
     }
 }
 
+fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) {
+    if ctx.config.chrome.show_dividers {
+        let rule_len = usize::from(ctx.inner_width).clamp(1, 80);
+        let rule = if ctx.ascii { "-" } else { "─" };
+        lines.push(Line::from(Span::styled(
+            rule.repeat(rule_len),
+            ctx.render.theme.chrome.border,
+        )));
+    }
+    let gap_lines = match ctx.config.chrome.density {
+        Density::Compact => 0,
+        Density::Normal => 1,
+        Density::Relaxed => 2,
+    };
+    for _ in 0..gap_lines {
+        lines.push(Line::default());
+    }
+}
+
 fn render_user_entry(
     out: &mut Vec<Line<'static>>,
     text: &str,
@@ -452,17 +428,18 @@ fn render_user_entry(
     };
     match ctx.config.chrome.message_style {
         MessageStyle::AccentBar => {
-            push_gutter_lines(out, &ctx.config.glyphs.accent_bar, text, wrap_style);
+            let gutter = ctx.config.glyphs.accent_bar.as_str();
+            push_wrapped_lines(out, gutter, Some(gutter), text, wrap_style);
         }
 
         MessageStyle::Prompt => {
             let input_prompt = ctx.config.input.prompt.as_str();
             let continuation = " ".repeat(input_prompt.width());
-            push_hanging_lines(out, input_prompt, &continuation, text, wrap_style);
+            push_wrapped_lines(out, input_prompt, Some(&continuation), text, wrap_style);
         }
 
         MessageStyle::Prefix => {
-            push_prefixed_lines(out, "you> ", text, wrap_style);
+            push_wrapped_lines(out, "you> ", None, text, wrap_style);
         }
 
         MessageStyle::Box => {
@@ -472,7 +449,7 @@ fn render_user_entry(
                 ("╭───", "│ ", "╰───")
             };
             out.push(Line::from(Span::styled(top, prefix_style)));
-            push_gutter_lines(out, side, text, wrap_style);
+            push_wrapped_lines(out, side, Some(side), text, wrap_style);
             out.push(Line::from(Span::styled(bottom, prefix_style)));
         }
     }
@@ -499,7 +476,7 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
                 body: theme.message.thinking_body,
                 width: ctx.inner_width,
             };
-            push_prefixed_lines(out, "thinking> ", rendered, wrap_style);
+            push_wrapped_lines(out, "thinking> ", None, rendered, wrap_style);
         }
 
         MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
@@ -511,7 +488,8 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
                 body: theme.message.thinking_body,
                 width: ctx.inner_width,
             };
-            push_gutter_lines(out, &ctx.config.glyphs.accent_bar, rendered, wrap_style);
+            let gutter = ctx.config.glyphs.accent_bar.as_str();
+            push_wrapped_lines(out, gutter, Some(gutter), rendered, wrap_style);
         }
     }
 }
@@ -538,6 +516,26 @@ fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<S
     Some(format!(
         "{collapsed_marker} {preview} (+{extra_lines} {noun})"
     ))
+}
+
+fn render_assistant_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    let first_prefix = match ctx.config.chrome.message_style {
+        MessageStyle::Prefix => Some(("ox> ", ctx.render.theme.message.assistant_prefix)),
+        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
+    };
+    out.extend(render_markdown_incremental_with_options(
+        cache,
+        text,
+        first_prefix,
+        ctx.render.theme,
+        Some(ctx.inner_width),
+        ctx.ascii,
+    ));
 }
 
 fn render_tool_call(
@@ -677,6 +675,36 @@ fn render_tool_call_card(
     out.push(Line::from(Span::styled(bottom, border_style)));
 }
 
+fn push_tool_body(
+    out: &mut Vec<Line<'static>>,
+    prefix: &'static str,
+    prefix_style: Style,
+    label: &str,
+    text: &str,
+    body_style: Style,
+) {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default();
+    out.push(Line::from(vec![
+        Span::styled(prefix, prefix_style),
+        Span::styled(format!("{label}: {first}"), body_style),
+    ]));
+    for rest in lines {
+        out.push(Line::from(vec![
+            Span::styled(prefix, prefix_style),
+            Span::styled(rest.to_owned(), body_style),
+        ]));
+    }
+}
+
+fn first_line_preview(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return "ok".to_owned();
+    }
+    truncate_preview(line)
+}
+
 fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
     let prefix = match ctx.config.chrome.message_style {
         MessageStyle::Prefix => "[system] ",
@@ -694,7 +722,23 @@ fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcript
         body: style,
         width: ctx.inner_width,
     };
-    push_prefixed_lines(out, prefix, text, wrap_style);
+    push_wrapped_lines(out, prefix, None, text, wrap_style);
+}
+
+fn render_markdown_entry(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) {
+    out.extend(render_markdown_incremental_with_options(
+        cache,
+        text,
+        None,
+        ctx.render.theme,
+        Some(ctx.inner_width),
+        ctx.ascii,
+    ));
 }
 
 fn render_shell_entry(
@@ -734,78 +778,23 @@ fn render_shell_entry(
     }
 }
 
-fn push_tool_body(
-    out: &mut Vec<Line<'static>>,
-    prefix: &str,
-    prefix_style: Style,
-    label: &str,
-    text: &str,
-    body_style: Style,
-) {
-    let mut lines = text.split('\n');
-    let first = lines.next().unwrap_or_default();
-    out.push(Line::from(vec![
-        Span::styled(prefix.to_owned(), prefix_style),
-        Span::styled(format!("{label}: {first}"), body_style),
-    ]));
-    for rest in lines {
-        out.push(Line::from(vec![
-            Span::styled(prefix.to_owned(), prefix_style),
-            Span::styled(rest.to_owned(), body_style),
-        ]));
-    }
-}
-
-fn push_gutter_lines(out: &mut Vec<Line<'static>>, gutter: &str, text: &str, style: LineWrapStyle) {
-    let options = WrapOptions::new(usize::from(style.width))
-        .initial_indent(vec![Span::styled(gutter, style.prefix)])
-        .subsequent_indent(vec![Span::styled(gutter, style.prefix)]);
-    for raw_line in text.split('\n') {
-        out.extend(wrap_line(
-            &Line::from(Span::styled(raw_line, style.body)),
-            &options,
-        ));
-    }
-}
-
-fn push_hanging_lines(
+fn push_wrapped_lines(
     out: &mut Vec<Line<'static>>,
     first_prefix: &str,
-    continuation_prefix: &str,
+    continuation_prefix: Option<&str>,
     text: &str,
     style: LineWrapStyle,
 ) {
     let width = usize::from(style.width);
+    let cont_indent = continuation_prefix
+        .map(|p| vec![Span::styled(p, style.prefix)])
+        .unwrap_or_default();
     let first_options = WrapOptions::new(width)
         .initial_indent(vec![Span::styled(first_prefix, style.prefix)])
-        .subsequent_indent(vec![Span::styled(continuation_prefix, style.prefix)]);
+        .subsequent_indent(cont_indent.clone());
     let rest_options = WrapOptions::new(width)
-        .initial_indent(vec![Span::styled(continuation_prefix, style.prefix)])
-        .subsequent_indent(vec![Span::styled(continuation_prefix, style.prefix)]);
-
-    for (idx, raw_line) in text.split('\n').enumerate() {
-        let options = if idx == 0 {
-            &first_options
-        } else {
-            &rest_options
-        };
-        out.extend(wrap_line(
-            &Line::from(Span::styled(raw_line, style.body)),
-            options,
-        ));
-    }
-}
-
-fn push_prefixed_lines(
-    out: &mut Vec<Line<'static>>,
-    prefix: &str,
-    text: &str,
-    style: LineWrapStyle,
-) {
-    let width = usize::from(style.width);
-    let first_options =
-        WrapOptions::new(width).initial_indent(vec![Span::styled(prefix, style.prefix)]);
-    let rest_options = WrapOptions::new(width);
+        .initial_indent(cont_indent.clone())
+        .subsequent_indent(cont_indent);
 
     for (idx, raw_line) in text.split('\n').enumerate() {
         let options = if idx == 0 {
@@ -828,12 +817,4 @@ fn truncate_preview(line: &str) -> String {
     } else {
         preview
     }
-}
-
-fn first_line_preview(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return "ok".to_owned();
-    }
-    truncate_preview(line)
 }
