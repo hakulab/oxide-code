@@ -81,7 +81,7 @@ The command palette and text input overlays support standard readline editing ch
 
 ### Rewind Mode
 
-Opened with `/rewind [--no-prefill]` or `Esc Esc`. Transcript scrolling and expand toggling (`scroll-up`, `scroll-down`, `page-up`, `page-down`, and `toggle-expand`) follow your configured global bindings.
+Opened with `/rewind [--no-prefill]` or `Esc Esc`. Transcript scrolling and expand toggling follow your configured global bindings.
 
 | Key                    | Behavior                                                                   |
 | ---------------------- | -------------------------------------------------------------------------- |
@@ -152,4 +152,4 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, while transcript viewport actions in rewind mode (`scroll-up`, `scroll-down`, `page-up`, `page-down`, and `toggle-expand`) follow their configured global bindings.
+Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, while transcript viewport actions in rewind mode follow their configured global bindings.
