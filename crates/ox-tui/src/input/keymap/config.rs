@@ -89,5 +89,8 @@ mod tests {
         .unwrap();
         let from_table = parse_keybindings_table(table).unwrap();
         assert_eq!(from_table["quit"], KeyBindingValue::Single("Ctrl+Q".into()));
+
+        let invalid: toml::Table = toml::from_str("quit = 123").unwrap();
+        assert!(parse_keybindings_table(invalid).is_err());
     }
 }

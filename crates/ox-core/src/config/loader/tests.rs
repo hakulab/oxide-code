@@ -259,10 +259,14 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
         indoc! {r#"
             [statusline]
             style = "powerline"
+            custom = { nested = 1 }
 
             [statusline.context_thresholds]
             warn_pct = 60
             error_pct = 85
+
+            [tui.layout]
+            slots = ["header", "transcript", "input", "statusline"]
 
             [tui.chrome]
             density = "compact"
@@ -272,16 +276,20 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
     .unwrap();
     fs::write(
         root.join("config.d/10-override.toml"),
-        indoc! {"
+        indoc! {r#"
             [statusline]
             enabled = false
+            custom = "scalar-override"
 
             [statusline.context_thresholds]
             error_pct = 95
 
+            [tui.layout]
+            slots = ["transcript", "input"]
+
             [tui.chrome]
             show_dividers = false
-        "},
+        "#},
     )
     .unwrap();
 
@@ -294,12 +302,24 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
         loaded.config.statusline.get("style"),
         Some(&toml::Value::String("powerline".into()))
     );
+    assert_eq!(
+        loaded.config.statusline.get("custom"),
+        Some(&toml::Value::String("scalar-override".into()))
+    );
     let thresholds = loaded.config.statusline["context_thresholds"]
         .as_table()
         .unwrap();
     assert_eq!(thresholds.get("warn_pct"), Some(&toml::Value::Integer(60)));
     assert_eq!(thresholds.get("error_pct"), Some(&toml::Value::Integer(95)));
 
+    let layout = loaded.config.tui["layout"].as_table().unwrap();
+    assert_eq!(
+        layout.get("slots"),
+        Some(&toml::Value::Array(vec![
+            toml::Value::String("transcript".into()),
+            toml::Value::String("input".into()),
+        ]))
+    );
     let chrome = loaded.config.tui["chrome"].as_table().unwrap();
     assert_eq!(
         chrome.get("density"),

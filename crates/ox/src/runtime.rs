@@ -256,11 +256,16 @@ fn resolve_runtime_from_config(
     });
     let tui_config = TuiConfigPatch::from_toml_table(std::mem::take(&mut loaded.config.tui))
         .with_context(|| format!("invalid `[tui]` configuration in {}", path.display()))?;
-    let resolved_tui_preset = tui_config.preset.as_deref().map(|preset| {
-        loaded
-            .resolve_tui_preset(preset)
-            .map_or_else(|| preset.to_owned(), |p| p.display().to_string())
-    });
+    let resolved_tui_preset = tui_config
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|preset| {
+            loaded
+                .resolve_tui_preset(preset)
+                .map_or_else(|| preset.to_owned(), |p| p.display().to_string())
+        });
     let cfg = loaded.config;
 
     let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
@@ -1122,6 +1127,53 @@ mod tests {
             .await
             .expect_err("missing default_model must fail");
         assert!(err.to_string().contains("no default_model set"));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_validates_tui_tables_and_ignores_blank_preset() {
+        let base = indoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "gemini-4-hydrogen"
+        "#};
+
+        let blank_preset = format!("{base}\n[tui]\npreset = \"   \"\n");
+        let runtime = resolve_provider_from_toml(&blank_preset, ProviderLookup::default())
+            .await
+            .expect("blank tui preset should be ignored");
+        assert_eq!(runtime.tui.preset, None);
+
+        let invalid_tables = [
+            (
+                "invalid `[tui]` configuration",
+                "[tui]\nunknown_field = true\n",
+            ),
+            (
+                "invalid `[statusline]` configuration",
+                "[statusline]\nenabled = \"yes\"\n",
+            ),
+            (
+                "invalid `[keybindings]` configuration",
+                "[keybindings]\nquit = 123\n",
+            ),
+        ];
+
+        for (expected_msg, section) in invalid_tables {
+            let raw_toml = format!("{base}\n{section}");
+            let err = resolve_provider_from_toml(&raw_toml, ProviderLookup::default())
+                .await
+                .expect_err(expected_msg);
+            assert!(
+                err.to_string().contains(expected_msg),
+                "expected `{expected_msg}`, got `{err:#}`"
+            );
+        }
     }
 
     async fn assert_clamped_efforts(

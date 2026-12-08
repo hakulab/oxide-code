@@ -81,6 +81,9 @@ mod tests {
 
         let from_table = StatusLineConfig::from_toml_table(toml::Table::new()).unwrap();
         assert_eq!(from_table, cfg);
+
+        let invalid: toml::Table = toml::from_str(r#"enabled = "yes""#).unwrap();
+        assert!(StatusLineConfig::from_toml_table(invalid).is_err());
     }
 
     #[test]

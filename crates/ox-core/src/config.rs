@@ -212,11 +212,14 @@ impl Config {
 
     /// Merges `overlay` on top of `self` with deterministic precedence:
     ///
-    /// - Map entries (`providers`, `models`, `profiles`, `keybindings`) are inserted / overridden
-    ///   by key.
-    /// - Lists (`hooks`, `plugins`, `package_roots`) append overlay items in order.
+    /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
+    /// - Opaque TOML tables (`tui`, `statusline`, `keybindings`) merge recursively by key, with
+    ///   overlay arrays and non-table values replacing base entries.
+    /// - Lists (`hooks`, `plugins`) append overlay items in order.
+    /// - `package_roots` appends unique paths while preserving first-seen order.
     /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
-    /// - `memory` overrides `dir` when `Some` and `mode` when non-default.
+    /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
+    ///   and `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
         self.apply_raw(loader::RawConfig::from(overlay));
     }

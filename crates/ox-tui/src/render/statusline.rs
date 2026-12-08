@@ -13,11 +13,11 @@ use ratatui::text::Line;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use config::StatusLineConfig;
-
 use crate::app::{App, AppStatus};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::Theme;
+
+pub use self::config::StatusLineConfig;
 
 /// Maximum number of lines rendered in the statusline bar.
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
