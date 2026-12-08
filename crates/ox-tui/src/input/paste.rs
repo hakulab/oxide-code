@@ -17,15 +17,10 @@ pub(crate) enum PasteResult {
     Folded(String),
 }
 
-/// Stored payload for a single folded paste chip.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PasteChunk {
-    /// Monotonically increasing identifier for this pasted chunk.
-    pub(crate) id: usize,
-    /// Placeholder chip text inserted into the input buffer.
-    pub(crate) placeholder: String,
-    /// Normalized raw pasted content.
-    pub(crate) content: String,
+struct PasteChunk {
+    placeholder: String,
+    content: String,
 }
 
 /// Session-scoped store mapping folded paste placeholder chips back to raw text.
@@ -60,7 +55,6 @@ impl PasteStore {
         };
 
         self.chunks.push(PasteChunk {
-            id,
             placeholder: placeholder.clone(),
             content: normalized,
         });
@@ -185,7 +179,8 @@ fn tokenize_pasted_paths(text: &str) -> Option<Vec<String>> {
                 && let Some(&next) = chars.peek()
                 && matches!(next, '"' | '\\')
             {
-                current.push(chars.next().expect("peeked char"));
+                _ = chars.next();
+                current.push(next);
             } else {
                 current.push(ch);
             }

@@ -8,7 +8,7 @@ use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, StatsRange};
+use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource};
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
@@ -61,29 +61,6 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
             "/fork nope",
             Some(CommandEffect::SystemMessage(
                 "invalid turn index for /fork: nope".into(),
-            )),
-        ),
-        ("/stats", Some(CommandEffect::ShowStats(StatsRange::All))),
-        (
-            "/stats day",
-            Some(CommandEffect::ShowStats(StatsRange::Day)),
-        ),
-        (
-            "/stats week",
-            Some(CommandEffect::ShowStats(StatsRange::Week)),
-        ),
-        (
-            "/stats month",
-            Some(CommandEffect::ShowStats(StatsRange::Month)),
-        ),
-        (
-            "/stats all",
-            Some(CommandEffect::ShowStats(StatsRange::All)),
-        ),
-        (
-            "/stats year",
-            Some(CommandEffect::SystemMessage(
-                "unknown range for /stats: year (usage: /stats [day|week|month|all])".into(),
             )),
         ),
         (
@@ -180,14 +157,13 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
     );
 }
 
-fn write_test_skill(root: &std::path::Path, dir: &str, content: &str) {
+fn write_test_skill(root: &Path, dir: &str, content: &str) {
     let skill_dir = root.join(dir);
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(skill_dir.join(ox_core::skills::SKILL_FILENAME), content)
-        .expect("write SKILL.md");
+    std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
 }
 
-fn write_sample_skills(root: &std::path::Path) {
+fn write_sample_skills(root: &Path) {
     for (dir, content) in [
         (
             "review",
@@ -304,20 +280,6 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
 }
 
 #[test]
-fn stats_range_since_ms_computes_windows_and_saturates() {
-    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-    let now = 40 * DAY_MS;
-    assert_eq!(StatsRange::Day.since_ms(now), Some(39 * DAY_MS));
-    assert_eq!(StatsRange::Week.since_ms(now), Some(33 * DAY_MS));
-    assert_eq!(StatsRange::Month.since_ms(now), Some(10 * DAY_MS));
-    assert_eq!(StatsRange::All.since_ms(now), None);
-
-    assert_eq!(StatsRange::Day.since_ms(0), Some(-DAY_MS));
-    assert_eq!(StatsRange::Day.since_ms(i64::MIN), Some(i64::MIN));
-    assert_eq!(StatsRange::Month.since_ms(i64::MIN), Some(i64::MIN));
-}
-
-#[test]
 fn copy_slash_command_parses_message_and_code_block_variants() {
     let registry = CommandRegistry::with_builtins();
     let keymap = Keymap::default();
@@ -420,10 +382,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     assert_eq!(path, PathBuf::from("/tmp/chat.md"));
 }
 
-async fn mock_plugin(
-    name: &str,
-    commands: Vec<ox_core::plugin::PluginCommand>,
-) -> std::sync::Arc<ox_core::plugin::PluginClient> {
+async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
     let (client_io, server_io) = tokio::io::duplex(4096);
     let (client_read, client_write) = tokio::io::split(client_io);
     let (server_read, mut server_write) = tokio::io::split(server_io);
@@ -467,7 +426,7 @@ async fn mock_plugin(
 }
 
 #[tokio::test]
-async fn register_plugin_commands_overrides_stats_but_protects_core_builtins() {
+async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
     let stats_plugin = mock_plugin(
         "ox-stats",
         vec![

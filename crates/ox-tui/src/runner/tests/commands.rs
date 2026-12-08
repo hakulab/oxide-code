@@ -18,14 +18,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use super::super::{
     ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
-    copy_and_report_to, format_shell_output, handle_show_stats, record_turn_usage,
-    run_local_shell_command, spawn_clipboard_paste_with, spawn_plugin_command,
-    write_file_and_report,
+    copy_and_report_to, format_shell_output, record_turn_usage, run_local_shell_command,
+    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
 };
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
 use crate::clipboard::ClipboardContent;
-use crate::input::command::StatsRange;
 
 fn idle_active_turn() -> ActiveTurn {
     ActiveTurn {
@@ -111,29 +109,21 @@ fn format_shell_output_truncates_on_utf8_char_boundary() {
 }
 
 #[test]
-fn handle_show_stats_reports_missing_state_store() {
-    let mut app = App::new("gemini-4-hydrogen");
+fn record_turn_usage_persists_usage_when_state_store_is_attached() {
+    let app_without_store = App::new("gemini-4-hydrogen");
     record_turn_usage(
-        &app,
+        &app_without_store,
         Usage {
             input_tokens: 10,
             output_tokens: 5,
             ..Usage::default()
         },
     );
-    handle_show_stats(&mut app, StatsRange::All);
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("no state store configured")
-    ));
-}
 
-#[test]
-fn record_turn_usage_and_handle_show_stats_render_markdown_summary() {
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
-    let mut app = App::new("gemini-4-hydrogen")
+    let app = App::new("gemini-4-hydrogen")
         .with_provider("google")
         .with_session_id("session-1")
         .with_state_store(Arc::clone(&store));
@@ -147,13 +137,17 @@ fn record_turn_usage_and_handle_show_stats_render_markdown_summary() {
             ..Usage::default()
         },
     );
-    handle_show_stats(&mut app, StatsRange::Day);
-    let Some(TranscriptEntry::Markdown(rendered)) = app.entries().last() else {
-        panic!("expected markdown stats summary entry");
-    };
-    assert!(rendered.contains("## Usage Statistics (Last 24 hours)"));
-    assert!(rendered.contains("| Turns | 1 |"));
-    assert!(rendered.contains("| `gemini-4-hydrogen` | 1 | 120 | 45 | 10 | 5 |"));
+
+    let summary = store
+        .lock()
+        .expect("lock state store")
+        .query_usage_since(None)
+        .expect("query recorded usage");
+    assert_eq!(summary.turns, 1);
+    assert_eq!(summary.input_tokens, 120);
+    assert_eq!(summary.output_tokens, 45);
+    assert_eq!(summary.cache_read_tokens, 10);
+    assert_eq!(summary.cache_write_tokens, 5);
 }
 
 #[test]

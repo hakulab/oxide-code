@@ -284,8 +284,6 @@ fn handle_select_key(
     filter: &mut String,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    let filtered = filter_items_indexed(items, filter);
-
     match key.code {
         KeyCode::Up => {
             *selected = selected.saturating_sub(1);
@@ -293,18 +291,22 @@ fn handle_select_key(
         }
 
         KeyCode::Down => {
+            let filtered = filter_items_indexed(items, filter);
             if !filtered.is_empty() {
                 *selected = (*selected + 1).min(filtered.len() - 1);
             }
             None
         }
 
-        KeyCode::Enter => filtered
-            .get(*selected)
-            .map(|&(index, item)| OverlayOutcome::Selected {
-                index,
-                value: item.to_owned(),
-            }),
+        KeyCode::Enter => {
+            let filtered = filter_items_indexed(items, filter);
+            filtered
+                .get(*selected)
+                .map(|&(index, item)| OverlayOutcome::Selected {
+                    index,
+                    value: item.to_owned(),
+                })
+        }
 
         KeyCode::Backspace => {
             filter.pop();
@@ -313,6 +315,7 @@ fn handle_select_key(
         }
 
         KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL => {
+            let filtered = filter_items_indexed(items, filter);
             if !filtered.is_empty() {
                 *selected = (*selected + 1) % filtered.len();
             }
@@ -396,7 +399,6 @@ fn handle_palette_key(
     cursor: &mut usize,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    let filtered = filter_palette_entries(entries, query);
     match (key.code, key.modifiers) {
         (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
             *selected = selected.saturating_sub(1);
@@ -404,15 +406,19 @@ fn handle_palette_key(
         }
 
         (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+            let filtered = filter_palette_entries(entries, query);
             if !filtered.is_empty() {
                 *selected = (*selected + 1).min(filtered.len() - 1);
             }
             None
         }
 
-        (KeyCode::Enter, KeyModifiers::NONE) => filtered
-            .get(*selected)
-            .map(|entry| OverlayOutcome::PaletteSelected(entry.target.clone())),
+        (KeyCode::Enter, KeyModifiers::NONE) => {
+            let filtered = filter_palette_entries(entries, query);
+            filtered
+                .get(*selected)
+                .map(|entry| OverlayOutcome::PaletteSelected(entry.target.clone()))
+        }
 
         _ => {
             if handle_text_cursor_key(query, cursor, key) {
@@ -429,73 +435,59 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
     match (key.code, key.modifiers) {
         (KeyCode::Backspace, KeyModifiers::NONE) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
             editor.backspace();
-            value.len() != before_len
         }
 
         (KeyCode::Delete, KeyModifiers::NONE) | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
             editor.delete();
-            value.len() != before_len
         }
 
         (KeyCode::Left, KeyModifiers::NONE) | (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
             editor.move_left();
-            false
         }
 
         (KeyCode::Right, KeyModifiers::NONE) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
             editor.move_right();
-            false
         }
 
         (KeyCode::Home, KeyModifiers::NONE) => {
             editor.move_home();
-            false
         }
 
         (KeyCode::End, KeyModifiers::NONE) => {
             editor.move_end();
-            false
         }
 
         (KeyCode::Char('a'), KeyModifiers::CONTROL) => {
             editor.move_line_start();
-            false
         }
 
         (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
             editor.move_line_end();
-            false
         }
 
         (KeyCode::Char('b'), KeyModifiers::ALT) | (KeyCode::Left, KeyModifiers::CONTROL) => {
             editor.move_word_left();
-            false
         }
 
         (KeyCode::Char('f'), KeyModifiers::ALT) | (KeyCode::Right, KeyModifiers::CONTROL) => {
             editor.move_word_right();
-            false
         }
 
         (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
             editor.kill_to_line_start();
-            value.len() != before_len
         }
 
         (KeyCode::Char('k'), KeyModifiers::CONTROL) => {
             editor.kill_to_line_end();
-            value.len() != before_len
         }
 
         (KeyCode::Char('w'), KeyModifiers::CONTROL)
         | (KeyCode::Backspace, KeyModifiers::ALT | KeyModifiers::CONTROL) => {
             editor.kill_word_left();
-            value.len() != before_len
         }
 
         (KeyCode::Char('d'), KeyModifiers::ALT) | (KeyCode::Delete, KeyModifiers::CONTROL) => {
             editor.kill_word_right();
-            value.len() != before_len
         }
 
         (KeyCode::Char(ch), mods)
@@ -503,11 +495,11 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
         {
             editor.insert_char(ch);
-            true
         }
 
-        _ => false,
+        _ => {}
     }
+    value.len() != before_len
 }
 
 #[cfg(test)]

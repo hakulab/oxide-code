@@ -277,3 +277,101 @@ fn fullscreen_rewind_ignores_unbound_viewport_keys() {
     app.handle_key(key(KeyCode::Esc));
     assert!(app.fullscreen().is_none());
 }
+
+fn app_with_injected_shell_between_turns() -> App {
+    let mut app = App::new("gemini-4-hydrogen");
+    app.submit_user_message("first turn".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("first turn"), Message::assistant("reply 1")],
+    });
+    app.record_shell_result("git status".into(), "clean".into(), Some(0), true);
+    app.record_shell_result("pwd".into(), "/work".into(), Some(0), false);
+    let messages_before_second = app.messages().to_vec();
+    app.submit_user_message("second turn".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("reply 2".into()));
+    let mut final_messages = messages_before_second;
+    final_messages.push(Message::user("second turn"));
+    final_messages.push(Message::assistant("reply 2"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: final_messages,
+    });
+    app
+}
+
+#[test]
+fn apply_rewind_keeps_messages_and_entries_in_sync_with_injected_shell_turns() {
+    let mut app = app_with_injected_shell_between_turns();
+
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::Rewind(state)) => {
+            assert_eq!(state.turn_count, 3);
+            assert_eq!(state.selected_turn, 2);
+        }
+        other => panic!("expected fullscreen rewind, got {other:?}"),
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    let backend = ratatui::backend::TestBackend::new(80, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| crate::render(&app, frame))
+        .expect("render rewind with injected shell");
+    let hit_targets: Vec<_> = (0..24)
+        .filter_map(|row| app.hit_map().borrow().hit_test(2, row))
+        .collect();
+    assert!(hit_targets.contains(&crate::render::hit_map::HitTarget::RewindTurn(0)));
+    assert!(hit_targets.contains(&crate::render::hit_map::HitTarget::RewindTurn(1)));
+    assert!(hit_targets.contains(&crate::render::hit_map::HitTarget::RewindTurn(2)));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+
+    assert_eq!(app.apply_rewind(2, false).as_deref(), Some("second turn"));
+    assert_eq!(app.messages().len(), 3);
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::User("first turn".into()),
+            TranscriptEntry::Assistant("reply 1".into()),
+            TranscriptEntry::Shell {
+                command: "git status".into(),
+                output: "clean".into(),
+                exit_code: Some(0),
+                injected: true,
+            },
+            TranscriptEntry::Shell {
+                command: "pwd".into(),
+                output: "/work".into(),
+                exit_code: Some(0),
+                injected: false,
+            },
+            TranscriptEntry::System("rewound to before turn #3".into()),
+        ]
+    );
+
+    assert_eq!(
+        app.apply_rewind(1, false).as_deref(),
+        Some("$ git status\n(exit 0)\nclean")
+    );
+    assert_eq!(app.messages().len(), 2);
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::User("first turn".into()),
+            TranscriptEntry::Assistant("reply 1".into()),
+            TranscriptEntry::System("rewound to before turn #2".into()),
+        ]
+    );
+
+    assert_eq!(app.apply_rewind(0, false).as_deref(), Some("first turn"));
+    assert_eq!(app.messages(), []);
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::System("rewound to before turn #1".into())]
+    );
+}

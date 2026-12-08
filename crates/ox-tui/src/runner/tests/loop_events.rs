@@ -1,6 +1,6 @@
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -10,7 +10,6 @@ use futures_util::stream;
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::state::StateStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
@@ -932,18 +931,13 @@ fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
 }
 
 #[tokio::test]
-async fn run_loop_dispatches_write_file_copy_and_show_stats_actions() {
+async fn run_loop_dispatches_write_file_and_copy_actions() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let export_path = dir.path().join("nested").join("transcript.md");
-    let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
-    ));
-    let mut app = App::new("gemini-4-hydrogen")
-        .with_messages(vec![
-            Message::user("hello"),
-            Message::assistant("reply text"),
-        ])
-        .with_state_store(store);
+    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
+        Message::user("hello"),
+        Message::assistant("reply text"),
+    ]);
 
     let mut raw_events = Vec::new();
     push_command_events(
@@ -951,14 +945,13 @@ async fn run_loop_dispatches_write_file_copy_and_show_stats_actions() {
         &format!("/export {}", export_path.display()),
     );
     push_command_events(&mut raw_events, "/copy");
-    push_command_events(&mut raw_events, "/stats");
     raw_events.push(Ok(Event::Key(ctrl('c'))));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = Box::pin(stream::iter(raw_events));
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
         .await
-        .expect("run_loop should dispatch export, copy, and stats commands");
+        .expect("run_loop should dispatch export and copy commands");
 
     assert!(app.should_quit());
     let exported = std::fs::read_to_string(&export_path).expect("read exported transcript");
@@ -971,9 +964,6 @@ async fn run_loop_dispatches_write_file_copy_and_show_stats_actions() {
             entry,
             TranscriptEntry::System(msg) if msg == "Copied 1 line (10 bytes) to clipboard"
         )
-    }));
-    assert!(app.entries().iter().any(|entry| {
-        matches!(entry, TranscriptEntry::Markdown(md) if md.contains("## Usage Statistics"))
     }));
 }
 

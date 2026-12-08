@@ -1,0 +1,369 @@
+use std::io;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+#[cfg(not(target_os = "macos"))]
+use super::run_cli_capture;
+use super::{
+    ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
+    copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from, format_osc52_for,
+    is_remote_session_from, is_ssh_session_from, pick_preferred_image_mime, read_clipboard_with,
+    read_powershell_clipboard_with, read_unix_clipboard_with,
+};
+
+#[test]
+fn ssh_and_remote_session_detection() {
+    assert!(!is_ssh_session_from(None));
+    assert!(!is_ssh_session_from(Some("")));
+    assert!(!is_ssh_session_from(Some("   ")));
+    assert!(is_ssh_session_from(Some("10.0.0.2 54321 10.0.0.1 22")));
+
+    assert!(!is_remote_session_from(None, None, None));
+    assert!(!is_remote_session_from(Some(""), Some(" "), None));
+    assert!(is_remote_session_from(
+        Some("10.0.0.2 54321 10.0.0.1 22"),
+        None,
+        None
+    ));
+    assert!(is_remote_session_from(
+        None,
+        Some("10.0.0.2 54321 22"),
+        None
+    ));
+    assert!(is_remote_session_from(None, None, Some("/dev/pts/3")));
+}
+
+#[test]
+fn detect_multiplexer_handles_plain_tmux_and_screen() {
+    assert_eq!(
+        detect_multiplexer_from(None, None),
+        TerminalMultiplexer::None
+    );
+    assert_eq!(
+        detect_multiplexer_from(Some(""), Some("")),
+        TerminalMultiplexer::None
+    );
+    assert_eq!(
+        detect_multiplexer_from(
+            Some("/tmp/tmux-1000/default,123,0"),
+            Some("1234.pts-0.host")
+        ),
+        TerminalMultiplexer::Tmux
+    );
+    assert_eq!(
+        detect_multiplexer_from(Some(""), Some("1234.pts-0.host")),
+        TerminalMultiplexer::Screen
+    );
+    assert_eq!(
+        detect_multiplexer_from(None, Some("1234.pts-0.host")),
+        TerminalMultiplexer::Screen
+    );
+}
+
+#[test]
+fn format_osc52_plain() {
+    let seq = format_osc52_for("hello", TerminalMultiplexer::None);
+    assert_eq!(seq, "\x1b]52;c;aGVsbG8=\x07");
+}
+
+#[test]
+fn format_osc52_tmux_passthrough_uses_bel_inner_terminator() {
+    let seq = format_osc52_for("hello", TerminalMultiplexer::Tmux);
+    assert_eq!(
+        seq,
+        concat!("\x1bP", "tmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\")
+    );
+    assert!(!seq.contains("\x1b\x1b\\"));
+}
+
+#[test]
+fn format_osc52_screen_passthrough() {
+    let seq = format_osc52_for("hello", TerminalMultiplexer::Screen);
+    assert_eq!(seq, "\x1bP\x1b]52;c;aGVsbG8=\x07\x1b\\");
+}
+
+#[test]
+fn copy_to_clipboard_writes_and_summarizes() {
+    let mut buf = Vec::new();
+    let text = "line 1\nline 2";
+    let summary = copy_to_clipboard(&mut buf, text).expect("write to vec");
+    assert_eq!(summary.lines, 2);
+    assert_eq!(summary.bytes, 13);
+    assert!(!summary.exceeds_limit);
+    let written = String::from_utf8(buf).expect("valid utf8");
+    let expected_encoded = STANDARD.encode(text.as_bytes());
+    assert!(written.contains(&format!("]52;c;{expected_encoded}\x07")));
+}
+
+#[test]
+fn copy_to_clipboard_flags_large_payload() {
+    let mut buf = Vec::new();
+    let payload = "a".repeat(OSC52_LARGE_PAYLOAD_BYTES + 1);
+    let summary = copy_to_clipboard(&mut buf, &payload).expect("write to vec");
+    assert_eq!(summary.lines, 1);
+    assert_eq!(summary.bytes, OSC52_LARGE_PAYLOAD_BYTES + 1);
+    assert!(summary.exceeds_limit);
+}
+
+#[test]
+fn copy_to_clipboard_handles_empty_input() {
+    assert_eq!(
+        format_osc52_for("", TerminalMultiplexer::None),
+        "\x1b]52;c;\x07"
+    );
+    let mut buf = Vec::new();
+    let summary = copy_to_clipboard(&mut buf, "").expect("write to vec");
+    assert_eq!(
+        summary,
+        CopySummary {
+            lines: 0,
+            bytes: 0,
+            exceeds_limit: false,
+        }
+    );
+    let written = String::from_utf8(buf).expect("valid utf8");
+    assert!(written.contains("]52;c;\x07"));
+}
+
+#[test]
+fn read_clipboard_with_dispatches_ssh_and_local() {
+    let local = read_clipboard_with(false, || Ok(ClipboardContent::Text("local".into())))
+        .expect("local read");
+    assert_eq!(local, ClipboardContent::Text("local".into()));
+
+    let ssh_err = read_clipboard_with(true, || Ok(ClipboardContent::Text("unreachable".into())))
+        .expect_err("ssh should fail");
+    let msg = ssh_err.to_string();
+    assert!(msg.contains("SSH"));
+    assert!(msg.contains("data:image/...;base64,..."));
+}
+
+#[test]
+fn decode_clipboard_image_sniffs_valid_images_and_rejects_invalid_magic() {
+    let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+    assert_eq!(
+        decode_clipboard_image("image/png", png.clone()).expect("valid png"),
+        ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: png,
+        }
+    );
+
+    let err = decode_clipboard_image("image/png", b"not-an-image".to_vec())
+        .expect_err("invalid magic bytes must fail");
+    assert!(err.to_string().contains("unrecognized magic bytes"));
+}
+
+#[test]
+fn pick_preferred_image_mime_orders_formats_and_ignores_non_images() {
+    assert_eq!(
+        pick_preferred_image_mime("text/plain\nimage/jpeg\nimage/png\n"),
+        Some("image/png")
+    );
+    assert_eq!(
+        pick_preferred_image_mime("text/plain\nimage/gif\nimage/webp\n"),
+        Some("image/webp")
+    );
+    assert_eq!(pick_preferred_image_mime("text/plain\nUTF8_STRING\n"), None);
+}
+
+#[test]
+fn read_unix_clipboard_reads_wayland_image_and_text() {
+    let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+
+    let mut wayland_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "wl-paste");
+        match args {
+            ["--list-types"] => Ok((true, b"text/plain\nimage/png\n".to_vec())),
+            ["--no-newline", "--type", "image/png"] => Ok((true, png.clone())),
+            _ => Ok((false, Vec::new())),
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_img)
+            .expect("wayland image"),
+        ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: png,
+        }
+    );
+
+    let mut wayland_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "wl-paste");
+        match args {
+            ["--list-types"] => Ok((true, b"text/plain\n".to_vec())),
+            ["--no-newline"] => Ok((true, b"hello wayland".to_vec())),
+            _ => Ok((false, Vec::new())),
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_txt)
+            .expect("wayland text"),
+        ClipboardContent::Text("hello wayland".into())
+    );
+}
+
+#[test]
+fn read_unix_clipboard_errors_on_empty_wayland_clipboard() {
+    let mut wayland_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        match args {
+            ["--list-types"] => Ok((true, b"text/plain\n".to_vec())),
+            _ => Ok((true, Vec::new())),
+        }
+    };
+    assert!(
+        read_unix_clipboard_with(Some("wayland-0"), None, None, None, &mut wayland_empty)
+            .expect_err("empty wayland")
+            .to_string()
+            .contains("Wayland clipboard is empty")
+    );
+}
+
+#[test]
+fn read_unix_clipboard_reads_x11_image_and_text() {
+    let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+
+    let mut x11_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "xclip");
+        match args {
+            ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                Ok((true, b"UTF8_STRING\nimage/png\n".to_vec()))
+            }
+            ["-selection", "clipboard", "-t", "image/png", "-o"] => Ok((true, png.clone())),
+            _ => Ok((false, Vec::new())),
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_img).expect("x11 image"),
+        ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: png,
+        }
+    );
+
+    let mut x11_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "xclip");
+        match args {
+            ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                Ok((true, b"UTF8_STRING\n".to_vec()))
+            }
+            ["-selection", "clipboard", "-o"] => Ok((true, b"hello x11".to_vec())),
+            _ => Ok((false, Vec::new())),
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_txt).expect("x11 text"),
+        ClipboardContent::Text("hello x11".into())
+    );
+}
+
+#[test]
+fn read_unix_clipboard_errors_on_empty_x11_clipboard() {
+    let mut x11_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        match args {
+            ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
+                Ok((true, b"UTF8_STRING\n".to_vec()))
+            }
+            _ => Ok((true, Vec::new())),
+        }
+    };
+    assert!(
+        read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_empty)
+            .expect_err("empty x11")
+            .to_string()
+            .contains("X11 clipboard is empty")
+    );
+}
+
+#[test]
+fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
+    let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
+    let png_b64 = STANDARD.encode(&png);
+
+    let mut wsl_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "powershell.exe");
+        if args.last().is_some_and(|cmd| cmd.contains("GetImage")) {
+            Ok((true, png_b64.as_bytes().to_vec()))
+        } else {
+            Ok((false, Vec::new()))
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(None, None, Some("Ubuntu"), None, &mut wsl_img)
+            .expect("wsl image"),
+        ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: png,
+        }
+    );
+
+    let mut wsl_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        assert_eq!(prog, "powershell.exe");
+        if args.last() == Some(&"Get-Clipboard -Raw") {
+            Ok((true, b"hello wsl\r\n".to_vec()))
+        } else {
+            Ok((true, Vec::new()))
+        }
+    };
+    assert_eq!(
+        read_unix_clipboard_with(None, None, None, Some("/run/WSL/1"), &mut wsl_txt)
+            .expect("wsl text"),
+        ClipboardContent::Text("hello wsl".into())
+    );
+}
+
+#[test]
+fn read_powershell_clipboard_errors_on_nonzero_exit_and_empty_output() {
+    let mut wsl_fail =
+        |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> { Ok((false, Vec::new())) };
+    assert!(
+        read_powershell_clipboard_with(&mut wsl_fail)
+            .expect_err("powershell non-zero")
+            .to_string()
+            .contains("non-zero")
+    );
+
+    let mut wsl_empty = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        Ok((true, b"\r\n".to_vec()))
+    };
+    assert!(
+        read_powershell_clipboard_with(&mut wsl_empty)
+            .expect_err("powershell empty")
+            .to_string()
+            .contains("empty")
+    );
+}
+
+#[test]
+fn read_unix_clipboard_errors_when_no_clipboard_tool_is_available() {
+    let mut missing_tool = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        Err(io::Error::new(io::ErrorKind::NotFound, "not found"))
+    };
+    assert!(
+        read_unix_clipboard_with(
+            Some("wayland-0"),
+            Some(":0"),
+            Some("Ubuntu"),
+            None,
+            &mut missing_tool,
+        )
+        .expect_err("no tools")
+        .to_string()
+        .contains("no supported clipboard tool")
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn run_cli_capture_captures_stdout_status_and_spawn_errors() {
+    assert_eq!(
+        run_cli_capture("printf", &["ok"]).expect("printf succeeds"),
+        (true, b"ok".to_vec())
+    );
+    assert_eq!(
+        run_cli_capture("false", &[]).expect("false runs"),
+        (false, Vec::new())
+    );
+    assert!(run_cli_capture("ox-nonexistent-clipboard-cli", &[]).is_err());
+}

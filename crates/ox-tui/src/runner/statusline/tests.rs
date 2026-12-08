@@ -1,0 +1,295 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use indoc::indoc;
+use ox_jsonrpc::{Response, read_line, write_message};
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::io::BufReader;
+use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+
+use super::{
+    PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
+    render_with_reconnect_using, resolve_socket_path_from, spawn_stdio_transport, unix_transport,
+};
+use crate::app::App;
+use crate::render::statusline::StatusLineConfig;
+use crate::test_support::line_text;
+
+fn write_executable_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
+    let path = dir.path().join(name);
+    fs::write(&path, body).expect("write mock script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+    path
+}
+
+#[test]
+fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
+    let explicit = resolve_socket_path_from(
+        Some(PathBuf::from("/custom/ox.sock")),
+        Some(PathBuf::from("/run/user/1000")),
+        Some(PathBuf::from("/var/tmp")),
+        "1000",
+    );
+    assert_eq!(explicit, PathBuf::from("/custom/ox.sock"));
+
+    let xdg = resolve_socket_path_from(
+        None,
+        Some(PathBuf::from("/run/user/1000")),
+        Some(PathBuf::from("/var/tmp")),
+        "1000",
+    );
+    assert_eq!(xdg, PathBuf::from("/run/user/1000/ox/statusline.sock"));
+
+    let tmp = resolve_socket_path_from(
+        Some(PathBuf::new()),
+        None,
+        Some(PathBuf::from("/var/tmp")),
+        "501",
+    );
+    assert_eq!(tmp, PathBuf::from("/var/tmp/ox-501/statusline.sock"));
+
+    let fallback = resolve_socket_path_from(None, None, None, "501");
+    assert_eq!(fallback, PathBuf::from("/tmp/ox-501/statusline.sock"));
+}
+
+#[test]
+fn width_only_change_detects_pure_resize() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let a = app.statusline_input(80);
+    let b = app.statusline_input(100);
+    assert!(is_width_only_change(&a, &b));
+    assert!(!is_width_only_change(&a, &a));
+
+    app.set_expanded(true);
+    let c = app.statusline_input(100);
+    assert!(!is_width_only_change(&a, &c));
+}
+
+#[tokio::test]
+async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
+    let disabled = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::disabled());
+    let mut refresher = StatuslineRefresher::new();
+    refresher.poll_refresh(&disabled, 80);
+    assert!(!refresher.in_flight);
+    assert!(refresher.debounce_deadline().is_none());
+
+    let cmd = vec!["sh".into(), "-c".into(), "printf 'ok'".into()];
+    let mut app =
+        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(cmd));
+    refresher.poll_refresh(&app, 80);
+    assert!(refresher.in_flight);
+    assert!(refresher.debounce_deadline().is_none());
+
+    refresher.poll_refresh(&app, 80);
+    assert!(refresher.pending_input.is_none());
+
+    refresher.poll_refresh(&app, 100);
+    assert!(refresher.debounce_deadline().is_some());
+    refresher.poll_refresh(&app, 100);
+    assert!(refresher.debounce_deadline().is_some());
+
+    refresher.flush_resize_debounce();
+    assert!(refresher.debounce_deadline().is_none());
+    assert!(refresher.pending_input.is_some());
+
+    refresher.poll_refresh(&app, 100);
+    assert!(refresher.pending_input.is_some());
+
+    let first = refresher.result_rx.recv().await.expect("first result");
+    assert_eq!(first.len(), 1);
+    refresher.complete_in_flight();
+    assert!(refresher.in_flight);
+    let second = refresher.result_rx.recv().await.expect("second result");
+    assert_eq!(second.len(), 1);
+    refresher.complete_in_flight();
+    assert!(!refresher.in_flight);
+
+    refresher.flush_resize_debounce();
+    assert!(!refresher.in_flight);
+
+    app.set_expanded(true);
+    refresher.poll_refresh(&app, 120);
+    assert!(refresher.in_flight);
+    _ = refresher.result_rx.recv().await;
+    refresher.complete_in_flight();
+
+    refresher.poll_refresh(&app, 140);
+    assert!(refresher.debounce_deadline().is_some());
+    refresher.flush_resize_debounce();
+    assert!(refresher.in_flight);
+    _ = refresher.result_rx.recv().await;
+    refresher.complete_in_flight();
+
+    let (closed_tx, closed_rx) = mpsc::unbounded_channel();
+    drop(closed_rx);
+    refresher.worker_tx = Some(closed_tx);
+    let default_app = App::new("gemini-4-hydrogen");
+    refresher.poll_refresh(&default_app, 80);
+    assert!(refresher.in_flight);
+    _ = refresher.result_rx.recv().await;
+    refresher.complete_in_flight();
+}
+
+#[tokio::test]
+async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("statusline.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+
+    let server = tokio::spawn(async move {
+        let (stream1, _) = listener.accept().await.expect("accept client 1");
+        let (r1, mut w1) = stream1.into_split();
+        let mut r1 = BufReader::new(r1);
+        let req1 = read_line(&mut r1).await.expect("read req 1").expect("eof");
+        assert!(req1.contains("\"render\""));
+        write_message(
+            &mut w1,
+            &Response::ok(
+                1,
+                json!({ "lines": [concat!("\x1b[32m", "from-socket\x1b[0m")] }),
+            ),
+        )
+        .await
+        .expect("write resp 1");
+        drop((r1, w1));
+
+        let (stream2, _) = listener.accept().await.expect("accept client 2");
+        let (r2, mut w2) = stream2.into_split();
+        let mut r2 = BufReader::new(r2);
+        let req2_line = read_line(&mut r2).await.expect("read req 2").expect("eof");
+        let req2: ox_jsonrpc::Request = serde_json::from_str(&req2_line).expect("parse req 2");
+        write_message(
+            &mut w2,
+            &Response::ok(
+                req2.id.expect("req 2 id"),
+                json!({ "lines": ["reconnected"] }),
+            ),
+        )
+        .await
+        .expect("write resp 2");
+        drop((r2, w2));
+
+        let (_stalled1, _) = listener.accept().await.expect("accept stalled 1");
+        let (_stalled2, _) = listener.accept().await.expect("accept stalled 2");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    });
+
+    let app = App::new("gemini-4-hydrogen");
+    let input = app.statusline_input(80);
+    let mut transport: Option<PluginTransport> = None;
+    let mut next_id = 1_u64;
+    let mut binary_missing = false;
+
+    let sock_for_connect = sock_path.clone();
+    let connect = || {
+        let path = sock_for_connect.clone();
+        async move {
+            (
+                tokio::net::UnixStream::connect(&path)
+                    .await
+                    .ok()
+                    .map(unix_transport),
+                false,
+            )
+        }
+    };
+
+    let first = render_with_reconnect_using(
+        &mut transport,
+        &mut next_id,
+        &mut binary_missing,
+        &input,
+        Duration::from_secs(2),
+        connect,
+    )
+    .await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(line_text(&first[0]), "from-socket");
+
+    let second = render_with_reconnect_using(
+        &mut transport,
+        &mut next_id,
+        &mut binary_missing,
+        &input,
+        Duration::from_secs(2),
+        connect,
+    )
+    .await;
+    assert_eq!(second.len(), 1);
+    assert_eq!(line_text(&second[0]), "reconnected");
+
+    transport = None;
+    let timed_out = render_with_reconnect_using(
+        &mut transport,
+        &mut next_id,
+        &mut binary_missing,
+        &input,
+        Duration::from_millis(50),
+        connect,
+    )
+    .await;
+    assert_eq!(timed_out.len(), 0);
+    assert!(transport.is_none());
+
+    server.await.expect("server task finished");
+}
+
+#[tokio::test]
+async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_binary() {
+    let dir = TempDir::new().expect("tempdir");
+    let app = App::new("gemini-4-hydrogen");
+    let input = app.statusline_input(80);
+
+    let mut missing = false;
+    let absent_sock = dir.path().join("absent.sock");
+    let none = connect_transport_with(&absent_sock, || None, &mut missing).await;
+    assert!(none.is_none());
+    assert!(missing);
+
+    let stdio_script = write_executable_script(
+        &dir,
+        "mock-statusline",
+        indoc! {r#"
+            #!/bin/sh
+            if [ "$1" = "--socket" ]; then exit 1; fi
+            read line
+            printf '{"jsonrpc":"2.0","id":1,"result":{"lines":["from-stdio"]}}\n'
+        "#},
+    );
+
+    let mut missing_flag = false;
+    let mut fallback = connect_transport_with(
+        &absent_sock,
+        || Some(stdio_script.clone()),
+        &mut missing_flag,
+    )
+    .await
+    .expect("fallback stdio transport");
+    assert!(!missing_flag);
+    let output = fallback.render(1, &input).await.expect("stdio render");
+    assert_eq!(output.lines, vec!["from-stdio"]);
+
+    let non_socket = dir.path().join("not-a-socket");
+    fs::write(&non_socket, "plain").expect("write non-socket file");
+    let mut non_sock_missing = false;
+    let direct_fallback = connect_transport_with(
+        &non_socket,
+        || Some(stdio_script.clone()),
+        &mut non_sock_missing,
+    )
+    .await;
+    assert!(direct_fallback.is_some());
+    assert!(!non_sock_missing);
+
+    let mut non_sock_absent = false;
+    let none_non_sock = connect_transport_with(&non_socket, || None, &mut non_sock_absent).await;
+    assert!(none_non_sock.is_none());
+    assert!(non_sock_absent);
+
+    let direct_stdio = spawn_stdio_transport(&stdio_script);
+    assert!(direct_stdio.is_some());
+}

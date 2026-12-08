@@ -67,13 +67,3 @@ pub use style::theme::{
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::version;
-
-    #[test]
-    fn version_returns_package_version() {
-        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
-    }
-}

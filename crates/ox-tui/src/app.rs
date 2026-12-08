@@ -2,7 +2,9 @@
 
 mod dispatch;
 mod events;
+mod mouse;
 mod resume;
+mod rewind;
 mod types;
 
 use std::cell::{Cell, RefCell};
@@ -84,6 +86,13 @@ struct ComposerState {
     history_draft: Option<String>,
     active_trigger: Option<ActiveTrigger>,
     cached_trigger_files: Option<Vec<String>>,
+}
+
+impl ComposerState {
+    fn clear_trigger(&mut self) {
+        self.active_trigger = None;
+        self.cached_trigger_files = None;
+    }
 }
 
 /// Statusline configuration and cached pre-parsed ANSI lines.
@@ -226,7 +235,7 @@ impl App {
         self
     }
 
-    /// Attaches a shared [`StateStore`] for recording turn usage and serving `/stats`.
+    /// Attaches a shared [`StateStore`] for recording turn usage and persisting hint dismissals.
     #[must_use]
     pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
         if let Ok(guard) = store.lock() {
@@ -553,8 +562,7 @@ impl App {
         self.composer.paste_store.clear();
         self.composer.history_index = None;
         self.composer.history_draft = None;
-        self.composer.active_trigger = None;
-        self.composer.cached_trigger_files = None;
+        self.composer.clear_trigger();
     }
 
     /// Returns the currently staged file attachments awaiting submission.

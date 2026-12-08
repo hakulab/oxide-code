@@ -10,7 +10,6 @@ use std::sync::Arc;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
-pub use self::builtins::format_usage_summary_markdown;
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
@@ -73,42 +72,6 @@ pub struct CommandContext<'a> {
     pub now_secs: u64,
 }
 
-/// Time window for `/stats` usage queries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatsRange {
-    /// Past 24 hours.
-    Day,
-    /// Past 7 days.
-    Week,
-    /// Past 30 days.
-    Month,
-    /// All recorded history.
-    All,
-}
-
-impl StatsRange {
-    /// Returns a human-readable heading label for this range.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Day => "Last 24 hours",
-            Self::Week => "Last 7 days",
-            Self::Month => "Last 30 days",
-            Self::All => "All time",
-        }
-    }
-
-    /// Returns the inclusive lower bound timestamp in Unix epoch milliseconds relative to `now_ms`.
-    pub const fn since_ms(self, now_ms: i64) -> Option<i64> {
-        const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
-        match self {
-            Self::Day => Some(now_ms.saturating_sub(MS_PER_DAY)),
-            Self::Week => Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
-            Self::Month => Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
-            Self::All => None,
-        }
-    }
-}
-
 /// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
@@ -118,8 +81,6 @@ pub enum CommandEffect {
     ClearTranscript,
     /// Redraw the screen and hide earlier turns, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
-    /// Query and display usage statistics for the selected time window.
-    ShowStats(StatsRange),
     /// Open the searchable command palette overlay.
     OpenPalette,
     /// Open the fullscreen searchable session picker, or switch directly to `Some(session_id)`.
@@ -234,9 +195,9 @@ impl CommandRegistry {
 
     /// Registers slash commands advertised by active plugins.
     ///
-    /// Protected core built-ins and aliases cannot be shadowed. Non-protected built-ins such as
-    /// `/stats` and skill commands can be overridden by a plugin, and the first plugin advertising
-    /// a given command name wins. Returns the number of newly registered plugin commands.
+    /// Protected core built-ins and aliases cannot be shadowed. Skill commands can be overridden
+    /// by a plugin, and the first plugin advertising a given command name wins. Returns the number
+    /// of newly registered plugin commands.
     pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
         let mut registered = 0;
         for client in plugins {
