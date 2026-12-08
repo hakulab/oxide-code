@@ -8,6 +8,7 @@ cwebp
 Deque
 devkit
 direnv
+doas
 envrc
 esac
 esbuild
@@ -17,6 +18,7 @@ ftyp
 Ghostty
 hakula
 hakulattic
+idna
 indoc
 isom
 kbytes
@@ -31,10 +33,13 @@ nixfmt
 nixos
 nixpkgs
 nocapture
+nohup
 noindex
+NTFS
 openpty
 osascript
 oxalica
+pkexec
 pkgs
 pname
 Popen
@@ -59,10 +64,12 @@ taplo
 TIOCSWINSZ
 tomllib
 tspan
+unanalyzable
 unpoisoned
 usize
 WakaTime
 webp
+webpki
 workerd
 xclip
 xhigh
