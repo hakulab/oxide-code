@@ -4,11 +4,11 @@ use futures_util::StreamExt as _;
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::super::{Agent, AgentConfig, AgentEvent};
-use crate::client::{ResponseEvent, StopReason, Wire};
+use super::super::AgentEvent;
+use super::{AgentTestBuilder, scripted_wire, text_turn, tool_turn};
+use crate::client::Wire;
 use crate::message::Message;
-use crate::test_support::ScriptedWire;
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::ToolRegistry;
 
 fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillRegistry> {
     for (subdir, contents) in [
@@ -82,50 +82,20 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
         &skills,
     ))));
 
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_0".into(),
-                name: "load_skill".into(),
-                arguments: json!({ "name": "manual-first" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_1".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "lib.rs" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_2".into(),
-                name: "read".into(),
-                arguments: json!({ "path": "lib.rs" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("done".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+    let wire = scripted_wire(vec![
+        tool_turn("call_0", "load_skill", json!({ "name": "manual-first" })),
+        tool_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        tool_turn("call_2", "read", json!({ "path": "lib.rs" })),
+        text_turn("done"),
+    ]);
 
-    let mut config = AgentConfig::new("claude-sonnet-5-5");
-    config.system = Some("Base system.".into());
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(registry),
-        ToolContext::new(dir.path()),
-        config,
-    )
-    .with_skills(skills);
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(registry)
+        .model("claude-sonnet-5-5")
+        .system("Base system.")
+        .build()
+        .with_skills(skills);
 
     let events: Vec<AgentEvent> = agent
         .run(vec![Message::user("check lib.rs")])

@@ -5,14 +5,11 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::super::{
-    Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode, steering_channel,
-};
-use super::GatedStreamWire;
+use super::super::{AgentEvent, AgentStopReason, SteeringMode, steering_channel};
+use super::{AgentTestBuilder, GatedStreamWire, scripted_wire, text_turn, tool_turn};
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::message::Message;
 use crate::session::SessionStore;
-use crate::test_support::ScriptedWire;
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
@@ -27,29 +24,21 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
         .create_session("session-1", "Steering", "claude-sonnet-5-5", "/work")
         .expect("create session");
 
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_1".into(),
-                name: "write".into(),
-                arguments: json!({ "path": "note.txt", "content": "hi" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta("Steered reply.".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+    let wire = scripted_wire(vec![
+        tool_turn(
+            "call_1",
+            "write",
+            json!({ "path": "note.txt", "content": "hi" }),
+        ),
+        text_turn("Steered reply."),
+    ]);
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    )
-    .with_session(Arc::clone(&store), "session-1");
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .default_tools()
+        .model("claude-sonnet-5-5")
+        .build()
+        .with_session(Arc::clone(&store), "session-1");
 
     let (tx, rx) = steering_channel();
     assert!(!tx.is_closed());
@@ -130,28 +119,15 @@ async fn steering_pre_completion_cases() {
 
     for case in cases {
         let dir = tempdir().expect("create tempdir");
-        let turns = case
-            .replies
-            .iter()
-            .map(|text| {
-                Ok(vec![
-                    Ok(ResponseEvent::TextDelta((*text).into())),
-                    Ok(ResponseEvent::Done(StopReason::EndTurn)),
-                ])
-            })
-            .collect();
-        let wire = Arc::new(ScriptedWire::new(turns));
+        let wire = scripted_wire(case.replies.iter().map(|text| text_turn(text)).collect());
 
-        let mut config = AgentConfig::new("claude-sonnet-5-5");
+        let mut builder = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .model("claude-sonnet-5-5");
         if let Some(limit) = case.max_turns {
-            config.max_turns = limit;
+            builder = builder.max_turns(limit);
         }
-        let agent = Agent::new(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            Arc::new(ToolRegistry::new()),
-            ToolContext::new(dir.path()),
-            config,
-        );
+        let agent = builder.build();
 
         let (tx, rx) = steering_channel();
         for msg in case.queued {
@@ -216,26 +192,19 @@ async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
         .create_session("session-1", "Max turns", "claude-sonnet-5-5", "/work")
         .expect("create session");
 
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": "note.txt", "content": "hi" }),
-            thought_signature: None,
-        }),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ])]));
+    let wire = scripted_wire(vec![tool_turn(
+        "call_1",
+        "write",
+        json!({ "path": "note.txt", "content": "hi" }),
+    )]);
 
-    let mut config = AgentConfig::new("claude-sonnet-5-5");
-    config.max_turns = 1;
-
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        config,
-    )
-    .with_session(Arc::clone(&store), "session-1");
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .default_tools()
+        .model("claude-sonnet-5-5")
+        .max_turns(1)
+        .build()
+        .with_session(Arc::clone(&store), "session-1");
 
     let (tx, rx) = steering_channel();
     tx.send("Should not be injected on max turns", SteeringMode::Queue)
@@ -276,22 +245,17 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
         SessionStore::open_in_memory().expect("open in-memory store"),
     ));
 
-    let tool_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": "note.txt", "content": "hi" }),
-            thought_signature: None,
-        }),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ])]));
-    let tool_agent = Agent::new(
-        Arc::clone(&tool_wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    )
-    .with_session(Arc::clone(&store), "missing-session");
+    let tool_wire = scripted_wire(vec![tool_turn(
+        "call_1",
+        "write",
+        json!({ "path": "note.txt", "content": "hi" }),
+    )]);
+    let tool_agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&tool_wire) as Arc<dyn Wire>)
+        .default_tools()
+        .model("claude-sonnet-5-5")
+        .build()
+        .with_session(Arc::clone(&store), "missing-session");
 
     let (tx, rx) = steering_channel();
     tx.send("persist at tool boundary", SteeringMode::Queue)
@@ -317,17 +281,12 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     );
     assert_eq!(tool_wire.recorded_requests().len(), 1);
 
-    let completion_wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::TextDelta("First answer.".into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ])]));
-    let completion_agent = Agent::new(
-        Arc::clone(&completion_wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    )
-    .with_session(store, "missing-session");
+    let completion_wire = scripted_wire(vec![text_turn("First answer.")]);
+    let completion_agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&completion_wire) as Arc<dyn Wire>)
+        .model("claude-sonnet-5-5")
+        .build()
+        .with_session(store, "missing-session");
 
     let (tx, rx) = steering_channel();
     tx.send("persist before completion", SteeringMode::Queue)
@@ -396,12 +355,10 @@ async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_ne
         Arc::clone(&first_chunk_sent),
     ));
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("claude-sonnet-5-5")
+        .build();
 
     let (tx, rx) = steering_channel();
     let tx_clone = tx.clone();
@@ -474,12 +431,11 @@ async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
         Arc::clone(&first_chunk_sent),
     ));
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::with_defaults()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .default_tools()
+        .model("claude-sonnet-5-5")
+        .build();
 
     let (tx, rx) = steering_channel();
     let tx_clone = tx.clone();
@@ -524,8 +480,8 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
         started: Arc::clone(&started),
     }));
 
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
+    let wire = scripted_wire(vec![
+        vec![
             Ok(ResponseEvent::ToolCall {
                 id: "call_1".into(),
                 name: "blocking_tool".into(),
@@ -539,21 +495,15 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
                 thought_signature: None,
             }),
             Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(vec![
-            Ok(ResponseEvent::TextDelta(
-                "Recovered after interrupt.".into(),
-            )),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ]),
-    ]));
+        ],
+        text_turn("Recovered after interrupt."),
+    ]);
 
-    let agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(tools),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("claude-sonnet-5-5"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .model("claude-sonnet-5-5")
+        .build();
 
     let (tx, rx) = steering_channel();
     let tx_clone = tx.clone();

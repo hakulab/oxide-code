@@ -6,14 +6,13 @@ use serde_json::json;
 use tempfile::{TempDir, tempdir};
 
 use super::super::{Agent, AgentConfig, AgentEvent};
-use super::{empty_agent, seeded_session_store};
+use super::{AgentTestBuilder, empty_agent, scripted_wire, seeded_session_store, text_turn};
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::SessionStore;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
 #[tokio::test]
 async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_plugin() {
@@ -42,16 +41,14 @@ async fn manual_compact_persists_refreshes_system_and_falls_back_from_failing_pl
     let mut cfg = AgentConfig::new("mock-model");
     cfg.compaction.keep_recent_tokens = 0;
 
-    let mut agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        cfg,
-    )
-    .with_session(Arc::clone(&store), "session-compact")
-    .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
-    .with_system_refresher(Arc::new(|| Some("refreshed system".into())))
-    .with_history(history);
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .config(cfg)
+        .build()
+        .with_session(Arc::clone(&store), "session-compact")
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
+        .with_system_refresher(Arc::new(|| Some("refreshed system".into())))
+        .with_history(history);
 
     let outcome = agent
         .compact(CompactionTrigger::Manual, Some("focus on goal"))
@@ -148,12 +145,11 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
     {
         let dir = tempdir().expect("create tempdir");
         let wire = scripted_wire(turns);
-        let mut agent = Agent::new(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            Arc::new(ToolRegistry::with_defaults()),
-            ToolContext::new(dir.path()),
-            auto_compact_config(enabled, pct),
-        );
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .default_tools()
+            .config(auto_compact_config(enabled, pct))
+            .build();
         if refresh_system {
             agent = agent.with_system_refresher(Arc::new(|| Some("fresh-sys".into())));
         }
@@ -221,14 +217,12 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
         .unwrap();
     assert_eq!(initial_active.len(), 2);
 
-    let mut agent = Agent::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        cfg,
-    )
-    .with_session(Arc::clone(&store), "session-inc")
-    .with_history(initial_active);
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .config(cfg)
+        .build()
+        .with_session(Arc::clone(&store), "session-inc")
+        .with_history(initial_active);
 
     // Active history is [prev_summary, u1], so cut = 1 (compacted_prefix_len == 1).
     let outcome = agent
@@ -301,17 +295,6 @@ fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_fro
         .unwrap();
     assert_eq!(agent.history, expected);
     assert_eq!(agent.history, vec![Message::user("u0")]);
-}
-
-fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
-    Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))
-}
-
-fn text_turn(text: &str) -> Vec<Result<ResponseEvent, ClientError>> {
-    vec![
-        Ok(ResponseEvent::TextDelta(text.into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ]
 }
 
 fn high_usage_write_turn(path: &str) -> Vec<Result<ResponseEvent, ClientError>> {
