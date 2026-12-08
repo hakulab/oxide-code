@@ -9,7 +9,7 @@ The `oxide-code` workspace ships four official plugins under `plugins/`, each bu
 | ----------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`              |
 | MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections |
-| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Overrides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                       |
+| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                        |
 | Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines (`pill`, `plain`, `powerline`) via a shared Unix-socket daemon or stdio  |
 
 ## Installing and Locating Binaries
@@ -26,17 +26,7 @@ The compiled binaries are written to `target/release/ox-plugin-compaction`, `tar
 
 ### Installing with Nix
 
-The repository flake bundles all four official plugins with `ox` in `packages.<system>.default` and also exports `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-statusline` individually under `packages.<system>` and `overlays.default`. In Home Manager, `programs.oxide-code.enable = true` installs all four official plugins by default, and individual plugins can be disabled with `defaultPlugins.<name> = false` (`compaction`, `mcp`, `stats`, or `statusline`):
-
-```nix
-programs.oxide-code = {
-  enable = true;
-  defaultPlugins.stats = false;
-  defaultPlugins.statusline = false;
-};
-```
-
-See the [Nix](../../guides/nix.md) guide for flake, overlay, and Home Manager setup.
+The repository flake bundles all four official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide](../../guides/nix.md) for flake, overlay, and Home Manager setup.
 
 ## Auto-Enablement and Configuration
 
@@ -83,11 +73,11 @@ name = "mcp"
 command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
 
-Inline `[[plugins]].config` tables are merged on top of `--config` during `initialize`. See [MCP Plugin](mcp-plugin.md) and the [`ox-plugin-mcp` README](../../../plugins/ox-plugin-mcp/README.md) for CLI flags, configuration schemas, deferred tool discovery, and Unix-socket IPC.
+Inline `[[plugins]].config` tables are merged on top of `--config` during `initialize`. See [MCP Plugin](mcp-plugin.md) for CLI flags, configuration schemas, deferred tool discovery, and Unix-socket IPC.
 
 ### `ox-plugin-stats`
 
-Overrides the built-in `/stats` slash command by opening the host SQLite state database in read-only mode, aggregating rows from `usage_events`, and rendering a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost. It also advertises a static contextual TUI hint (`stats_command`) reminding users about `/stats`.
+Provides the `/stats` slash command by opening the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`, returning an empty summary when the database file does not exist), aggregating rows from `usage_events`, and rendering a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost (ordered by turns descending, then model name ascending, followed by a total row). It also advertises a static contextual TUI hint (`stats_command`) reminding users about `/stats`.
 
 `ox-plugin-stats` is auto-enabled whenever installed. To disable it:
 
@@ -102,9 +92,10 @@ enabled = false
 1. `context.state_db_path` passed in `command/invoke`.
 2. `state_db_path` passed in `initialize`.
 3. The `OX_STATE_DB` environment variable.
-4. `$XDG_STATE_HOME/ox/state.db` (or `$HOME/.local/state/ox/state.db`).
+4. `$XDG_STATE_HOME/ox/state.db`.
+5. `$HOME/.local/state/ox/state.db`.
 
-Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`). See the [`ox-plugin-stats` README](../../../plugins/ox-plugin-stats/README.md) for crate and JSON-RPC details.
+Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`). See [Plugin Protocol](plugin-protocol.md) for the `initialize`, `command/list`, `command/invoke`, and `shutdown` RPC schemas.
 
 ### `ox-plugin-compaction`
 
@@ -118,13 +109,13 @@ name = "compaction"
 config = { max_tokens = 2048 }
 ```
 
-`ox-plugin-compaction` accepts no CLI flags and one optional `[[plugins]].config` field (`max_tokens`, forwarded in `host/complete` requests). See [Compaction](../core/compaction.md) for triggers, safe cut points, and session boundaries, and the [`ox-plugin-compaction` README](../../../plugins/ox-plugin-compaction/README.md) for prompt resolution and RPC details.
+`ox-plugin-compaction` accepts no CLI flags and one optional `[[plugins]].config` field (`max_tokens`, forwarded in `host/complete` requests). See [Compaction](../core/compaction.md) for triggers, safe cut points, prompt resolution, and session boundaries, and [Plugin Protocol](plugin-protocol.md#compactioncompact) for RPC details.
 
 ### `ox-plugin-statusline`
 
 Renders the TUI status bar out of process as a shared Unix-socket daemon (falling back to a private stdio child process) supporting `pill`, `plain`, and `powerline` styles, built-in segments, and cached `{ command = [...] }` segments.
 
-Unlike the `ox-core` plugins above, `ox-plugin-statusline` is configured under `[statusline]` in `config.toml` and launched directly by `ox-tui`. Set `[statusline].enabled = false` to hide the status bar, or set `[statusline].command` to run a one-shot external command. See [Statusline](../tui/statusline.md) for layout and styling options, and the [`ox-plugin-statusline` README](../../../plugins/ox-plugin-statusline/README.md) for standalone CLI flags and `render` RPC details.
+Unlike the `ox-core` plugins above, `ox-plugin-statusline` is configured under `[statusline]` in `config.toml` and launched directly by `ox-tui`. Set `[statusline].enabled = false` to hide the status bar, or set `[statusline].command` to run a one-shot external command. See [Statusline](../tui/statusline.md) for layout, styling, standalone CLI flags, and `render` RPC details.
 
 ## Writing Custom Plugins
 

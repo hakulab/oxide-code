@@ -22,7 +22,7 @@ In-module `#[cfg(test)]` tests cover:
 Formatted text, terminal frame, and SVG outputs use [`insta`](https://insta.rs/) snapshots:
 
 - **Running and updating**: `cargo test` checks snapshots in place and fails on drift. Review and accept intentional updates interactively with `cargo insta review`, or overwrite in bulk with `INSTA_UPDATE=always cargo test`.
-- **Snapshot boundaries**: Use file `.snap` snapshots for multi-line TUI frames and SVG documents, and inline `@"..."` snapshots for concise CLI outputs. Keep behavioral, state-machine, cursor, hit-map, and style/color assertions explicit.
+- **Snapshot boundaries**: Use file `.snap` snapshots for multi-line TUI frames and SVG documents, and inline `@"..."` snapshots for concise CLI outputs. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
 - **Determinism**: Pin terminal dimensions, use neutral synthetic paths, and avoid live wall-clock timestamps or host environment variables in snapshotted output.
 
 ## Layer 2: Offline Integration Tests

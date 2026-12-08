@@ -3,15 +3,15 @@ title: Statusline
 description: Bundled ox-plugin-statusline daemon, configurable segments and styles, and one-shot external command mode.
 ---
 
-The `ox` TUI delegates statusline rendering out of process to the bundled [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal, and if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well. See the [`ox-plugin-statusline` README](../../../plugins/ox-plugin-statusline/README.md) for standalone CLI flags and `render` RPC details.
+The `ox` TUI delegates statusline rendering out of process to the bundled [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal, and if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
 
 ## Shared Daemon Architecture
 
-`ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket rather than spawning one plugin process per terminal:
+`ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket across all terminals:
 
-- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache for command segments such as `git branch`.
-- **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients.
-- **Socket path resolution**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`.
+- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments such as `git branch`.
+- **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients, unlinking the socket file on exit.
+- **Socket path and permissions**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`. Missing parent directories are created with `0o700` permissions and the socket is bound with `0o600`. If a live daemon already owns the socket, a newly launched daemon exits cleanly. Stale socket files are removed before binding, while non-socket paths fail with an error.
 - **Automatic fallback**: If the Unix socket is unavailable, `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
 
 ## Bundled Plugin Configuration
@@ -107,3 +107,23 @@ command = ["my-statusline", "--compact"]
 ```
 
 Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
+
+## Plugin CLI and RPC
+
+Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-RPC 2.0 server loop.
+
+| Flag              | Value  | Description                                                                        |
+| ----------------- | ------ | ---------------------------------------------------------------------------------- |
+| `--once`          | None   | Read one `StatusLineInput` JSON object from stdin, write rendered lines, and exit. |
+| `--socket`        | `PATH` | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`.                       |
+| `--idle-timeout`  | `SECS` | Idle exit timeout in seconds for `--socket` mode (default `30`).                   |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit.                                      |
+
+`--once` and `--socket` are mutually exclusive, and `--idle-timeout` requires `--socket`.
+
+`ox-plugin-statusline` does not use an `initialize` handshake and handles two JSON-RPC methods:
+
+| Method     | Description                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| `render`   | Accepts a `StatusLineInput` payload and returns `{ lines }` containing ANSI SGR-styled status bar lines. |
+| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`.     |

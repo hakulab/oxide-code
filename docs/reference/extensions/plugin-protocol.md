@@ -21,7 +21,7 @@ config = { mode = "strict", retries = 3 }
 | Field        | Type                  | Default  | Description                                                                                           |
 | ------------ | --------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
 | `name`       | `string`              | Required | Human-readable plugin name                                                                            |
-| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins; optional for overrides) |
+| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins, optional for overrides) |
 | `enabled`    | `boolean`             | `true`   | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)   |
 | `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds                                                                   |
 | `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                     |
@@ -31,12 +31,12 @@ config = { mode = "strict", retries = 3 }
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted). The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted), and `state_db_path` is included when the host uses a file-backed SQLite state database. The plugin responds with its `PluginManifest`.
 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"config":{"mode":"strict"}}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"config":{"mode":"strict"},"state_db_path":"/home/user/.local/state/ox/state.db"}}
 ```
 
 Response:
@@ -49,34 +49,21 @@ Response:
     "name": "example",
     "version": "0.1.0",
     "tools": [
-      {
-        "name": "example_tool",
-        "description": "Run an example action",
-        "input_schema": {"type": "object"},
-        "deferred": false
-      }
+      {"name": "example_tool", "description": "Run an example action", "input_schema": {"type": "object"}, "deferred": false}
     ],
     "commands": [
-      {
-        "name": "example",
-        "description": "Run example command",
-        "default_keybinding": "ctrl+e"
-      }
+      {"name": "example", "description": "Run example command", "default_keybinding": "ctrl+e"}
     ],
     "hooks": [
-      {
-        "event": "PreToolUse",
-        "matcher": "bash",
-        "on_error": "allow"
-      }
+      {"event": "PreToolUse", "matcher": "bash", "on_error": "allow"}
     ],
     "prompt_sections": [
-      {
-        "name": "example_guidelines",
-        "content": "Follow example plugin conventions."
-      }
+      {"name": "example_guidelines", "content": "Follow example plugin conventions."}
     ],
     "attachment_converters": ["application/pdf", "video/*"],
+    "hints": [
+      {"id": "example_tip", "text": "Run /example for quick actions", "priority": 10}
+    ],
     "compaction": true
   }
 }

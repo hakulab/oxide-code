@@ -137,7 +137,7 @@ When mouse capture is enabled (the default), left-clicking and scrolling work ac
 | `/resume`                | Click scope badge                     | Toggle between the current working directory and all projects |
 | `/resume`                | Click footer action                   | Run the clicked footer action                                 |
 
-Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under `[input.mouse]` in `config.toml` to disable mouse capture completely.
+Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`](tui.md#tuiinputmouse) in `config.toml` to disable mouse capture completely.
 
 ## Customizing Keybindings
 

@@ -64,10 +64,10 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 #### `[tui.input.mouse]`
 
-| Field          | Type      | Default | Description                                                                 |
-| -------------- | --------- | ------- | --------------------------------------------------------------------------- |
-| `capture`      | `boolean` | `true`  | Enable terminal mouse capture for scroll-wheel transcript navigation        |
-| `scroll_lines` | `integer` | `3`     | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`) |
+| Field          | Type      | Default | Description                                                                  |
+| -------------- | --------- | ------- | ---------------------------------------------------------------------------- |
+| `capture`      | `boolean` | `true`  | Enable terminal mouse capture for scrolling and clicking across TUI surfaces |
+| `scroll_lines` | `integer` | `3`     | Number of transcript lines scrolled per mouse wheel tick (clamped to `≥ 1`)  |
 
 #### `[tui.input.paste]`
 
@@ -127,7 +127,7 @@ Controls contextual, rate-limited tips shown in the `hints` slot (or a transient
 
 ## Mouse Interaction
 
-While mouse capture is enabled (see [`[tui.input.mouse]`](#tuiinputmouse)), the scroll wheel scrolls the transcript and mouse wheel events are ignored while an inline overlay is open.
+While mouse capture is enabled (see [`[tui.input.mouse]`](#tuiinputmouse)), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse](keybindings.md#mouse) for the full interaction table.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 
