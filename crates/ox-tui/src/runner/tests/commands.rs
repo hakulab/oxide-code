@@ -8,18 +8,28 @@ use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger}
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginError};
 use ox_core::state::StateStore;
-use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{
-    ActiveTurn, EditorOutcome, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, format_shell_output,
-    handle_show_stats, record_turn_usage, run_local_shell_command,
+    ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
+    apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
+    copy_and_report_to, format_shell_output, handle_show_stats, record_turn_usage,
+    run_local_shell_command, spawn_clipboard_paste_with, write_file_and_report,
 };
+use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
+use crate::clipboard::ClipboardContent;
 use crate::input::command::StatsRange;
 
+fn idle_active_turn() -> ActiveTurn {
+    ActiveTurn {
+        stream: None,
+        steering: None,
+    }
+}
+
 #[test]
-fn apply_compact_result_replaces_messages_and_handles_errors() {
+fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
     let mut app = App::new("test-model").with_messages(vec![
         Message::user("first"),
         Message::assistant("reply"),
@@ -44,7 +54,7 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
         trigger: CompactionTrigger::Manual,
         compacted_prefix_len: 2,
     };
-    super::super::apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
+    apply_compact_result(&mut app, Ok((compacted_messages.clone(), outcome)));
     assert_eq!(app.messages(), compacted_messages.as_slice());
     assert_eq!(app.latest_context_tokens(), 0);
     assert_eq!(
@@ -53,14 +63,22 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
             "Compacted context (manual): 3 -> 2 messages (55 chars summary)".into()
         ))
     );
+}
 
-    super::super::apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
+#[test]
+fn apply_compact_result_reports_nothing_to_compact() {
+    let mut app = App::new("test-model");
+    apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System("Nothing to compact yet.".into()))
     );
+}
 
-    super::super::apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
+#[test]
+fn apply_compact_result_reports_compaction_failure() {
+    let mut app = App::new("test-model");
+    apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
@@ -68,12 +86,15 @@ fn apply_compact_result_replaces_messages_and_handles_errors() {
 }
 
 #[tokio::test]
-async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates_utf8() {
+async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
     let (output, code) =
         run_local_shell_command("printf 'out'; printf 'err' >&2; exit 7", None).await;
     assert_eq!(code, Some(7));
     assert_eq!(output, "out\nerr");
+}
 
+#[test]
+fn format_shell_output_truncates_on_utf8_char_boundary() {
     // Multi-byte UTF-8 char ('é' = 2 bytes) straddling the 64 KiB boundary must not emit Unicode
     // replacement characters.
     let mut payload = vec![b'a'; MAX_SHELL_OUTPUT_BYTES - 1];
@@ -84,22 +105,25 @@ async fn run_local_shell_command_merges_stderr_preserves_exit_code_and_truncates
 }
 
 #[test]
-fn record_turn_usage_and_handle_show_stats_cover_store_and_fallback() {
-    let mut no_store_app = App::new("gemini-4-hydrogen");
+fn handle_show_stats_reports_missing_state_store() {
+    let mut app = App::new("gemini-4-hydrogen");
     record_turn_usage(
-        &no_store_app,
+        &app,
         Usage {
             input_tokens: 10,
             output_tokens: 5,
             ..Usage::default()
         },
     );
-    handle_show_stats(&mut no_store_app, StatsRange::All);
+    handle_show_stats(&mut app, StatsRange::All);
     assert!(matches!(
-        no_store_app.entries().last(),
+        app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("no state store configured")
     ));
+}
 
+#[test]
+fn record_turn_usage_and_handle_show_stats_render_markdown_summary() {
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
@@ -127,7 +151,44 @@ fn record_turn_usage_and_handle_show_stats_cover_store_and_fallback() {
 }
 
 #[test]
-fn copy_and_report_to_formats_singular_plural_large_and_error() {
+fn copy_and_report_to_formats_singular_and_plural_line_counts() {
+    let mut app = App::new("test-model");
+    let mut buf = Vec::new();
+    copy_and_report_to(&mut app, &mut buf, "one line");
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Copied 1 line (8 bytes) to clipboard".into()
+        ))
+    );
+
+    buf.clear();
+    copy_and_report_to(&mut app, &mut buf, "first\nsecond");
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Copied 2 lines (12 bytes) to clipboard".into()
+        ))
+    );
+}
+
+#[test]
+fn copy_and_report_to_warns_on_large_payload() {
+    let mut app = App::new("test-model");
+    let mut buf = Vec::new();
+    let large = "x".repeat(crate::clipboard::OSC52_LARGE_PAYLOAD_BYTES + 1);
+    copy_and_report_to(&mut app, &mut buf, &large);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(format!(
+            "Copied 1 line ({} bytes) to clipboard (large payload may be truncated by terminal)",
+            large.len()
+        )))
+    );
+}
+
+#[test]
+fn copy_and_report_to_reports_writer_error() {
     struct FailingWriter;
     impl io::Write for FailingWriter {
         fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
@@ -140,37 +201,8 @@ fn copy_and_report_to_formats_singular_plural_large_and_error() {
     }
 
     let mut app = App::new("test-model");
-    let mut buf = Vec::new();
-    super::super::copy_and_report_to(&mut app, &mut buf, "one line");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Copied 1 line (8 bytes) to clipboard".into()
-        ))
-    );
-
-    buf.clear();
-    super::super::copy_and_report_to(&mut app, &mut buf, "first\nsecond");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Copied 2 lines (12 bytes) to clipboard".into()
-        ))
-    );
-
-    buf.clear();
-    let large = "x".repeat(crate::clipboard::OSC52_LARGE_PAYLOAD_BYTES + 1);
-    super::super::copy_and_report_to(&mut app, &mut buf, &large);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(format!(
-            "Copied 1 line ({} bytes) to clipboard (large payload may be truncated by terminal)",
-            large.len()
-        )))
-    );
-
     let mut failing = FailingWriter;
-    super::super::copy_and_report_to(&mut app, &mut failing, "hello");
+    copy_and_report_to(&mut app, &mut failing, "hello");
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
@@ -185,7 +217,7 @@ fn write_file_and_report_creates_parents_and_reports_counts() {
     let path = dir.path().join("nested").join("export.md");
     let mut app = App::new("test-model");
 
-    super::super::write_file_and_report(&mut app, &path, "line 1\nline 2\n");
+    write_file_and_report(&mut app, &path, "line 1\nline 2\n");
     assert_eq!(
         std::fs::read_to_string(&path).expect("read exported file"),
         "line 1\nline 2\n"
@@ -200,36 +232,13 @@ fn write_file_and_report_creates_parents_and_reports_counts() {
 }
 
 #[test]
-fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
+fn apply_plugin_command_outcome_appends_markdown_entry() {
     let mut app = App::new("test-model");
-    let mut active_turn = ActiveTurn {
-        stream: None,
-        steering: None,
-    };
-    let mut started = Vec::new();
-    let mut handlers = LoopHandlers {
-        start_turn: |messages: Vec<Message>, _rx: SteeringReceiver| {
-            started.push(messages);
-            Box::pin(futures_util::stream::empty()) as AgentEventStream
-        },
-        on_rewind: |_: usize, _: &[Message]| Ok::<(), String>(()),
-        open_editor: |_: &mut Terminal<TestBackend>, _: &str| {
-            Ok::<_, anyhow::Error>(EditorOutcome::Updated(String::new()))
-        },
-        fork_session: |_: Option<usize>| {
-            Ok::<Option<(String, Option<Vec<Message>>)>, anyhow::Error>(None)
-        },
-        switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
-            anyhow::bail!("no session store configured")
-        },
-        on_compact: |_: Option<String>, _: Vec<Message>| {
-            Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
-                as super::super::CompactFuture<'_>
-        },
-    };
+    let mut active_turn = idle_active_turn();
+    let mut handlers = noop_loop_handlers::<TestBackend>();
 
-    super::super::apply_plugin_command_outcome(
-        super::super::PluginCommandOutcome {
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
             result: Ok(PluginCommandOutput {
@@ -246,9 +255,16 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         app.entries().last(),
         Some(&TranscriptEntry::Markdown("## Custom Stats".into()))
     );
+}
 
-    super::super::apply_plugin_command_outcome(
-        super::super::PluginCommandOutcome {
+#[test]
+fn apply_plugin_command_outcome_appends_system_entry() {
+    let mut app = App::new("test-model");
+    let mut active_turn = idle_active_turn();
+    let mut handlers = noop_loop_handlers::<TestBackend>();
+
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
             result: Ok(PluginCommandOutput {
@@ -265,9 +281,16 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         app.entries().last(),
         Some(&TranscriptEntry::System("done".into()))
     );
+}
 
-    super::super::apply_plugin_command_outcome(
-        super::super::PluginCommandOutcome {
+#[test]
+fn apply_plugin_command_outcome_reports_plugin_error() {
+    let mut app = App::new("test-model");
+    let mut active_turn = idle_active_turn();
+    let mut handlers = noop_loop_handlers::<TestBackend>();
+
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
             result: Err(PluginError::Closed),
@@ -280,9 +303,23 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("plugin `ox-stats` command `/stats` failed")
     ));
+}
 
-    super::super::apply_plugin_command_outcome(
-        super::super::PluginCommandOutcome {
+#[test]
+fn apply_plugin_command_outcome_starts_prompt_turn() {
+    let mut app = App::new("test-model");
+    let mut active_turn = idle_active_turn();
+    let mut started = Vec::new();
+    let mut handlers = LoopHandlers {
+        start_turn: Box::new(|messages: Vec<Message>, _rx: SteeringReceiver| {
+            started.push(messages);
+            Box::pin(futures_util::stream::empty()) as AgentEventStream
+        }) as _,
+        ..noop_loop_handlers::<TestBackend>()
+    };
+
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
             plugin: "ox-prompts".into(),
             command: "review".into(),
             result: Ok(PluginCommandOutput {
@@ -295,33 +332,39 @@ fn apply_plugin_command_outcome_handles_markdown_system_prompt_and_error() {
         &mut active_turn,
         &mut handlers,
     );
+    drop(handlers);
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
 }
 
 #[test]
-fn apply_clipboard_paste_outcome_handles_image_text_and_error() {
+fn apply_clipboard_paste_outcome_attaches_image() {
     let mut app = App::new("test-model");
-
-    super::super::apply_clipboard_paste_outcome(
+    apply_clipboard_paste_outcome(
         &mut app,
-        Ok(crate::clipboard::ClipboardContent::Image {
+        Ok(ClipboardContent::Image {
             media_type: "image/png".into(),
             bytes: b"\x89PNG\r\n\x1a\nclip".to_vec(),
         }),
     );
     assert_eq!(app.pending_attachments().len(), 1);
     assert!(app.pending_attachments()[0].label.contains("clipboard.png"));
+}
 
-    super::super::apply_clipboard_paste_outcome(
+#[test]
+fn apply_clipboard_paste_outcome_inserts_text() {
+    let mut app = App::new("test-model");
+    apply_clipboard_paste_outcome(
         &mut app,
-        Ok(crate::clipboard::ClipboardContent::Text(
-            "pasted from clip".into(),
-        )),
+        Ok(ClipboardContent::Text("pasted from clip".into())),
     );
     assert_eq!(app.input(), "pasted from clip");
+}
 
-    super::super::apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
+#[test]
+fn apply_clipboard_paste_outcome_reports_error() {
+    let mut app = App::new("test-model");
+    apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
@@ -329,30 +372,31 @@ fn apply_clipboard_paste_outcome_handles_image_text_and_error() {
 }
 
 #[tokio::test]
-async fn spawn_clipboard_paste_with_forwards_content_errors_and_panics() {
+async fn spawn_clipboard_paste_with_forwards_content() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-
-    super::super::spawn_clipboard_paste_with(&tx, || {
-        Ok(crate::clipboard::ClipboardContent::Text(
-            "clipboard text".into(),
-        ))
-    });
+    spawn_clipboard_paste_with(&tx, || Ok(ClipboardContent::Text("clipboard text".into())));
     assert_eq!(
         rx.recv().await,
-        Some(Ok(crate::clipboard::ClipboardContent::Text(
-            "clipboard text".into()
-        )))
+        Some(Ok(ClipboardContent::Text("clipboard text".into())))
     );
+}
 
-    super::super::spawn_clipboard_paste_with(&tx, || Err(anyhow::anyhow!("clipboard unavailable")));
+#[tokio::test]
+async fn spawn_clipboard_paste_with_forwards_reader_error() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn_clipboard_paste_with(&tx, || Err(anyhow::anyhow!("clipboard unavailable")));
     let err = rx
         .recv()
         .await
         .expect("error outcome")
         .expect_err("expected error");
     assert!(err.contains("clipboard unavailable"));
+}
 
-    super::super::spawn_clipboard_paste_with(&tx, || -> anyhow::Result<_> {
+#[tokio::test]
+async fn spawn_clipboard_paste_with_reports_reader_panic() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn_clipboard_paste_with(&tx, || -> anyhow::Result<_> {
         panic!("simulated clipboard panic");
     });
     let panic_err = rx

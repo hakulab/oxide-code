@@ -471,6 +471,13 @@ mod tests {
         }
     }
 
+    fn ctx_at(now_ms: u64) -> HintContext {
+        HintContext {
+            now_ms,
+            ..HintContext::default()
+        }
+    }
+
     #[test]
     fn disabled_config_suppresses_all_hints() {
         let mut cfg = test_config();
@@ -503,13 +510,7 @@ mod tests {
         });
 
         let first = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 10_000,
-                    ..HintContext::default()
-                },
-                None,
-            )
+            .evaluate(&ctx_at(10_000), None)
             .expect("high-priority hint should activate");
         assert_eq!(first.id, "high");
 
@@ -517,27 +518,11 @@ mod tests {
         assert!(engine.active().is_none());
 
         // Within min_interval_secs (10s = 10_000ms), no new hint should activate.
-        assert!(
-            engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 15_000,
-                        ..HintContext::default()
-                    },
-                    None,
-                )
-                .is_none()
-        );
+        assert!(engine.evaluate(&ctx_at(15_000), None).is_none());
 
         // Once min_interval_secs elapses, the next eligible hint activates.
         let second = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 20_000,
-                    ..HintContext::default()
-                },
-                None,
-            )
+            .evaluate(&ctx_at(20_000), None)
             .expect("low-priority hint should activate after min_interval");
         assert_eq!(second.id, "low");
     }
@@ -561,13 +546,7 @@ mod tests {
         });
 
         let shown = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 100_000,
-                    ..HintContext::default()
-                },
-                Some(&store),
-            )
+            .evaluate(&ctx_at(100_000), Some(&store))
             .expect("first show should succeed");
         assert_eq!(shown.id, "tip.one");
 
@@ -582,27 +561,11 @@ mod tests {
         reloaded.load_from_store(&store);
 
         // Still inside 60s cooldown (130_000 - 100_000 = 30_000 < 60_000).
-        assert!(
-            reloaded
-                .evaluate(
-                    &HintContext {
-                        now_ms: 130_000,
-                        ..HintContext::default()
-                    },
-                    Some(&store),
-                )
-                .is_none()
-        );
+        assert!(reloaded.evaluate(&ctx_at(130_000), Some(&store)).is_none());
 
         // Past cooldown: second show succeeds.
         let second = reloaded
-            .evaluate(
-                &HintContext {
-                    now_ms: 160_000,
-                    ..HintContext::default()
-                },
-                Some(&store),
-            )
+            .evaluate(&ctx_at(160_000), Some(&store))
             .expect("second show should succeed after cooldown");
         assert_eq!(second.id, "tip.one");
 
@@ -649,17 +612,7 @@ mod tests {
             priority: 1,
             trigger: HintTrigger::Always,
         });
-        assert!(
-            zero_engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 100_000,
-                        ..HintContext::default()
-                    },
-                    None,
-                )
-                .is_none()
-        );
+        assert!(zero_engine.evaluate(&ctx_at(100_000), None).is_none());
 
         // Clock skew (now_ms < last_shown_ms) saturates to 0 elapsed and respects intervals.
         let mut skew_engine = HintEngine::with_empty_catalog(test_config());
@@ -675,29 +628,9 @@ mod tests {
             priority: 1,
             trigger: HintTrigger::Always,
         });
-        assert!(
-            skew_engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 50_000,
-                        ..HintContext::default()
-                    },
-                    None,
-                )
-                .is_some()
-        );
+        assert!(skew_engine.evaluate(&ctx_at(50_000), None).is_some());
         assert!(skew_engine.dismiss_active(None));
-        assert!(
-            skew_engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 10_000,
-                        ..HintContext::default()
-                    },
-                    None,
-                )
-                .is_none()
-        );
+        assert!(skew_engine.evaluate(&ctx_at(10_000), None).is_none());
 
         // set_config with enabled = false clears an already active hint.
         let mut toggle_engine = HintEngine::with_empty_catalog(test_config());
@@ -707,17 +640,7 @@ mod tests {
             priority: 1,
             trigger: HintTrigger::Always,
         });
-        assert!(
-            toggle_engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 10_000,
-                        ..HintContext::default()
-                    },
-                    None,
-                )
-                .is_some()
-        );
+        assert!(toggle_engine.evaluate(&ctx_at(10_000), None).is_some());
         let mut disabled = test_config();
         disabled.enabled = false;
         toggle_engine.set_config(disabled);
@@ -865,13 +788,7 @@ mod tests {
             .register_plugin_hint("git", &make_plugin_hint("first", "First tip", 5))
             .expect("register first");
         let first = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 10_000,
-                    ..HintContext::default()
-                },
-                None,
-            )
+            .evaluate(&ctx_at(10_000), None)
             .expect("first activates");
         assert_eq!(first.id, "git:first");
 
@@ -880,39 +797,17 @@ mod tests {
             .push_plugin_hint("git", &make_plugin_hint("second", "Second tip", 20))
             .expect("push second");
         let still_first = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 15_000,
-                    ..HintContext::default()
-                },
-                None,
-            )
+            .evaluate(&ctx_at(15_000), None)
             .expect("active hint stays in single slot");
         assert_eq!(still_first.id, "git:first");
 
         // Dismiss first. Within min_interval (10s), second cannot activate yet.
         assert!(engine.dismiss_active(None));
-        assert!(
-            engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 15_000,
-                        ..HintContext::default()
-                    },
-                    None
-                )
-                .is_none()
-        );
+        assert!(engine.evaluate(&ctx_at(15_000), None).is_none());
 
         // After min_interval, second activates.
         let second = engine
-            .evaluate(
-                &HintContext {
-                    now_ms: 20_000,
-                    ..HintContext::default()
-                },
-                None,
-            )
+            .evaluate(&ctx_at(20_000), None)
             .expect("second activates after min_interval");
         assert_eq!(second.id, "git:second");
 
@@ -921,16 +816,6 @@ mod tests {
         engine
             .push_plugin_hint("git", &make_plugin_hint("second", "Second tip again", 20))
             .expect("re-push second");
-        assert!(
-            engine
-                .evaluate(
-                    &HintContext {
-                        now_ms: 100_000,
-                        ..HintContext::default()
-                    },
-                    None
-                )
-                .is_none()
-        );
+        assert!(engine.evaluate(&ctx_at(100_000), None).is_none());
     }
 }

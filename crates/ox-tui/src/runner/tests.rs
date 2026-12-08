@@ -3,13 +3,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use futures_util::stream;
+use futures_util::{Stream, stream};
+use ox_core::agent::{AgentEventStream, SteeringReceiver};
 use ox_core::client::{
     ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage, Wire,
 };
+use ox_core::compaction::CompactionError;
+use ox_core::message::Message;
+use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
+use super::{CompactFuture, EditorOutcome, LoopHandlers, SyncOutputBackend};
+use crate::app::App;
 use crate::test_support::buffer_text;
 
 macro_rules! delegate_test_backend_methods {
@@ -70,6 +76,45 @@ mod loop_events;
 mod sessions;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+type BoxedStartTurn<'a> = Box<dyn FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream + 'a>;
+type NoopRewind = fn(usize, &[Message]) -> Result<(), String>;
+type NoopEditor<B> = fn(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>;
+type BoxedFork<'a> =
+    Box<dyn FnMut(Option<usize>) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> + 'a>;
+type NoopSwitch = fn(&str) -> anyhow::Result<Vec<Message>>;
+type NoopCompact = fn(Option<String>, Vec<Message>) -> CompactFuture<'static>;
+
+fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> LoopHandlers<
+    BoxedStartTurn<'a>,
+    NoopRewind,
+    NoopEditor<B>,
+    BoxedFork<'a>,
+    NoopSwitch,
+    NoopCompact,
+> {
+    LoopHandlers {
+        start_turn: Box::new(|_, _| Box::pin(stream::empty())),
+        on_rewind: |_, _| Ok(()),
+        open_editor: |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        fork_session: Box::new(|_| Ok(None)),
+        switch_session: |_| anyhow::bail!("no session store configured"),
+        on_compact: |_, _| Box::pin(async { Err(CompactionError::NothingToCompact) }),
+    }
+}
+
+async fn run_loop_with_noop_handlers<B, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+) -> anyhow::Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+{
+    super::run_loop_with_fork(terminal, app, events, noop_loop_handlers::<B>()).await
+}
 
 /// [`TestBackend`] wrapper that sends `Ctrl+C` once the rendered buffer satisfies `predicate`.
 struct QuitOnRenderBackend<P> {

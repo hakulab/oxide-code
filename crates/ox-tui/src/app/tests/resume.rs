@@ -1,9 +1,14 @@
-use std::sync::Arc;
-
 use crossterm::event::KeyCode;
 
 use super::super::{App, AppAction, FullscreenMode, ResumeState, TranscriptEntry};
 use super::{ctrl, key, type_text};
+use crate::test_support::seeded_resume_app;
+
+const SAMPLE_SESSIONS: &[(&str, &str, &str, &str)] = &[
+    ("s-cur", "Current Auth Fix", "claude-sonnet", "/repo/ox"),
+    ("s-other", "Other Repo", "gemini-flash", "/repo/other"),
+    ("s-peer", "TUI Polish", "claude-sonnet", "/repo/ox"),
+];
 
 fn resume_state(app: &App) -> &ResumeState {
     match app.fullscreen() {
@@ -12,60 +17,65 @@ fn resume_state(app: &App) -> &ResumeState {
     }
 }
 
+fn open_resume_picker(app: &mut App) {
+    type_text(app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+}
+
 #[test]
-fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
-    let store = Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("s-cur", "Current Auth Fix", "claude-sonnet", "/repo/ox")
-            .unwrap();
-        guard
-            .append_message("s-cur", &ox_core::message::Message::user("fix auth"))
-            .unwrap();
-        guard
-            .create_session("s-other", "Other Repo", "gemini-flash", "/repo/other")
-            .unwrap();
-        guard
-            .create_session("s-peer", "TUI Polish", "claude-sonnet", "/repo/ox")
-            .unwrap();
-    }
+fn resume_command_with_id_switches_directly_without_fullscreen() {
+    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
 
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/repo/ox")
-        .with_session_id("s-cur")
-        .with_session_store(Arc::clone(&store));
-
-    // /resume <id> switches directly without opening fullscreen.
     type_text(&mut app, "/resume s-peer");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::SwitchSession("s-peer".into()))
     );
     assert!(app.fullscreen().is_none());
+}
 
-    // /resume opens fullscreen picker scoped to current folder (2 sessions).
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+#[test]
+fn resume_picker_scopes_to_cwd_and_toggles_all_projects_with_tab() {
+    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+
+    open_resume_picker(&mut app);
     let state = resume_state(&app);
     assert!(!state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 2);
 
-    // Tab toggles to All Projects (3 sessions).
     app.handle_key(key(KeyCode::Tab));
     let state = resume_state(&app);
     assert!(state.all_projects);
     assert_eq!(state.filtered_sessions(app.cwd()).len(), 3);
+}
 
-    // Type query "other" -> filters to s-other.
+#[test]
+fn resume_picker_filters_by_query_and_clears_query_before_closing_on_esc() {
+    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+
+    open_resume_picker(&mut app);
+    app.handle_key(key(KeyCode::Tab));
     type_text(&mut app, "other");
     let filtered = resume_state(&app).filtered_sessions(app.cwd());
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "s-other");
 
-    // Ctrl+R inline rename -> append "!" and Enter commits to store.
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(resume_state(&app).query, "");
+    assert!(app.fullscreen().is_some());
+
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn resume_picker_renames_selected_session_in_store() {
+    let (mut app, store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+
+    open_resume_picker(&mut app);
+    app.handle_key(key(KeyCode::Tab));
+    type_text(&mut app, "other");
+
     app.handle_key(ctrl('r'));
     app.handle_key(key(KeyCode::Char('!')));
     app.handle_key(key(KeyCode::Enter));
@@ -79,8 +89,16 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
             .title,
         "Other Repo!"
     );
+}
 
-    // Ctrl+D on non-active session opens inline confirmation; 'y' deletes it.
+#[test]
+fn resume_picker_deletes_non_active_session_after_confirmation() {
+    let (mut app, store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+
+    open_resume_picker(&mut app);
+    app.handle_key(key(KeyCode::Tab));
+    type_text(&mut app, "other");
+
     app.handle_key(ctrl('d'));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(
@@ -91,12 +109,13 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
             .unwrap()
             .is_none()
     );
+}
 
-    // Esc clears non-empty query first, then closes fullscreen on second Esc.
-    app.handle_key(key(KeyCode::Esc));
-    assert_eq!(resume_state(&app).query, "");
+#[test]
+fn resume_picker_blocks_deleting_active_session() {
+    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
 
-    // Ctrl+D on active session is blocked with a notice.
+    open_resume_picker(&mut app);
     type_text(&mut app, "s-cur");
     app.handle_key(ctrl('d'));
     let state = resume_state(&app);
@@ -107,53 +126,46 @@ fn resume_picker_filter_scope_navigation_rename_delete_and_esc_precedence() {
             .as_deref()
             .is_some_and(|n| n.contains("active"))
     );
+}
 
-    // Clear query, then Esc closes fullscreen.
-    app.handle_key(key(KeyCode::Esc));
-    app.handle_key(key(KeyCode::Esc));
+#[test]
+fn resume_picker_reports_missing_session_store() {
+    let mut app = App::new("claude-sonnet");
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.fullscreen().is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("no session store configured")
+    ));
+}
+
+#[test]
+fn resume_picker_is_blocked_while_busy() {
+    let mut app = App::new("claude-sonnet");
+    app.submit_user_message("working".into(), Vec::new());
+    app.open_resume_picker(Vec::new());
+    assert!(app.fullscreen().is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("busy")
+    ));
+    app.open_resume_from_store();
     assert!(app.fullscreen().is_none());
 }
 
 #[test]
-fn resume_picker_guards_missing_store_and_busy_state() {
-    // Without a session store, /resume reports unavailable.
-    let mut no_store_app = App::new("claude-sonnet");
-    type_text(&mut no_store_app, "/resume");
-    assert_eq!(no_store_app.handle_key(key(KeyCode::Enter)), None);
-    assert!(no_store_app.fullscreen().is_none());
-    assert!(matches!(
-        no_store_app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("no session store configured")
-    ));
-
-    // While busy, both /resume and open_resume_picker are blocked.
-    let mut busy_app = App::new("claude-sonnet");
-    busy_app.submit_user_message("working".into(), Vec::new());
-    busy_app.open_resume_picker(Vec::new());
-    assert!(busy_app.fullscreen().is_none());
-    assert!(matches!(
-        busy_app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("busy")
-    ));
-    busy_app.open_resume_from_store();
-    assert!(busy_app.fullscreen().is_none());
-}
-
-#[test]
-fn resume_picker_paging_and_preview_formatting() {
-    // Populate 7 sessions in-memory, including multi-line messages for preview formatting.
-    let store = Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
+fn resume_picker_loads_multiline_preview_entries_for_selected_session() {
+    let (mut app, store) = seeded_resume_app(
+        "/repo/ox",
+        Some("s-1"),
+        &[
+            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
+            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
+        ],
+    );
     {
         let guard = store.lock().unwrap();
-        for idx in 1..=7 {
-            let id = format!("s-{idx}");
-            let title = format!("Session {idx}");
-            guard
-                .create_session(&id, &title, "claude-sonnet", "/repo/ox")
-                .unwrap();
-        }
         guard
             .append_message(
                 "s-7",
@@ -168,15 +180,7 @@ fn resume_picker_paging_and_preview_formatting() {
             .unwrap();
     }
 
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/repo/ox")
-        .with_session_id("s-1")
-        .with_session_store(Arc::clone(&store));
-
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-
-    // Filter to s-7 so preview deterministically loads its multi-line messages as transcript entries.
+    open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
     let state = resume_state(&app);
     assert_eq!(
@@ -186,11 +190,21 @@ fn resume_picker_paging_and_preview_formatting() {
             TranscriptEntry::Assistant("reply one\nreply two".into()),
         ]
     );
+}
 
-    // Clear query to restore all 7 sessions before paging.
-    app.handle_key(key(KeyCode::Esc));
+#[test]
+fn resume_picker_navigates_with_arrows_paging_and_toggles_preview() {
+    let sessions: Vec<(String, String)> = (1..=7)
+        .map(|idx| (format!("s-{idx}"), format!("Session {idx}")))
+        .collect();
+    let specs: Vec<(&str, &str, &str, &str)> = sessions
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str(), "claude-sonnet", "/repo/ox"))
+        .collect();
+    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-1"), &specs);
 
-    // PageDown / PageUp / Down / Up navigation.
+    open_resume_picker(&mut app);
+
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(resume_state(&app).selected, 5);
 
@@ -203,7 +217,6 @@ fn resume_picker_paging_and_preview_formatting() {
     app.handle_key(key(KeyCode::PageUp));
     assert_eq!(resume_state(&app).selected, 0);
 
-    // Ctrl+E toggles show_preview on and off.
     app.handle_key(ctrl('e'));
     assert!(resume_state(&app).show_preview);
     app.handle_key(ctrl('e'));
@@ -211,30 +224,19 @@ fn resume_picker_paging_and_preview_formatting() {
 }
 
 #[test]
-fn resume_picker_rename_delete_cancel_and_fork() {
-    let store = Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("s-1", "Session 1", "claude-sonnet", "/repo/ox")
-            .unwrap();
-        guard
-            .create_session("s-7", "Session 7", "claude-sonnet", "/repo/ox")
-            .unwrap();
-    }
+fn resume_picker_cancels_rename_on_esc_and_ignores_empty_title() {
+    let (mut app, _store) = seeded_resume_app(
+        "/repo/ox",
+        Some("s-1"),
+        &[
+            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
+            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
+        ],
+    );
 
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/repo/ox")
-        .with_session_id("s-1")
-        .with_session_store(Arc::clone(&store));
-
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
 
-    // Ctrl+R rename cancel (Esc) and empty-title no-op (Backspace all + Enter).
     app.handle_key(ctrl('r'));
     app.handle_key(key(KeyCode::Backspace));
     app.handle_key(key(KeyCode::Esc));
@@ -258,6 +260,21 @@ fn resume_picker_rename_delete_cancel_and_fork() {
             .title,
         orig_title
     );
+}
+
+#[test]
+fn resume_picker_cancels_delete_confirmation_on_n_and_esc() {
+    let (mut app, _store) = seeded_resume_app(
+        "/repo/ox",
+        Some("s-1"),
+        &[
+            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
+            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
+        ],
+    );
+
+    open_resume_picker(&mut app);
+    type_text(&mut app, "s-7");
 
     app.handle_key(ctrl('d'));
     assert_eq!(resume_state(&app).confirm_delete.as_deref(), Some("s-7"));
@@ -268,13 +285,26 @@ fn resume_picker_rename_delete_cancel_and_fork() {
     assert_eq!(resume_state(&app).confirm_delete.as_deref(), Some("s-7"));
     app.handle_key(key(KeyCode::Esc));
     assert!(resume_state(&app).confirm_delete.is_none());
+}
 
-    // Backspace removes the last character of the active query ("s-7" -> "s-").
+#[test]
+fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
+    let (mut app, _store) = seeded_resume_app(
+        "/repo/ox",
+        Some("s-1"),
+        &[
+            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
+            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
+        ],
+    );
+
+    open_resume_picker(&mut app);
+    type_text(&mut app, "s-7");
+
     app.handle_key(key(KeyCode::Backspace));
     let state = resume_state(&app);
     assert_eq!(state.query, "s-");
 
-    // Ctrl+F emits ForkSession and exits fullscreen.
     let expected_id = state
         .selected_session(app.cwd())
         .expect("selected session")
@@ -289,29 +319,16 @@ fn resume_picker_rename_delete_cancel_and_fork() {
 
 #[test]
 fn resume_picker_page_navigation_uses_list_page_size() {
-    let store = Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        for idx in 1..=15 {
-            guard
-                .create_session(
-                    &format!("s-{idx:02}"),
-                    &format!("Session {idx}"),
-                    "claude-sonnet",
-                    "/repo/ox",
-                )
-                .unwrap();
-        }
-    }
+    let sessions: Vec<(String, String)> = (1..=15)
+        .map(|idx| (format!("s-{idx:02}"), format!("Session {idx}")))
+        .collect();
+    let specs: Vec<(&str, &str, &str, &str)> = sessions
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str(), "claude-sonnet", "/repo/ox"))
+        .collect();
+    let (mut app, _store) = seeded_resume_app("/repo/ox", None, &specs);
 
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/repo/ox")
-        .with_session_store(store);
-
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    open_resume_picker(&mut app);
 
     let state = resume_state(&app);
     assert_eq!(state.list_page_size.get(), 5);
