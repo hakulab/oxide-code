@@ -79,7 +79,7 @@ pub fn extract_links(text: &str) -> Vec<Hyperlink> {
 }
 
 enum AutolinkKind<'a> {
-    BareUrl(&'a str),
+    BareUrl,
     IssueRef {
         owner: &'a str,
         repo: &'a str,
@@ -97,7 +97,7 @@ struct AutolinkMatch<'a> {
 impl AutolinkMatch<'_> {
     fn into_url(self) -> String {
         match self.kind {
-            AutolinkKind::BareUrl(url) => url.to_owned(),
+            AutolinkKind::BareUrl => self.label.to_owned(),
             AutolinkKind::IssueRef {
                 owner,
                 repo,
@@ -182,7 +182,7 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
             start,
             end: start + trimmed.len(),
             label: trimmed,
-            kind: AutolinkKind::BareUrl(trimmed),
+            kind: AutolinkKind::BareUrl,
         });
     }
     None

@@ -186,16 +186,15 @@ pub(crate) fn clamp_wrapped_lines(
     if max_rows == 0 || wrapped.len() <= max_rows {
         return;
     }
-    let overflow_text = wrapped[max_rows - 1..]
-        .iter()
-        .map(|row| {
-            row.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let mut overflow_text = String::new();
+    for (idx, row) in wrapped[max_rows - 1..].iter().enumerate() {
+        if idx > 0 {
+            overflow_text.push(' ');
+        }
+        for span in &row.spans {
+            overflow_text.push_str(span.content.as_ref());
+        }
+    }
     wrapped.truncate(max_rows - 1);
     wrapped.push(Line::from(Span::styled(
         truncate_to_width(&overflow_text, width, ascii),
@@ -565,12 +564,30 @@ mod tests {
     #[test]
     fn wrap_owned_line_matches_wrap_line_across_fast_and_slow_paths() {
         let accent = Style::default().fg(Color::Cyan);
+        let line_style = Style::default().bg(Color::Black);
         let gutter = vec![Span::styled("▎ ", accent)];
         let cases = [
             (Line::from("fits"), WrapOptions::new(10)),
             (
-                Line::from(vec![Span::raw("a"), Span::raw(""), Span::raw("b")]),
+                Line::from(vec![Span::raw("a"), Span::raw(""), Span::raw("b")])
+                    .style(line_style)
+                    .alignment(Alignment::Right),
                 WrapOptions::new(10).initial_indent(gutter.clone()),
+            ),
+            (
+                Line::from(Span::styled("styled fits", accent))
+                    .style(line_style)
+                    .alignment(Alignment::Center),
+                WrapOptions::new(20),
+            ),
+            (Line::from("zero width"), WrapOptions::new(0)),
+            (
+                Line::from("zero width"),
+                WrapOptions::new(0).initial_indent(gutter.clone()),
+            ),
+            (
+                Line::from("trailing   "),
+                WrapOptions::new(20).initial_indent(gutter.clone()),
             ),
             (Line::default(), WrapOptions::new(10)),
             (

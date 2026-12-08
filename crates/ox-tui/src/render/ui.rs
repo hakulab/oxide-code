@@ -452,10 +452,6 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn contextual_hint_text(hint_text: &str) -> String {
-    format!("Tip: {hint_text}  (Esc to dismiss)")
-}
-
 fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
@@ -467,22 +463,6 @@ fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
     u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
         .clamp(1, MAX_HINT_ROWS)
-}
-
-fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let line = Line::from(Span::styled(text.to_owned(), style));
-    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
-    clamp_wrapped_lines(
-        &mut wrapped,
-        usize::from(MAX_HINT_ROWS),
-        width,
-        style,
-        ascii,
-    );
-    wrapped
 }
 
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
@@ -501,6 +481,26 @@ fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut F
         let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, inner_width, ascii);
         frame.render_widget(Paragraph::new(line), inner);
     }
+}
+
+fn contextual_hint_text(hint_text: &str) -> String {
+    format!("Tip: {hint_text}  (Esc to dismiss)")
+}
+
+fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let line = Line::from(Span::styled(text.to_owned(), style));
+    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
+    clamp_wrapped_lines(
+        &mut wrapped,
+        usize::from(MAX_HINT_ROWS),
+        width,
+        style,
+        ascii,
+    );
+    wrapped
 }
 
 fn render_subagent_strip(

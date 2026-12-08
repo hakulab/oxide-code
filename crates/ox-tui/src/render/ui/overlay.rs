@@ -112,39 +112,6 @@ pub(super) fn render_overlay(
     }
 }
 
-fn search_bar_lines(
-    query: &str,
-    placeholder: &str,
-    inner_width: usize,
-    ctx: RenderCtx<'_>,
-    search_icon: &str,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let icon_prefix = search_icon_prefix(search_icon);
-    let query_budget = inner_width.saturating_sub(icon_prefix.width());
-    let query_span = if query.is_empty() {
-        Span::styled(
-            truncate_to_width(placeholder, query_budget, ascii),
-            ctx.theme.chrome.muted,
-        )
-    } else {
-        Span::styled(
-            truncate_to_width(query, query_budget, ascii),
-            ctx.theme.overlay.item,
-        )
-    };
-    let divider_ch = if ascii { "-" } else { "─" };
-    let divider = divider_ch.repeat(inner_width);
-
-    vec![
-        Line::from(vec![
-            Span::styled(icon_prefix, ctx.theme.chrome.border_focused),
-            query_span,
-        ]),
-        Line::from(Span::styled(divider, ctx.theme.chrome.border)),
-    ]
-}
-
 fn confirm_message_lines(
     message: &str,
     content_width: u16,
@@ -171,79 +138,6 @@ fn confirm_message_lines(
         ascii,
     );
     wrapped
-}
-
-struct SearchableListSpec<'a, T> {
-    title: &'a str,
-    hint: &'a str,
-    query: &'a str,
-    empty_label: &'a str,
-    selected: usize,
-    items: &'a [T],
-    search_icon: &'a str,
-    ascii: bool,
-}
-
-fn render_searchable_list_overlay<T>(
-    spec: &SearchableListSpec<'_, T>,
-    ctx: RenderCtx<'_>,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-    hit_target: impl Fn(usize) -> HitTarget,
-    render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
-) {
-    let title = format_overlay_title(
-        spec.title,
-        spec.hint,
-        usize::from(area.width.saturating_sub(2)),
-        spec.ascii,
-    );
-    let block = overlay_block(title, ctx.theme.chrome.border_focused, spec.ascii);
-    let inner = block.inner(area);
-    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let mut lines = search_bar_lines(
-        spec.query,
-        SEARCH_PLACEHOLDER,
-        inner_width,
-        ctx,
-        spec.search_icon,
-        spec.ascii,
-    );
-    let header_rows = lines.len();
-    if spec.items.is_empty() {
-        lines.push(Line::from(Span::styled(
-            truncate_to_width(spec.empty_label, inner_width, spec.ascii),
-            ctx.theme.chrome.muted,
-        )));
-    } else {
-        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
-        let clamped_selected = spec.selected.min(spec.items.len().saturating_sub(1));
-        let range = visible_window(spec.items.len(), clamped_selected, max_visible);
-        let start = range.start;
-        let visible = &spec.items[range];
-        let gutter_width = search_icon_prefix(spec.search_icon).width();
-        lines.extend(render_rows(
-            visible,
-            clamped_selected - start,
-            inner_width,
-            gutter_width,
-        ));
-        for offset in 0..visible.len() {
-            let row_offset = header_rows + offset;
-            if row_offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    hit_target(start + offset),
-                );
-            }
-        }
-    }
-    let widget = Paragraph::new(lines).block(block);
-    frame.render_widget(widget, area);
 }
 
 #[derive(Clone, Copy)]
@@ -570,6 +464,112 @@ fn fit_palette_row(
         ));
     }
     Line::from(spans)
+}
+
+struct SearchableListSpec<'a, T> {
+    title: &'a str,
+    hint: &'a str,
+    query: &'a str,
+    empty_label: &'a str,
+    selected: usize,
+    items: &'a [T],
+    search_icon: &'a str,
+    ascii: bool,
+}
+
+fn render_searchable_list_overlay<T>(
+    spec: &SearchableListSpec<'_, T>,
+    ctx: RenderCtx<'_>,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+    hit_target: impl Fn(usize) -> HitTarget,
+    render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
+) {
+    let title = format_overlay_title(
+        spec.title,
+        spec.hint,
+        usize::from(area.width.saturating_sub(2)),
+        spec.ascii,
+    );
+    let block = overlay_block(title, ctx.theme.chrome.border_focused, spec.ascii);
+    let inner = block.inner(area);
+    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
+    let mut lines = search_bar_lines(
+        spec.query,
+        SEARCH_PLACEHOLDER,
+        inner_width,
+        ctx,
+        spec.search_icon,
+        spec.ascii,
+    );
+    let header_rows = lines.len();
+    if spec.items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(spec.empty_label, inner_width, spec.ascii),
+            ctx.theme.chrome.muted,
+        )));
+    } else {
+        let max_visible = usize::from(MAX_OVERLAY_ITEMS);
+        let clamped_selected = spec.selected.min(spec.items.len().saturating_sub(1));
+        let range = visible_window(spec.items.len(), clamped_selected, max_visible);
+        let start = range.start;
+        let visible = &spec.items[range];
+        let gutter_width = search_icon_prefix(spec.search_icon).width();
+        lines.extend(render_rows(
+            visible,
+            clamped_selected - start,
+            inner_width,
+            gutter_width,
+        ));
+        for offset in 0..visible.len() {
+            let row_offset = header_rows + offset;
+            if row_offset < usize::from(inner.height) {
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
+                hits.push(
+                    Rect::new(inner.x, y, inner.width, 1),
+                    hit_target(start + offset),
+                );
+            }
+        }
+    }
+    let widget = Paragraph::new(lines).block(block);
+    frame.render_widget(widget, area);
+}
+
+fn search_bar_lines(
+    query: &str,
+    placeholder: &str,
+    inner_width: usize,
+    ctx: RenderCtx<'_>,
+    search_icon: &str,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let icon_prefix = search_icon_prefix(search_icon);
+    let query_budget = inner_width.saturating_sub(icon_prefix.width());
+    let query_span = if query.is_empty() {
+        Span::styled(
+            truncate_to_width(placeholder, query_budget, ascii),
+            ctx.theme.chrome.muted,
+        )
+    } else {
+        Span::styled(
+            truncate_to_width(query, query_budget, ascii),
+            ctx.theme.overlay.item,
+        )
+    };
+    let divider_ch = if ascii { "-" } else { "─" };
+    let divider = divider_ch.repeat(inner_width);
+
+    vec![
+        Line::from(vec![
+            Span::styled(icon_prefix, ctx.theme.chrome.border_focused),
+            query_span,
+        ]),
+        Line::from(Span::styled(divider, ctx.theme.chrome.border)),
+    ]
 }
 
 fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {
