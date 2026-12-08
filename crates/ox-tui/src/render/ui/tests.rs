@@ -14,43 +14,34 @@ mod narrow;
 mod overlays;
 mod transcript;
 
-fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
+fn render_frame(app: &App, width: u16, height: u16) -> (Buffer, Position) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
         .draw(|frame| render(app, frame))
         .expect("draw frame");
-    terminal.backend().buffer().clone()
+    let cursor = terminal.get_cursor_position().expect("cursor position");
+    (terminal.backend().buffer().clone(), cursor)
+}
+
+fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
+    render_frame(app, width, height).0
 }
 
 fn render_to_string(app: &App, width: u16, height: u16) -> String {
-    let (screen, _) = render_with_cursor(app, width, height);
-    screen
+    render_with_cursor(app, width, height).0
 }
 
 fn render_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| render(app, frame))
-        .expect("draw frame");
-    let cursor = terminal.get_cursor_position().expect("cursor position");
-    let out = buffer_text(terminal.backend().buffer());
-    (out, cursor)
+    let (buf, cursor) = render_frame(app, width, height);
+    (buffer_text(&buf), cursor)
 }
 
 fn render_snapshot(app: &App, width: u16, height: u16) -> String {
-    let (screen, _) = render_snapshot_with_cursor(app, width, height);
-    screen
+    render_snapshot_with_cursor(app, width, height).0
 }
 
 fn render_snapshot_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| render(app, frame))
-        .expect("draw frame");
-    let cursor = terminal.get_cursor_position().expect("cursor position");
-    let out = buffer_snapshot(terminal.backend().buffer());
-    (out, cursor)
+    let (buf, cursor) = render_frame(app, width, height);
+    (buffer_snapshot(&buf), cursor)
 }

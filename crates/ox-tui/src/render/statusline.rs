@@ -9,7 +9,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -302,9 +301,16 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
     if cached.is_empty() {
         return;
     }
-    let count = cached.len().min(MAX_EXTERNAL_STATUSLINE_LINES);
-    let widget = Paragraph::new(cached[..count].to_vec()).style(Style::default());
-    frame.render_widget(widget, area);
+    let count = cached
+        .len()
+        .min(MAX_EXTERNAL_STATUSLINE_LINES)
+        .min(usize::from(area.height));
+    for (offset, line) in cached[..count].iter().enumerate() {
+        let row_y = area
+            .y
+            .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        frame.render_widget(line, Rect::new(area.x, row_y, area.width, 1));
+    }
 }
 
 /// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
@@ -343,8 +349,7 @@ pub fn parse_ansi_line_slice(lines: &[String]) -> Vec<Line<'static>> {
 }
 
 fn split_external_lines(input: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = input.lines().collect();
-    lines.truncate(MAX_EXTERNAL_STATUSLINE_LINES);
+    let mut lines: Vec<&str> = input.lines().take(MAX_EXTERNAL_STATUSLINE_LINES).collect();
     while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }

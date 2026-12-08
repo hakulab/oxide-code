@@ -78,11 +78,75 @@ pub fn extract_links(text: &str) -> Vec<Hyperlink> {
     links
 }
 
+enum AutolinkKind<'a> {
+    BareUrl,
+    IssueRef {
+        owner: &'a str,
+        repo: &'a str,
+        number: &'a str,
+    },
+}
+
 struct AutolinkMatch<'a> {
     start: usize,
     end: usize,
     label: &'a str,
-    url: String,
+    kind: AutolinkKind<'a>,
+}
+
+impl AutolinkMatch<'_> {
+    fn into_url(self) -> String {
+        match self.kind {
+            AutolinkKind::BareUrl => self.label.to_owned(),
+            AutolinkKind::IssueRef {
+                owner,
+                repo,
+                number,
+            } => format!("https://github.com/{owner}/{repo}/issues/{number}"),
+        }
+    }
+}
+
+fn extract_autolinks(text: &str, out: &mut Vec<Hyperlink>) {
+    let mut rest = text;
+    while let Some(m) = next_autolink(rest) {
+        let end = m.end;
+        out.push(Hyperlink {
+            label: m.label.to_owned(),
+            url: m.into_url(),
+        });
+        rest = &rest[end..];
+    }
+}
+
+pub(super) fn push_autolinked_spans(
+    text: &str,
+    base: Style,
+    theme: &Theme,
+    out: &mut Vec<Span<'static>>,
+) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(m) = next_autolink(rest) else {
+            out.push(Span::styled(rest.to_owned(), base));
+            break;
+        };
+        if m.start > 0 {
+            out.push(Span::styled(rest[..m.start].to_owned(), base));
+        }
+        out.push(Span::styled(
+            m.label.to_owned(),
+            base.patch(theme.markdown.link),
+        ));
+        rest = &rest[m.end..];
+    }
+}
+
+fn next_autolink(s: &str) -> Option<AutolinkMatch<'_>> {
+    [find_next_bare_url(s), find_next_issue_ref(s)]
+        .into_iter()
+        .flatten()
+        .min_by_key(|m| m.start)
 }
 
 fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
@@ -118,14 +182,10 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
             start,
             end: start + trimmed.len(),
             label: trimmed,
-            url: trimmed.to_owned(),
+            kind: AutolinkKind::BareUrl,
         });
     }
     None
-}
-
-fn is_repo_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
 }
 
 fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
@@ -183,51 +243,18 @@ fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
             start: owner_start,
             end,
             label: &s[owner_start..end],
-            url: format!("https://github.com/{owner}/{repo}/issues/{number}"),
+            kind: AutolinkKind::IssueRef {
+                owner,
+                repo,
+                number,
+            },
         });
     }
     None
 }
 
-fn next_autolink(s: &str) -> Option<AutolinkMatch<'_>> {
-    [find_next_bare_url(s), find_next_issue_ref(s)]
-        .into_iter()
-        .flatten()
-        .min_by_key(|m| m.start)
-}
-
-fn extract_autolinks(text: &str, out: &mut Vec<Hyperlink>) {
-    let mut rest = text;
-    while let Some(m) = next_autolink(rest) {
-        out.push(Hyperlink {
-            label: m.label.to_owned(),
-            url: m.url,
-        });
-        rest = &rest[m.end..];
-    }
-}
-
-pub(super) fn push_autolinked_spans(
-    text: &str,
-    base: Style,
-    theme: &Theme,
-    out: &mut Vec<Span<'static>>,
-) {
-    let mut rest = text;
-    while !rest.is_empty() {
-        let Some(m) = next_autolink(rest) else {
-            out.push(Span::styled(rest.to_owned(), base));
-            break;
-        };
-        if m.start > 0 {
-            out.push(Span::styled(rest[..m.start].to_owned(), base));
-        }
-        out.push(Span::styled(
-            m.label.to_owned(),
-            base.patch(theme.markdown.link),
-        ));
-        rest = &rest[m.end..];
-    }
+const fn is_repo_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
 }
 
 #[cfg(test)]

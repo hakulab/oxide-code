@@ -9,12 +9,13 @@ use ox_tui::{
     ActiveTrigger, App, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
     resolve_tui_config,
 };
-use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
+use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use crate::preview_scenes::mocha_canvas;
 use crate::statusline_helper::StatuslineHelper;
 
 const COLS: u16 = 104;
@@ -360,16 +361,6 @@ fn record_scene_4_summary_and_command(
         | `claude-opus-5-5` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
     "});
     recorder.capture(app, 3800);
-}
-
-fn mocha_canvas() -> CanvasPalette {
-    CanvasPalette {
-        bg: "#1e1e2e",
-        fg: "#cdd6f4",
-        chrome_bg: "#181825",
-        border: "#45475a",
-        title_fg: "#a6adc8",
-    }
 }
 
 fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {

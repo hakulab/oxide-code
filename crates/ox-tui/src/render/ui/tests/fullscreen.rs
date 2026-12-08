@@ -4,8 +4,15 @@ use ox_core::config::TuiConfigPatch;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
-use crate::app::App;
+use crate::app::{App, FullscreenMode, ResumeState};
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected FullscreenMode::Resume"),
+    }
+}
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
@@ -175,39 +182,19 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
     app.handle_key(key(KeyCode::Enter));
 
     _ = render_to_string(&app, 100, 8);
-    let short_page = match app.fullscreen() {
-        Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
-        _ => panic!("expected FullscreenMode::Resume"),
-    };
-    assert_eq!(short_page, 2);
+    assert_eq!(resume_state(&app).list_page_size.get(), 2);
 
     app.handle_key(key(KeyCode::PageDown));
-    let selected_after_short = match app.fullscreen() {
-        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
-        _ => panic!("expected FullscreenMode::Resume"),
-    };
-    assert_eq!(selected_after_short, 2);
+    assert_eq!(resume_state(&app).selected, 2);
 
     _ = render_to_string(&app, 100, 20);
-    let tall_page = match app.fullscreen() {
-        Some(crate::app::FullscreenMode::Resume(state)) => state.list_page_size.get(),
-        _ => panic!("expected FullscreenMode::Resume"),
-    };
-    assert_eq!(tall_page, 8);
+    assert_eq!(resume_state(&app).list_page_size.get(), 8);
 
     app.handle_key(key(KeyCode::PageDown));
-    let selected_after_tall = match app.fullscreen() {
-        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
-        _ => panic!("expected FullscreenMode::Resume"),
-    };
-    assert_eq!(selected_after_tall, 10);
+    assert_eq!(resume_state(&app).selected, 10);
 
     app.handle_key(key(KeyCode::PageUp));
-    let selected_after_up = match app.fullscreen() {
-        Some(crate::app::FullscreenMode::Resume(state)) => state.selected,
-        _ => panic!("expected FullscreenMode::Resume"),
-    };
-    assert_eq!(selected_after_up, 2);
+    assert_eq!(resume_state(&app).selected, 2);
 }
 
 #[test]

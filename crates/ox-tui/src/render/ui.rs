@@ -1,5 +1,6 @@
 //! Pure Ratatui rendering for [`App`].
 
+mod completion;
 mod hint_bar;
 mod input;
 mod overlay;
@@ -14,14 +15,17 @@ use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthStr;
 
-use self::hint_bar::{HintItem, fit_hint_bar, fit_hint_bar_with_rects};
+use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
+use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState};
-use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
+use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_raw_line_ranges};
+use crate::render::wrapping::{
+    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
+};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
@@ -85,9 +89,6 @@ const HINT_ITEMS: &[HintItem<'static>] = &[
 
 /// Maximum visual rows allocated to a wrapped contextual `Tip:` hint.
 const MAX_HINT_ROWS: u16 = 2;
-
-/// Maximum visible candidate rows in the non-blocking completion popup.
-const MAX_COMPLETION_ROWS: usize = 8;
 
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
 /// strip, transient contextual hint, and live activity indicator.
@@ -271,36 +272,34 @@ fn render_rewind_footer(
     let total = state.turn_count;
     let prefix = format!("Rewind [turn {selected}/{total}]");
     let items = [
-        HintItem::new("↑/↓ turn", 2),
-        HintItem::new("Shift+↑/↓ scroll", 4),
-        HintItem::new("Ctrl+O expand", 5),
-        HintItem::new("Enter rewind", 0),
-        HintItem::new("f fork", 3),
-        HintItem::new("Esc cancel", 1),
+        (HintItem::new("↑/↓ turn", 2), None),
+        (HintItem::new("Shift+↑/↓ scroll", 4), None),
+        (
+            HintItem::new("Ctrl+O expand", 5),
+            Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)),
+        ),
+        (
+            HintItem::new("Enter rewind", 0),
+            Some(HitTarget::RewindAction(RewindFooterAction::Rewind)),
+        ),
+        (
+            HintItem::new("f fork", 3),
+            Some(HitTarget::RewindAction(RewindFooterAction::Fork)),
+        ),
+        (
+            HintItem::new("Esc cancel", 1),
+            Some(HitTarget::RewindAction(RewindFooterAction::Cancel)),
+        ),
     ];
-    let actions = [
-        None,
-        None,
-        Some(RewindFooterAction::ToggleExpand),
-        Some(RewindFooterAction::Rewind),
-        Some(RewindFooterAction::Fork),
-        Some(RewindFooterAction::Cancel),
-    ];
-    let (line, item_rects) = fit_hint_bar_with_rects(
+    render_interactive_hint_bar(
         Some((&prefix, ctx.theme.overlay.title)),
         &items,
         ctx.theme.chrome.muted,
-        usize::from(inner.width),
         config.glyphs.is_ascii(),
+        frame,
+        inner,
+        hits,
     );
-    for (item_idx, x_off, width) in item_rects {
-        if let Some(action) = actions.get(item_idx).copied().flatten() {
-            let rect =
-                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
-            hits.push(rect, HitTarget::RewindAction(action));
-        }
-    }
-    frame.render_widget(Paragraph::new(line), inner);
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
@@ -308,58 +307,37 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let needs_transient_hint =
         inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
     let show_activity = inputs.has_activity && config.chrome.activity_indicator;
-    let extra = usize::from(inputs.overlay_height.is_some())
-        + usize::from(inputs.completion.is_some())
-        + usize::from(inputs.has_subagents)
-        + usize::from(needs_transient_hint)
-        + usize::from(show_activity);
+    let transient = [
+        (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
+        (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
+        (inputs.has_subagents, ResolvedSlot::SubagentStrip),
+        (needs_transient_hint, ResolvedSlot::ContextualHint),
+        (show_activity, ResolvedSlot::ActivityIndicator),
+    ];
+    let extra = transient.iter().filter(|&&(active, _)| active).count();
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
-    let mut overlay_inserted = inputs.overlay_height.is_none();
-    let mut completion_inserted = inputs.completion.is_none();
-    let mut subagent_inserted = !inputs.has_subagents;
-    let mut hint_inserted = !needs_transient_hint;
-    let mut activity_inserted = !show_activity;
+    let mut transients_inserted = false;
 
     for &slot in &config.layout.slots {
-        if slot == LayoutSlot::Input {
-            if !overlay_inserted {
-                slots.push(ResolvedSlot::Overlay);
-                overlay_inserted = true;
-            }
-            if !completion_inserted {
-                slots.push(ResolvedSlot::CompletionPopup);
-                completion_inserted = true;
-            }
-            if !subagent_inserted {
-                slots.push(ResolvedSlot::SubagentStrip);
-                subagent_inserted = true;
-            }
-            if !hint_inserted {
-                slots.push(ResolvedSlot::ContextualHint);
-                hint_inserted = true;
-            }
-            if !activity_inserted {
-                slots.push(ResolvedSlot::ActivityIndicator);
-                activity_inserted = true;
-            }
+        if slot == LayoutSlot::Input && !transients_inserted {
+            slots.extend(
+                transient
+                    .iter()
+                    .filter(|&&(active, _)| active)
+                    .map(|&(_, s)| s),
+            );
+            transients_inserted = true;
         }
         slots.push(ResolvedSlot::Configured(slot));
     }
 
-    if !overlay_inserted {
-        slots.push(ResolvedSlot::Overlay);
-    }
-    if !completion_inserted {
-        slots.push(ResolvedSlot::CompletionPopup);
-    }
-    if !subagent_inserted {
-        slots.push(ResolvedSlot::SubagentStrip);
-    }
-    if !hint_inserted {
-        slots.push(ResolvedSlot::ContextualHint);
-    }
-    if !activity_inserted {
-        slots.push(ResolvedSlot::ActivityIndicator);
+    if !transients_inserted {
+        slots.extend(
+            transient
+                .iter()
+                .filter(|&&(active, _)| active)
+                .map(|&(_, s)| s),
+        );
     }
 
     let overlay_h = inputs.overlay_height.unwrap_or(0);
@@ -400,183 +378,6 @@ pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) ->
         0
     };
     start..(start + window).min(len)
-}
-
-fn format_source_tag(tag: &'static str, nerd: bool) -> &'static str {
-    if !nerd {
-        return tag;
-    }
-    match tag {
-        "[cmd]" => "\u{f120}",
-        "[skill]" => "\u{f0e7}",
-        "[file]" => "\u{f15b}",
-        other => other,
-    }
-}
-
-struct CompletionRowLayout {
-    tag_col_width: usize,
-    text_col_width: usize,
-    inner_width: usize,
-    show_source_tag: bool,
-    nerd: bool,
-    ascii: bool,
-}
-
-fn fit_completion_row(
-    candidate: &TriggerCandidate,
-    is_selected: bool,
-    row_style: Style,
-    layout: &CompletionRowLayout,
-) -> Line<'static> {
-    let marker = if is_selected { "> " } else { "  " };
-    let display_tag = layout
-        .show_source_tag
-        .then(|| format_source_tag(candidate.source_tag, layout.nerd));
-    let prefix_width = if layout.show_source_tag {
-        2 + layout.tag_col_width + 1
-    } else {
-        2
-    };
-    let full_desc_width = if candidate.description.is_empty() {
-        0
-    } else {
-        layout
-            .text_col_width
-            .saturating_sub(candidate.insert_text.width())
-            + 2
-            + candidate.description.width()
-    };
-    let full_width = prefix_width + candidate.insert_text.width() + full_desc_width;
-
-    if full_width <= layout.inner_width {
-        let mut spans = vec![Span::styled(marker.to_owned(), row_style)];
-        if let Some(tag) = display_tag {
-            let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
-            spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
-        }
-        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
-        if !candidate.description.is_empty() {
-            let text_pad = " ".repeat(
-                layout
-                    .text_col_width
-                    .saturating_sub(candidate.insert_text.width()),
-            );
-            spans.push(Span::styled(
-                format!("{text_pad}  {}", candidate.description),
-                row_style,
-            ));
-        }
-        return Line::from(spans);
-    }
-
-    if layout.inner_width == 0 {
-        return Line::default();
-    }
-    if prefix_width >= layout.inner_width {
-        let raw = display_tag.map_or_else(|| marker.to_owned(), |tag| format!("{marker}{tag}"));
-        let compact = truncate_to_width(&raw, layout.inner_width, layout.ascii);
-        return Line::from(Span::styled(compact, row_style));
-    }
-
-    let remaining = layout.inner_width - prefix_width;
-    let mut spans = vec![Span::styled(marker.to_owned(), row_style)];
-    if let Some(tag) = display_tag {
-        let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
-        spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
-    }
-    if candidate.description.is_empty() || layout.text_col_width + 2 >= remaining {
-        let fitted_text = truncate_to_width(&candidate.insert_text, remaining, layout.ascii);
-        spans.push(Span::styled(fitted_text, row_style));
-    } else {
-        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
-        let text_pad = " ".repeat(
-            layout
-                .text_col_width
-                .saturating_sub(candidate.insert_text.width()),
-        );
-        let desc_budget = remaining - layout.text_col_width - 2;
-        let fitted_desc = truncate_to_width(&candidate.description, desc_budget, layout.ascii);
-        spans.push(Span::styled(
-            format!("{text_pad}  {fitted_desc}"),
-            row_style,
-        ));
-    }
-    Line::from(spans)
-}
-
-fn render_completion_popup(
-    trigger: &ActiveTrigger,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    hits.push(area, HitTarget::CompletionPopup);
-    let ascii = config.glyphs.is_ascii();
-    let block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
-    let inner = inset_horizontal(block.inner(area), config.layout.padding_x);
-    frame.render_widget(block, area);
-    let range = visible_window(
-        trigger.candidates.len(),
-        trigger.selected,
-        MAX_COMPLETION_ROWS,
-    );
-    let start = range.start;
-    let visible = &trigger.candidates[range];
-    let show_source_tag = trigger.candidates.first().is_some_and(|first| {
-        trigger
-            .candidates
-            .iter()
-            .any(|candidate| candidate.source_tag != first.source_tag)
-    });
-    let nerd = config.glyphs.is_nerd();
-    let layout = CompletionRowLayout {
-        tag_col_width: if show_source_tag {
-            visible
-                .iter()
-                .map(|candidate| format_source_tag(candidate.source_tag, nerd).width())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        },
-        text_col_width: visible
-            .iter()
-            .map(|candidate| candidate.insert_text.width())
-            .max()
-            .unwrap_or(0),
-        inner_width: usize::from(inner.width),
-        show_source_tag,
-        nerd,
-        ascii,
-    };
-
-    let lines: Vec<Line<'static>> = visible
-        .iter()
-        .enumerate()
-        .map(|(offset, candidate)| {
-            if offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    HitTarget::CompletionRow(start + offset),
-                );
-            }
-            let is_selected = start + offset == trigger.selected;
-            let row_style = if is_selected {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.chrome.muted
-            };
-            fit_completion_row(candidate, is_selected, row_style, &layout)
-        })
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {
@@ -651,10 +452,6 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn contextual_hint_text(hint_text: &str) -> String {
-    format!("Tip: {hint_text}  (Esc to dismiss)")
-}
-
 fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
     let Some(hint) = app.active_hint() else {
         return 1;
@@ -666,35 +463,6 @@ fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
     u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
         .clamp(1, MAX_HINT_ROWS)
-}
-
-fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
-    if width == 0 {
-        return Vec::new();
-    }
-    let line = Line::from(Span::styled(text.to_owned(), style));
-    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
-    let max_rows = usize::from(MAX_HINT_ROWS);
-    if wrapped.len() <= max_rows {
-        return wrapped;
-    }
-
-    let overflow_text = wrapped[max_rows - 1..]
-        .iter()
-        .map(|row| {
-            row.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    wrapped.truncate(max_rows - 1);
-    wrapped.push(Line::from(Span::styled(
-        truncate_to_width(&overflow_text, width, ascii),
-        style,
-    )));
-    wrapped
 }
 
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
@@ -713,6 +481,26 @@ fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut F
         let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, inner_width, ascii);
         frame.render_widget(Paragraph::new(line), inner);
     }
+}
+
+fn contextual_hint_text(hint_text: &str) -> String {
+    format!("Tip: {hint_text}  (Esc to dismiss)")
+}
+
+fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let line = Line::from(Span::styled(text.to_owned(), style));
+    let mut wrapped = wrap_line(&line, &WrapOptions::new(width));
+    clamp_wrapped_lines(
+        &mut wrapped,
+        usize::from(MAX_HINT_ROWS),
+        width,
+        style,
+        ascii,
+    );
+    wrapped
 }
 
 fn render_subagent_strip(
@@ -747,10 +535,7 @@ fn render_subagent_strip(
 
             SubagentState::Waiting => {
                 spans.push(Span::styled(subagent.role.clone(), ctx.theme.chrome.muted));
-                spans.push(Span::styled(
-                    " (waiting)".to_owned(),
-                    ctx.theme.chrome.muted,
-                ));
+                spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
             }
         }
     }
@@ -788,9 +573,7 @@ fn render_activity_indicator(
     let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
     let total_width = spinner_prefix.width()
         + label.width()
-        + elapsed
-            .as_deref()
-            .map_or(0, unicode_width::UnicodeWidthStr::width);
+        + elapsed.as_deref().map_or(0, UnicodeWidthStr::width);
 
     if total_width <= inner_width {
         let mut spans = vec![

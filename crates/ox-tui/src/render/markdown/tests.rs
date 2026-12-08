@@ -196,7 +196,7 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
             indoc! {"
                 See [docs](https://example.com) and http://example.com/path.
 
-                Ref hakula139/oxide-code#1007 and `https://ignored.example.com`.
+                Ref owner/repo#1007 and `https://ignored.example.com`.
 
                 Done.
 
@@ -581,7 +581,7 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
 fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links() {
     let theme = Theme::default();
     let md = indoc! {"
-        See [docs](https://example.com/docs), https://example.com/bare., and hakula139/oxide-code#1007.
+        See [docs](https://example.com/docs), https://example.com/bare., and owner/repo#1007.
         Skip `https://ignored.example.com` and code blocks:
         ```
         https://also-ignored.example.com
@@ -609,11 +609,7 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
         .collect();
     assert_eq!(
         link_spans,
-        vec![
-            "docs",
-            "https://example.com/bare",
-            "hakula139/oxide-code#1007",
-        ]
+        vec!["docs", "https://example.com/bare", "owner/repo#1007",]
     );
 
     let extracted = super::extract_links(md);
@@ -629,8 +625,8 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
                 url: "https://example.com/bare".into(),
             },
             super::Hyperlink {
-                label: "hakula139/oxide-code#1007".into(),
-                url: "https://github.com/hakula139/oxide-code/issues/1007".into(),
+                label: "owner/repo#1007".into(),
+                url: "https://github.com/owner/repo/issues/1007".into(),
             },
         ]
     );

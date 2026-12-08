@@ -340,61 +340,46 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
 
 #[test]
 fn render_running_tool_call_animates_spinner_for_builtin_presets() {
-    let mut app = App::new("gemini-4-hydrogen");
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_1".into(),
-        name: "bash".into(),
-        arguments: serde_json::json!({ "command": "cargo test" }),
-    });
+    let cases: &[(&str, Option<&str>, &str, &[&str])] = &[
+        (
+            "default",
+            None,
+            "▸",
+            &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "⣾"],
+        ),
+        (
+            "nerd",
+            Some("nerd"),
+            "\u{f196}",
+            &[
+                "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+            ],
+        ),
+        ("ascii", Some("ascii"), ">", &["|", "/", "-", "\\", "|"]),
+    ];
 
-    for expected_frame in ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "⣾"] {
-        let screen = render_to_string(&app, 80, 14);
-        let expected = format!("▸ {expected_frame} bash");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        app.tick_spinner();
-    }
+    for &(name, preset, marker, expected_frames) in cases {
+        let mut app = App::new("gemini-4-hydrogen");
+        if let Some(preset_name) = preset {
+            let patch = load_builtin_tui_preset(preset_name).expect("built-in preset");
+            let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+            app = app.with_tui_config(cfg);
+        }
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: format!("call_{name}"),
+            name: "bash".into(),
+            arguments: serde_json::json!({ "command": "cargo test" }),
+        });
 
-    let nerd_patch = load_builtin_tui_preset("nerd").expect("nerd preset");
-    let nerd_cfg = resolve_tui_config(None, Some(&nerd_patch), &TuiConfigPatch::default());
-    let mut nerd_app = App::new("gemini-4-hydrogen").with_tui_config(nerd_cfg);
-    nerd_app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_nerd".into(),
-        name: "bash".into(),
-        arguments: serde_json::json!({ "command": "cargo test" }),
-    });
-
-    for expected_frame in [
-        "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
-    ] {
-        let screen = render_to_string(&nerd_app, 80, 14);
-        let expected = format!("\u{f196} {expected_frame} bash");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        nerd_app.tick_spinner();
-    }
-
-    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
-    let ascii_cfg = resolve_tui_config(None, Some(&ascii_patch), &TuiConfigPatch::default());
-    let mut ascii_app = App::new("gemini-4-hydrogen").with_tui_config(ascii_cfg);
-    ascii_app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_2".into(),
-        name: "bash".into(),
-        arguments: serde_json::json!({ "command": "cargo test" }),
-    });
-
-    for expected_frame in ["|", "/", "-", "\\", "|"] {
-        let screen = render_to_string(&ascii_app, 80, 14);
-        let expected = format!("> {expected_frame} bash");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        ascii_app.tick_spinner();
+        for expected_frame in expected_frames {
+            let screen = render_to_string(&app, 80, 14);
+            let expected = format!("{marker} {expected_frame} bash");
+            assert!(
+                screen.contains(&expected),
+                "{name}: expected `{expected}` in:\n{screen}"
+            );
+            app.tick_spinner();
+        }
     }
 }
 

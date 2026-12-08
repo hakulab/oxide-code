@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar_with_rects, hint_separator};
+use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
 use super::{
     bordered_block, inset_horizontal, list_item_prefix, search_icon_prefix, visible_window,
@@ -308,7 +308,7 @@ fn render_session_list(
         } else {
             "msgs"
         };
-        let short_dir = shorten_path(&session.working_dir);
+        let short_dir = shorten_path(&session.working_dir, ascii);
         let meta = format!(
             "{meta_indent}{age}{sep}{}{sep}{} {msg_word}{sep}{short_dir}",
             session.model, session.message_count
@@ -354,15 +354,10 @@ fn build_session_title_line(
     let badges_width =
         usize::from(is_current) * " [current]".width() + usize::from(is_fork) * " [fork]".width();
     let mut row1 = Vec::new();
-    if marker_w + title.width() + badges_width <= inner_width {
+    let show_badges = if marker_w + title.width() + badges_width <= inner_width {
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(title.to_owned(), title_style));
-        if is_current {
-            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
-        }
-        if is_fork {
-            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
-        }
+        true
     } else if marker_w + badges_width + 4 <= inner_width {
         let title_budget = inner_width - marker_w - badges_width;
         row1.push(Span::styled(marker, title_style));
@@ -370,23 +365,28 @@ fn build_session_title_line(
             truncate_to_width(title, title_budget, ascii),
             title_style,
         ));
-        if is_current {
-            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
-        }
-        if is_fork {
-            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
-        }
+        true
     } else if inner_width > marker_w {
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(
             truncate_to_width(title, inner_width - marker_w, ascii),
             title_style,
         ));
+        false
     } else {
         row1.push(Span::styled(
             truncate_to_width(&marker, inner_width, ascii),
             title_style,
         ));
+        false
+    };
+    if show_badges {
+        if is_current {
+            row1.push(Span::styled(" [current]", view.render.theme.chrome.muted));
+        }
+        if is_fork {
+            row1.push(Span::styled(" [fork]", view.render.theme.chrome.muted));
+        }
     }
     Line::from(row1)
 }
@@ -440,7 +440,7 @@ fn render_preview_pane(
                 view.render.theme.chrome.muted,
             ),
         ]),
-        Line::from(""),
+        Line::default(),
     ];
 
     if view.state.preview_entries.is_empty() {
@@ -523,47 +523,50 @@ fn render_resume_footer(
     }
 
     let mut items = vec![
-        HintItem::new("↑/↓ select", 2),
-        HintItem::new("Tab scope", 3),
-        HintItem::new("Enter resume", 0),
-    ];
-    let mut actions = vec![
-        None,
-        Some(ResumeFooterAction::ToggleScope),
-        Some(ResumeFooterAction::Resume),
+        (HintItem::new("↑/↓ select", 2), None),
+        (
+            HintItem::new("Tab scope", 3),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
+        ),
+        (
+            HintItem::new("Enter resume", 0),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Resume)),
+        ),
     ];
     if body_width < WIDE_SPLIT_MIN_WIDTH {
-        items.push(HintItem::new("Ctrl+E preview", 4));
-        actions.push(Some(ResumeFooterAction::TogglePreview));
+        items.push((
+            HintItem::new("Ctrl+E preview", 4),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
+        ));
     }
     items.extend([
-        HintItem::new("Ctrl+F fork", 5),
-        HintItem::new("Ctrl+R rename", 6),
-        HintItem::new("Ctrl+D delete", 7),
-        HintItem::new("Esc close", 1),
-    ]);
-    actions.extend([
-        Some(ResumeFooterAction::Fork),
-        Some(ResumeFooterAction::Rename),
-        Some(ResumeFooterAction::Delete),
-        Some(ResumeFooterAction::Close),
+        (
+            HintItem::new("Ctrl+F fork", 5),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
+        ),
+        (
+            HintItem::new("Ctrl+R rename", 6),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
+        ),
+        (
+            HintItem::new("Ctrl+D delete", 7),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Delete)),
+        ),
+        (
+            HintItem::new("Esc close", 1),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Close)),
+        ),
     ]);
 
-    let (line, item_rects) = fit_hint_bar_with_rects(
+    render_interactive_hint_bar(
         None,
         &items,
         view.render.theme.chrome.muted,
-        inner_width,
         ascii,
+        frame,
+        inner,
+        hits,
     );
-    for (item_idx, x_off, width) in item_rects {
-        if let Some(action) = actions.get(item_idx).copied().flatten() {
-            let rect =
-                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
-            hits.push(rect, HitTarget::ResumeAction(action));
-        }
-    }
-    frame.render_widget(Paragraph::new(line), inner);
 }
 
 fn render_resume_delete_prompt(
@@ -610,14 +613,14 @@ fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
     }
 }
 
-fn shorten_path(path: &str) -> String {
+fn shorten_path(path: &str, ascii: bool) -> String {
     if path.is_empty() {
         return ".".to_owned();
     }
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    if parts.len() <= 2 {
-        path.to_owned()
-    } else {
-        format!("…/{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
-    }
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).rev();
+    let (Some(last), Some(prev), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return path.to_owned();
+    };
+    let ellipsis = if ascii { "..." } else { "…" };
+    format!("{ellipsis}/{prev}/{last}")
 }

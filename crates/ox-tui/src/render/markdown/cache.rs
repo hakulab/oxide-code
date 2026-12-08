@@ -66,18 +66,7 @@ pub fn render_markdown_incremental(
     first_prefix: Option<(&str, Style)>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    render_markdown_incremental_with_width(cache, text, first_prefix, theme, None)
-}
-
-/// Incrementally renders a Markdown string using `cache` and an optional viewport `width`.
-pub fn render_markdown_incremental_with_width(
-    cache: &mut MarkdownCache,
-    text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
-    width: Option<u16>,
-) -> Vec<Line<'static>> {
-    render_markdown_incremental_with_options(cache, text, first_prefix, theme, width, false)
+    render_markdown_incremental_with_options(cache, text, first_prefix, theme, None, false)
 }
 
 /// Incrementally renders a Markdown string using `cache`, an optional viewport `width`, and
@@ -162,19 +151,6 @@ fn assemble_lines(
     out
 }
 
-fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
-    let first = *trimmed.as_bytes().first()?;
-    if !matches!(first, b'`' | b'~') {
-        return None;
-    }
-    let count = trimmed.bytes().take_while(|&b| b == first).count();
-    if count >= 3 {
-        Some((first, count))
-    } else {
-        None
-    }
-}
-
 /// Returns the byte length of the longest prefix of `text` whose top-level blocks are closed.
 ///
 /// Commits at top-level blank-line boundaries (`\n\n` outside open fenced code blocks) and after
@@ -232,6 +208,19 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
     }
 
     last_closed
+}
+
+fn detect_fence_open(trimmed: &str) -> Option<(u8, usize)> {
+    let first = *trimmed.as_bytes().first()?;
+    if !matches!(first, b'`' | b'~') {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first).count();
+    if count >= 3 {
+        Some((first, count))
+    } else {
+        None
+    }
 }
 
 fn is_plain_paragraph_line(line: &str) -> bool {
