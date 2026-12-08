@@ -335,6 +335,23 @@ pub struct TuiConfigPatch {
     pub hints: Option<TuiHintsPatch>,
 }
 
+macro_rules! merge_fields {
+    ($target:expr, $overlay:expr, [$($field:ident),+ $(,)?]) => {
+        $(
+            merge_opt(&mut $target.$field, $overlay.$field);
+        )+
+    };
+}
+
+macro_rules! merge_nested {
+    ($target:expr, $overlay:expr, $section:ident, [$($field:ident),+ $(,)?]) => {
+        if let Some(overlay_section) = $overlay.$section {
+            let target_section = $target.$section.get_or_insert_default();
+            merge_fields!(target_section, overlay_section, [$($field),+]);
+        }
+    };
+}
+
 impl TuiConfigPatch {
     /// Returns `true` when no override field is set.
     #[must_use]
@@ -353,63 +370,56 @@ impl TuiConfigPatch {
             self.preset = Some(preset);
         }
 
-        if let Some(overlay_layout) = overlay.layout {
-            let target = self.layout.get_or_insert_with(TuiLayoutPatch::default);
-            merge_opt(&mut target.slots, overlay_layout.slots);
-            merge_opt(&mut target.padding_x, overlay_layout.padding_x);
-        }
+        merge_nested!(self, overlay, layout, [slots, padding_x]);
 
         if let Some(overlay_input) = overlay.input {
-            let target = self.input.get_or_insert_with(TuiInputPatch::default);
+            let target = self.input.get_or_insert_default();
             merge_input_patch(target, overlay_input);
         }
 
-        if let Some(overlay_chrome) = overlay.chrome {
-            let target = self.chrome.get_or_insert_with(TuiChromePatch::default);
-            merge_opt(
-                &mut target.transcript_border,
-                overlay_chrome.transcript_border,
-            );
-            merge_opt(&mut target.message_style, overlay_chrome.message_style);
-            merge_opt(&mut target.tool_style, overlay_chrome.tool_style);
-            merge_opt(&mut target.density, overlay_chrome.density);
-            merge_opt(&mut target.show_dividers, overlay_chrome.show_dividers);
-            merge_opt(
-                &mut target.activity_indicator,
-                overlay_chrome.activity_indicator,
-            );
-        }
+        merge_nested!(
+            self,
+            overlay,
+            chrome,
+            [
+                transcript_border,
+                message_style,
+                tool_style,
+                density,
+                show_dividers,
+                activity_indicator,
+            ]
+        );
 
-        if let Some(overlay_glyphs) = overlay.glyphs {
-            let target = self.glyphs.get_or_insert_with(TuiGlyphsPatch::default);
-            merge_opt(&mut target.accent_bar, overlay_glyphs.accent_bar);
-            merge_opt(&mut target.tool_collapsed, overlay_glyphs.tool_collapsed);
-            merge_opt(&mut target.tool_expanded, overlay_glyphs.tool_expanded);
-            merge_opt(&mut target.tool_ok, overlay_glyphs.tool_ok);
-            merge_opt(&mut target.tool_error, overlay_glyphs.tool_error);
-            merge_opt(&mut target.spinner, overlay_glyphs.spinner);
-            merge_opt(&mut target.tool_running, overlay_glyphs.tool_running);
-            merge_opt(
-                &mut target.status_separator,
-                overlay_glyphs.status_separator,
-            );
-            merge_opt(&mut target.attachment, overlay_glyphs.attachment);
-            merge_opt(&mut target.search, overlay_glyphs.search);
-        }
+        merge_nested!(
+            self,
+            overlay,
+            glyphs,
+            [
+                accent_bar,
+                tool_collapsed,
+                tool_expanded,
+                tool_ok,
+                tool_error,
+                spinner,
+                tool_running,
+                status_separator,
+                attachment,
+                search,
+            ]
+        );
 
-        if let Some(overlay_hints) = overlay.hints {
-            let target = self.hints.get_or_insert_with(TuiHintsPatch::default);
-            merge_opt(&mut target.enabled, overlay_hints.enabled);
-            merge_opt(
-                &mut target.max_shows_per_hint,
-                overlay_hints.max_shows_per_hint,
-            );
-            merge_opt(&mut target.cooldown_secs, overlay_hints.cooldown_secs);
-            merge_opt(
-                &mut target.min_interval_secs,
-                overlay_hints.min_interval_secs,
-            );
-        }
+        merge_nested!(
+            self,
+            overlay,
+            hints,
+            [
+                enabled,
+                max_shows_per_hint,
+                cooldown_secs,
+                min_interval_secs,
+            ]
+        );
     }
 }
 
@@ -420,37 +430,27 @@ fn merge_opt<T>(target: &mut Option<T>, overlay: Option<T>) {
 }
 
 fn merge_input_patch(target: &mut TuiInputPatch, overlay: TuiInputPatch) {
-    merge_opt(&mut target.border, overlay.border);
-    merge_opt(&mut target.prompt, overlay.prompt);
-    merge_opt(&mut target.placeholder, overlay.placeholder);
-    merge_opt(&mut target.padding_x, overlay.padding_x);
-    merge_opt(&mut target.min_height, overlay.min_height);
-    merge_opt(&mut target.max_height, overlay.max_height);
-    merge_opt(&mut target.chord_timeout_ms, overlay.chord_timeout_ms);
-
-    if let Some(overlay_mouse) = overlay.mouse {
-        let mouse = target.mouse.get_or_insert_with(TuiMousePatch::default);
-        merge_opt(&mut mouse.capture, overlay_mouse.capture);
-        merge_opt(&mut mouse.scroll_lines, overlay_mouse.scroll_lines);
-    }
-
-    if let Some(overlay_paste) = overlay.paste {
-        let paste = target.paste.get_or_insert_with(TuiPastePatch::default);
-        merge_opt(&mut paste.fold_lines, overlay_paste.fold_lines);
-        merge_opt(&mut paste.fold_chars, overlay_paste.fold_chars);
-    }
-
-    if let Some(overlay_triggers) = overlay.triggers {
-        let triggers = target.triggers.get_or_insert_with(TuiTriggerPatch::default);
-        merge_opt(&mut triggers.command, overlay_triggers.command);
-        merge_opt(&mut triggers.shell, overlay_triggers.shell);
-        merge_opt(&mut triggers.file, overlay_triggers.file);
-        merge_opt(&mut triggers.skill, overlay_triggers.skill);
-        merge_opt(
-            &mut triggers.shell_inject_default,
-            overlay_triggers.shell_inject_default,
-        );
-    }
+    merge_fields!(
+        target,
+        overlay,
+        [
+            border,
+            prompt,
+            placeholder,
+            padding_x,
+            min_height,
+            max_height,
+            chord_timeout_ms,
+        ]
+    );
+    merge_nested!(target, overlay, mouse, [capture, scroll_lines]);
+    merge_nested!(target, overlay, paste, [fold_lines, fold_chars]);
+    merge_nested!(
+        target,
+        overlay,
+        triggers,
+        [command, shell, file, skill, shell_inject_default]
+    );
 }
 
 #[cfg(test)]

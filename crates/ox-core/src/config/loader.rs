@@ -378,47 +378,29 @@ fn load_root_fragments(
 }
 
 fn reject_package_scalars(package: &str, path: &Path, cfg: &RawConfig) -> Result<(), ConfigError> {
-    if cfg.default_model.is_some() {
+    let disallowed: [(&'static str, bool); 6] = [
+        ("default_model", cfg.default_model.is_some()),
+        ("theme", cfg.theme.is_some()),
+        ("memory", cfg.memory.is_some()),
+        (
+            "attachments.policy",
+            cfg.attachments
+                .as_ref()
+                .is_some_and(|attachments| attachments.policy.is_some()),
+        ),
+        (
+            "attachments.max_bytes",
+            cfg.attachments
+                .as_ref()
+                .is_some_and(|attachments| attachments.max_bytes.is_some()),
+        ),
+        ("package_roots", !cfg.package_roots.is_empty()),
+    ];
+
+    if let Some((field, _)) = disallowed.into_iter().find(|&(_, present)| present) {
         return Err(ConfigError::PackageScalarOverride {
             package: package.to_owned(),
-            field: "default_model",
-            path: path.to_path_buf(),
-        });
-    }
-    if cfg.theme.is_some() {
-        return Err(ConfigError::PackageScalarOverride {
-            package: package.to_owned(),
-            field: "theme",
-            path: path.to_path_buf(),
-        });
-    }
-    if cfg.memory.is_some() {
-        return Err(ConfigError::PackageScalarOverride {
-            package: package.to_owned(),
-            field: "memory",
-            path: path.to_path_buf(),
-        });
-    }
-    if let Some(attachments) = &cfg.attachments {
-        if attachments.policy.is_some() {
-            return Err(ConfigError::PackageScalarOverride {
-                package: package.to_owned(),
-                field: "attachments.policy",
-                path: path.to_path_buf(),
-            });
-        }
-        if attachments.max_bytes.is_some() {
-            return Err(ConfigError::PackageScalarOverride {
-                package: package.to_owned(),
-                field: "attachments.max_bytes",
-                path: path.to_path_buf(),
-            });
-        }
-    }
-    if !cfg.package_roots.is_empty() {
-        return Err(ConfigError::PackageScalarOverride {
-            package: package.to_owned(),
-            field: "package_roots",
+            field,
             path: path.to_path_buf(),
         });
     }
