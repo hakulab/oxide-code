@@ -7,13 +7,6 @@ use std::sync::Arc;
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
 use serde_json::{Value, json};
 
-fn fixture_command(script: &str) -> Vec<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(script);
-    vec!["sh".to_owned(), path.to_string_lossy().into_owned()]
-}
-
 #[tokio::test]
 async fn spawn_tool_call_and_shutdown() {
     let mut env = BTreeMap::new();
@@ -91,4 +84,11 @@ async fn spawn_crash_and_timeout_cleanup() {
         "unexpected error variant: {timeout_err:?}"
     );
     drop(hang_client);
+}
+
+fn fixture_command(script: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(script);
+    vec!["sh".to_owned(), path.to_string_lossy().into_owned()]
 }

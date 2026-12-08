@@ -327,9 +327,20 @@ impl Agent {
         };
         let config = self.config.clone();
 
-        tokio::spawn(async move {
-            run_loop(ctx, config, messages, steering, external_cancel).await;
-        });
+        tokio::spawn(
+            LoopState {
+                ctx,
+                config,
+                messages,
+                steering,
+                external_cancel,
+                active_deferred_tools: BTreeMap::new(),
+                turns: 0,
+                loaded_skills: HashSet::new(),
+                last_context_fill: 0,
+            }
+            .run(),
+        );
 
         Box::pin(ReceiverStream(rx))
     }
@@ -348,28 +359,6 @@ impl Stream for ReceiverStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0.poll_recv(cx)
     }
-}
-
-async fn run_loop(
-    ctx: RunContext,
-    config: AgentConfig,
-    messages: Vec<Message>,
-    steering: Option<SteeringReceiver>,
-    external_cancel: Option<CancellationToken>,
-) {
-    LoopState {
-        ctx,
-        config,
-        messages,
-        steering,
-        external_cancel,
-        active_deferred_tools: BTreeMap::new(),
-        turns: 0,
-        loaded_skills: HashSet::new(),
-        last_context_fill: 0,
-    }
-    .run()
-    .await;
 }
 
 enum StepOutcome {
@@ -438,7 +427,11 @@ impl LoopState {
             return StepOutcome::Aborted;
         };
 
-        let active_names: BTreeSet<String> = self.active_deferred_tools.keys().cloned().collect();
+        let active_names: BTreeSet<&str> = self
+            .active_deferred_tools
+            .keys()
+            .map(String::as_str)
+            .collect();
         let mut specs = self.ctx.runtime.tools.active_specs(&active_names);
         if self.ctx.runtime.tools.has_deferred() {
             specs.push(load_tool_schemas_spec());

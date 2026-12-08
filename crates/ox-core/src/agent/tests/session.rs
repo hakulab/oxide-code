@@ -233,7 +233,6 @@ fn agent_fork_session_handles_full_turn_detached_and_errors() {
 fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
     let dir = tempdir().unwrap();
 
-    // Without an attached session, session_store() is None and switch_session() returns NotFound.
     let mut detached = empty_agent(dir.path());
     assert!(detached.session_store().is_none());
     let err = detached
@@ -244,7 +243,6 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
         SessionError::NotFound { ref id } if id == "missing"
     ));
 
-    // Attach a store with two sessions and verify session_store() and switch_session().
     let store = seeded_session_store(
         "s1",
         "First",
@@ -273,14 +271,12 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
     assert_eq!(loaded, vec![Message::user("u2"), Message::assistant("a2")]);
     assert_eq!(agent.history(), loaded.as_slice());
 
-    // Appending after switching writes to the newly active session ("s2").
     agent
         .append_session_message(&Message::user("u3"))
         .expect("append to s2");
     let s2_messages = store.lock().unwrap().load_active_messages("s2").unwrap();
     assert_eq!(s2_messages.len(), 3);
 
-    // Switching to a nonexistent session returns NotFound and leaves history unchanged.
     let err = agent
         .switch_session("no-such-session")
         .expect_err("missing session should fail");
@@ -289,13 +285,6 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
         SessionError::NotFound { ref id } if id == "no-such-session"
     ));
     assert_eq!(agent.history(), loaded.as_slice());
-}
-
-async fn run_follow_up_turn(agent: &Agent, prompt: &str) {
-    let mut next_turn = agent.history().to_vec();
-    next_turn.push(Message::user(prompt));
-    let events: Vec<_> = agent.run(next_turn).collect().await;
-    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
 }
 
 #[tokio::test]
@@ -387,4 +376,11 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
     for request in &recorded {
         assert_eq!(request.messages[0].content[1], attachment);
     }
+}
+
+async fn run_follow_up_turn(agent: &Agent, prompt: &str) {
+    let mut next_turn = agent.history().to_vec();
+    next_turn.push(Message::user(prompt));
+    let events: Vec<_> = agent.run(next_turn).collect().await;
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
 }

@@ -1,5 +1,6 @@
 //! Built-in `bash` tool for executing shell commands with timeout and output truncation.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -77,11 +78,11 @@ impl Tool for BashTool {
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
 
-        let (status, stdout_bytes, stderr_bytes) =
+        let (status, stdout_bytes, (stderr_bytes, stderr_truncated)) =
             tokio::time::timeout(Duration::from_secs(timeout_secs), async {
                 let (stdout_res, stderr_res, status_res) = tokio::join!(
                     read_bounded(stdout, MAX_OUTPUT_BYTES + 1),
-                    read_bounded(stderr, MAX_OUTPUT_BYTES + 1),
+                    read_bounded_tail(stderr, MAX_OUTPUT_BYTES),
                     child.wait(),
                 );
                 Ok::<_, std::io::Error>((status_res?, stdout_res?, stderr_res?))
@@ -91,7 +92,13 @@ impl Tool for BashTool {
 
         let stdout = String::from_utf8_lossy(&stdout_bytes);
         let stderr = String::from_utf8_lossy(&stderr_bytes);
-        let content = format_bounded_output(&stdout, &stderr, status.code(), MAX_OUTPUT_BYTES);
+        let content = format_bounded_output(
+            &stdout,
+            &stderr,
+            stderr_truncated,
+            status.code(),
+            MAX_OUTPUT_BYTES,
+        );
 
         Ok(ToolOutput {
             content,
@@ -120,14 +127,48 @@ async fn read_bounded<R: AsyncRead + Unpin>(
     Ok(buf)
 }
 
+async fn read_bounded_tail<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buf = VecDeque::with_capacity(limit.min(8192));
+    let mut truncated = false;
+    let mut chunk = vec![0u8; 8192];
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let slice = &chunk[..n];
+        if limit == 0 {
+            truncated = true;
+            continue;
+        }
+        if slice.len() >= limit {
+            buf.clear();
+            buf.extend(&slice[slice.len() - limit..]);
+            truncated = true;
+        } else {
+            let overflow = (buf.len() + slice.len()).saturating_sub(limit);
+            if overflow > 0 {
+                buf.drain(..overflow);
+                truncated = true;
+            }
+            buf.extend(slice);
+        }
+    }
+    Ok((Vec::from(buf), truncated))
+}
+
 fn format_bounded_output(
     stdout: &str,
     stderr: &str,
+    stderr_truncated: bool,
     exit_code: Option<i32>,
     max_bytes: usize,
 ) -> String {
     let full = format_output(stdout, stderr, exit_code);
-    if full.len() <= max_bytes {
+    if !stderr_truncated && full.len() <= max_bytes {
         return full;
     }
 
@@ -140,24 +181,25 @@ fn format_bounded_output(
             let overhead = "stdout:\n".len() + "\nstderr:\n".len();
             let content_budget = body_budget.saturating_sub(overhead);
             let stderr_cap = (content_budget / 2).max(content_budget.saturating_sub(stdout.len()));
-            let stderr_part = truncate_utf8_tail(stderr, stderr_cap);
+            let stderr_part = truncate_utf8_tail(stderr, stderr_cap, stderr_truncated);
             let stdout_cap = content_budget.saturating_sub(stderr_part.len());
             let stdout_part = truncate_utf8(stdout, stdout_cap);
-            let mut formatted = formatdoc! {"
+            formatdoc! {"
                 stdout:
                 {stdout_part}
                 stderr:
-                {stderr_part}
-            "};
-            formatted.pop();
-            formatted
+                {stderr_part}"
+            }
         }
 
         (false, true) => truncate_utf8(stdout, body_budget),
 
         (true, false) => {
             let stderr_cap = body_budget.saturating_sub("stderr:\n".len());
-            format!("stderr:\n{}", truncate_utf8_tail(stderr, stderr_cap))
+            format!(
+                "stderr:\n{}",
+                truncate_utf8_tail(stderr, stderr_cap, stderr_truncated)
+            )
         }
 
         (true, true) => String::new(),
@@ -170,16 +212,12 @@ fn format_bounded_output(
 
 fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
-        (false, false) => {
-            let mut formatted = formatdoc! {"
-                stdout:
-                {stdout}
-                stderr:
-                {stderr}
-            "};
-            formatted.pop();
-            formatted
-        }
+        (false, false) => formatdoc! {"
+            stdout:
+            {stdout}
+            stderr:
+            {stderr}"
+        },
         (false, true) => stdout.to_owned(),
         (true, false) => format!("stderr:\n{stderr}"),
         (true, true) => String::new(),
@@ -219,8 +257,8 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     truncated
 }
 
-fn truncate_utf8_tail(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
+fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
+    if !already_truncated && input.len() <= max_bytes {
         return input.to_owned();
     }
 
@@ -298,11 +336,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bash_preserves_stderr_tail_beyond_output_limit() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+        let sentinel = "UNIQUE_STDERR_TAIL_SENTINEL_98765";
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "command": format!(
+                        "awk 'BEGIN {{ for (i = 0; i < 9000; i++) printf \"0123456789\\n\" }}' >&2; printf '{sentinel}\\n' >&2; exit 1"
+                    )
+                }),
+            )
+            .await
+            .unwrap();
+
+        assert!(out.is_error);
+        assert!(out.content.contains("... [stderr truncated]\n"));
+        assert!(out.content.contains(sentinel));
+        assert!(out.content.ends_with("[exit status: 1]"));
+    }
+
+    #[tokio::test]
     async fn read_bounded_stops_buffering_at_limit() {
         let data = vec![b'a'; 20_000];
         let out = read_bounded(data.as_slice(), 100).await.unwrap();
         assert_eq!(out.len(), 100);
         assert!(out.iter().all(|&b| b == b'a'));
+    }
+
+    #[tokio::test]
+    async fn read_bounded_tail_keeps_last_bytes_and_reports_truncation() {
+        let (small, small_truncated) = read_bounded_tail(b"hello".as_slice(), 10).await.unwrap();
+        assert_eq!(small, b"hello");
+        assert!(!small_truncated);
+
+        let mut data = vec![b'x'; 20_000];
+        data.extend_from_slice(b"TAIL_END");
+        let (tail, truncated) = read_bounded_tail(data.as_slice(), 16).await.unwrap();
+        assert!(truncated);
+        assert_eq!(tail, b"xxxxxxxxTAIL_END");
+
+        let (empty, zero_truncated) = read_bounded_tail(b"abc".as_slice(), 0).await.unwrap();
+        assert_eq!(empty, b"");
+        assert!(zero_truncated);
     }
 
     #[test]
@@ -338,6 +418,7 @@ mod tests {
         let out = format_bounded_output(
             &large_stdout,
             "fatal: something broke\n",
+            false,
             Some(2),
             MAX_OUTPUT_BYTES,
         );
@@ -347,7 +428,7 @@ mod tests {
 
         // Large stderr alone also preserves its tail and exit status.
         let large_stderr = format!("{}tail-error\n", "e".repeat(1024));
-        let err_only = format_bounded_output("", &large_stderr, Some(1), 128);
+        let err_only = format_bounded_output("", &large_stderr, false, Some(1), 128);
         assert!(err_only.contains("tail-error"));
         assert!(err_only.ends_with("[exit status: 1]"));
     }

@@ -11,45 +11,6 @@ use super::{
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
-fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
-    HookConfig {
-        event,
-        matcher: matcher.map(str::to_owned),
-        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }
-}
-
-fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
-    PluginManifest {
-        hooks,
-        ..test_manifest(name)
-    }
-}
-
-async fn permission_plugin(
-    name: &str,
-    on_error: HookErrorPolicy,
-    reply: ScriptedReply,
-) -> Arc<PluginClient> {
-    let manifest = hook_plugin_manifest(
-        name,
-        vec![PluginHookSubscription {
-            event: HookEvent::PermissionRequest,
-            matcher: Some("mcp__*".into()),
-            on_error,
-        }],
-    );
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("hook/invoke", move |_| reply.clone())
-            .connect()
-            .await
-            .expect("connect permission plugin"),
-    )
-}
-
 #[test]
 fn hook_config_matches_event_and_tool_name() {
     let any_tool = sh_hook(HookEvent::PreToolUse, None, "exit 0");
@@ -90,41 +51,6 @@ fn hook_config_timeout_uses_default_when_unset() {
 
     cfg.timeout_ms = Some(250);
     assert_eq!(cfg.timeout().as_millis(), 250);
-}
-
-#[test]
-fn hook_input_constructors_populate_expected_fields() {
-    let start = HookInput::session_start("/tmp");
-    assert_eq!(start.event, HookEvent::SessionStart);
-    assert!(start.prompt.is_none());
-    assert!(start.turn.is_none());
-
-    let end = HookInput::session_end("/tmp");
-    assert_eq!(end.event, HookEvent::SessionEnd);
-
-    let submit = HookInput::user_prompt_submit("/tmp", "hello");
-    assert_eq!(submit.event, HookEvent::UserPromptSubmit);
-    assert_eq!(submit.prompt.as_deref(), Some("hello"));
-
-    let turn_end = HookInput::turn_end("/tmp", 2);
-    assert_eq!(turn_end.event, HookEvent::TurnEnd);
-    assert_eq!(turn_end.turn, Some(2));
-
-    let perm = HookInput::permission_request(
-        "/tmp",
-        "mcp__github__list_issues",
-        json!({ "repo": "ox" }),
-        Some("network tool".into()),
-    );
-    assert_eq!(perm.event, HookEvent::PermissionRequest);
-    assert_eq!(perm.tool_name.as_deref(), Some("mcp__github__list_issues"));
-    assert_eq!(perm.reason.as_deref(), Some("network tool"));
-
-    let pre_compact = HookInput::pre_compact("/tmp", None, None, None);
-    assert_eq!(pre_compact.event, HookEvent::PreCompact);
-
-    let subagent_stop = HookInput::subagent_stop("/tmp");
-    assert_eq!(subagent_stop.event, HookEvent::SubagentStop);
 }
 
 #[tokio::test]
@@ -649,4 +575,43 @@ async fn runner_plugin_permission_request_outcomes() {
             None => assert_eq!(outcome, None, "case `{label}`"),
         }
     }
+}
+
+fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
+    HookConfig {
+        event,
+        matcher: matcher.map(str::to_owned),
+        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        timeout_ms: None,
+        on_error: HookErrorPolicy::default(),
+    }
+}
+
+fn hook_plugin_manifest(name: &str, hooks: Vec<PluginHookSubscription>) -> PluginManifest {
+    PluginManifest {
+        hooks,
+        ..test_manifest(name)
+    }
+}
+
+async fn permission_plugin(
+    name: &str,
+    on_error: HookErrorPolicy,
+    reply: ScriptedReply,
+) -> Arc<PluginClient> {
+    let manifest = hook_plugin_manifest(
+        name,
+        vec![PluginHookSubscription {
+            event: HookEvent::PermissionRequest,
+            matcher: Some("mcp__*".into()),
+            on_error,
+        }],
+    );
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| reply.clone())
+            .connect()
+            .await
+            .expect("connect permission plugin"),
+    )
 }

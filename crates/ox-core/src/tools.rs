@@ -14,13 +14,21 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+pub use self::bash::BashTool;
+pub use self::edit::EditTool;
+pub use self::file_tracker::{FileStamp, FileTracker};
+pub use self::read::ReadTool;
+pub use self::write::WriteTool;
 use crate::message::ToolSpec;
 
-pub use bash::BashTool;
-pub use edit::EditTool;
-pub use file_tracker::{FileStamp, FileTracker};
-pub use read::ReadTool;
-pub use write::WriteTool;
+/// Built-in meta-tool name used by the model to load schemas for deferred tools.
+pub const LOAD_TOOL_SCHEMAS_NAME: &str = "load_tool_schemas";
+
+/// Maximum tool output size in bytes before truncation.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
+pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
@@ -97,15 +105,6 @@ impl ToolContext {
     }
 }
 
-/// Built-in meta-tool name used by the model to load schemas for deferred tools.
-pub const LOAD_TOOL_SCHEMAS_NAME: &str = "load_tool_schemas";
-
-/// Maximum tool output size in bytes before truncation.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
-/// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
-pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
-
 /// Asynchronous executable tool exposed to the model.
 #[async_trait]
 pub trait Tool: Send + Sync {
@@ -160,11 +159,11 @@ impl ToolRegistry {
 
     /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
     /// in `active_deferred`, in deterministic name order.
-    pub fn active_specs(&self, active_deferred: &BTreeSet<String>) -> Vec<ToolSpec> {
+    pub fn active_specs(&self, active_deferred: &BTreeSet<&str>) -> Vec<ToolSpec> {
         self.tools
             .values()
             .map(|tool| tool.spec())
-            .filter(|spec| !spec.deferred || active_deferred.contains(&spec.name))
+            .filter(|spec| !spec.deferred || active_deferred.contains(spec.name.as_str()))
             .collect()
     }
 
@@ -222,8 +221,8 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
         );
     };
 
-    let mut requested = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut requested: Vec<&str> = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     for item in raw_names {
         let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return (
@@ -233,8 +232,8 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
                 Vec::new(),
             );
         };
-        if seen.insert(name.to_owned()) {
-            requested.push(name.to_owned());
+        if seen.insert(name) {
+            requested.push(name);
         }
     }
 
@@ -247,10 +246,10 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
 
     let mut loaded = Vec::new();
     let mut activated = Vec::new();
-    let mut missing = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
 
     for name in requested {
-        if let Some(tool) = tools.get(&name) {
+        if let Some(tool) = tools.get(name) {
             let spec = tool.spec();
             if spec.deferred {
                 activated.push(spec.name.clone());
@@ -324,27 +323,6 @@ mod tests {
         assert!(matches!(err, ToolError::NotFound(name) if name == "unknown"));
     }
 
-    struct StubDeferredTool {
-        name: &'static str,
-        deferred: bool,
-    }
-
-    #[async_trait]
-    impl Tool for StubDeferredTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.to_owned(),
-                description: "stub".to_owned(),
-                input_schema: json!({ "type": "object" }),
-                deferred: self.deferred,
-            }
-        }
-
-        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-            Ok(ToolOutput::ok("ok"))
-        }
-    }
-
     #[test]
     fn registry_has_deferred_and_active_specs_filter_correctly() {
         let mut registry = ToolRegistry::new();
@@ -371,7 +349,7 @@ mod tests {
             .collect();
         assert_eq!(active_none, vec!["eager"]);
 
-        let active_alpha = BTreeSet::from(["mcp__alpha".to_owned()]);
+        let active_alpha = BTreeSet::from(["mcp__alpha"]);
         let active_some: Vec<String> = registry
             .active_specs(&active_alpha)
             .into_iter()
@@ -392,29 +370,24 @@ mod tests {
             deferred: true,
         }));
 
-        // Missing or non-array `names`
         let (out, activated) = execute_load_tool_schemas(&json!({}), &registry);
         assert!(out.is_error);
         assert_eq!(activated, Vec::<String>::new());
 
-        // Empty `names` array
         let (out, activated) = execute_load_tool_schemas(&json!({ "names": [] }), &registry);
         assert!(out.is_error);
         assert_eq!(activated, Vec::<String>::new());
 
-        // Blank string entry
         let (out, activated) = execute_load_tool_schemas(&json!({ "names": ["  "] }), &registry);
         assert!(out.is_error);
         assert_eq!(activated, Vec::<String>::new());
 
-        // All unknown
         let (out, activated) =
             execute_load_tool_schemas(&json!({ "names": ["missing"] }), &registry);
         assert!(out.is_error);
         assert!(out.content.contains("missing"));
         assert_eq!(activated, Vec::<String>::new());
 
-        // Mix of deferred, eager, duplicate, and unknown
         let (out, activated) = execute_load_tool_schemas(
             &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
             &registry,
@@ -423,5 +396,26 @@ mod tests {
         assert_eq!(activated, vec!["mcp__alpha"]);
         assert!(out.content.contains("mcp__alpha"));
         assert!(out.content.contains("Unknown tools: missing"));
+    }
+
+    struct StubDeferredTool {
+        name: &'static str,
+        deferred: bool,
+    }
+
+    #[async_trait]
+    impl Tool for StubDeferredTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: "stub".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: self.deferred,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::ok("ok"))
+        }
     }
 }

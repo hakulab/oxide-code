@@ -124,18 +124,7 @@ pub(super) fn executed_hook_from_plugin(result: PluginHookResult) -> ExecutedHoo
 }
 
 fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return ExecutedHook {
-            outcome: HookOutcome::Allow {
-                system_message: None,
-                updated_input: None,
-            },
-            permission: None,
-        };
-    }
-
-    let Ok(envelope) = serde_json::from_str::<HookStdoutEnvelope>(trimmed) else {
+    let Ok(envelope) = serde_json::from_str::<HookStdoutEnvelope>(stdout.trim()) else {
         return ExecutedHook {
             outcome: HookOutcome::Allow {
                 system_message: None,
@@ -187,15 +176,9 @@ fn executed_hook_from_fields(
 }
 
 fn pick_message(stderr: &str, stdout: &str) -> Option<String> {
-    let err_trimmed = stderr.trim();
-    if !err_trimmed.is_empty() {
-        return Some(err_trimmed.to_owned());
-    }
-
-    let out_trimmed = stdout.trim();
-    if !out_trimmed.is_empty() {
-        return Some(out_trimmed.to_owned());
-    }
-
-    None
+    [stderr, stdout]
+        .into_iter()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
 }

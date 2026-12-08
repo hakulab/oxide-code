@@ -6,7 +6,7 @@ use futures_util::StreamExt as _;
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
-use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::client::{EventStream, Request, ResponseEvent, Wire};
 use ox_core::config::{Config, ProviderWire};
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 use serde_json::json;
@@ -14,111 +14,6 @@ use serde_json::json;
 /// Base64-encoded 1x1 transparent PNG image.
 const TINY_PNG_BASE64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
-
-struct LiveTarget {
-    wire: Box<dyn Wire>,
-    model: String,
-}
-
-fn load_live_target() -> LiveTarget {
-    let config_path = std::env::var_os("OX_LIVE_CONFIG")
-        .map(PathBuf::from)
-        .expect("set OX_LIVE_CONFIG to a TOML configuration file path");
-    let raw = std::fs::read_to_string(&config_path)
-        .unwrap_or_else(|err| panic!("failed to read {}: {err}", config_path.display()));
-    let config: Config = toml::from_str(&raw)
-        .unwrap_or_else(|err| panic!("failed to parse {}: {err}", config_path.display()));
-
-    let model_key = std::env::var("OX_LIVE_MODEL")
-        .ok()
-        .or_else(|| config.default_model.clone())
-        .expect("set OX_LIVE_MODEL or default_model in OX_LIVE_CONFIG");
-
-    let model_cfg = config
-        .models
-        .get(&model_key)
-        .unwrap_or_else(|| panic!("model `{model_key}` not found in config"));
-    let provider_cfg = config
-        .providers
-        .get(&model_cfg.provider)
-        .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
-
-    let wire: Box<dyn Wire> = match provider_cfg.wire {
-        ProviderWire::Anthropic => Box::new(
-            AnthropicWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build AnthropicWire: {err}")),
-        ),
-        ProviderWire::Google => Box::new(
-            GoogleWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
-        ),
-        ProviderWire::OpenAi => Box::new(
-            OpenAiWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build OpenAiWire: {err}")),
-        ),
-    };
-
-    LiveTarget {
-        wire,
-        model: model_cfg.model.clone(),
-    }
-}
-
-fn push_coalesced_event(
-    assistant_blocks: &mut Vec<ContentBlock>,
-    tool_call_id: &mut Option<String>,
-    event: ResponseEvent,
-) {
-    match event {
-        ResponseEvent::ReasoningDelta { text, signature } => {
-            if let Some(ContentBlock::Reasoning {
-                text: existing_text,
-                signature: existing_sig,
-            }) = assistant_blocks.last_mut()
-            {
-                existing_text.push_str(&text);
-                if signature.is_some() {
-                    *existing_sig = signature;
-                }
-            } else {
-                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
-            }
-        }
-
-        ResponseEvent::RedactedReasoning(data) => {
-            assistant_blocks.push(ContentBlock::RedactedReasoning { data });
-        }
-
-        ResponseEvent::TextDelta(text) => {
-            if let Some(ContentBlock::Text {
-                text: existing_text,
-            }) = assistant_blocks.last_mut()
-            {
-                existing_text.push_str(&text);
-            } else {
-                assistant_blocks.push(ContentBlock::Text { text });
-            }
-        }
-
-        ResponseEvent::ToolCall {
-            id,
-            name,
-            arguments,
-            thought_signature,
-        } => {
-            assert_eq!(name, "get_weather");
-            *tool_call_id = Some(id.clone());
-            assistant_blocks.push(ContentBlock::ToolCall {
-                id,
-                name,
-                arguments,
-                thought_signature,
-            });
-        }
-
-        ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
-    }
-}
 
 #[tokio::test]
 #[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
@@ -133,22 +28,9 @@ async fn live_text_completion() {
         reasoning_effort: None,
     };
 
-    let mut stream = target.wire.stream(req).await.expect("stream should open");
-    let mut text = String::new();
-    let mut done = false;
+    let stream = target.wire.stream(req).await.expect("stream should open");
+    let text = collect_text_response(stream, "stream").await;
 
-    while let Some(event) = stream.next().await {
-        match event.expect("stream event should succeed") {
-            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
-            ResponseEvent::Done(_) => done = true,
-            ResponseEvent::ReasoningDelta { .. }
-            | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
-        }
-    }
-
-    assert!(done, "stream should emit Done");
     assert!(
         text.to_lowercase().contains("pong"),
         "expected reply containing `pong`, got: {text:?}"
@@ -217,22 +99,9 @@ async fn live_tool_call_roundtrip() {
         reasoning_effort: None,
     };
 
-    let mut stream = target.wire.stream(turn2).await.expect("turn 2 should open");
-    let mut final_text = String::new();
-    let mut done = false;
+    let stream = target.wire.stream(turn2).await.expect("turn 2 should open");
+    let final_text = collect_text_response(stream, "turn 2").await;
 
-    while let Some(event) = stream.next().await {
-        match event.expect("turn 2 event should succeed") {
-            ResponseEvent::TextDelta(chunk) => final_text.push_str(&chunk),
-            ResponseEvent::Done(_) => done = true,
-            ResponseEvent::ReasoningDelta { .. }
-            | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
-        }
-    }
-
-    assert!(done, "turn 2 should emit Done");
     let lower = final_text.to_lowercase();
     assert!(
         lower.contains("22") || lower.contains("sunny"),
@@ -267,22 +136,9 @@ async fn live_multimodal_image_attachment() {
         reasoning_effort: None,
     };
 
-    let mut stream = target.wire.stream(req).await.expect("stream should open");
-    let mut text = String::new();
-    let mut done = false;
+    let stream = target.wire.stream(req).await.expect("stream should open");
+    let text = collect_text_response(stream, "stream").await;
 
-    while let Some(event) = stream.next().await {
-        match event.expect("stream event should succeed") {
-            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
-            ResponseEvent::Done(_) => done = true,
-            ResponseEvent::ReasoningDelta { .. }
-            | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
-        }
-    }
-
-    assert!(done, "stream should emit Done");
     assert!(
         !text.trim().is_empty(),
         "expected non-empty reply for image attachment"
@@ -325,4 +181,128 @@ async fn live_streaming_cancellation() {
         "expected at least one streaming delta before cancel"
     );
     drop(stream);
+}
+
+struct LiveTarget {
+    wire: Box<dyn Wire>,
+    model: String,
+}
+
+fn load_live_target() -> LiveTarget {
+    let config_path = std::env::var_os("OX_LIVE_CONFIG")
+        .map(PathBuf::from)
+        .expect("set OX_LIVE_CONFIG to a TOML configuration file path");
+    let raw = std::fs::read_to_string(&config_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", config_path.display()));
+    let config: Config = toml::from_str(&raw)
+        .unwrap_or_else(|err| panic!("failed to parse {}: {err}", config_path.display()));
+
+    let model_key = std::env::var("OX_LIVE_MODEL")
+        .ok()
+        .or_else(|| config.default_model.clone())
+        .expect("set OX_LIVE_MODEL or default_model in OX_LIVE_CONFIG");
+
+    let model_cfg = config
+        .models
+        .get(&model_key)
+        .unwrap_or_else(|| panic!("model `{model_key}` not found in config"));
+    let provider_cfg = config
+        .providers
+        .get(&model_cfg.provider)
+        .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
+
+    let wire: Box<dyn Wire> = match provider_cfg.wire {
+        ProviderWire::Anthropic => Box::new(
+            AnthropicWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build AnthropicWire: {err}")),
+        ),
+        ProviderWire::Google => Box::new(
+            GoogleWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
+        ),
+        ProviderWire::OpenAi => Box::new(
+            OpenAiWire::new(provider_cfg.clone())
+                .unwrap_or_else(|err| panic!("failed to build OpenAiWire: {err}")),
+        ),
+    };
+
+    LiveTarget {
+        wire,
+        model: model_cfg.model.clone(),
+    }
+}
+
+async fn collect_text_response(mut stream: EventStream, label: &str) -> String {
+    let mut text = String::new();
+    let mut done = false;
+
+    while let Some(event) = stream.next().await {
+        match event.unwrap_or_else(|err| panic!("{label} event should succeed: {err}")) {
+            ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
+            ResponseEvent::Done(_) => done = true,
+            ResponseEvent::ReasoningDelta { .. }
+            | ResponseEvent::RedactedReasoning(_)
+            | ResponseEvent::ToolCall { .. }
+            | ResponseEvent::Usage(_) => {}
+        }
+    }
+
+    assert!(done, "{label} should emit Done");
+    text
+}
+
+fn push_coalesced_event(
+    assistant_blocks: &mut Vec<ContentBlock>,
+    tool_call_id: &mut Option<String>,
+    event: ResponseEvent,
+) {
+    match event {
+        ResponseEvent::ReasoningDelta { text, signature } => {
+            if let Some(ContentBlock::Reasoning {
+                text: existing_text,
+                signature: existing_sig,
+            }) = assistant_blocks.last_mut()
+            {
+                existing_text.push_str(&text);
+                if signature.is_some() {
+                    *existing_sig = signature;
+                }
+            } else {
+                assistant_blocks.push(ContentBlock::Reasoning { text, signature });
+            }
+        }
+
+        ResponseEvent::RedactedReasoning(data) => {
+            assistant_blocks.push(ContentBlock::RedactedReasoning { data });
+        }
+
+        ResponseEvent::TextDelta(text) => {
+            if let Some(ContentBlock::Text {
+                text: existing_text,
+            }) = assistant_blocks.last_mut()
+            {
+                existing_text.push_str(&text);
+            } else {
+                assistant_blocks.push(ContentBlock::Text { text });
+            }
+        }
+
+        ResponseEvent::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => {
+            assert_eq!(name, "get_weather");
+            *tool_call_id = Some(id.clone());
+            assistant_blocks.push(ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                thought_signature,
+            });
+        }
+
+        ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
+    }
 }

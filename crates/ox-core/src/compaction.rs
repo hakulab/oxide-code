@@ -12,7 +12,7 @@ use crate::config::CompactionConfig;
 use crate::message::{ContentBlock, Message, Role};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
-use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
+use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillActivation, SkillRegistry, format_skill_block};
 use crate::tools::ToolRegistry;
 
 /// Opening sentinel tag wrapping a persisted compaction summary message.
@@ -27,7 +27,8 @@ pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
 /// Maximum total characters of active deferred tool schemas preserved across compaction.
 pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
-const ACTIVE_SKILLS_TAG: &str = "active-skills";
+const ACTIVE_SKILLS_OPEN_TAG: &str = "<active-skills>";
+const ACTIVE_SKILLS_CLOSE_TAG: &str = "</active-skills>";
 const ARCHIVED_TRANSCRIPT_PREFIX: &str = "<archived-transcript";
 
 const MIN_PRESERVED_SKILL_CHARS: usize = 64;
@@ -221,7 +222,8 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
     let mut names = BTreeSet::new();
 
     if let Some(prior) = prior_summary
-        && let Some(section) = extract_xml_block(prior, ACTIVE_SKILLS_TAG)
+        && let Some(section) =
+            extract_tag_inner(prior, ACTIVE_SKILLS_OPEN_TAG, ACTIVE_SKILLS_CLOSE_TAG)
     {
         collect_skill_tag_names(section, &mut names);
     }
@@ -231,7 +233,7 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
             match block {
                 ContentBlock::ToolCall {
                     name, arguments, ..
-                } if name == "load_skill" => {
+                } if name == LOAD_SKILL_TOOL_NAME => {
                     if let Some(skill_name) = arguments.get("name").and_then(Value::as_str) {
                         names.insert(skill_name.to_owned());
                     }
@@ -306,7 +308,11 @@ fn format_active_skills_block_with_budget(
         }
     }
 
-    Some(format_xml_block(ACTIVE_SKILLS_TAG, &entries))
+    Some(formatdoc! {"
+        {ACTIVE_SKILLS_OPEN_TAG}
+        {entries}
+        {ACTIVE_SKILLS_CLOSE_TAG}"
+    })
 }
 
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
@@ -321,7 +327,7 @@ pub fn prune_deferred_tools(
     tools: &ToolRegistry,
     max_chars: usize,
 ) -> BTreeMap<String, usize> {
-    let mut candidates: Vec<(String, usize, usize)> = active
+    let mut candidates: Vec<(&str, usize, usize)> = active
         .iter()
         .filter_map(|(name, &last_used_turn)| {
             let spec = tools.get(name)?.spec();
@@ -329,7 +335,7 @@ pub fn prune_deferred_tools(
                 return None;
             }
             let len = serde_json::to_string(&spec).map_or(0, |s| s.chars().count());
-            Some((name.clone(), last_used_turn, len))
+            Some((name.as_str(), last_used_turn, len))
         })
         .collect();
 
@@ -337,14 +343,16 @@ pub fn prune_deferred_tools(
         return BTreeMap::new();
     }
 
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
 
     let mut used = 0usize;
     let mut kept = BTreeMap::new();
     for (name, last_used_turn, len) in candidates {
-        if used.saturating_add(len) <= max_chars {
-            used += len;
-            kept.insert(name, last_used_turn);
+        if let Some(next) = used.checked_add(len)
+            && next <= max_chars
+        {
+            used = next;
+            kept.insert(name.to_owned(), last_used_turn);
         }
     }
     kept
@@ -466,20 +474,6 @@ fn escape_xml_attr(value: &str) -> String {
         }
     }
     out
-}
-
-fn format_xml_block(tag: &str, body: &str) -> String {
-    formatdoc! {"
-        <{tag}>
-        {body}
-        </{tag}>"
-    }
-}
-
-fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    extract_tag_inner(text, &open, &close)
 }
 
 fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {

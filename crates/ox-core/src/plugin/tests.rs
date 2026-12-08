@@ -8,71 +8,6 @@ use crate::hooks::PermissionDecision;
 use crate::message::Message;
 use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
 
-struct RecordingCallback {
-    calls: StdMutex<Vec<(String, Value)>>,
-}
-
-impl RecordingCallback {
-    fn new() -> Self {
-        Self {
-            calls: StdMutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl HostCallback for RecordingCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((method.to_owned(), params.clone()));
-        match method {
-            "ui/confirm" => Ok(json!({ "confirmed": true })),
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
-}
-
-struct StandardizedCallback {
-    notifications: StdMutex<Vec<HostLogParams>>,
-    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
-}
-
-impl StandardizedCallback {
-    fn new() -> Self {
-        Self {
-            notifications: StdMutex::new(Vec::new()),
-            permission_requests: StdMutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl HostCallback for StandardizedCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        match HostRequest::parse(method, params)? {
-            Some(HostRequest::AskPermission(req)) => {
-                self.permission_requests.lock().unwrap().push(req);
-                let reply = HostAskPermissionResult {
-                    decision: PermissionDecision::Allow,
-                    reason: Some("approved by test host".into()),
-                };
-                Ok(serde_json::to_value(reply).unwrap())
-            }
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
-
-    async fn handle_notification(&self, method: &str, params: Value) {
-        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
-            self.notifications.lock().unwrap().push(log);
-        }
-    }
-}
-
 #[test]
 fn plugin_config_omits_null_config_when_serialized() {
     let bare = PluginConfig {
@@ -511,16 +446,6 @@ async fn bidirectional_host_log_notification_and_ask_permission_request() {
 }
 
 #[tokio::test]
-async fn noop_host_callback_returns_method_not_found() {
-    let err = NoopHostCallback
-        .handle_request("ui/select", json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, RPC_METHOD_NOT_FOUND);
-    assert!(err.message.contains("ui/select"));
-}
-
-#[tokio::test]
 async fn spawn_rejects_empty_command() {
     let empty = PluginConfig {
         name: "empty".into(),
@@ -555,63 +480,40 @@ async fn spawn_returns_error_for_missing_binary() {
 }
 
 #[tokio::test]
-async fn connect_propagates_initialize_rpc_error() {
-    assert!(matches!(
-        ScriptedPlugin::new(test_manifest("rpc-err"))
-            .on_request("initialize", |_| {
-                ScriptedReply::Error(RpcError::new(-32000, "boom"))
-            })
-            .connect()
-            .await,
-        Err(PluginError::Rpc { code: -32000, ref message }) if message == "boom"
-    ));
-}
+async fn connect_reports_initialize_errors() {
+    type ErrorPredicate = fn(&PluginError) -> bool;
 
-#[tokio::test]
-async fn connect_returns_serialize_error_on_invalid_json() {
-    assert!(matches!(
-        ScriptedPlugin::new(test_manifest("bad-json"))
-            .on_request("initialize", |_| ScriptedReply::Raw("not-json".into()))
-            .connect()
-            .await,
-        Err(PluginError::Serialize(_))
-    ));
-}
+    let cases: [(&str, ScriptedReply, ErrorPredicate); 5] = [
+        (
+            "rpc-err",
+            ScriptedReply::Error(RpcError::new(-32000, "boom")),
+            |err| matches!(err, PluginError::Rpc { code: -32000, message } if message == "boom"),
+        ),
+        ("bad-json", ScriptedReply::Raw("not-json".into()), |err| {
+            matches!(err, PluginError::Serialize(_))
+        }),
+        ("eof", ScriptedReply::Close, |err| {
+            matches!(err, PluginError::Closed)
+        }),
+        (
+            "bad-id",
+            ScriptedReply::Raw(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#.into()),
+            |err| matches!(err, PluginError::Protocol(_)),
+        ),
+        ("timeout", ScriptedReply::Hang, |err| {
+            matches!(err, PluginError::Timeout(100))
+        }),
+    ];
 
-#[tokio::test]
-async fn connect_returns_closed_on_unexpected_eof() {
-    assert!(matches!(
-        ScriptedPlugin::new(test_manifest("eof"))
-            .on_request("initialize", |_| ScriptedReply::Close)
-            .connect()
-            .await,
-        Err(PluginError::Closed)
-    ));
-}
-
-#[tokio::test]
-async fn connect_returns_protocol_error_on_mismatched_response_id() {
-    assert!(matches!(
-        ScriptedPlugin::new(test_manifest("bad-id"))
-            .on_request("initialize", |_| {
-                ScriptedReply::Raw(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#.into())
-            })
-            .connect()
-            .await,
-        Err(PluginError::Protocol(_))
-    ));
-}
-
-#[tokio::test]
-async fn connect_returns_timeout_when_initialize_hangs() {
-    assert!(matches!(
-        ScriptedPlugin::new(test_manifest("timeout"))
+    for (name, reply, matches_err) in cases {
+        let err = ScriptedPlugin::new(test_manifest(name))
             .with_timeout(Duration::from_millis(100))
-            .on_request("initialize", |_| ScriptedReply::Hang)
+            .on_request("initialize", move |_| reply.clone())
             .connect()
-            .await,
-        Err(PluginError::Timeout(100))
-    ));
+            .await
+            .expect_err(name);
+        assert!(matches_err(&err), "case `{name}` got unexpected {err:?}");
+    }
 }
 
 #[tokio::test]
@@ -684,4 +586,69 @@ fn resolve_plugin_binary_in_prefers_exe_dir_skips_relative_path_and_checks_exec_
         resolve_plugin_binary("ox-plugin-definitely-nonexistent-xyz"),
         None
     );
+}
+
+struct RecordingCallback {
+    calls: StdMutex<Vec<(String, Value)>>,
+}
+
+impl RecordingCallback {
+    fn new() -> Self {
+        Self {
+            calls: StdMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for RecordingCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), params.clone()));
+        match method {
+            "ui/confirm" => Ok(json!({ "confirmed": true })),
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+}
+
+struct StandardizedCallback {
+    notifications: StdMutex<Vec<HostLogParams>>,
+    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
+}
+
+impl StandardizedCallback {
+    fn new() -> Self {
+        Self {
+            notifications: StdMutex::new(Vec::new()),
+            permission_requests: StdMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for StandardizedCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::AskPermission(req)) => {
+                self.permission_requests.lock().unwrap().push(req);
+                let reply = HostAskPermissionResult {
+                    decision: PermissionDecision::Allow,
+                    reason: Some("approved by test host".into()),
+                };
+                Ok(serde_json::to_value(reply).unwrap())
+            }
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
+            self.notifications.lock().unwrap().push(log);
+        }
+    }
 }

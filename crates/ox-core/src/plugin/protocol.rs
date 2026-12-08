@@ -87,7 +87,7 @@ pub struct PluginCommandArg {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Whether the argument must be supplied when invoking the command.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
 }
 
@@ -177,7 +177,7 @@ impl PluginHookSubscription {
 #[serde(rename_all = "camelCase")]
 pub struct PluginHookResult {
     /// When `true`, blocks the operation with [`Self::reason`].
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block: bool,
     /// Optional human-readable reason when [`Self::block`] is `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,16 +248,16 @@ pub struct CompactionRpcParams {
     /// Active wire model identifier.
     pub model: String,
     /// Active workspace directory used for prompt resolution and `{{cwd}}` rendering.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
     /// Optional custom compaction prompt file path from `[compaction].prompt_file`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_file: Option<PathBuf>,
     /// Optional inline compaction prompt override from `[compaction].prompt`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_override: Option<String>,
     /// Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_skills: Option<String>,
 }
 
@@ -364,7 +364,7 @@ pub struct HostInvokeToolResult {
     /// Text output returned by the tool.
     pub content: String,
     /// Whether the tool reported an error.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
 }
 
