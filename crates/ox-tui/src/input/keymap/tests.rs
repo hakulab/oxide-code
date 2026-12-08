@@ -1,7 +1,9 @@
-use super::{KeyBindingValue, KeybindingsConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{CommandId, KeyChord, KeyMatch, KeySequence, Keymap, KeymapError};
+use super::{
+    CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
+    KeymapError,
+};
 use crate::test_support::{ctrl, key, shift, super_key};
 
 #[test]

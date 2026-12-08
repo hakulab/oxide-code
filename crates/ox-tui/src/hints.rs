@@ -435,12 +435,6 @@ fn builtin_hints() -> Vec<HintSpec> {
             trigger: HintTrigger::OnLongInput,
         },
         HintSpec {
-            id: "builtin.stats".to_owned(),
-            text: "Run /stats to inspect session token usage and cost".to_owned(),
-            priority: 10,
-            trigger: HintTrigger::AfterTurnCount(3),
-        },
-        HintSpec {
             id: "builtin.shell_prefix".to_owned(),
             text: "Prefix a prompt with ! to run a local shell command".to_owned(),
             priority: 5,

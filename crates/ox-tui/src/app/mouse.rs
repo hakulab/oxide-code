@@ -51,18 +51,6 @@ impl App {
         self.handle_main_mouse(mouse)
     }
 
-    fn is_double_click(&mut self, target: HitTarget, now: Instant) -> bool {
-        if let Some(last) = self.last_click
-            && last.target == target
-            && now.saturating_duration_since(last.at) <= DOUBLE_CLICK_THRESHOLD
-        {
-            self.last_click = None;
-            return true;
-        }
-        self.last_click = Some(LastClick { target, at: now });
-        false
-    }
-
     fn handle_fullscreen_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
@@ -274,6 +262,18 @@ impl App {
                 None
             }
         }
+    }
+
+    fn is_double_click(&mut self, target: HitTarget, now: Instant) -> bool {
+        if let Some(last) = self.last_click
+            && last.target == target
+            && now.saturating_duration_since(last.at) <= DOUBLE_CLICK_THRESHOLD
+        {
+            self.last_click = None;
+            return true;
+        }
+        self.last_click = Some(LastClick { target, at: now });
+        false
     }
 
     fn handle_overlay_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {

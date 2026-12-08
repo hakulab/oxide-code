@@ -426,7 +426,7 @@ async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClie
 }
 
 #[tokio::test]
-async fn register_plugin_commands_overrides_stats_but_protects_core_builtins() {
+async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
     let stats_plugin = mock_plugin(
         "ox-stats",
         vec![

@@ -56,7 +56,7 @@ pub struct TuiLayoutConfig {
 
 impl Default for TuiLayoutConfig {
     fn default() -> Self {
-        TuiConfig::default().layout
+        DEFAULT_TUI_CONFIG.layout.clone()
     }
 }
 
@@ -72,7 +72,7 @@ pub struct TuiMouseConfig {
 
 impl Default for TuiMouseConfig {
     fn default() -> Self {
-        TuiConfig::default().input.mouse
+        DEFAULT_TUI_CONFIG.input.mouse
     }
 }
 
@@ -88,7 +88,7 @@ pub struct TuiPasteConfig {
 
 impl Default for TuiPasteConfig {
     fn default() -> Self {
-        TuiConfig::default().input.paste
+        DEFAULT_TUI_CONFIG.input.paste
     }
 }
 
@@ -110,7 +110,7 @@ pub struct TuiTriggerConfig {
 
 impl Default for TuiTriggerConfig {
     fn default() -> Self {
-        TuiConfig::default().input.triggers
+        DEFAULT_TUI_CONFIG.input.triggers
     }
 }
 
@@ -142,7 +142,7 @@ pub struct TuiInputConfig {
 
 impl Default for TuiInputConfig {
     fn default() -> Self {
-        TuiConfig::default().input
+        DEFAULT_TUI_CONFIG.input.clone()
     }
 }
 
@@ -166,7 +166,7 @@ pub struct TuiChromeConfig {
 
 impl Default for TuiChromeConfig {
     fn default() -> Self {
-        TuiConfig::default().chrome
+        DEFAULT_TUI_CONFIG.chrome.clone()
     }
 }
 
@@ -201,7 +201,7 @@ pub struct TuiGlyphsConfig {
 
 impl Default for TuiGlyphsConfig {
     fn default() -> Self {
-        TuiConfig::default().glyphs
+        DEFAULT_TUI_CONFIG.glyphs.clone()
     }
 }
 
@@ -282,7 +282,7 @@ pub struct TuiHintsConfig {
 
 impl Default for TuiHintsConfig {
     fn default() -> Self {
-        TuiConfig::default().hints
+        DEFAULT_TUI_CONFIG.hints
     }
 }
 
