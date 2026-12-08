@@ -259,8 +259,37 @@ async fn render_with_reconnect(
     binary_missing: &mut bool,
     input: &StatusLineInput,
 ) -> Vec<Line<'static>> {
+    render_with_reconnect_using(
+        transport,
+        next_id,
+        binary_missing,
+        input,
+        RPC_RENDER_TIMEOUT,
+        || async {
+            let mut missing = false;
+            let conn = connect_transport(&mut missing).await;
+            (conn, missing)
+        },
+    )
+    .await
+}
+
+async fn render_with_reconnect_using<F, Fut>(
+    transport: &mut Option<PluginTransport>,
+    next_id: &mut u64,
+    binary_missing: &mut bool,
+    input: &StatusLineInput,
+    timeout: Duration,
+    mut connect: F,
+) -> Vec<Line<'static>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = (Option<PluginTransport>, bool)>,
+{
     if transport.is_none() {
-        *transport = connect_transport(binary_missing).await;
+        let (conn, missing) = connect().await;
+        *binary_missing |= missing;
+        *transport = conn;
         if transport.is_none() {
             return Vec::new();
         }
@@ -269,18 +298,18 @@ async fn render_with_reconnect(
     let id = *next_id;
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut()
-        && let Ok(Ok(output)) =
-            tokio::time::timeout(RPC_RENDER_TIMEOUT, conn.render(id, input)).await
+        && let Ok(Ok(output)) = tokio::time::timeout(timeout, conn.render(id, input)).await
     {
         return parse_ansi_line_slice(&output.lines);
     }
 
-    *transport = connect_transport(binary_missing).await;
+    let (conn, missing) = connect().await;
+    *binary_missing |= missing;
+    *transport = conn;
     let retry_id = *next_id;
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut()
-        && let Ok(Ok(output)) =
-            tokio::time::timeout(RPC_RENDER_TIMEOUT, conn.render(retry_id, input)).await
+        && let Ok(Ok(output)) = tokio::time::timeout(timeout, conn.render(retry_id, input)).await
     {
         return parse_ansi_line_slice(&output.lines);
     }
@@ -293,8 +322,19 @@ async fn render_with_reconnect(
 #[cfg(unix)]
 async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {
     let socket_path = resolve_socket_path();
+    connect_transport_with(&socket_path, discover_statusline_binary, binary_missing).await
+}
 
-    match UnixStream::connect(&socket_path).await {
+#[cfg(unix)]
+async fn connect_transport_with<F>(
+    socket_path: &Path,
+    discover: F,
+    binary_missing: &mut bool,
+) -> Option<PluginTransport>
+where
+    F: FnOnce() -> Option<PathBuf>,
+{
+    match UnixStream::connect(socket_path).await {
         Ok(stream) => Some(unix_transport(stream)),
         Err(err)
             if matches!(
@@ -302,15 +342,15 @@ async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport>
                 ErrorKind::NotFound | ErrorKind::ConnectionRefused
             ) =>
         {
-            let Some(bin) = discover_statusline_binary() else {
+            let Some(bin) = discover() else {
                 *binary_missing = true;
                 return None;
             };
 
-            if spawn_detached_daemon(&bin, &socket_path).is_ok() {
+            if spawn_detached_daemon(&bin, socket_path).is_ok() {
                 for _ in 0..SOCKET_CONNECT_ATTEMPTS {
                     tokio::time::sleep(SOCKET_CONNECT_BACKOFF).await;
-                    if let Ok(stream) = UnixStream::connect(&socket_path).await {
+                    if let Ok(stream) = UnixStream::connect(socket_path).await {
                         return Some(unix_transport(stream));
                     }
                 }
@@ -319,7 +359,7 @@ async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport>
             spawn_stdio_transport(&bin)
         }
         Err(_) => {
-            let Some(bin) = discover_statusline_binary() else {
+            let Some(bin) = discover() else {
                 *binary_missing = true;
                 return None;
             };
@@ -474,14 +514,43 @@ fn current_uid() -> String {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+    #[cfg(unix)]
     use std::path::PathBuf;
-
-    use crate::app::App;
-    use crate::render::statusline::StatusLineConfig;
+    use std::time::Duration;
 
     #[cfg(unix)]
-    use super::resolve_socket_path_from;
+    use ox_jsonrpc::{Response, read_line, write_message};
+    #[cfg(unix)]
+    use serde_json::json;
+    #[cfg(unix)]
+    use tempfile::TempDir;
+    #[cfg(unix)]
+    use tokio::io::BufReader;
+    #[cfg(unix)]
+    use tokio::net::UnixListener;
+    use tokio::sync::mpsc;
+
+    #[cfg(unix)]
+    use super::{
+        PluginTransport, connect_transport_with, is_executable_file, render_with_reconnect_using,
+        resolve_socket_path_from, spawn_stdio_transport, unix_transport,
+    };
     use super::{StatuslineRefresher, is_width_only_change};
+    use crate::app::App;
+    use crate::render::statusline::StatusLineConfig;
+    #[cfg(unix)]
+    use crate::test_support::line_text;
+
+    #[cfg(unix)]
+    fn write_executable_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        fs::write(&path, body).expect("write mock script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+        path
+    }
 
     #[cfg(unix)]
     #[test]
@@ -536,7 +605,7 @@ mod tests {
         assert!(refresher.debounce_deadline().is_none());
 
         let cmd = vec!["sh".into(), "-c".into(), "printf 'ok'".into()];
-        let app =
+        let mut app =
             App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(cmd));
         refresher.poll_refresh(&app, 80);
         assert!(refresher.in_flight);
@@ -547,5 +616,223 @@ mod tests {
 
         refresher.poll_refresh(&app, 100);
         assert!(refresher.debounce_deadline().is_some());
+        refresher.poll_refresh(&app, 100);
+        assert!(refresher.debounce_deadline().is_some());
+
+        refresher.flush_resize_debounce();
+        assert!(refresher.debounce_deadline().is_none());
+        assert!(refresher.pending_input.is_some());
+
+        refresher.poll_refresh(&app, 100);
+        assert!(refresher.pending_input.is_some());
+
+        let first = refresher.result_rx.recv().await.expect("first result");
+        assert_eq!(first.len(), 1);
+        refresher.complete_in_flight();
+        assert!(refresher.in_flight);
+        let second = refresher.result_rx.recv().await.expect("second result");
+        assert_eq!(second.len(), 1);
+        refresher.complete_in_flight();
+        assert!(!refresher.in_flight);
+
+        refresher.flush_resize_debounce();
+        assert!(!refresher.in_flight);
+
+        app.set_expanded(true);
+        refresher.poll_refresh(&app, 120);
+        assert!(refresher.in_flight);
+        _ = refresher.result_rx.recv().await;
+        refresher.complete_in_flight();
+
+        refresher.poll_refresh(&app, 140);
+        assert!(refresher.debounce_deadline().is_some());
+        refresher.flush_resize_debounce();
+        assert!(refresher.in_flight);
+        _ = refresher.result_rx.recv().await;
+        refresher.complete_in_flight();
+
+        let (closed_tx, closed_rx) = mpsc::unbounded_channel();
+        drop(closed_rx);
+        refresher.worker_tx = Some(closed_tx);
+        let default_app = App::new("gemini-4-hydrogen");
+        refresher.poll_refresh(&default_app, 80);
+        assert!(refresher.in_flight);
+        _ = refresher.result_rx.recv().await;
+        refresher.complete_in_flight();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_file_check_rejects_missing_dir_and_non_executable() {
+        let dir = TempDir::new().expect("tempdir");
+        assert!(!is_executable_file(dir.path()));
+        assert!(!is_executable_file(&dir.path().join("missing")));
+
+        let plain = dir.path().join("plain");
+        fs::write(&plain, "hi").expect("write file");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert!(!is_executable_file(&plain));
+
+        let exec = write_executable_script(&dir, "exec", "#!/bin/sh\nexit 0\n");
+        assert!(is_executable_file(&exec));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout() {
+        let dir = TempDir::new().expect("tempdir");
+        let sock_path = dir.path().join("statusline.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+
+        let server = tokio::spawn(async move {
+            let (stream1, _) = listener.accept().await.expect("accept client 1");
+            let (r1, mut w1) = stream1.into_split();
+            let mut r1 = BufReader::new(r1);
+            let req1 = read_line(&mut r1).await.expect("read req 1").expect("eof");
+            assert!(req1.contains("\"render\""));
+            write_message(
+                &mut w1,
+                &Response::ok(
+                    1,
+                    json!({ "lines": [concat!("\x1b[32m", "from-socket\x1b[0m")] }),
+                ),
+            )
+            .await
+            .expect("write resp 1");
+            drop((r1, w1));
+
+            let (stream2, _) = listener.accept().await.expect("accept client 2");
+            let (r2, mut w2) = stream2.into_split();
+            let mut r2 = BufReader::new(r2);
+            _ = read_line(&mut r2).await.expect("read req 2");
+            write_message(
+                &mut w2,
+                &Response::ok(2, json!({ "lines": ["reconnected"] })),
+            )
+            .await
+            .expect("write resp 2");
+            drop((r2, w2));
+
+            let (_stalled1, _) = listener.accept().await.expect("accept stalled 1");
+            let (_stalled2, _) = listener.accept().await.expect("accept stalled 2");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        });
+
+        let app = App::new("gemini-4-hydrogen");
+        let input = app.statusline_input(80);
+        let mut transport: Option<PluginTransport> = None;
+        let mut next_id = 1_u64;
+        let mut binary_missing = false;
+
+        let sock_for_connect = sock_path.clone();
+        let connect = || {
+            let path = sock_for_connect.clone();
+            async move {
+                (
+                    tokio::net::UnixStream::connect(&path)
+                        .await
+                        .ok()
+                        .map(unix_transport),
+                    false,
+                )
+            }
+        };
+
+        let first = render_with_reconnect_using(
+            &mut transport,
+            &mut next_id,
+            &mut binary_missing,
+            &input,
+            Duration::from_secs(2),
+            connect,
+        )
+        .await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(line_text(&first[0]), "from-socket");
+
+        let second = render_with_reconnect_using(
+            &mut transport,
+            &mut next_id,
+            &mut binary_missing,
+            &input,
+            Duration::from_secs(2),
+            connect,
+        )
+        .await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(line_text(&second[0]), "reconnected");
+
+        transport = None;
+        let timed_out = render_with_reconnect_using(
+            &mut transport,
+            &mut next_id,
+            &mut binary_missing,
+            &input,
+            Duration::from_millis(50),
+            connect,
+        )
+        .await;
+        assert_eq!(timed_out.len(), 0);
+        assert!(transport.is_none());
+
+        server.await.expect("server task finished");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_binary() {
+        let dir = TempDir::new().expect("tempdir");
+        let app = App::new("gemini-4-hydrogen");
+        let input = app.statusline_input(80);
+
+        let mut missing = false;
+        let absent_sock = dir.path().join("absent.sock");
+        let none = connect_transport_with(&absent_sock, || None, &mut missing).await;
+        assert!(none.is_none());
+        assert!(missing);
+
+        let stdio_script = write_executable_script(
+            &dir,
+            "mock-statusline",
+            concat!(
+                "#!/bin/sh\n",
+                "if [ \"$1\" = \"--socket\" ]; then exit 1; fi\n",
+                "read line\n",
+                "printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"lines\":[\"from-stdio\"]}}\\n'\n",
+            ),
+        );
+
+        let mut missing_flag = false;
+        let mut fallback = connect_transport_with(
+            &absent_sock,
+            || Some(stdio_script.clone()),
+            &mut missing_flag,
+        )
+        .await
+        .expect("fallback stdio transport");
+        assert!(!missing_flag);
+        let output = fallback.render(1, &input).await.expect("stdio render");
+        assert_eq!(output.lines, vec!["from-stdio"]);
+
+        let non_socket = dir.path().join("not-a-socket");
+        fs::write(&non_socket, "plain").expect("write non-socket file");
+        let mut non_sock_missing = false;
+        let direct_fallback = connect_transport_with(
+            &non_socket,
+            || Some(stdio_script.clone()),
+            &mut non_sock_missing,
+        )
+        .await;
+        assert!(direct_fallback.is_some());
+        assert!(!non_sock_missing);
+
+        let mut non_sock_absent = false;
+        let none_non_sock =
+            connect_transport_with(&non_socket, || None, &mut non_sock_absent).await;
+        assert!(none_non_sock.is_none());
+        assert!(non_sock_absent);
+
+        let direct_stdio = spawn_stdio_transport(&stdio_script);
+        assert!(direct_stdio.is_some());
     }
 }

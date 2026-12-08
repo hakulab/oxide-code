@@ -194,6 +194,44 @@ async fn run_loop_updates_async_statusline_sources() {
 }
 
 #[tokio::test]
+async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
+    let width_cmd = vec![
+        "sh".into(),
+        "-c".into(),
+        r#"sed -n 's/.*"width":\([0-9]*\).*/w=\1/p'"#.into(),
+    ];
+    let mut app =
+        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(width_cmd));
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let resize_tx = tx.clone();
+    let resized = std::sync::atomic::AtomicBool::new(false);
+    let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| {
+        if text.contains("w=80") && !resized.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            _ = resize_tx.send(Ok(Event::Resize(120, 24)));
+        }
+        text.contains("w=120")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should quit once resized statusline renders")
+    .expect("run_loop should succeed");
+
+    let rendered: String = app
+        .statusline_lines()
+        .iter()
+        .flat_map(|line| line.spans.iter().map(|s| s.content.as_ref()))
+        .collect();
+    assert_eq!(rendered, "w=120");
+}
+
+#[tokio::test]
 async fn run_loop_handles_open_editor_ok_and_err() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");

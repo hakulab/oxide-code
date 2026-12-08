@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::{
     ContextInput, GlyphsInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig,
-    StatusLineInput, ThemeInput, parse_ansi_line, parse_ansi_line_slice, parse_ansi_lines,
-    render_statusline, run_statusline_command, statusline_height,
+    StatusLineInput, ThemeInput, ThemeStyle, parse_ansi_line, parse_ansi_line_slice,
+    parse_ansi_lines, render_statusline, run_statusline_command, statusline_height,
 };
 use crate::app::App;
 use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
@@ -191,4 +191,65 @@ fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
     let mut disabled = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::disabled());
     disabled.set_statusline_lines(vec![Line::raw("should-not-render")]);
     assert_eq!(statusline_height(&disabled), 0);
+
+    let mut noop_term = Terminal::new(TestBackend::new(20, 1)).expect("test terminal");
+    _ = noop_term
+        .draw(|frame| {
+            render_statusline(&disabled, frame, Rect::new(0, 0, 20, 1));
+            render_statusline(&app, frame, Rect::new(0, 0, 20, 0));
+            render_statusline(
+                &App::new("gemini-4-hydrogen"),
+                frame,
+                Rect::new(0, 0, 20, 1),
+            );
+        })
+        .expect("draw noop statuslines");
+    let blank: String = (0..20)
+        .map(|x| noop_term.backend().buffer()[(x, 0)].symbol())
+        .collect();
+    assert_eq!(blank.trim(), "");
+}
+
+#[test]
+fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_colors() {
+    let mut app = App::new("gemini-4-hydrogen");
+    assert_eq!(app.statusline_input(80).status, "idle");
+
+    _ = app.submit_user_message("run".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("hi".into()));
+    assert_eq!(app.statusline_input(80).status, "streaming");
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "bash".into(),
+        arguments: json!({ "command": "true" }),
+    });
+    assert_eq!(app.statusline_input(80).status, "tool:bash");
+
+    let named_colors = [
+        (Color::Black, Some("black")),
+        (Color::Red, Some("red")),
+        (Color::Green, Some("green")),
+        (Color::Yellow, Some("yellow")),
+        (Color::Blue, Some("blue")),
+        (Color::Magenta, Some("magenta")),
+        (Color::Cyan, Some("cyan")),
+        (Color::Gray, Some("gray")),
+        (Color::DarkGray, Some("dark_gray")),
+        (Color::LightRed, Some("light_red")),
+        (Color::LightGreen, Some("light_green")),
+        (Color::LightYellow, Some("light_yellow")),
+        (Color::LightBlue, Some("light_blue")),
+        (Color::LightMagenta, Some("light_magenta")),
+        (Color::LightCyan, Some("light_cyan")),
+        (Color::White, Some("white")),
+        (Color::Reset, Some("reset")),
+        (Color::Indexed(42), None),
+    ];
+    for (color, expected) in named_colors {
+        let style =
+            ThemeStyle::from_style(Style::default().fg(color).remove_modifier(Modifier::BOLD));
+        assert_eq!(style.fg.as_deref(), expected);
+        assert_eq!(style.bold, Some(false));
+    }
 }
