@@ -4,8 +4,10 @@ mod protocol;
 mod transport;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -454,6 +456,55 @@ pub fn register_plugin_tools(registry: &mut ToolRegistry, client: &Arc<PluginCli
     for spec in &client.manifest().tools {
         registry.register(Arc::new(PluginTool::new(Arc::clone(client), spec.clone())));
     }
+}
+
+/// Resolves a plugin executable by `name`, checking the directory containing the current
+/// executable first and then absolute entries on `PATH`.
+#[must_use]
+pub fn resolve_plugin_binary(name: &str) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let path_env = std::env::var_os("PATH");
+    resolve_plugin_binary_in(name, exe_dir.as_deref(), path_env.as_deref())
+}
+
+/// Resolves a plugin executable by `name` in `exe_dir` (if provided) and then absolute entries in
+/// `path_env`.
+#[must_use]
+pub fn resolve_plugin_binary_in(
+    name: &str,
+    exe_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+/// Returns `true` when `path` is a regular file with any Unix execute permission bit set.
+#[must_use]
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
 #[derive(Debug, Deserialize)]

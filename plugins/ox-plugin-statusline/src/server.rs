@@ -1,16 +1,16 @@
 //! NDJSON JSON-RPC 2.0 server loop for private stdio and shared Unix-socket daemon modes.
 
 use std::io;
-use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use ox_jsonrpc::unix::{bind_private_unix_listener, is_socket_live, reject_socket_shutdown};
 use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, serve_ndjson};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixStream;
 use tokio::sync::{Notify, oneshot};
 
 use crate::protocol::StatusLineInput;
@@ -48,49 +48,23 @@ async fn serve_socket_with_ready(
     engine: Arc<StatuslineEngine>,
     ready: Option<oneshot::Sender<()>>,
 ) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        std::fs::create_dir_all(parent)?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-    }
+    let (listener, _guard) = match bind_private_unix_listener(&path).await {
+        Ok(bound) => bound,
 
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_socket() => {
-            if is_socket_live(&path).await {
-                if let Some(tx) = ready {
-                    _ = tx.send(());
-                }
-                return Ok(());
-            }
-            std::fs::remove_file(&path)?;
-        }
-
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("refusing to remove non-socket path {}", path.display()),
-            ));
-        }
-
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-
-        Err(err) => return Err(err),
-    }
-
-    let listener = match UnixListener::bind(&path) {
-        Ok(listener) => listener,
-        Err(err) if err.kind() == io::ErrorKind::AddrInUse && is_socket_live(&path).await => {
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::AddrInUse
+            ) && is_socket_live(&path).await =>
+        {
             if let Some(tx) = ready {
                 _ = tx.send(());
             }
             return Ok(());
         }
+
         Err(err) => return Err(err),
     };
-    let guard = SocketGuard(path);
-    std::fs::set_permissions(&guard.0, std::fs::Permissions::from_mode(0o600))?;
 
     if let Some(tx) = ready {
         _ = tx.send(());
@@ -144,12 +118,6 @@ async fn serve_socket_with_ready(
 
     tasks.shutdown().await;
     Ok(())
-}
-
-async fn is_socket_live(path: &std::path::Path) -> bool {
-    tokio::time::timeout(Duration::from_millis(500), UnixStream::connect(path))
-        .await
-        .is_ok_and(|res| res.is_ok())
 }
 
 fn spawn_client(
@@ -221,10 +189,7 @@ async fn dispatch_request(
             if allow_shutdown {
                 DispatchAction::Shutdown(Response::ok(id, json!({})))
             } else {
-                DispatchAction::Reply(Response::err(
-                    id,
-                    RpcError::invalid_request("shutdown is not permitted over Unix socket"),
-                ))
+                DispatchAction::Reply(reject_socket_shutdown(id))
             }
         }
 
@@ -246,24 +211,16 @@ impl Drop for ClientGuard {
     }
 }
 
-/// Removes a Unix domain socket file when dropped.
-struct SocketGuard(PathBuf);
-
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ox_jsonrpc::{INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response};
+    use ox_jsonrpc::{INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response, send_request};
     use serde_json::{Value, json};
     use tempfile::tempdir;
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::io::BufReader;
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
 
@@ -327,21 +284,10 @@ mod tests {
 
     async fn rpc_call(stream: &mut UnixStream, req: &Request) -> Response {
         let (read_half, mut write_half) = stream.split();
-        let mut line = serde_json::to_string(req).expect("serialize request");
-        line.push('\n');
-        write_half
-            .write_all(line.as_bytes())
-            .await
-            .expect("write request");
-        write_half.flush().await.expect("flush request");
-
         let mut reader = BufReader::new(read_half);
-        let mut resp_line = String::new();
-        reader
-            .read_line(&mut resp_line)
+        send_request(&mut reader, &mut write_half, req)
             .await
-            .expect("read response");
-        serde_json::from_str(&resp_line).expect("parse response")
+            .expect("send request")
     }
 
     #[tokio::test]

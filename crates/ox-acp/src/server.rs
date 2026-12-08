@@ -10,6 +10,7 @@ use ox_jsonrpc::{
     Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
@@ -25,6 +26,7 @@ where
 {
     let mut server = Server {
         reader: BufReader::new(reader),
+        line_buf: Vec::new(),
         writer,
         factory,
         sessions: HashMap::new(),
@@ -40,6 +42,7 @@ struct SessionState {
 
 struct Server<R, W, F> {
     reader: BufReader<R>,
+    line_buf: Vec<u8>,
     writer: W,
     factory: F,
     sessions: HashMap<String, SessionState>,
@@ -53,7 +56,9 @@ where
     F: FnMut(Option<PathBuf>) -> Result<Agent>,
 {
     async fn run(&mut self) -> Result<()> {
-        while let Some(line) = ox_jsonrpc::read_line(&mut self.reader).await? {
+        while let Some(line) =
+            ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf).await?
+        {
             if self.handle_line(&line).await? {
                 break;
             }
@@ -119,22 +124,15 @@ where
     }
 
     async fn handle_session_new(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
-        let parsed: SessionNewParams = match params {
-            Some(value) => match serde_json::from_value(value) {
+        let parsed: SessionNewParams =
+            match ox_jsonrpc::parse_optional_params("session/new", params.unwrap_or(Value::Null)) {
                 Ok(parsed) => parsed,
 
                 Err(err) => {
-                    self.write_error(
-                        id,
-                        RpcError::invalid_params(format!("invalid params: {err}")),
-                    )
-                    .await?;
+                    self.write_error(id, err).await?;
                     return Ok(());
                 }
-            },
-
-            None => SessionNewParams::default(),
-        };
+            };
 
         let session_id = format!("session-{}", self.next_session_id);
         self.next_session_id += 1;
@@ -316,7 +314,7 @@ where
                     }
                 }
 
-                line = ox_jsonrpc::read_line(&mut self.reader) => {
+                line = ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf) => {
                     let Some(line) = line? else {
                         cancel.cancel();
                         stop_reason = "cancelled";
@@ -449,7 +447,7 @@ where
         }
     }
 
-    async fn parse_params<T: for<'de> Deserialize<'de>>(
+    async fn parse_params<T: DeserializeOwned>(
         &mut self,
         id: Option<&Value>,
         params: Option<Value>,
@@ -606,8 +604,9 @@ fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
 
 fn is_cancel_for(params: Option<&Value>, session_id: &str) -> bool {
     params
-        .and_then(|value| serde_json::from_value::<SessionCancelParams>(value.clone()).ok())
-        .is_some_and(|cancel| cancel.session_id == session_id)
+        .and_then(|v| v.get("sessionId"))
+        .and_then(Value::as_str)
+        == Some(session_id)
 }
 
 #[derive(Debug, Default, Deserialize)]

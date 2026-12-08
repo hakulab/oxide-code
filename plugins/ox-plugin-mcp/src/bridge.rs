@@ -3,17 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
-use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use indoc::indoc;
+use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, reject_socket_shutdown};
 use ox_jsonrpc::{DispatchAction, serve_ndjson};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::UnixListener;
 use tokio::sync::{Mutex, oneshot};
 
 use crate::config::McpConfig;
@@ -452,7 +451,7 @@ where
 {
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
     let socket_server = match listen_path {
-        Some(path) => Some(UnixSocketServer::start(path, Arc::clone(&bridge), ready)?),
+        Some(path) => Some(UnixSocketServer::start(path, Arc::clone(&bridge), ready).await?),
         None => None,
     };
 
@@ -479,10 +478,7 @@ where
     serve_ndjson(reader, writer, async move |_lines, _writer, req| {
         if !allow_shutdown && req.method == "shutdown" {
             let id = req.id.expect("serve_ndjson filters notifications");
-            return DispatchAction::Reply(RpcResponse::err(
-                id,
-                RpcError::invalid_request("shutdown is not permitted over Unix socket"),
-            ));
+            return DispatchAction::Reply(reject_socket_shutdown(id));
         }
 
         match bridge.lock().await.handle_request(req).await {
@@ -501,30 +497,12 @@ struct UnixSocketServer {
 }
 
 impl UnixSocketServer {
-    fn start(
+    async fn start(
         path: PathBuf,
         bridge: Arc<Mutex<McpBridge>>,
         ready: Option<oneshot::Sender<()>>,
     ) -> std::io::Result<Self> {
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_socket() => {
-                std::fs::remove_file(&path)?;
-            }
-
-            Ok(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    format!("refusing to remove non-socket path {}", path.display()),
-                ));
-            }
-
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-
-            Err(err) => return Err(err),
-        }
-        let listener = UnixListener::bind(&path)?;
-        let guard = SocketGuard(path);
-        std::fs::set_permissions(&guard.0, std::fs::Permissions::from_mode(0o600))?;
+        let (listener, guard) = bind_private_unix_listener(&path).await?;
         if let Some(tx) = ready {
             _ = tx.send(());
         }
@@ -560,17 +538,10 @@ impl UnixSocketServer {
     }
 }
 
-/// Removes a Unix domain socket file when dropped.
-struct SocketGuard(PathBuf);
-
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use indoc::indoc;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixStream;

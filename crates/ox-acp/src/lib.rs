@@ -659,4 +659,93 @@ mod tests {
 
         harness.finish().await
     }
+
+    #[tokio::test]
+    async fn session_new_accepts_null_params() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut harness =
+            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+        harness
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": null,
+            }))
+            .await?;
+        let resp = harness.read().await?;
+        assert_eq!(resp["id"], 1);
+        assert_eq!(resp["result"]["sessionId"], "session-1");
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn session_cancel_split_across_stream_events_preserves_partial_bytes() -> Result<()> {
+        struct ChannelWire {
+            rx: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
+        }
+
+        #[async_trait]
+        impl Wire for ChannelWire {
+            async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+                let rx = self
+                    .rx
+                    .lock()
+                    .expect("lock rx")
+                    .take()
+                    .expect("single turn");
+                let stream = stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|ev| (Ok(ev), rx))
+                });
+                Ok(Box::pin(stream))
+            }
+        }
+
+        let dir = TempDir::new()?;
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel(8);
+        let wire: Arc<dyn Wire> = Arc::new(ChannelWire {
+            rx: std::sync::Mutex::new(Some(event_rx)),
+        });
+        let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
+
+        let session_id = harness.new_session(1).await?;
+        harness.send_prompt(2, &session_id, json!("stream")).await?;
+
+        event_tx
+            .send(ResponseEvent::TextDelta("part1".to_owned()))
+            .await?;
+        let chunk1 = harness.read().await?;
+        assert_eq!(chunk1["params"]["update"]["content"]["text"], "part1");
+
+        let cancel_json = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/cancel\",\"params\":{{\"sessionId\":\"{session_id}\"}}}}\n"
+        );
+        let split_at = cancel_json.len() / 2;
+        harness
+            .send_raw(&cancel_json.as_bytes()[..split_at])
+            .await?;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        event_tx
+            .send(ResponseEvent::TextDelta("part2".to_owned()))
+            .await?;
+        let chunk2 = harness.read().await?;
+        assert_eq!(chunk2["params"]["update"]["content"]["text"], "part2");
+
+        harness
+            .send_raw(&cancel_json.as_bytes()[split_at..])
+            .await?;
+
+        let cancel_resp = harness.read().await?;
+        assert_eq!(cancel_resp["id"], 3);
+        assert_eq!(cancel_resp["result"], json!({}));
+
+        let prompt_resp = harness.read().await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        harness.finish().await
+    }
 }

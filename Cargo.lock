@@ -1781,6 +1781,7 @@ dependencies = [
  "ox-acp",
  "ox-core",
  "ox-jsonrpc",
+ "ox-plugin-compaction",
  "ox-tui",
  "regex",
  "serde_json",
@@ -1837,6 +1838,7 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

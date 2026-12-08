@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use anyhow::{Result, anyhow, bail};
-use ox_jsonrpc::{Request, Response, read_line, write_message};
+use ox_jsonrpc::{Request, send_request};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
@@ -130,19 +130,12 @@ async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Res
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read_half);
     let request = Request::new(1, method, params);
-    write_message(stream, &request)
+    let response = send_request(&mut reader, &mut write_half, &request)
         .await
-        .context("failed to write JSON-RPC request")?;
-
-    let mut reader = BufReader::new(stream);
-    let line = read_line(&mut reader)
-        .await
-        .context("failed to read JSON-RPC response")?
-        .context("MCP socket closed before sending a response")?;
-
-    let response: Response =
-        serde_json::from_str(&line).context("invalid JSON-RPC response from MCP socket")?;
+        .context("MCP JSON-RPC request failed")?;
     response
         .into_result()
         .map_err(|err| anyhow!("MCP RPC error ({}): {}", err.code, err.message))

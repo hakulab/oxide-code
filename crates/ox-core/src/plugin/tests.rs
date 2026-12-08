@@ -632,3 +632,56 @@ async fn timeout_poisons_transport_for_subsequent_requests() {
         Err(PluginError::Closed)
     ));
 }
+
+#[test]
+fn resolve_plugin_binary_in_prefers_exe_dir_skips_relative_path_and_checks_exec_bit() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let exe_dir = tempfile::tempdir().expect("exe dir");
+    let path_dir = tempfile::tempdir().expect("path dir");
+
+    let write_bin = |dir: &std::path::Path, name: &str, mode: u32| {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        path
+    };
+
+    let sibling = write_bin(exe_dir.path(), "ox-plugin-demo", 0o755);
+    _ = write_bin(path_dir.path(), "ox-plugin-demo", 0o755);
+    let from_path = write_bin(path_dir.path(), "ox-plugin-other", 0o755);
+    let non_exec = write_bin(exe_dir.path(), "ox-plugin-plain", 0o644);
+
+    assert!(is_executable_file(&sibling));
+    assert!(!is_executable_file(&non_exec));
+    assert!(!is_executable_file(exe_dir.path()));
+    assert!(!is_executable_file(&exe_dir.path().join("missing")));
+
+    let mixed_path = std::env::join_paths([
+        std::path::Path::new(""),
+        std::path::Path::new("."),
+        path_dir.path(),
+    ])
+    .expect("join PATH");
+
+    assert_eq!(
+        resolve_plugin_binary_in("ox-plugin-demo", Some(exe_dir.path()), Some(&mixed_path)),
+        Some(sibling)
+    );
+    assert_eq!(
+        resolve_plugin_binary_in("ox-plugin-other", Some(exe_dir.path()), Some(&mixed_path)),
+        Some(from_path)
+    );
+    assert_eq!(
+        resolve_plugin_binary_in("ox-plugin-plain", Some(exe_dir.path()), Some(&mixed_path)),
+        None
+    );
+    assert_eq!(
+        resolve_plugin_binary_in("ox-plugin-other", None, None),
+        None
+    );
+    assert_eq!(
+        resolve_plugin_binary("ox-plugin-definitely-nonexistent-xyz"),
+        None
+    );
+}

@@ -56,6 +56,7 @@ insta = { version = "1", default-features = false }
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
+ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }
 ox-tui = { path = "crates/ox-tui" }
 ox-tui-svg = { path = "crates/ox-tui-svg" }
 pulldown-cmark = { version = "0.13", default-features = false }

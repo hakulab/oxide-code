@@ -141,9 +141,6 @@ fn parse_file_uri(uri: &str) -> Result<PathBuf, String> {
     }
     let decoded = percent_decode_uri(path_part)
         .ok_or_else(|| format!("invalid percent-encoding in URI `{uri}`"))?;
-    if decoded.is_empty() {
-        return Err(format!("empty file path in URI `{uri}`"));
-    }
     Ok(PathBuf::from(decoded))
 }
 

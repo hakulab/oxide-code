@@ -2,12 +2,13 @@
 
 use std::env;
 use std::io::ErrorKind;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use ox_jsonrpc::{Request, Response, read_line, write_message};
+use ox_core::plugin::resolve_plugin_binary;
+use ox_jsonrpc::{Request, send_request};
 use ratatui::text::Line;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
@@ -214,10 +215,9 @@ where
 {
     let params = serde_json::to_value(input).map_err(|_| ())?;
     let request = Request::new(id, "render", params);
-    write_message(writer, &request).await.map_err(|_| ())?;
-
-    let line = read_line(reader).await.map_err(|_| ())?.ok_or(())?;
-    let response: Response = serde_json::from_str(&line).map_err(|_| ())?;
+    let response = send_request(reader, writer, &request)
+        .await
+        .map_err(|_| ())?;
     let result = response.into_result().map_err(|_| ())?;
     serde_json::from_value(result).map_err(|_| ())
 }
@@ -312,7 +312,12 @@ where
 
 async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {
     let socket_path = resolve_socket_path();
-    connect_transport_with(&socket_path, discover_statusline_binary, binary_missing).await
+    connect_transport_with(
+        &socket_path,
+        || resolve_plugin_binary(PLUGIN_BINARY_BASE),
+        binary_missing,
+    )
+    .await
 }
 
 async fn connect_transport_with<F>(
@@ -395,37 +400,6 @@ fn spawn_stdio_transport(bin: &Path) -> Option<PluginTransport> {
     })
 }
 
-fn discover_statusline_binary() -> Option<PathBuf> {
-    if let Ok(exe) = env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join(PLUGIN_BINARY_BASE);
-        if is_executable_file(&sibling) {
-            return Some(sibling);
-        }
-    }
-
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        if !dir.is_absolute() {
-            continue;
-        }
-        let candidate = dir.join(PLUGIN_BINARY_BASE);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && meta.permissions().mode() & 0o111 != 0
-}
-
 fn resolve_socket_path() -> PathBuf {
     let uid = current_uid();
     resolve_socket_path_from(
@@ -489,9 +463,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        PluginTransport, StatuslineRefresher, connect_transport_with, is_executable_file,
-        is_width_only_change, render_with_reconnect_using, resolve_socket_path_from,
-        spawn_stdio_transport, unix_transport,
+        PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
+        render_with_reconnect_using, resolve_socket_path_from, spawn_stdio_transport,
+        unix_transport,
     };
     use crate::app::App;
     use crate::render::statusline::StatusLineConfig;
@@ -612,21 +586,6 @@ mod tests {
         refresher.complete_in_flight();
     }
 
-    #[test]
-    fn executable_file_check_rejects_missing_dir_and_non_executable() {
-        let dir = TempDir::new().expect("tempdir");
-        assert!(!is_executable_file(dir.path()));
-        assert!(!is_executable_file(&dir.path().join("missing")));
-
-        let plain = dir.path().join("plain");
-        fs::write(&plain, "hi").expect("write file");
-        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("chmod 644");
-        assert!(!is_executable_file(&plain));
-
-        let exec = write_executable_script(&dir, "exec", "#!/bin/sh\nexit 0\n");
-        assert!(is_executable_file(&exec));
-    }
-
     #[tokio::test]
     async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout() {
         let dir = TempDir::new().expect("tempdir");
@@ -653,10 +612,14 @@ mod tests {
             let (stream2, _) = listener.accept().await.expect("accept client 2");
             let (r2, mut w2) = stream2.into_split();
             let mut r2 = BufReader::new(r2);
-            _ = read_line(&mut r2).await.expect("read req 2");
+            let req2_line = read_line(&mut r2).await.expect("read req 2").expect("eof");
+            let req2: ox_jsonrpc::Request = serde_json::from_str(&req2_line).expect("parse req 2");
             write_message(
                 &mut w2,
-                &Response::ok(2, json!({ "lines": ["reconnected"] })),
+                &Response::ok(
+                    req2.id.expect("req 2 id"),
+                    json!({ "lines": ["reconnected"] }),
+                ),
             )
             .await
             .expect("write resp 2");
