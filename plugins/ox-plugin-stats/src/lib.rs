@@ -9,11 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use indoc::indoc;
-use ox_jsonrpc::{Response, RpcError, parse_request, read_line, write_message};
+use ox_jsonrpc::{DispatchAction, Response, RpcError, parse_optional_params, serve_ndjson};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
@@ -123,73 +123,43 @@ struct CommandInvokeParams {
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
+pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut lines = BufReader::new(reader);
     let mut init_db_path: Option<PathBuf> = None;
 
-    while let Some(line) = read_line(&mut lines)
-        .await
-        .context("failed to read JSON-RPC line")?
-    {
-        let req = match parse_request(&line) {
-            Ok(req) => req,
-            Err(err_resp) => {
-                write_message(&mut writer, &err_resp)
-                    .await
-                    .context("failed to write JSON-RPC error response")?;
-                continue;
-            }
-        };
-
-        let Some(id) = req.id else {
-            continue;
-        };
-
+    serve_ndjson(reader, writer, async move |_lines, _writer, req| {
+        let id = req.id.expect("serve_ndjson filters notifications");
         let params = req.params.unwrap_or(Value::Null);
-        let response = match req.method.as_str() {
-            "initialize" => match parse_initialize_params(params) {
+
+        match req.method.as_str() {
+            "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
                     init_db_path = parsed.state_db_path;
-                    Response::ok(id, plugin_manifest_json())
+                    DispatchAction::Reply(Response::ok(id, plugin_manifest_json()))
                 }
-                Err(err) => Response::err(id, err),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "command/list" => Response::ok(id, json!({ "commands": [stats_command_json()] })),
+            "command/list" => DispatchAction::Reply(Response::ok(
+                id,
+                json!({ "commands": [stats_command_json()] }),
+            )),
 
             "command/invoke" => match handle_command_invoke(params, init_db_path.as_ref()) {
-                Ok(value) => Response::ok(id, value),
-                Err(err) => Response::err(id, err),
+                Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "shutdown" => {
-                write_message(&mut writer, &Response::ok(id, json!({})))
-                    .await
-                    .context("failed to write shutdown response")?;
-                break;
-            }
+            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
-            other => Response::err(id, RpcError::method_not_found(other)),
-        };
-
-        write_message(&mut writer, &response)
-            .await
-            .context("failed to write JSON-RPC response")?;
-    }
-
-    Ok(())
-}
-
-fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
-    if params.is_null() {
-        return Ok(InitializeParams::default());
-    }
-    serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
+            other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
+        }
+    })
+    .await
+    .context("failed to serve NDJSON-RPC loop")
 }
 
 fn plugin_manifest_json() -> Value {
@@ -426,7 +396,9 @@ mod tests {
     use tempfile::TempDir;
     use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
-    use super::{MS_PER_DAY, StatsRange, UsageSummary, format_usage_markdown, serve};
+    use super::{
+        MS_PER_DAY, StatsRange, UsageSummary, format_usage_markdown, query_usage_since, serve,
+    };
 
     struct StatsTestClient {
         tx: WriteHalf<DuplexStream>,
@@ -650,5 +622,68 @@ mod tests {
         );
 
         client.shutdown(2).await;
+    }
+
+    #[tokio::test]
+    async fn serve_initialize_accepts_null_params() {
+        let mut client = StatsTestClient::spawn();
+
+        let resp = client.rpc(1, "initialize", Value::Null).await;
+        let manifest: PluginManifest =
+            serde_json::from_value(resp.result.expect("null initialize should succeed"))
+                .expect("manifest should deserialize");
+        assert_eq!(manifest.name, "ox-plugin-stats");
+
+        client.shutdown(2).await;
+    }
+
+    #[tokio::test]
+    async fn serve_rejects_unknown_method_invalid_invoke_params_and_unknown_command() {
+        let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+
+        let unknown_method = client.rpc(2, "unknown/method", json!({})).await;
+        assert_eq!(
+            unknown_method
+                .error
+                .expect("unknown method should error")
+                .code,
+            ox_jsonrpc::METHOD_NOT_FOUND
+        );
+
+        let invalid_params = client
+            .rpc(3, "command/invoke", json!({ "wrong": true }))
+            .await;
+        assert_eq!(
+            invalid_params
+                .error
+                .expect("invalid invoke params should error")
+                .code,
+            ox_jsonrpc::INVALID_PARAMS
+        );
+
+        let unknown_cmd = client
+            .rpc(
+                4,
+                "command/invoke",
+                json!({ "name": "other", "args": "", "context": {} }),
+            )
+            .await;
+        let unknown_cmd_err = unknown_cmd.error.expect("unknown command should error");
+        assert_eq!(unknown_cmd_err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(unknown_cmd_err.message.contains("unknown command"));
+
+        client.shutdown(5).await;
+    }
+
+    #[test]
+    fn query_usage_since_returns_default_when_db_missing() {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let missing = dir.path().join("does-not-exist.db");
+
+        let summary = query_usage_since(&missing, None).expect("missing DB should return default");
+        assert_eq!(summary, UsageSummary::default());
     }
 }
