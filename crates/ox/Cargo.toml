@@ -17,6 +17,7 @@ clap.workspace = true
 futures-util.workspace = true
 ox-acp.workspace = true
 ox-core.workspace = true
+ox-jsonrpc.workspace = true
 ox-tui.workspace = true
 regex.workspace = true
 serde_json.workspace = true

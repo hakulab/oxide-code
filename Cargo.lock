@@ -1780,6 +1780,7 @@ dependencies = [
  "insta",
  "ox-acp",
  "ox-core",
+ "ox-jsonrpc",
  "ox-tui",
  "regex",
  "serde_json",

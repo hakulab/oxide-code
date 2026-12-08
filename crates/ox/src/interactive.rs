@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_core::agent::{Agent, AgentConfig};
+use ox_core::agent::Agent;
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::hooks::HookRunner;
@@ -113,15 +113,10 @@ impl AcpSessionFactory {
             self.cli_reasoning_effort,
             self.runtime.model.reasoning_effort,
         )?;
-        let agent_cfg = AgentConfig {
-            model: self.runtime.model.wire_model.clone(),
-            system: self.explicit_system.clone(),
-            max_output_tokens: self.runtime.model.max_output_tokens,
-            reasoning_effort,
-            max_turns: self.max_turns,
-            context_window: self.runtime.model.context_window,
-            compaction: self.runtime.extensions.compaction.clone(),
-        };
+        let mut agent_cfg = self
+            .runtime
+            .agent_config(self.explicit_system.clone(), self.max_turns);
+        agent_cfg.reasoning_effort = reasoning_effort;
         assemble_agent_with_plugins(PreloadedAgentParams {
             wire: Arc::clone(&self.wire),
             workdir,
@@ -170,15 +165,7 @@ async fn build_chat_agent_with_default_config(
         .as_ref()
         .and_then(|store| store.path().map(PathBuf::from));
     let attachment_max_bytes = runtime.extensions.attachments.max_bytes;
-    let agent_cfg = AgentConfig {
-        model: runtime.model.wire_model.clone(),
-        system: chat.workspace.provider.system,
-        max_output_tokens: runtime.model.max_output_tokens,
-        reasoning_effort: runtime.model.reasoning_effort,
-        max_turns: chat.workspace.max_turns,
-        context_window: runtime.model.context_window,
-        compaction: runtime.extensions.compaction,
-    };
+    let agent_cfg = runtime.agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (agent, plugins) = assemble_agent(AssembleAgentParams {
         wire: ws.wire,

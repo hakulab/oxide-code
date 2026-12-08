@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use anyhow::{Result, anyhow, bail};
 #[cfg(any(unix, test))]
+use ox_jsonrpc::{Request, Response, read_line, write_message};
+#[cfg(any(unix, test))]
 use serde_json::{Value, json};
 #[cfg(any(unix, test))]
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
@@ -167,53 +169,28 @@ async fn send_rpc_request<S>(stream: &mut S, method: &str, params: Value) -> Res
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    });
-    let mut encoded = serde_json::to_string(&request)?;
-    encoded.push('\n');
-    stream
-        .write_all(encoded.as_bytes())
+    let request = Request::new(1, method, params);
+    write_message(stream, &request)
         .await
         .context("failed to write JSON-RPC request")?;
-    stream
-        .flush()
-        .await
-        .context("failed to flush JSON-RPC request")?;
 
-    let mut line = String::new();
     let mut reader = BufReader::new(stream);
-    let read = reader
-        .read_line(&mut line)
+    let line = read_line(&mut reader)
         .await
-        .context("failed to read JSON-RPC response")?;
-    if read == 0 {
-        bail!("MCP socket closed before sending a response");
-    }
+        .context("failed to read JSON-RPC response")?
+        .context("MCP socket closed before sending a response")?;
 
-    let response: Value =
-        serde_json::from_str(line.trim()).context("invalid JSON-RPC response from MCP socket")?;
-    if let Some(err) = response.get("error") {
-        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
-        let message = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown RPC error");
-        bail!("MCP RPC error ({code}): {message}");
-    }
-
+    let response: Response =
+        serde_json::from_str(&line).context("invalid JSON-RPC response from MCP socket")?;
     response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| anyhow!("JSON-RPC response missing `result` field"))
+        .into_result()
+        .map_err(|err| anyhow!("MCP RPC error ({}): {}", err.code, err.message))
 }
 
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
     #[cfg(unix)]
     use tokio::net::UnixListener;
 

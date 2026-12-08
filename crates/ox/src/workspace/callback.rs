@@ -105,10 +105,7 @@ impl WorkspaceHostCallback {
             },
         };
         serde_json::to_value(result).map_err(|err| {
-            RpcError::new(
-                -32603,
-                format!("failed to serialize permission result: {err}"),
-            )
+            RpcError::internal_error(format!("failed to serialize permission result: {err}"))
         })
     }
 
@@ -119,7 +116,7 @@ impl WorkspaceHostCallback {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let Some(tools) = tools else {
-            return Err(RpcError::new(-32603, "tool registry is not initialized"));
+            return Err(RpcError::internal_error("tool registry is not initialized"));
         };
         let Some(tool) = tools.get(&invoke.name) else {
             return Err(RpcError::invalid_params(format!(
@@ -139,8 +136,9 @@ impl WorkspaceHostCallback {
                 is_error: true,
             },
         };
-        serde_json::to_value(result)
-            .map_err(|err| RpcError::new(-32603, format!("failed to serialize tool result: {err}")))
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize tool result: {err}"))
+        })
     }
 
     fn handle_emit_hint(&self, plugin_name: &str, hint: PluginHint) -> Value {
@@ -222,6 +220,7 @@ mod tests {
         HostInvokeToolResult, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
     };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+    use ox_jsonrpc::INTERNAL_ERROR;
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -420,7 +419,7 @@ mod tests {
             )
             .await
             .expect_err("uninitialized tool registry should fail");
-        assert_eq!(uninit_err.code, -32603);
+        assert_eq!(uninit_err.code, INTERNAL_ERROR);
     }
 
     #[tokio::test]
