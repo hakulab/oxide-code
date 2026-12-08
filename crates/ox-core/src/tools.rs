@@ -117,7 +117,7 @@ pub trait Tool: Send + Sync {
 }
 
 /// Registry mapping tool names to their implementations.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
 }

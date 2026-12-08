@@ -682,7 +682,7 @@ struct AnthropicStreamError {
 #[cfg(test)]
 mod tests {
     use futures_util::StreamExt as _;
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -972,6 +972,141 @@ mod tests {
         .await;
         let err = events.remove(0).unwrap_err();
         assert!(matches!(err, ClientError::StreamParse(ref msg) if msg.contains("read_file")));
+    }
+
+    #[tokio::test]
+    async fn sse_error_events_format_explicit_and_missing_fields() {
+        let chunk = indoc! {r#"
+            data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+
+            data: {"type":"error","error":{}}
+
+        "#};
+
+        let events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            AnthropicSseParser::default(),
+        )
+        .await;
+        assert_eq!(events.len(), 2);
+
+        let explicit = events[0].as_ref().unwrap_err();
+        assert!(matches!(
+            explicit,
+            ClientError::StreamParse(msg)
+                if msg == "Anthropic stream error (overloaded_error): Overloaded"
+        ));
+
+        let missing = events[1].as_ref().unwrap_err();
+        assert!(matches!(
+            missing,
+            ClientError::StreamParse(msg)
+                if msg == "Anthropic stream error (unknown_error): no error message"
+        ));
+    }
+
+    #[tokio::test]
+    async fn sse_start_block_initial_payloads_and_unknown_variants() {
+        let chunk = indoc! {r#"
+            data: {"type":"ping"}
+
+            data: {"type":"future_event"}
+
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Initial text"}}
+
+            data: {"type":"content_block_stop","index":0}
+
+            data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"Initial thought","signature":"sig-init"}}
+
+            data: {"type":"content_block_stop","index":1}
+
+            data: {"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"opaque-init"}}
+
+            data: {"type":"content_block_stop","index":2}
+
+            data: {"type":"content_block_start","index":3,"content_block":{"type":"redacted_thinking","data":""}}
+
+            data: {"type":"content_block_stop","index":3}
+
+            data: {"type":"content_block_start","index":4,"content_block":{"type":"server_tool_use","id":"srv_1"}}
+
+            data: {"type":"content_block_delta","index":4,"delta":{"type":"citations_delta","citation":{}}}
+
+            data: {"type":"content_block_stop","index":4}
+
+        "#};
+
+        let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            AnthropicSseParser::default(),
+        )
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+
+        assert_eq!(
+            events,
+            vec![
+                ResponseEvent::TextDelta("Initial text".into()),
+                ResponseEvent::ReasoningDelta {
+                    text: "Initial thought".into(),
+                    signature: Some("sig-init".into()),
+                },
+                ResponseEvent::RedactedReasoning("opaque-init".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_tool_use_json_emits_stream_parse_error() {
+        let chunk = indoc! {r#"
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_bad","name":"broken_tool","input":{}}}
+
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+            data: {"type":"content_block_stop","index":0}
+
+        "#};
+
+        let mut events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            AnthropicSseParser::default(),
+        )
+        .await;
+        assert_eq!(events.len(), 1);
+        let err = events.remove(0).unwrap_err();
+        assert!(matches!(
+            err,
+            ClientError::StreamParse(ref msg)
+                if msg.contains("failed to parse tool_use input JSON for `broken_tool`")
+        ));
+    }
+
+    #[tokio::test]
+    async fn handles_stop_sequence_and_unknown_stop_reasons() {
+        let cases = [
+            ("stop_sequence", StopReason::StopSequence),
+            ("pause_turn", StopReason::Other("pause_turn".into())),
+        ];
+
+        for (raw_reason, expected) in cases {
+            let chunk = formatdoc! {r#"
+                data: {{"type":"message_delta","delta":{{"stop_reason":"{raw_reason}"}}}}
+
+                data: {{"type":"message_stop"}}
+
+            "#};
+            let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+                vec![chunk.into_bytes()],
+                AnthropicSseParser::default(),
+            )
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+            assert_eq!(events, vec![ResponseEvent::Done(expected)]);
+        }
     }
 
     #[test]
