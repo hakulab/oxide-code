@@ -253,12 +253,15 @@ where
         if n == 0 && buf.is_empty() {
             return Ok(None);
         }
-        let bytes = std::mem::take(buf);
-        let line = String::from_utf8(bytes)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
+        let result = std::str::from_utf8(buf)
+            .map(|line| {
+                let trimmed = line.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err));
+        buf.clear();
+        if let Some(line) = result? {
+            return Ok(Some(line));
         }
         if n == 0 {
             return Ok(None);
@@ -482,6 +485,13 @@ mod tests {
             read_line_into(&mut reader, &mut buf).await.expect("eof"),
             None
         );
+
+        let mut invalid_reader = BufReader::new(&b"\xFF\xFE\n"[..]);
+        let invalid_err = read_line_into(&mut invalid_reader, &mut buf)
+            .await
+            .expect_err("invalid UTF-8 should fail");
+        assert_eq!(invalid_err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(buf, Vec::<u8>::new());
     }
 
     #[tokio::test]
