@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
@@ -9,7 +9,7 @@ use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use tempfile::TempDir;
 
 use super::super::{App, AppAction, TranscriptEntry};
-use super::{key, type_text};
+use super::{ctrl, key, shift, type_text};
 use crate::input::command::CommandEffect;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -85,13 +85,7 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
     );
 
     // Open via Ctrl+Shift+P, filter to /help, and execute SlashCommand target.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(
-            KeyCode::Char('P'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT
-        )),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl(shift('P'))), None);
     assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
 
     type_text(&mut app, "/help");
@@ -124,10 +118,7 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     let mut app = App::new("test-model").with_keymap(keymap);
 
     assert!(!app.expanded());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('o')), None);
     assert!(!app.expanded());
 
     app.open_palette();

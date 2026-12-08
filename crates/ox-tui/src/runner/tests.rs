@@ -2,7 +2,7 @@ use std::io;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::Event;
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, SteeringReceiver};
 use ox_core::client::{
@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::{CompactFuture, EditorOutcome, LoopHandlers, SyncOutputBackend};
 use crate::app::App;
-use crate::test_support::buffer_text;
+use crate::test_support::{buffer_text, ctrl};
 
 macro_rules! delegate_test_backend_methods {
     () => {
@@ -150,10 +150,7 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
             && (self.predicate)(&buffer_text(self.inner.buffer()))
             && let Some(tx) = self.quit_tx.take()
         {
-            _ = tx.send(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char('c'),
-                KeyModifiers::CONTROL,
-            ))));
+            _ = tx.send(Ok(Event::Key(ctrl('c'))));
         }
         Ok(())
     }

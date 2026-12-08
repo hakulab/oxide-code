@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
@@ -12,6 +12,7 @@ use ratatui::backend::TestBackend;
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
+use crate::test_support::{ctrl, key};
 
 #[tokio::test]
 async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
@@ -39,29 +40,12 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
 
     let mut key_events: Vec<io::Result<Event>> = "/rewind"
         .chars()
-        .map(|ch| {
-            Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char(ch),
-                KeyModifiers::NONE,
-            )))
-        })
+        .map(|ch| Ok(Event::Key(key(ch))))
         .collect();
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Down,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))));
-    key_events.push(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('c'),
-        KeyModifiers::CONTROL,
-    ))));
+    key_events.push(Ok(Event::Key(key(KeyCode::Enter))));
+    key_events.push(Ok(Event::Key(key(KeyCode::Down))));
+    key_events.push(Ok(Event::Key(key(KeyCode::Enter))));
+    key_events.push(Ok(Event::Key(ctrl('c'))));
 
     let mut events = Box::pin(stream::iter(key_events));
     let mut observed: Option<(usize, usize)> = None;
@@ -103,15 +87,9 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
     let mut raw_events = Vec::new();
     for cmd in ["/fork 0", "/fork", "/fork"] {
         for ch in cmd.chars() {
-            raw_events.push(Ok(Event::Key(KeyEvent::new(
-                KeyCode::Char(ch),
-                KeyModifiers::NONE,
-            ))));
+            raw_events.push(Ok(Event::Key(key(ch))));
         }
-        raw_events.push(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::NONE,
-        ))));
+        raw_events.push(Ok(Event::Key(key(KeyCode::Enter))));
     }
     let mut events = futures_util::stream::iter(raw_events);
 

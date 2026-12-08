@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::stream;
@@ -24,7 +22,7 @@ use super::{
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 use crate::render::statusline::{StatusLineConfig, StatusSegment};
-use crate::test_support::buffer_text;
+use crate::test_support::{buffer_text, ctrl, key};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -43,16 +41,9 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('p'),
-        KeyModifiers::NONE,
-    ))))
-    .expect("send key");
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send enter");
+    tx.send(Ok(Event::Key(key('p')))).expect("send key");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
@@ -94,16 +85,9 @@ async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('a'),
-        KeyModifiers::NONE,
-    ))))
-    .expect("send key");
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send enter");
+    tx.send(Ok(Event::Key(key('a')))).expect("send key");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
@@ -167,14 +151,8 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
     }
 
     let mut events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('l'),
-            KeyModifiers::CONTROL,
-        ))),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ))),
+        Ok(Event::Key(ctrl('l'))),
+        Ok(Event::Key(ctrl('c'))),
     ]));
 
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
@@ -241,14 +219,8 @@ async fn run_loop_handles_open_editor_ok_and_err() {
 
     // Ok path updates the input buffer with the edited text.
     let mut ok_events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('g'),
-            KeyModifiers::CONTROL,
-        ))),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ))),
+        Ok(Event::Key(ctrl('g'))),
+        Ok(Event::Key(ctrl('c'))),
     ]));
     run_loop(
         &mut terminal,
@@ -265,14 +237,8 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     // Recoverable editor failure appends a system message without crashing.
     let mut err_app = App::new("gemini-4-hydrogen");
     let mut err_events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('g'),
-            KeyModifiers::CONTROL,
-        ))),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ))),
+        Ok(Event::Key(ctrl('g'))),
+        Ok(Event::Key(ctrl('c'))),
     ]));
     run_loop(
         &mut terminal,
@@ -293,10 +259,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
 
     // Fatal terminal restore error propagates out of run_loop.
     let mut fatal_app = App::new("gemini-4-hydrogen");
-    let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('g'),
-        KeyModifiers::CONTROL,
-    )))]));
+    let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     let fatal_err = run_loop(
         &mut terminal,
         &mut fatal_app,
@@ -317,14 +280,8 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
     let mut app = App::new("gemini-4-hydrogen");
 
     let mut events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('h'),
-            KeyModifiers::NONE,
-        ))),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('i'),
-            KeyModifiers::NONE,
-        ))),
+        Ok(Event::Key(key('h'))),
+        Ok(Event::Key(key('i'))),
         Ok(Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: 0,
@@ -343,10 +300,7 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
             row: 0,
             modifiers: KeyModifiers::NONE,
         })),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ))),
+        Ok(Event::Key(ctrl('c'))),
     ]));
 
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
@@ -440,10 +394,7 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
             row: quit_row,
             modifiers: KeyModifiers::NONE,
         })),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('x'),
-            KeyModifiers::NONE,
-        ))),
+        Ok(Event::Key(key('x'))),
     ]));
 
     run_loop_with_noop_handlers(&mut terminal, &mut quit_app, &mut quit_events)
@@ -466,44 +417,23 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
 
     // Submit initial prompt to start an in-flight turn.
     for ch in "go".chars() {
-        tx.send(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char(ch),
-            KeyModifiers::NONE,
-        ))))
-        .expect("send key");
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send enter");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 
     // While busy, send queued steering via Enter and interrupt steering via Ctrl+Enter.
     for ch in "q".chars() {
-        tx.send(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char(ch),
-            KeyModifiers::NONE,
-        ))))
-        .expect("send key");
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send queue steer");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send queue steer");
 
     for ch in "i".chars() {
-        tx.send(Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char(ch),
-            KeyModifiers::NONE,
-        ))))
-        .expect("send key");
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::CONTROL,
-    ))))
-    .expect("send interrupt steer");
+    tx.send(Ok(Event::Key(ctrl(KeyCode::Enter))))
+        .expect("send interrupt steer");
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
@@ -561,14 +491,8 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
 
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Paste(pasted)),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('g'),
-            KeyModifiers::CONTROL,
-        ))),
-        Ok(Event::Key(KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ))),
+        Ok(Event::Key(ctrl('g'))),
+        Ok(Event::Key(ctrl('c'))),
     ]));
 
     let mut editor_seen: Option<String> = None;
@@ -683,16 +607,9 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('p'),
-        KeyModifiers::NONE,
-    ))))
-    .expect("send key");
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send enter");
+    tx.send(Ok(Event::Key(key('p')))).expect("send key");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
@@ -845,17 +762,11 @@ where
         async {
             let _initial = frames_rx.recv().await.expect("initial frame");
             event_tx
-                .send(Ok(Event::Key(KeyEvent::new(
-                    KeyCode::Char(prompt_char),
-                    KeyModifiers::NONE,
-                ))))
+                .send(Ok(Event::Key(key(prompt_char))))
                 .expect("send key");
             let _typed = frames_rx.recv().await.expect("key frame");
             event_tx
-                .send(Ok(Event::Key(KeyEvent::new(
-                    KeyCode::Enter,
-                    KeyModifiers::NONE,
-                ))))
+                .send(Ok(Event::Key(key(KeyCode::Enter))))
                 .expect("send enter");
             let _submitted = frames_rx.recv().await.expect("submit frame");
 
@@ -940,16 +851,9 @@ async fn run_loop_ticks_spinner_only_while_busy() {
         QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("⣻ Thinking..."));
     let mut busy_terminal = Terminal::new(backend).expect("create test terminal");
 
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Char('h'),
-        KeyModifiers::NONE,
-    ))))
-    .expect("send key");
-    tx.send(Ok(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    ))))
-    .expect("send enter");
+    tx.send(Ok(Event::Key(key('h')))).expect("send key");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 
     let mut busy_events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     tokio::time::timeout(

@@ -6,7 +6,7 @@ use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{ctrl, key, type_text};
+use super::{alt, ctrl, key, shift, super_key, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
@@ -26,10 +26,10 @@ fn handle_key_edits_input_and_submits() {
     assert_eq!(app.input(), "");
 
     // Edit UTF-8 input
-    app.handle_key(key(KeyCode::Char('h')));
-    app.handle_key(key(KeyCode::Char('é')));
+    app.handle_key(key('h'));
+    app.handle_key(key('é'));
     app.handle_key(key(KeyCode::Left));
-    app.handle_key(key(KeyCode::Char('i')));
+    app.handle_key(key('i'));
     assert_eq!(app.input(), "hié");
 
     app.handle_key(key(KeyCode::Backspace));
@@ -41,8 +41,8 @@ fn handle_key_edits_input_and_submits() {
 
     app.handle_key(key(KeyCode::End));
     app.handle_key(key(KeyCode::Right));
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-    app.handle_key(key(KeyCode::Char('2')));
+    app.handle_key(shift(KeyCode::Enter));
+    app.handle_key(key('2'));
     assert_eq!(app.input(), "é\n2");
 
     // Submit clears input and returns Submit action
@@ -57,7 +57,7 @@ fn handle_key_edits_input_and_submits() {
     assert_eq!(app.cursor(), 0);
 
     // Empty or whitespace-only input does not submit
-    app.handle_key(key(KeyCode::Char(' ')));
+    app.handle_key(key(' '));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 }
 
@@ -65,15 +65,15 @@ fn handle_key_edits_input_and_submits() {
 fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     let mut app = App::new("gemini-4-hydrogen");
 
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Up));
     assert_eq!(app.scroll(), 1);
     app.handle_key(key(KeyCode::PageUp));
     assert_eq!(app.scroll(), 6);
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Down));
     assert_eq!(app.scroll(), 5);
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(app.scroll(), 0);
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Down));
     assert_eq!(app.scroll(), 0);
 
     // Ctrl+O toggles expanded tool output
@@ -87,7 +87,7 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert!(!app.should_quit());
 
     // Ctrl+D does not quit when input is non-empty
-    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key('a'));
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
@@ -126,14 +126,8 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
 #[test]
 fn unbound_alt_and_super_chords_do_not_insert_character() {
     let mut app = App::new("gemini-4-hydrogen");
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)),
-        None
-    );
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::SUPER)),
-        None
-    );
+    assert_eq!(app.handle_key(alt('x')), None);
+    assert_eq!(app.handle_key(super_key('x')), None);
     assert_eq!(app.input(), "");
 }
 
@@ -143,7 +137,7 @@ fn modern_editing_chords_edit_input_buffer() {
     type_text(&mut app, "one two three");
 
     app.handle_key(ctrl('a'));
-    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+    app.handle_key(alt(KeyCode::Right));
     app.handle_key(ctrl('k'));
     assert_eq!(app.input(), "one");
 
@@ -154,8 +148,8 @@ fn modern_editing_chords_edit_input_buffer() {
     app.handle_key(ctrl('w'));
     assert_eq!(app.input(), "one two ");
 
-    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
-    app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT));
+    app.handle_key(alt(KeyCode::Left));
+    app.handle_key(alt(KeyCode::Delete));
     assert_eq!(app.input(), "one  ");
 
     app.handle_key(ctrl('u'));
@@ -201,7 +195,7 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     // Editing a recalled entry resets history browsing so Ctrl+N does not overwrite it.
     app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "second");
-    app.handle_key(key(KeyCode::Char('!')));
+    app.handle_key(key('!'));
     assert_eq!(app.input(), "second!");
     app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "second!");
@@ -223,7 +217,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
     }
 
     type_text(&mut app, "line one");
-    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Enter));
     type_text(&mut app, "line two");
     assert_eq!(app.input(), "line one\nline two");
     assert_eq!(app.cursor(), "line one\nline two".len());
@@ -249,7 +243,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
     assert_eq!(app.input(), "line one\nline two");
 
     assert_eq!(app.scroll(), 0);
-    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+    app.handle_key(shift(KeyCode::Up));
     assert_eq!(app.scroll(), 1);
     assert_eq!(app.input(), "line one\nline two");
 }
@@ -260,37 +254,28 @@ fn undo_and_redo_chords_restore_and_reapply_input_edits() {
     type_text(&mut app, "hello world");
     assert_eq!(app.input(), "hello world");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('_'));
     assert_eq!(app.input(), "hello ");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SUPER));
+    app.handle_key(super_key('z'));
     assert_eq!(app.input(), "hello");
 
-    app.handle_key(KeyEvent::new(
-        KeyCode::Char('Z'),
-        KeyModifiers::SUPER | KeyModifiers::SHIFT,
-    ));
+    app.handle_key(super_key(shift('Z')));
     assert_eq!(app.input(), "hello ");
 
-    app.handle_key(KeyEvent::new(
-        KeyCode::Char('Z'),
-        KeyModifiers::ALT | KeyModifiers::SHIFT,
-    ));
+    app.handle_key(alt(shift('Z')));
     assert_eq!(app.input(), "hello world");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('w'));
     assert_eq!(app.input(), "hello ");
-    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT));
+    app.handle_key(alt('z'));
     assert_eq!(app.input(), "hello world");
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SUPER));
+    app.handle_key(super_key('z'));
     assert_eq!(app.input(), "hello ");
-    app.handle_key(key(KeyCode::Char('!')));
+    app.handle_key(key('!'));
     assert_eq!(app.input(), "hello !");
-    app.handle_key(KeyEvent::new(
-        KeyCode::Char('z'),
-        KeyModifiers::SUPER | KeyModifiers::SHIFT,
-    ));
+    app.handle_key(super_key(shift('z')));
     assert_eq!(app.input(), "hello !");
 }
 
@@ -299,7 +284,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
     let mut app = App::new("gemini-4-hydrogen");
 
     // Empty history does not open reverse search.
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     assert!(app.overlay().is_none());
 
     for prompt in ["alpha one", "beta two", "alpha three"] {
@@ -315,7 +300,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
 
     // Open reverse search and verify newest-first order.
     type_text(&mut app, "untouched");
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     assert_eq!(
         app.overlay().map(Overlay::filtered_items),
         Some(vec!["alpha three", "beta two", "alpha one"])
@@ -327,13 +312,13 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
         app.overlay().map(Overlay::filtered_items),
         Some(vec!["alpha three", "alpha one"])
     );
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "alpha one");
 
     // Opening reverse search and pressing Esc leaves input untouched.
-    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.handle_key(ctrl('r'));
     assert!(app.overlay().is_some());
     app.handle_key(key(KeyCode::Esc));
     assert!(app.overlay().is_none());
@@ -400,10 +385,7 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
 
     // Ctrl+Enter while idle does nothing.
     type_text(&mut app, "idle");
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl(KeyCode::Enter)), None);
     assert_eq!(app.input(), "idle");
 
     // Start a turn so the app becomes busy.
@@ -425,7 +407,7 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     // Ctrl+Enter while busy emits interrupt steering.
     type_text(&mut app, "stop and switch");
     assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+        app.handle_key(ctrl(KeyCode::Enter)),
         Some(AppAction::Steer {
             text: "stop and switch".into(),
             mode: SteeringMode::Interrupt,
@@ -528,10 +510,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     );
 
     // Ctrl+D must not quit while pending attachments remain.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)),
-        None
-    );
+    assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
     // Backspace at cursor 0 pops the last pending attachment.
@@ -652,10 +631,7 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
     // Failed prefix Esc + 'a' replays 'a' into the input buffer.
     assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
     assert_eq!(
-        app.handle_key_at(
-            key(KeyCode::Char('a')),
-            t0 + std::time::Duration::from_millis(50)
-        ),
+        app.handle_key_at(key('a'), t0 + std::time::Duration::from_millis(50)),
         None
     );
     assert_eq!(app.input(), "a");
@@ -675,7 +651,7 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     let t0 = std::time::Instant::now();
 
     // Typing '/' opens the slash-command trigger popup.
-    app.handle_key_at(key(KeyCode::Char('/')), t0);
+    app.handle_key_at(key('/'), t0);
     assert!(app.active_trigger().is_some());
 
     // Single Esc dismisses the trigger immediately with zero delay.
@@ -736,28 +712,19 @@ fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
     // Open an overlay: Esc closes the overlay without dismissing the active hint.
     app.open_palette();
     assert!(app.overlay().is_some());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
     assert!(app.active_hint().is_some());
 
     // Activate a completion trigger: Esc closes the trigger without dismissing the active hint.
     type_text(&mut app, "/he");
     assert!(app.active_trigger().is_some());
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_trigger().is_none());
     assert!(app.active_hint().is_some());
 
     // With neither overlay nor trigger active, Esc dismisses the active hint.
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-        None
-    );
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
 }
 
@@ -862,12 +829,6 @@ fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
 #[test]
 fn paste_clipboard_keybindings_return_paste_clipboard_action() {
     let mut app = App::new("test-model");
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
-        Some(AppAction::PasteClipboard)
-    );
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT)),
-        Some(AppAction::PasteClipboard)
-    );
+    assert_eq!(app.handle_key(ctrl('v')), Some(AppAction::PasteClipboard));
+    assert_eq!(app.handle_key(alt('v')), Some(AppAction::PasteClipboard));
 }

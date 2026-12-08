@@ -77,7 +77,7 @@ fn resume_picker_renames_selected_session_in_store() {
     type_text(&mut app, "other");
 
     app.handle_key(ctrl('r'));
-    app.handle_key(key(KeyCode::Char('!')));
+    app.handle_key(key('!'));
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(
         store
@@ -100,7 +100,7 @@ fn resume_picker_deletes_non_active_session_after_confirmation() {
     type_text(&mut app, "other");
 
     app.handle_key(ctrl('d'));
-    app.handle_key(key(KeyCode::Char('y')));
+    app.handle_key(key('y'));
     assert!(
         store
             .lock()
@@ -278,7 +278,7 @@ fn resume_picker_cancels_delete_confirmation_on_n_and_esc() {
 
     app.handle_key(ctrl('d'));
     assert_eq!(resume_state(&app).confirm_delete.as_deref(), Some("s-7"));
-    app.handle_key(key(KeyCode::Char('n')));
+    app.handle_key(key('n'));
     assert!(resume_state(&app).confirm_delete.is_none());
 
     app.handle_key(key(KeyCode::Delete));

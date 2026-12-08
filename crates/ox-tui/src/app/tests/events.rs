@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
@@ -7,7 +7,7 @@ use ox_core::message::Message;
 use super::super::{
     App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
-use super::{key, type_text};
+use super::{ctrl, key, type_text};
 use crate::style::theme::Theme;
 
 #[test]
@@ -199,10 +199,7 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
     app.handle_key(key(KeyCode::PageUp));
     assert!(app.scroll() > 0);
 
-    assert_eq!(
-        app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL)),
-        Some(AppAction::ClearScreen)
-    );
+    assert_eq!(app.handle_key(ctrl('l')), Some(AppAction::ClearScreen));
     assert_eq!(app.scroll(), 0);
     assert_eq!(app.hidden_turns(), 2);
     assert_eq!(app.entries().len(), 8);
