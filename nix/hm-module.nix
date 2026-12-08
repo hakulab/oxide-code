@@ -18,11 +18,30 @@ self: {
         selfPkgs = self.packages.${pkgs.stdenv.hostPlatform.system};
         toml = pkgs.formats.toml { };
 
-        defaultPluginPackages =
-          lib.optional cfg.defaultPlugins.compaction selfPkgs.ox-plugin-compaction
-          ++ lib.optional cfg.defaultPlugins.mcp selfPkgs.ox-plugin-mcp
-          ++ lib.optional cfg.defaultPlugins.stats selfPkgs.ox-plugin-stats
-          ++ lib.optional cfg.defaultPlugins.statusline selfPkgs.ox-plugin-statusline;
+        officialPlugins = {
+          compaction = {
+            package = "ox-plugin-compaction";
+            label = "compaction";
+          };
+          mcp = {
+            package = "ox-plugin-mcp";
+            label = "MCP bridge";
+          };
+          stats = {
+            package = "ox-plugin-stats";
+            label = "usage statistics";
+          };
+          statusline = {
+            package = "ox-plugin-statusline";
+            label = "statusline";
+          };
+        };
+
+        defaultPluginPackages = lib.concatLists (
+          lib.mapAttrsToList (
+            name: plugin: lib.optional cfg.defaultPlugins.${name} selfPkgs.${plugin.package}
+          ) officialPlugins
+        );
       in
       {
         # ------------------------------------------------------------------------------------------
@@ -38,31 +57,14 @@ self: {
             description = "The oxide-code package to install.";
           };
 
-          defaultPlugins = {
-            compaction = lib.mkOption {
+          defaultPlugins = lib.mapAttrs (
+            _name: plugin:
+            lib.mkOption {
               type = lib.types.bool;
               default = true;
-              description = "Whether to install the official compaction plugin (`ox-plugin-compaction`).";
-            };
-
-            mcp = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Whether to install the official MCP bridge plugin (`ox-plugin-mcp`).";
-            };
-
-            stats = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Whether to install the official usage statistics plugin (`ox-plugin-stats`).";
-            };
-
-            statusline = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Whether to install the official statusline plugin (`ox-plugin-statusline`).";
-            };
-          };
+              description = "Whether to install the official ${plugin.label} plugin (`${plugin.package}`).";
+            }
+          ) officialPlugins;
 
           plugins = lib.mkOption {
             type = lib.types.listOf lib.types.package;

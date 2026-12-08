@@ -94,18 +94,15 @@ fn resolve_effective_plugins_with_ctx(
     let mut effective = Vec::with_capacity(OFFICIAL_PLUGINS.len() + folded.len());
 
     for spec in OFFICIAL_PLUGINS {
-        let user_entry = take_folded_plugin(&mut folded, spec.name);
+        let mut user_entry = take_folded_plugin(&mut folded, spec.name);
         if user_entry
             .as_ref()
             .is_some_and(|entry| entry.enabled == Some(false))
         {
             continue;
         }
-        if let Some(entry) = user_entry
-            .as_ref()
-            .filter(|entry| !entry.command.is_empty())
-        {
-            effective.push(entry.clone());
+        if let Some(entry) = user_entry.take_if(|entry| !entry.command.is_empty()) {
+            effective.push(entry);
             continue;
         }
 
@@ -208,21 +205,16 @@ fn take_folded_plugin(folded: &mut Vec<PluginConfig>, name: &str) -> Option<Plug
 }
 
 fn discover_mcp_config(ctx: &PluginDiscoveryContext<'_>) -> Option<PathBuf> {
-    if ctx.trust == TrustDecision::Allowed {
-        let project_dir = ctx.workdir.join(".ox");
+    let trusted_project_dir =
+        (ctx.trust == TrustDecision::Allowed).then(|| ctx.workdir.join(".ox"));
+    let xdg_dir = ctx.xdg_config_home.map(|home| home.join("ox"));
+
+    for dir in [trusted_project_dir, xdg_dir].into_iter().flatten() {
         for filename in ["mcp.toml", "mcp.json"] {
-            let candidate = project_dir.join(filename);
+            let candidate = dir.join(filename);
             if candidate.is_file() {
                 return Some(candidate);
             }
-        }
-    }
-
-    let xdg_dir = ctx.xdg_config_home?.join("ox");
-    for filename in ["mcp.toml", "mcp.json"] {
-        let candidate = xdg_dir.join(filename);
-        if candidate.is_file() {
-            return Some(candidate);
         }
     }
 
