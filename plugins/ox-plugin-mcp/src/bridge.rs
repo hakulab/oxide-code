@@ -9,10 +9,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use indoc::indoc;
+use ox_jsonrpc::{DispatchAction, serve_ndjson};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(unix)]
 use tokio::net::UnixListener;
 use tokio::sync::Mutex;
@@ -465,7 +466,7 @@ where
 
 async fn serve_connection<R, W>(
     reader: R,
-    mut writer: W,
+    writer: W,
     bridge: Arc<Mutex<McpBridge>>,
     allow_shutdown: bool,
 ) -> std::io::Result<()>
@@ -473,35 +474,22 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut reader = BufReader::new(reader);
-
-    while let Some(line) = ox_jsonrpc::read_line(&mut reader).await? {
-        let (response, should_exit) = match ox_jsonrpc::parse_request(&line) {
-            Ok(req) if !allow_shutdown && req.method == "shutdown" => (
-                req.id.map(|id| {
-                    RpcResponse::err(
-                        id,
-                        RpcError::invalid_request("shutdown is not permitted over Unix socket"),
-                    )
-                }),
-                false,
-            ),
-
-            Ok(req) => bridge.lock().await.handle_request(req).await,
-
-            Err(err_resp) => (Some(err_resp), false),
-        };
-
-        if let Some(resp) = response {
-            ox_jsonrpc::write_message(&mut writer, &resp).await?;
+    serve_ndjson(reader, writer, async move |_lines, _writer, req| {
+        if !allow_shutdown && req.method == "shutdown" {
+            let id = req.id.expect("serve_ndjson filters notifications");
+            return DispatchAction::Reply(RpcResponse::err(
+                id,
+                RpcError::invalid_request("shutdown is not permitted over Unix socket"),
+            ));
         }
 
-        if should_exit && allow_shutdown {
-            return Ok(());
+        match bridge.lock().await.handle_request(req).await {
+            (Some(resp), true) if allow_shutdown => DispatchAction::Shutdown(resp),
+            (Some(resp), _) => DispatchAction::Reply(resp),
+            (None, _) => DispatchAction::Ignore,
         }
-    }
-
-    Ok(())
+    })
+    .await
 }
 
 #[cfg(unix)]

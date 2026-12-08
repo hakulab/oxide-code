@@ -1,10 +1,14 @@
 //! Protocol-agnostic JSON-RPC 2.0 wire types and NDJSON async framing helpers.
 
+mod server;
+
 use std::io;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
+
+pub use server::{DispatchAction, parse_optional_params, serve_ndjson};
 
 /// JSON-RPC protocol version string (`"2.0"`).
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -179,6 +183,16 @@ impl Response {
             error: Some(error),
         }
     }
+
+    /// Converts this response into a `Result`, returning `Err` when `error` is set or when
+    /// `result` is missing.
+    pub fn into_result(self) -> Result<Value, RpcError> {
+        if let Some(err) = self.error {
+            return Err(err);
+        }
+        self.result
+            .ok_or_else(|| RpcError::internal_error("JSON-RPC response missing result payload"))
+    }
 }
 
 /// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON or a
@@ -313,6 +327,24 @@ mod tests {
 
         let err_json = serde_json::to_value(&err).expect("serialize err response");
         assert!(err_json.get("result").is_none());
+    }
+
+    #[test]
+    fn response_into_result_handles_ok_error_and_missing_payload() {
+        let ok = Response::ok(1, json!({ "status": "ok" }));
+        assert_eq!(ok.into_result(), Ok(json!({ "status": "ok" })));
+
+        let err = Response::err(2, RpcError::invalid_params("bad"));
+        assert_eq!(err.into_result(), Err(RpcError::invalid_params("bad")));
+
+        let empty = Response {
+            jsonrpc: JSONRPC_VERSION.to_owned(),
+            id: json!(3),
+            result: None,
+            error: None,
+        };
+        let missing_err = empty.into_result().expect_err("missing result should fail");
+        assert_eq!(missing_err.code, INTERNAL_ERROR);
     }
 
     #[tokio::test]

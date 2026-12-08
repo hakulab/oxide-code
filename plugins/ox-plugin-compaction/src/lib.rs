@@ -8,10 +8,13 @@ use std::fmt::Write as _;
 
 use anyhow::{Context as _, Result};
 use indoc::{formatdoc, indoc};
-use ox_jsonrpc::{Request, Response, RpcError, parse_request, read_line, write_message};
+use ox_jsonrpc::{
+    DispatchAction, Request, Response, RpcError, parse_optional_params, read_line, serve_ndjson,
+    write_message,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
 const HOST_METHOD_COMPLETE: &str = "host/complete";
@@ -107,82 +110,43 @@ struct HostCompleteResult {
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
+pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut lines = BufReader::new(reader);
     let mut max_tokens: Option<u32> = None;
     let mut next_callback_id: u64 = 1;
 
-    while let Some(line) = read_line(&mut lines)
-        .await
-        .context("failed to read JSON-RPC line")?
-    {
-        let req = match parse_request(&line) {
-            Ok(req) => req,
-            Err(err_resp) => {
-                write_message(&mut writer, &err_resp)
-                    .await
-                    .context("failed to write JSON-RPC error response")?;
-                continue;
-            }
-        };
-
-        let Some(id) = req.id else {
-            continue;
-        };
-
+    serve_ndjson(reader, writer, async move |lines, writer, req| {
+        let id = req.id.expect("serve_ndjson filters notifications");
         let params = req.params.unwrap_or(Value::Null);
-        let response = match req.method.as_str() {
-            "initialize" => match parse_initialize_params(params) {
+
+        match req.method.as_str() {
+            "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
                     max_tokens = parsed.config.max_tokens;
-                    Response::ok(id, plugin_manifest_json())
+                    DispatchAction::Reply(Response::ok(id, plugin_manifest_json()))
                 }
-                Err(err) => Response::err(id, err),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
             "compaction/compact" => {
-                match handle_compaction(
-                    params,
-                    max_tokens,
-                    &mut lines,
-                    &mut writer,
-                    &mut next_callback_id,
-                )
-                .await
+                match handle_compaction(params, max_tokens, lines, writer, &mut next_callback_id)
+                    .await
                 {
-                    Ok(value) => Response::ok(id, value),
-                    Err(err) => Response::err(id, err),
+                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
             }
 
-            "shutdown" => {
-                write_message(&mut writer, &Response::ok(id, json!({})))
-                    .await
-                    .context("failed to write shutdown response")?;
-                break;
-            }
+            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
-            other => Response::err(id, RpcError::method_not_found(other)),
-        };
-
-        write_message(&mut writer, &response)
-            .await
-            .context("failed to write JSON-RPC response")?;
-    }
-
-    Ok(())
-}
-
-fn parse_initialize_params(params: Value) -> std::result::Result<InitializeParams, RpcError> {
-    if params.is_null() {
-        return Ok(InitializeParams::default());
-    }
-    serde_json::from_value(params)
-        .map_err(|err| RpcError::invalid_params(format!("invalid initialize params: {err}")))
+            other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
+        }
+    })
+    .await
+    .context("failed to serve NDJSON-RPC loop")
 }
 
 fn plugin_manifest_json() -> Value {
@@ -358,13 +322,7 @@ where
             continue;
         }
 
-        if let Some(err) = resp.error {
-            return Err(err);
-        }
-
-        let result = resp.result.ok_or_else(|| {
-            RpcError::internal_error("host/complete response missing result payload")
-        })?;
+        let result = resp.into_result()?;
         return serde_json::from_value(result).map_err(|err| {
             RpcError::internal_error(format!("invalid host/complete result: {err}"))
         });
@@ -382,7 +340,10 @@ mod tests {
     use serde_json::json;
     use tokio::io::{BufReader, duplex};
 
-    use super::serve;
+    use super::{
+        HostCompleteParams as WireHostCompleteParams, MAX_TOOL_OUTPUT_CHARS, WireContentBlock,
+        WireMessage, WireRole, format_transcript, request_host_complete, serve,
+    };
 
     async fn read_json<T: serde::de::DeserializeOwned>(
         reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
@@ -612,5 +573,144 @@ mod tests {
         );
 
         shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    }
+
+    #[tokio::test]
+    async fn serve_rejects_unknown_method_and_invalid_compaction_params() {
+        let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
+
+        write_message(
+            &mut client_tx,
+            &Request::new(2, "unknown/method", json!({})),
+        )
+        .await
+        .expect("write unknown method should succeed");
+        let unknown_resp: Response = read_json(&mut client_rx).await;
+        assert_eq!(
+            unknown_resp
+                .error
+                .expect("unknown method should error")
+                .code,
+            ox_jsonrpc::METHOD_NOT_FOUND
+        );
+
+        write_message(
+            &mut client_tx,
+            &Request::new(3, "compaction/compact", json!({ "messages": "not-a-list" })),
+        )
+        .await
+        .expect("write invalid compaction params should succeed");
+        let invalid_resp: Response = read_json(&mut client_rx).await;
+        assert_eq!(
+            invalid_resp
+                .error
+                .expect("invalid compaction params should error")
+                .code,
+            ox_jsonrpc::INVALID_PARAMS
+        );
+
+        shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+    }
+
+    #[test]
+    fn format_transcript_renders_all_content_block_variants_and_truncates_tool_output() {
+        let oversized = "x".repeat(MAX_TOOL_OUTPUT_CHARS + 25);
+        let messages = vec![
+            WireMessage {
+                role: WireRole::Assistant,
+                content: vec![
+                    WireContentBlock::Text {
+                        text: "Checking file".to_owned(),
+                    },
+                    WireContentBlock::ToolCall {
+                        name: "read".to_owned(),
+                        arguments: json!({ "path": "src/lib.rs" }),
+                    },
+                    WireContentBlock::Other,
+                ],
+            },
+            WireMessage {
+                role: WireRole::User,
+                content: vec![
+                    WireContentBlock::ToolResult {
+                        call_id: "c1".to_owned(),
+                        content: "ok output".to_owned(),
+                        is_error: false,
+                    },
+                    WireContentBlock::ToolResult {
+                        call_id: "c2".to_owned(),
+                        content: oversized,
+                        is_error: true,
+                    },
+                    WireContentBlock::Attachment {
+                        media_type: "image/png".to_owned(),
+                        filename: Some("shot.png".to_owned()),
+                    },
+                    WireContentBlock::Attachment {
+                        media_type: "application/pdf".to_owned(),
+                        filename: None,
+                    },
+                ],
+            },
+        ];
+
+        let rendered = format_transcript(&messages, None, None);
+
+        assert!(rendered.contains("[ASSISTANT]\nChecking file\n"));
+        assert!(rendered.contains(r#"ToolCall(read): {"path":"src/lib.rs"}"#));
+        assert!(rendered.contains("ToolResult(c1, ok): ok output"));
+        assert!(rendered.contains("ToolResult(c2, error): "));
+        assert!(rendered.contains("\n[truncated]\n"));
+        assert!(rendered.contains("[Attachment: shot.png (image/png)]"));
+        assert!(rendered.contains("[Attachment: unnamed (application/pdf)]"));
+    }
+
+    #[tokio::test]
+    async fn request_host_complete_handles_eof_malformed_and_missing_result() {
+        let sample_params = || WireHostCompleteParams {
+            prompt: "summarize".to_owned(),
+            system: None,
+            max_tokens: None,
+        };
+
+        let mut eof_lines = BufReader::new(&b""[..]);
+        let mut sink = Vec::new();
+        let eof_err = request_host_complete(&mut eof_lines, &mut sink, 1, sample_params())
+            .await
+            .expect_err("EOF should return internal error");
+        assert_eq!(eof_err.code, ox_jsonrpc::INTERNAL_ERROR);
+        assert!(eof_err.message.contains("host closed connection"));
+
+        let missing_input = concat!(
+            "not valid json\n",
+            r#"{"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":"compaction-2"}"#,
+            "\n",
+        );
+        let mut missing_lines = BufReader::new(missing_input.as_bytes());
+        let mut sink = Vec::new();
+        let missing_err = request_host_complete(&mut missing_lines, &mut sink, 2, sample_params())
+            .await
+            .expect_err("missing result payload should error");
+        assert_eq!(missing_err.code, ox_jsonrpc::INTERNAL_ERROR);
+        assert!(missing_err.message.contains("missing result payload"));
+
+        let malformed_input = concat!(
+            r#"{"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}"#,
+            "\n",
+        );
+        let mut malformed_lines = BufReader::new(malformed_input.as_bytes());
+        let mut sink = Vec::new();
+        let malformed_err =
+            request_host_complete(&mut malformed_lines, &mut sink, 3, sample_params())
+                .await
+                .expect_err("malformed result should error");
+        assert_eq!(malformed_err.code, ox_jsonrpc::INTERNAL_ERROR);
+        assert!(
+            malformed_err
+                .message
+                .contains("invalid host/complete result")
+        );
     }
 }
