@@ -1,15 +1,14 @@
 //! Powerline-style statusline renderer.
 
-use crate::color::{Style, StyledSpan, contrast_fg_for};
-use crate::config::{StatusLineConfig, StatusSegment};
-use crate::protocol::ResolvedTheme;
-
 use super::plain::{RenderedSegment, SegmentRenderCtx, render_segment};
 use super::{
     FitBudget, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
     fit_status_segments, pad_to_width, render_label_spans, segment_can_truncate,
     segment_drop_priority,
 };
+use crate::color::{Style, StyledSpan, contrast_fg_for};
+use crate::config::{StatusLineConfig, StatusSegment};
+use crate::protocol::ResolvedTheme;
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,

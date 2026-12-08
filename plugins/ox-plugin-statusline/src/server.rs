@@ -101,7 +101,16 @@ async fn serve_socket_with_ready(
         Err(err) => return Err(err),
     }
 
-    let listener = UnixListener::bind(&path)?;
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse && is_socket_live(&path).await => {
+            if let Some(tx) = ready {
+                _ = tx.send(());
+            }
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
     let guard = SocketGuard(path);
     std::fs::set_permissions(&guard.0, std::fs::Permissions::from_mode(0o600))?;
 

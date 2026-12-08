@@ -6,11 +6,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt as _;
-
 use ox_plugin_statusline::protocol::StatusLineInput;
 use ox_plugin_statusline::render::StatuslineEngine;
 use ox_plugin_statusline::server::{DEFAULT_IDLE_TIMEOUT, serve_socket, serve_stdio};
+use tokio::io::AsyncReadExt as _;
 
 enum Mode {
     Stdio,

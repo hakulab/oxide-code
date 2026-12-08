@@ -1,15 +1,14 @@
 //! Pill-style statusline renderer.
 
-use crate::color::{Color, Modifiers, Style, StyledSpan, contrast_fg_for};
-use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
-use crate::protocol::ResolvedTheme;
-
 use super::{
     FitBudget, ParsedStatus, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
     context_tier_style, fit_status_segments, format_tokens_k, has_explicit_color,
     parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
     segment_drop_priority,
 };
+use crate::color::{Color, Modifiers, Style, StyledSpan, contrast_fg_for};
+use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
+use crate::protocol::ResolvedTheme;
 
 struct PillPayload {
     pill_bg: Option<Color>,
