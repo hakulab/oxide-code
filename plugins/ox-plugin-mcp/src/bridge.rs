@@ -590,57 +590,25 @@ mod tests {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     #[cfg(unix)]
     use tokio::net::UnixStream;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::MockServer;
 
     use super::*;
     use crate::config::{CommandSpec, HttpServerConfig, McpServerConfig, StdioServerConfig};
-    use crate::mcp::MCP_PROTOCOL_VERSION;
-
-    async fn mount_mock_mcp_tool(server: &MockServer, endpoint: &str, tool: &'static str) {
-        Mock::given(method("POST"))
-            .and(path(endpoint))
-            .respond_with(move |req: &wiremock::Request| {
-                let body: Value = serde_json::from_slice(&req.body).expect("json body");
-                let rpc_method = body["method"].as_str().unwrap_or("");
-                let id = body.get("id").cloned().unwrap_or(Value::Null);
-                match rpc_method {
-                    "initialize" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "protocolVersion": MCP_PROTOCOL_VERSION,
-                            "capabilities": { "tools": {} },
-                            "serverInfo": { "name": "mock", "version": "1.0.0" }
-                        }
-                    })),
-
-                    "notifications/initialized" => ResponseTemplate::new(202),
-
-                    "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "tools": [{
-                                "name": tool,
-                                "description": format!("Tool {tool}"),
-                                "inputSchema": { "type": "object" }
-                            }]
-                        }
-                    })),
-
-                    _ => ResponseTemplate::new(400),
-                }
-            })
-            .mount(server)
-            .await;
-    }
+    use crate::test_support::MockMcpServerBuilder;
 
     #[tokio::test]
     async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager() {
         let server = MockServer::start().await;
-        mount_mock_mcp_tool(&server, "/ping", "ping").await;
-        mount_mock_mcp_tool(&server, "/search", "search").await;
+        MockMcpServerBuilder::new()
+            .path("/ping")
+            .tool("ping", "Tool ping")
+            .mount(&server)
+            .await;
+        MockMcpServerBuilder::new()
+            .path("/search")
+            .tool("search", "Tool search")
+            .mount(&server)
+            .await;
 
         let make_server = |endpoint: &str, defer_tools: Option<bool>| {
             McpServerConfig::Http(HttpServerConfig {
@@ -953,19 +921,40 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn serve_with_socket_rejects_socket_shutdown_and_sets_permissions() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock_path = dir.path().join("mcp.sock");
+    async fn start_test_socket_server(
+        sock_path: PathBuf,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (stdio_client, stdio_server) = tokio::io::duplex(4096);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            serve_with_socket_ready(
+                stdio_server,
+                tokio::io::sink(),
+                McpConfig::default(),
+                Some(sock_path),
+                Some(ready_tx),
+            )
+            .await
+        });
 
-        // Refuses to unlink an existing non-socket file.
+        ready_rx.await.expect("socket listener bound");
+        (stdio_client, server_task)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_with_socket_refuses_to_overwrite_non_socket_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
         let regular_file = dir.path().join("not-a-socket");
         std::fs::write(&regular_file, b"keep").expect("write regular file");
+
         let (stdio_server, _stdio_client) = tokio::io::duplex(64);
-        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(64);
         let err = serve_with_socket(
             stdio_server,
-            stdio_out_server,
+            tokio::io::sink(),
             McpConfig::default(),
             Some(regular_file.clone()),
         )
@@ -973,27 +962,14 @@ mod tests {
         .expect_err("non-socket path should be rejected");
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(regular_file.exists());
+    }
 
-        let (mut stdio_client, stdio_server) = tokio::io::duplex(4096);
-        let (stdio_out_server, _stdio_out_client) = tokio::io::duplex(4096);
-
-        let (ready_tx, ready_rx) = oneshot::channel();
-        let sock_for_server = sock_path.clone();
-        let server_task = tokio::spawn(async move {
-            serve_with_socket_ready(
-                stdio_server,
-                stdio_out_server,
-                McpConfig::default(),
-                Some(sock_for_server),
-                Some(ready_tx),
-            )
-            .await
-        });
-
-        ready_rx.await.expect("socket listener bound");
-        let stream = UnixStream::connect(&sock_path)
-            .await
-            .expect("connect to Unix socket");
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_with_socket_sets_0600_permissions_and_removes_socket_on_shutdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("mcp.sock");
+        let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
 
         let mode = std::fs::metadata(&sock_path)
             .expect("socket metadata")
@@ -1002,10 +978,37 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600);
 
+        stdio_client
+            .write_all(
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
+                "#}
+                .as_bytes(),
+            )
+            .await
+            .expect("write stdio shutdown");
+        drop(stdio_client);
+
+        server_task
+            .await
+            .expect("server task")
+            .expect("serve_with_socket succeeds");
+        assert!(!sock_path.exists(), "socket file should be removed on exit");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("mcp.sock");
+        let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
+
+        let stream = UnixStream::connect(&sock_path)
+            .await
+            .expect("connect to Unix socket");
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
 
-        // Socket shutdown must be rejected with an error.
         write_half
             .write_all(
                 indoc! {r#"
@@ -1022,7 +1025,6 @@ mod tests {
         let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
         assert_eq!(resp["error"]["code"], json!(ox_jsonrpc::INVALID_REQUEST));
 
-        // Bridge must still be alive and serving requests on the socket.
         write_half
             .write_all(
                 indoc! {r#"
@@ -1039,7 +1041,6 @@ mod tests {
         let resp: Value = serde_json::from_str(line.trim()).expect("parse tools/list");
         assert_eq!(resp["result"]["tools"], json!([]));
 
-        // Clean shutdown over stdio.
         stdio_client
             .write_all(
                 indoc! {r#"
@@ -1055,7 +1056,6 @@ mod tests {
             .await
             .expect("server task")
             .expect("serve_with_socket succeeds");
-        assert!(!sock_path.exists(), "socket file should be removed on exit");
     }
 
     #[cfg(not(unix))]

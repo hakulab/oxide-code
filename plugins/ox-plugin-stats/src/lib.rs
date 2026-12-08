@@ -416,31 +416,73 @@ fn format_cost_usd(cost_micros: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use anyhow::Result;
     use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginManifest};
     use ox_core::state::{StateStore, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use tokio::io::{BufReader, duplex};
+    use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
     use super::{MS_PER_DAY, StatsRange, UsageSummary, format_usage_markdown, serve};
 
-    async fn rpc_roundtrip(
-        client_tx: &mut (impl tokio::io::AsyncWrite + Unpin),
-        client_rx: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
-        req: &Request,
-    ) -> Response {
-        write_message(client_tx, req)
-            .await
-            .expect("write request should succeed");
-        let line = read_line(client_rx)
-            .await
-            .expect("read response line should succeed")
-            .expect("response line should be present");
-        serde_json::from_str(&line).expect("response should be valid JSON-RPC")
+    struct StatsTestClient {
+        tx: WriteHalf<DuplexStream>,
+        rx: BufReader<ReadHalf<DuplexStream>>,
+        server: tokio::task::JoinHandle<Result<()>>,
     }
 
-    fn seed_state_store() -> (TempDir, std::path::PathBuf) {
+    impl StatsTestClient {
+        fn spawn() -> Self {
+            let (client_io, server_io) = duplex(16 * 1024);
+            let (server_rx, server_tx) = tokio::io::split(server_io);
+            let (client_rx, client_tx) = tokio::io::split(client_io);
+            let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+            Self {
+                tx: client_tx,
+                rx: BufReader::new(client_rx),
+                server,
+            }
+        }
+
+        async fn rpc(&mut self, id: i64, method: &str, params: Value) -> Response {
+            let req = Request::new(id, method, params);
+            write_message(&mut self.tx, &req)
+                .await
+                .expect("write request should succeed");
+            let line = read_line(&mut self.rx)
+                .await
+                .expect("read response line should succeed")
+                .expect("response line should be present");
+            serde_json::from_str(&line).expect("response should be valid JSON-RPC")
+        }
+
+        async fn initialize(&mut self, db_path: &Path) -> Response {
+            self.rpc(
+                1,
+                "initialize",
+                json!({
+                    "protocol_version": 1,
+                    "state_db_path": db_path,
+                    "config": {}
+                }),
+            )
+            .await
+        }
+
+        async fn shutdown(mut self, id: i64) {
+            let resp = self.rpc(id, "shutdown", json!({})).await;
+            assert!(resp.error.is_none());
+            self.server
+                .await
+                .expect("server task should join")
+                .expect("server should exit cleanly");
+        }
+    }
+
+    fn seed_state_store() -> (TempDir, PathBuf) {
         let dir = TempDir::new().expect("tempdir should be created");
         let db_path = dir.path().join("state.db");
         let store = StateStore::open(&db_path).expect("state store should open");
@@ -497,31 +539,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_end_to_end_queries_seeded_state_store() {
+    async fn serve_initialize_returns_manifest_and_command_list() {
         let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
 
-        let (client_io, server_io) = duplex(16 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, mut client_tx) = tokio::io::split(client_io);
-        let mut client_rx = BufReader::new(client_rx);
-
-        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-
-        // Initialize with state_db_path.
-        let init_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(
-                1,
-                "initialize",
-                json!({
-                    "protocol_version": 1,
-                    "state_db_path": db_path,
-                    "config": {}
-                }),
-            ),
-        )
-        .await;
+        let init_resp = client.initialize(&db_path).await;
         let manifest: PluginManifest =
             serde_json::from_value(init_resp.result.expect("initialize should succeed"))
                 .expect("manifest should deserialize");
@@ -531,27 +553,28 @@ mod tests {
         assert_eq!(manifest.hints.len(), 1);
         assert_eq!(manifest.hints[0].id, "stats_command");
 
-        // command/list returns the stats command.
-        let list_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(2, "command/list", json!({})),
-        )
-        .await;
+        let list_resp = client.rpc(2, "command/list", json!({})).await;
         let list_val = list_resp.result.expect("command/list should succeed");
         assert_eq!(list_val["commands"][0]["name"], Value::from("stats"));
 
-        // command/invoke for `day` only includes recent claude-sonnet event.
-        let day_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(
-                3,
+        client.shutdown(3).await;
+    }
+
+    #[tokio::test]
+    async fn serve_command_invoke_day_filters_to_recent_usage() {
+        let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
+
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+
+        let day_resp = client
+            .rpc(
+                2,
                 "command/invoke",
                 json!({ "name": "stats", "args": "day", "context": {} }),
-            ),
-        )
-        .await;
+            )
+            .await;
         let day_out: PluginCommandOutput =
             serde_json::from_value(day_resp.result.expect("day stats should succeed"))
                 .expect("output should deserialize");
@@ -560,17 +583,24 @@ mod tests {
         assert!(!day_out.content.contains("gpt-4o"));
         assert!(day_out.content.contains("$0.0125"));
 
-        // command/invoke for `all` includes both models.
-        let all_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(
-                4,
+        client.shutdown(3).await;
+    }
+
+    #[tokio::test]
+    async fn serve_command_invoke_all_aggregates_all_models() {
+        let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
+
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+
+        let all_resp = client
+            .rpc(
+                2,
                 "command/invoke",
                 json!({ "name": "stats", "args": "all", "context": {} }),
-            ),
-        )
-        .await;
+            )
+            .await;
         let all_out: PluginCommandOutput =
             serde_json::from_value(all_resp.result.expect("all stats should succeed"))
                 .expect("output should deserialize");
@@ -578,52 +608,39 @@ mod tests {
         assert!(all_out.content.contains("gpt-4o"));
         assert!(all_out.content.contains("$0.0625"));
 
-        // Invalid range returns -32602.
-        let bad_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(
-                5,
+        client.shutdown(3).await;
+    }
+
+    #[tokio::test]
+    async fn serve_command_invoke_rejects_invalid_range() {
+        let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
+
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+
+        let bad_resp = client
+            .rpc(
+                2,
                 "command/invoke",
                 json!({ "name": "stats", "args": "century", "context": {} }),
-            ),
-        )
-        .await;
+            )
+            .await;
         assert_eq!(
             bad_resp.error.expect("invalid range should error").code,
             -32602
         );
 
-        // Shutdown cleanly.
-        let shutdown_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(6, "shutdown", json!({})),
-        )
-        .await;
-        assert!(shutdown_resp.error.is_none());
-
-        server
-            .await
-            .expect("server task should join")
-            .expect("server should exit cleanly");
+        client.shutdown(3).await;
     }
 
     #[tokio::test]
     async fn initialize_rejects_malformed_non_null_params() {
-        let (client_io, server_io) = duplex(4 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, mut client_tx) = tokio::io::split(client_io);
-        let mut client_rx = BufReader::new(client_rx);
+        let mut client = StatsTestClient::spawn();
 
-        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-
-        let err_resp = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(1, "initialize", json!({ "state_db_path": 123 })),
-        )
-        .await;
+        let err_resp = client
+            .rpc(1, "initialize", json!({ "state_db_path": 123 }))
+            .await;
         assert_eq!(
             err_resp
                 .error
@@ -632,16 +649,6 @@ mod tests {
             -32602
         );
 
-        _ = rpc_roundtrip(
-            &mut client_tx,
-            &mut client_rx,
-            &Request::new(2, "shutdown", json!({})),
-        )
-        .await;
-
-        server
-            .await
-            .expect("server task should join")
-            .expect("server should exit cleanly");
+        client.shutdown(2).await;
     }
 }
