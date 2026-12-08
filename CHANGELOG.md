@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `v0.2.0-alpha.1` is a clean-slate architectural rewrite from v0.1 (v0.1 is archived at [hakulattic/oxide-code-v0.1](https://github.com/hakulattic/oxide-code-v0.1)).
 - Layered TOML configuration (`config.toml`, `config.d/*.toml`, per-kind drop-in files, and `models.toml` overrides) replaces the v0.1 configuration layout.
-- SQLite session persistence and out-of-process JSON-RPC 2.0 plugins replace v0.1 session files, internal extension points, and built-in subsystem wiring.
+- A new SQLite session schema and out-of-process JSON-RPC 2.0 plugins replace the v0.1 session database, internal extension points, and built-in subsystem wiring.
 
 ### Added
 
