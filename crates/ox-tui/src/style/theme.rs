@@ -3,10 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::config::SegmentStyle;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
-
-use ox_core::config::SegmentStyle;
 
 use crate::style::config::TuiConfigPatch;
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
@@ -625,9 +624,8 @@ fn parse_color(raw: &str) -> Result<Color> {
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
-    use ratatui::style::{Color, Modifier};
-
     use ox_core::config::SegmentStyle;
+    use ratatui::style::{Color, Modifier};
 
     use super::{
         MarkdownThemePatch, RenderCtx, StatusLineThemePatch, StyleSpec, Theme, ThemePatch,
