@@ -19,7 +19,6 @@ pub(super) struct SegmentRenderCtx<'a> {
 }
 
 pub(super) struct RenderedSegment {
-    pub(super) label: String,
     pub(super) style: Style,
     pub(super) override_style: Option<Style>,
     pub(super) ansi_spans: Vec<StyledSpan>,
@@ -83,13 +82,13 @@ fn collect_plain_slots(
     segments
         .iter()
         .filter_map(|segment| {
-            let rendered = render_segment(segment, seg_ctx)?;
+            let (label, payload) = render_segment(segment, seg_ctx)?;
             Some(SegmentSlot {
-                label: rendered.label.clone(),
+                label,
                 overhead: 0,
                 can_truncate: segment_can_truncate(segment),
                 drop_priority: segment_drop_priority(segment),
-                payload: rendered,
+                payload,
             })
         })
         .collect()
@@ -131,7 +130,7 @@ fn build_plain_spans(
 pub(super) fn render_segment(
     segment: &StatusSegment,
     seg_ctx: &SegmentRenderCtx<'_>,
-) -> Option<RenderedSegment> {
+) -> Option<(String, RenderedSegment)> {
     let ctx = seg_ctx.ctx;
     let theme = seg_ctx.theme;
     let override_style = resolved_segment_override(segment, theme);
@@ -178,24 +177,26 @@ pub(super) fn render_segment(
         Some(ov) => default_style.patch(ov),
         None => default_style,
     };
-    Some(RenderedSegment {
+    Some((
         label,
-        style,
-        override_style,
-        ansi_spans,
-    })
+        RenderedSegment {
+            style,
+            override_style,
+            ansi_spans,
+        },
+    ))
 }
 
 fn render_context_segment(seg_ctx: &SegmentRenderCtx<'_>) -> StyledSpan {
     let ctx = seg_ctx.ctx;
     let theme = seg_ctx.theme;
-    let used_label = format_tokens_k(ctx.used_tokens);
 
     if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
         let pct = ctx.used_tokens.saturating_mul(100) / window;
         let style = context_tier_style(pct, seg_ctx.thresholds, theme);
         StyledSpan::styled(format!("Ctx: {pct}%"), style)
     } else {
+        let used_label = format_tokens_k(ctx.used_tokens);
         StyledSpan::styled(format!("Ctx: {used_label}"), theme.status_bar)
     }
 }

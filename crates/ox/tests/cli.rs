@@ -1,22 +1,25 @@
 //! End-to-end CLI integration tests exercising the compiled `ox` binary.
 
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
+mod common;
+
+use std::process::Command;
 
 use indoc::indoc;
-use ox_core::session::SessionStore;
-use serde_json::Value;
 use tempfile::{NamedTempFile, TempDir};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn ox_bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ox"))
+fn ox_cmd() -> Command {
+    Command::new(common::ox_bin())
 }
 
 #[test]
 fn help_lists_subcommands() {
-    let output = ox_bin().arg("--help").output().expect("run ox --help");
+    let output = ox_cmd().arg("--help").output().expect("run ox --help");
 
     assert!(output.status.success(), "expected exit 0");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
@@ -29,7 +32,7 @@ fn help_lists_subcommands() {
 
 #[test]
 fn invalid_cli_arguments_return_non_zero() {
-    let output = ox_bin()
+    let output = ox_cmd()
         .arg("--unknown-flag-for-test")
         .output()
         .expect("run ox with unknown flag");
@@ -38,7 +41,7 @@ fn invalid_cli_arguments_return_non_zero() {
     let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
     assert!(stderr.contains("unexpected argument"));
 
-    let conflict = ox_bin()
+    let conflict = ox_cmd()
         .args(["run", "-p", "hi", "--continue", "--no-session"])
         .output()
         .expect("run ox with conflicting flags");
@@ -50,60 +53,19 @@ fn invalid_cli_arguments_return_non_zero() {
 }
 
 #[test]
-fn sessions_list_and_delete_round_trip() {
+fn sessions_delete_missing_exits_non_zero() {
     let dir = TempDir::new().expect("create temp dir");
     let db_path = dir.path().join("sessions.db");
 
-    // Empty database reports no sessions.
-    let empty = ox_bin()
-        .args(["sessions", "list", "--session-db"])
-        .arg(&db_path)
-        .output()
-        .expect("run ox sessions list");
-    assert!(empty.status.success());
-    assert_eq!(
-        String::from_utf8(empty.stdout).expect("utf8 stdout"),
-        "No sessions found.\n"
-    );
-
-    // Seed a session, then list and delete it via the binary.
-    let store = SessionStore::open(&db_path).expect("open session store");
-    store
-        .create_session("session-e2e", "Binary CLI test", "gpt-6.2", "/tmp")
-        .expect("create session");
-    drop(store);
-
-    let listed = ox_bin()
-        .args(["sessions", "list", "--session-db"])
-        .arg(&db_path)
-        .output()
-        .expect("run ox sessions list");
-    assert!(listed.status.success());
-    let listed_stdout = String::from_utf8(listed.stdout).expect("utf8 stdout");
-    assert!(listed_stdout.contains("session-e2e"));
-    assert!(listed_stdout.contains("gpt-6.2"));
-    assert!(listed_stdout.contains("Binary CLI test"));
-
-    let deleted = ox_bin()
-        .args(["sessions", "delete", "session-e2e", "--session-db"])
-        .arg(&db_path)
-        .output()
-        .expect("run ox sessions delete");
-    assert!(deleted.status.success());
-    assert_eq!(
-        String::from_utf8(deleted.stdout).expect("utf8 stdout"),
-        "Deleted session session-e2e\n"
-    );
-
-    // Deleting a missing session exits non-zero and prints an error.
-    let missing = ox_bin()
-        .args(["sessions", "delete", "session-e2e", "--session-db"])
+    let missing = ox_cmd()
+        .args(["sessions", "delete", "session-missing", "--session-db"])
         .arg(&db_path)
         .output()
         .expect("run ox sessions delete missing");
+
     assert!(!missing.status.success());
     let missing_stderr = String::from_utf8(missing.stderr).expect("utf8 stderr");
-    assert!(missing_stderr.contains("session not found: session-e2e"));
+    assert!(missing_stderr.contains("session not found: session-missing"));
 }
 
 #[tokio::test]
@@ -149,7 +111,7 @@ async fn complete_and_run_stream_from_mock_server() {
 
     let config_path = config_file.path().to_path_buf();
     let complete_output = tokio::task::spawn_blocking(move || {
-        ox_bin()
+        ox_cmd()
             .args(["complete", "--config"])
             .arg(&config_path)
             .args(["-p", "say hello"])
@@ -173,7 +135,7 @@ async fn complete_and_run_stream_from_mock_server() {
     let config_path = config_file.path().to_path_buf();
     let workdir_path = workdir.path().to_path_buf();
     let run_output = tokio::task::spawn_blocking(move || {
-        ox_bin()
+        ox_cmd()
             .args(["run", "--no-session", "--config"])
             .arg(&config_path)
             .arg("-C")
@@ -194,69 +156,4 @@ async fn complete_and_run_stream_from_mock_server() {
         String::from_utf8(run_output.stdout).expect("utf8 stdout"),
         "Hello from mock!\n"
     );
-}
-
-#[test]
-fn acp_serves_initialize_and_shutdown_over_stdio() {
-    let workdir = TempDir::new().expect("create temp workdir");
-    let config_file = NamedTempFile::new().expect("create temp config");
-    std::fs::write(
-        config_file.path(),
-        indoc! {r#"
-            default_model = "mock"
-
-            [providers.google_mock]
-            wire = "google"
-            api_key = "test-key"
-            no_proxy = true
-
-            [models.mock]
-            provider = "google_mock"
-            model = "gemini-4-neon"
-        "#},
-    )
-    .expect("write temp config");
-
-    let mut child = ox_bin()
-        .args(["acp", "--config"])
-        .arg(config_file.path())
-        .arg("-C")
-        .arg(workdir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ox acp");
-
-    {
-        let mut stdin = child.stdin.take().expect("open child stdin");
-        stdin
-            .write_all(
-                indoc! {r#"
-                    {"jsonrpc":"2.0","id":1,"method":"initialize"}
-                    {"jsonrpc":"2.0","id":2,"method":"shutdown"}
-                "#}
-                .as_bytes(),
-            )
-            .expect("write ACP requests");
-    }
-
-    let output = child.wait_with_output().expect("wait for ox acp");
-    assert!(
-        output.status.success(),
-        "ox acp failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-    let responses: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("parse JSON-RPC line"))
-        .collect();
-    assert_eq!(responses.len(), 2);
-    assert_eq!(responses[0]["id"], 1);
-    assert_eq!(responses[0]["result"]["protocolVersion"], 1);
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "ox");
-    assert_eq!(responses[1]["id"], 2);
-    assert_eq!(responses[1]["result"], serde_json::json!({}));
 }

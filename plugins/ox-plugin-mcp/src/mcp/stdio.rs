@@ -90,7 +90,7 @@ impl StdioMcpClient {
                 if msg.get("id").and_then(Value::as_u64) != Some(id) {
                     continue;
                 }
-                return extract_rpc_result(&msg);
+                return extract_rpc_result(msg);
             }
         };
 

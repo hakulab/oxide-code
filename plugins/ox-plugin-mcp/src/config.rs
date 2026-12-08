@@ -231,7 +231,8 @@ fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigErr
     }
     match server {
         McpServerConfig::Stdio(stdio) => {
-            if stdio.argv().is_empty() || stdio.argv()[0].is_empty() {
+            let argv = stdio.argv();
+            if argv.first().is_none_or(String::is_empty) {
                 return Err(ConfigError::InvalidServer {
                     name: name.to_owned(),
                     reason: "stdio command must contain an executable".to_owned(),

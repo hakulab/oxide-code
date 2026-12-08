@@ -374,9 +374,46 @@ mod tests {
     }
 
     #[test]
-    fn cli_acp_rejects_session_flags() {
-        assert!(Cli::try_parse_from(["ox", "acp", "--fork"]).is_err());
-        assert!(Cli::try_parse_from(["ox", "acp", "--session", "abc"]).is_err());
+    fn cli_rejects_conflicting_and_disallowed_flags() {
+        let cases: &[(&str, &[&str])] = &[
+            ("acp --fork", &["ox", "acp", "--fork"]),
+            ("acp --session", &["ox", "acp", "--session", "abc"]),
+            (
+                "run --session + --continue",
+                &["ox", "run", "-p", "hi", "--session", "s1", "--continue"],
+            ),
+            (
+                "run --continue + --no-session",
+                &["ox", "run", "-p", "hi", "--continue", "--no-session"],
+            ),
+            (
+                "run --session + --no-session",
+                &["ox", "run", "-p", "hi", "--session", "s1", "--no-session"],
+            ),
+            (
+                "run --fork + --no-session",
+                &["ox", "run", "-p", "hi", "--fork", "--no-session"],
+            ),
+            (
+                "sessions show --full + --epoch",
+                &[
+                    "ox",
+                    "sessions",
+                    "show",
+                    "session-42",
+                    "--full",
+                    "--epoch",
+                    "1",
+                ],
+            ),
+        ];
+
+        for (label, argv) in cases {
+            assert!(
+                Cli::try_parse_from(*argv).is_err(),
+                "{label} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -506,30 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_run_rejects_conflicting_session_flags() {
-        assert!(
-            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--continue"])
-                .is_err(),
-            "--session and --continue must conflict"
-        );
-        assert!(
-            Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue", "--no-session"]).is_err(),
-            "--continue and --no-session must conflict"
-        );
-        assert!(
-            Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--no-session"])
-                .is_err(),
-            "--session and --no-session must conflict"
-        );
-    }
-
-    #[test]
-    fn cli_parses_complete_subcommand() {
-        let cli = Cli::try_parse_from(["ox", "complete", "-p", "hi"]).expect("parse ox complete");
-        assert!(matches!(cli.command, Some(Command::Complete { .. })));
-    }
-
-    #[test]
     fn cli_parses_repeatable_run_attach_flags() {
         let cli = Cli::try_parse_from([
             "ox",
@@ -571,14 +584,6 @@ mod tests {
             .expect("parse interactive ox --fork");
         assert!(cli.command.is_none());
         assert_eq!(cli.chat.session.to_mode(), Some(SessionMode::ForkLatest));
-    }
-
-    #[test]
-    fn cli_run_rejects_fork_with_no_session() {
-        assert!(
-            Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork", "--no-session"]).is_err(),
-            "--fork and --no-session must conflict"
-        );
     }
 
     #[test]
@@ -679,36 +684,6 @@ mod tests {
                     epoch: Some(2),
                     grep: None,
                 }),
-                session_db: None,
-            }) if id == "session-42"
-        ));
-    }
-
-    #[test]
-    fn cli_sessions_show_rejects_full_with_epoch() {
-        assert!(
-            Cli::try_parse_from([
-                "ox",
-                "sessions",
-                "show",
-                "session-42",
-                "--full",
-                "--epoch",
-                "1"
-            ])
-            .is_err(),
-            "--full and --epoch must conflict"
-        );
-    }
-
-    #[test]
-    fn cli_parses_sessions_delete_subcommand() {
-        let cli = Cli::try_parse_from(["ox", "sessions", "delete", "session-42"])
-            .expect("parse ox sessions delete");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Delete { ref id },
                 session_db: None,
             }) if id == "session-42"
         ));

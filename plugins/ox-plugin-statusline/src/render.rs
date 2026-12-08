@@ -1,5 +1,9 @@
 //! Standalone ANSI statusline rendering engine supporting `pill`, `plain`, and `powerline` modes.
 
+mod pill;
+mod plain;
+mod powerline;
+
 use std::collections::BTreeMap;
 
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
@@ -10,10 +14,6 @@ use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentRef,
 };
 use crate::protocol::{ResolvedTheme, StatusLineInput, StatusLineOutput};
-
-mod pill;
-mod plain;
-mod powerline;
 
 const MIN_TRUNCATED_LABEL_WIDTH: usize = 4;
 
@@ -41,11 +41,11 @@ impl StatuslineEngine {
             .parse_config()
             .map_err(|err| format!("invalid statusline config: {err}"))?;
 
-        let commands: Vec<Vec<String>> = config
+        let commands: Vec<&[String]> = config
             .left
             .iter()
             .chain(config.right.iter())
-            .filter_map(|seg| seg.command().map(<[String]>::to_vec))
+            .filter_map(StatusSegment::command)
             .collect();
 
         let command_outputs = self.cache.resolve_commands(&input.cwd, &commands).await;
