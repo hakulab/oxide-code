@@ -35,7 +35,7 @@ Critical session state is reconstructed deterministically alongside the model-ge
 
 ## Plugin Dispatch and Customization
 
-`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding the compacted prefix, any prior summary, workspace `cwd`, configured prompt overrides, optional focus and `PreCompact` hook guidance, and the formatted `<active-skills>` block. The official [`ox-plugin-compaction`](../extensions/official-plugins.md#ox-plugin-compaction) plugin is auto-enabled when installed and wraps its response in `<compaction-summary>...</compaction-summary>`; `ox-core` ensures the `<compaction-summary>` framing is present before persisting or inserting the summary into active history.
+`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding the compacted prefix, any prior summary, workspace `cwd`, configured prompt overrides, optional focus and `PreCompact` hook guidance, and the formatted `<active-skills>` block. The official [`ox-plugin-compaction`](../extensions/official-plugins.md#ox-plugin-compaction) plugin ([crate README](../../../plugins/ox-plugin-compaction/README.md)) is auto-enabled when installed and wraps its response in `<compaction-summary>...</compaction-summary>`, and `ox-core` ensures the `<compaction-summary>` framing is present before persisting or inserting the summary into active history.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 
