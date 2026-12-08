@@ -51,6 +51,42 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
   - Native `ox acp` (Agent Client Protocol) server over stdio (`ox-acp`, with zero TUI dependency) for editor and IDE integrations.
   - Headless `ox run` alongside interactive `ox chat`.
 
+## Installation
+
+### Prebuilt Binaries
+
+Download prebuilt archives for macOS Apple Silicon (`aarch64-apple-darwin`), Linux x86_64 (`x86_64-unknown-linux-gnu`), and Windows x86_64 (`x86_64-pc-windows-msvc`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the three official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
+
+### Homebrew
+
+Install on macOS or Linux via the Homebrew tap:
+
+```bash
+brew install hakulab/tap/oxide-code
+```
+
+### Nix and Home Manager
+
+Run `ox` directly from the flake (binary cache hosted at `https://hakula.cachix.org`):
+
+```bash
+nix run github:hakulab/oxide-code
+```
+
+The flake exports `packages.<system>.default` (`ox`), `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `overlays.default`, and `homeManagerModules.default` (`programs.oxide-code` with `enable`, `package`, `plugins`, and `settings` options).
+
+### Build from Source
+
+Building from source requires Rust 1.96 or newer (matching `rust-toolchain.toml`):
+
+```bash
+git clone https://github.com/hakulab/oxide-code.git
+cd oxide-code
+cargo build --release --locked
+```
+
+Compiled binaries (`ox` and the three official plugins) are placed in `target/release/`.
+
 ## Documentation
 
 Browse the online documentation at [ox.hakula.xyz](https://ox.hakula.xyz), or read locally in the repository: start with the [Getting Started guide](docs/guides/getting-started.md), read [Building Plugins](docs/guides/building-plugins.md) to extend `ox`, or browse the [documentation index](docs/README.md) for architecture, references, and contributor conventions.
