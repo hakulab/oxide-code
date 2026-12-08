@@ -274,26 +274,6 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
-    fn handle_rule(&mut self, range: Range<usize>) {
-        self.flush_line();
-        self.maybe_insert_blank_line(range.start);
-        let rule = format_thematic_break(self.rule_width, self.ascii);
-        let mut spans = self.blockquote_prefix_spans();
-        spans.push(Span::styled(rule, self.theme.markdown.rule));
-        self.push_line(spans);
-        if self.block_depth == 0 {
-            self.record_top_block_end(range.end);
-        }
-    }
-
-    fn handle_task_list_marker(&mut self, checked: bool) {
-        self.ensure_line_prefix();
-        let marker = if checked { "[x] " } else { "[ ] " };
-        self.current_spans
-            .push(Span::styled(marker, self.theme.markdown.bullet));
-        self.line_has_content = true;
-    }
-
     fn handle_start(&mut self, tag: Tag<'_>, range: Range<usize>) {
         match tag {
             Tag::Paragraph => {
@@ -599,11 +579,31 @@ impl<'a> MarkdownRenderer<'a> {
     fn handle_break(&mut self) {
         let style = self.current_style();
         if let Some(table) = self.table.as_mut() {
-            table.current_cell.push(Span::styled(" ".to_owned(), style));
+            table.current_cell.push(Span::styled(" ", style));
             return;
         }
 
         self.flush_line();
+    }
+
+    fn handle_rule(&mut self, range: Range<usize>) {
+        self.flush_line();
+        self.maybe_insert_blank_line(range.start);
+        let rule = format_thematic_break(self.rule_width, self.ascii);
+        let mut spans = self.blockquote_prefix_spans();
+        spans.push(Span::styled(rule, self.theme.markdown.rule));
+        self.push_line(spans);
+        if self.block_depth == 0 {
+            self.record_top_block_end(range.end);
+        }
+    }
+
+    fn handle_task_list_marker(&mut self, checked: bool) {
+        self.ensure_line_prefix();
+        let marker = if checked { "[x] " } else { "[ ] " };
+        self.current_spans
+            .push(Span::styled(marker, self.theme.markdown.bullet));
+        self.line_has_content = true;
     }
 
     fn blockquote_prefix_spans(&self) -> Vec<Span<'static>> {
