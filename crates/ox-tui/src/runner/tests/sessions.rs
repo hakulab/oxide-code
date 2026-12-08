@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream;
-use ox_core::agent::{AgentEvent, AgentEventStream, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
+use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
 
 #[tokio::test]
@@ -120,12 +121,7 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
         &mut app,
         &mut events,
         LoopHandlers {
-            start_turn: |_, _| -> AgentEventStream { Box::pin(futures_util::stream::empty()) },
-            on_rewind: |_: usize, _: &[Message]| Ok(()),
-            open_editor: |_: &mut Terminal<TestBackend>, _: &str| {
-                Ok(EditorOutcome::Updated(String::new()))
-            },
-            fork_session: |turn| {
+            fork_session: Box::new(|turn: Option<usize>| {
                 let current = call_idx;
                 call_idx += 1;
                 match current {
@@ -136,13 +132,8 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
                     1 => Ok(None),
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
-            },
-            switch_session: |_: &str| -> anyhow::Result<Vec<Message>> {
-                anyhow::bail!("no session store configured")
-            },
-            on_compact: |_, _| -> super::super::CompactFuture<'_> {
-                Box::pin(async { Err(ox_core::compaction::CompactionError::NothingToCompact) })
-            },
+            }) as _,
+            ..noop_loop_handlers::<TestBackend>()
         },
     )
     .await

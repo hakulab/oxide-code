@@ -803,15 +803,8 @@ mod tests {
         assert_eq!(resolved.glyphs.tool_ok, "OK");
     }
 
-    #[test]
-    fn load_tui_preset_inherits_builtin_relative_absolute_and_errors() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base_path = dir.path().join("base.toml");
-        let rel_child = dir.path().join("rel-child.toml");
-        let abs_child = dir.path().join("abs-child.toml");
-        let cycle_a = dir.path().join("cycle-a.toml");
-        let cycle_b = dir.path().join("cycle-b.toml");
-
+    fn write_base_preset(dir: &std::path::Path) -> std::path::PathBuf {
+        let base_path = dir.join("base.toml");
         std::fs::write(
             &base_path,
             indoc! {r#"
@@ -822,6 +815,14 @@ mod tests {
             "#},
         )
         .expect("write base.toml");
+        base_path
+    }
+
+    #[test]
+    fn load_tui_preset_file_inherits_relative_parent_chain() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        _ = write_base_preset(dir.path());
+        let rel_child = dir.path().join("rel-child.toml");
         std::fs::write(
             &rel_child,
             indoc! {r#"
@@ -832,7 +833,22 @@ mod tests {
             "#},
         )
         .expect("write rel-child.toml");
-        let base = base_path.display().to_string();
+
+        let rel_resolved = resolve_tui_config(
+            None,
+            Some(&load_tui_preset_file(&rel_child).expect("relative inherits should load")),
+            &TuiConfigPatch::default(),
+        );
+        assert_eq!(rel_resolved.glyphs.accent_bar, "| ");
+        assert_eq!(rel_resolved.chrome.density, Density::Compact);
+        assert_eq!(rel_resolved.glyphs.tool_ok, "YES");
+    }
+
+    #[test]
+    fn load_tui_preset_file_inherits_absolute_parent_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = write_base_preset(dir.path()).display().to_string();
+        let abs_child = dir.path().join("abs-child.toml");
         std::fs::write(
             &abs_child,
             formatdoc! {r#"
@@ -843,6 +859,21 @@ mod tests {
             "#},
         )
         .expect("write abs-child.toml");
+
+        let abs_resolved = resolve_tui_config(
+            None,
+            Some(&load_tui_preset_file(&abs_child).expect("absolute inherits should load")),
+            &TuiConfigPatch::default(),
+        );
+        assert_eq!(abs_resolved.glyphs.accent_bar, "| ");
+        assert_eq!(abs_resolved.input.prompt, ">> ");
+    }
+
+    #[test]
+    fn load_tui_preset_file_detects_mutual_and_self_inheritance_cycles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cycle_a = dir.path().join("cycle-a.toml");
+        let cycle_b = dir.path().join("cycle-b.toml");
         std::fs::write(
             &cycle_a,
             indoc! {r#"
@@ -858,23 +889,6 @@ mod tests {
         )
         .expect("write cycle-b.toml");
 
-        let rel_resolved = resolve_tui_config(
-            None,
-            Some(&load_tui_preset_file(&rel_child).expect("relative inherits should load")),
-            &TuiConfigPatch::default(),
-        );
-        assert_eq!(rel_resolved.glyphs.accent_bar, "| ");
-        assert_eq!(rel_resolved.chrome.density, Density::Compact);
-        assert_eq!(rel_resolved.glyphs.tool_ok, "YES");
-
-        let abs_resolved = resolve_tui_config(
-            None,
-            Some(&load_tui_preset_file(&abs_child).expect("absolute inherits should load")),
-            &TuiConfigPatch::default(),
-        );
-        assert_eq!(abs_resolved.glyphs.accent_bar, "| ");
-        assert_eq!(abs_resolved.input.prompt, ">> ");
-
         let cycle_err = load_tui_preset_file(&cycle_a).unwrap_err();
         assert!(cycle_err.to_string().contains("cycle"));
 
@@ -888,7 +902,10 @@ mod tests {
         .expect("write self-cycle.toml");
         let self_cycle_err = load_tui_preset_file(&self_cycle).unwrap_err();
         assert!(self_cycle_err.to_string().contains("cycle"));
+    }
 
+    #[test]
+    fn load_tui_preset_from_toml_rejects_unknown_inherited_preset() {
         let missing_parent_err = load_tui_preset_from_toml(indoc! {r#"
             inherits = "missing-parent.toml"
         "#})
@@ -898,7 +915,11 @@ mod tests {
                 .to_string()
                 .contains("unknown inherited TUI preset")
         );
+    }
 
+    #[test]
+    fn load_tui_preset_file_errors_on_unreadable_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
         let unreadable_err = load_tui_preset_file(dir.path().join("nope.toml")).unwrap_err();
         assert!(
             unreadable_err

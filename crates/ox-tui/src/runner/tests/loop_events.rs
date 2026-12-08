@@ -18,7 +18,10 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
 use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
-use super::{QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire};
+use super::{
+    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire,
+    run_loop_with_noop_handlers,
+};
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 use crate::render::statusline::{StatusLineConfig, StatusSegment};
 use crate::test_support::buffer_text;
@@ -137,28 +140,14 @@ async fn run_loop_handles_non_key_eof_and_event_errors() {
     let mut app = App::new("claude-sonnet-5-5");
 
     let mut events = Box::pin(stream::iter(vec![Ok(Event::Resize(80, 12))]));
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("EOF on event stream should exit cleanly");
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("EOF on event stream should exit cleanly");
 
     let mut err_events = Box::pin(stream::iter(vec![Err(io::Error::other("tty closed"))]));
-    let err = run_loop(
-        &mut terminal,
-        &mut app,
-        &mut err_events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect_err("event stream error should propagate");
+    let err = run_loop_with_noop_handlers(&mut terminal, &mut app, &mut err_events)
+        .await
+        .expect_err("event stream error should propagate");
     assert!(err.to_string().contains("tty closed"));
 }
 
@@ -188,16 +177,9 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
         ))),
     ]));
 
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should handle Ctrl+L cleanly");
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should handle Ctrl+L cleanly");
 
     assert_eq!(app.hidden_turns(), 1);
     assert!(app.should_quit());
@@ -233,14 +215,7 @@ async fn run_loop_updates_async_statusline_sources() {
 
         tokio::time::timeout(
             RUN_LOOP_TEST_TIMEOUT,
-            run_loop(
-                &mut terminal,
-                &mut app,
-                &mut events,
-                |_, _| Box::pin(stream::empty()),
-                |_, _| Ok(()),
-                |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-            ),
+            run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
         )
         .await
         .unwrap_or_else(|_| panic!("{name}: run_loop should quit once statusline renders"))
@@ -374,16 +349,9 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
         ))),
     ]));
 
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should handle mouse wheel events");
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should handle mouse wheel events");
 
     assert_eq!(app.input(), "hi");
     assert_eq!(app.scroll(), 3);
@@ -446,16 +414,9 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
         modifiers: KeyModifiers::NONE,
     }))]));
 
-    run_loop(
-        &mut terminal,
-        &mut clear_app,
-        &mut clear_events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should dispatch ClearScreen from mouse click");
+    run_loop_with_noop_handlers(&mut terminal, &mut clear_app, &mut clear_events)
+        .await
+        .expect("run_loop should dispatch ClearScreen from mouse click");
 
     assert_eq!(clear_app.hidden_turns(), 1);
     assert!(clear_app.overlay().is_none());
@@ -485,16 +446,9 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
         ))),
     ]));
 
-    run_loop(
-        &mut terminal,
-        &mut quit_app,
-        &mut quit_events,
-        |_, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
-        |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-    )
-    .await
-    .expect("run_loop should dispatch Quit from mouse click");
+    run_loop_with_noop_handlers(&mut terminal, &mut quit_app, &mut quit_events)
+        .await
+        .expect("run_loop should dispatch Quit from mouse click");
 
     assert!(quit_app.should_quit());
     assert!(quit_app.overlay().is_none());
@@ -662,14 +616,7 @@ async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
-            &mut terminal,
-            &mut app,
-            &mut events,
-            |_, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        ),
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
     )
     .await
     .expect("run_loop should quit once plugin hint renders")
@@ -980,14 +927,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
-            &mut idle_terminal,
-            &mut idle_app,
-            &mut idle_events,
-            |_, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        ),
+        run_loop_with_noop_handlers(&mut idle_terminal, &mut idle_app, &mut idle_events),
     )
     .await
     .expect("idle run_loop should exit on EOF")
@@ -1050,14 +990,7 @@ async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
-            &mut terminal,
-            &mut app,
-            &mut events,
-            |_, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
-            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        ),
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
     )
     .await
     .expect("idle run_loop with running subagent should advance spinner and quit")

@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn read_unix_clipboard_with_covers_wayland_and_x11() {
+    fn read_unix_clipboard_reads_wayland_image_and_text() {
         let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
 
         let mut wayland_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
@@ -642,7 +642,7 @@ mod tests {
                 .expect("wayland image"),
             ClipboardContent::Image {
                 media_type: "image/png".into(),
-                bytes: png.clone(),
+                bytes: png,
             }
         );
 
@@ -659,7 +659,10 @@ mod tests {
                 .expect("wayland text"),
             ClipboardContent::Text("hello wayland".into())
         );
+    }
 
+    #[test]
+    fn read_unix_clipboard_errors_on_empty_wayland_clipboard() {
         let mut wayland_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
             match args {
                 ["--list-types"] => Ok((true, b"text/plain\n".to_vec())),
@@ -672,6 +675,11 @@ mod tests {
                 .to_string()
                 .contains("Wayland clipboard is empty")
         );
+    }
+
+    #[test]
+    fn read_unix_clipboard_reads_x11_image_and_text() {
+        let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
 
         let mut x11_img = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
             assert_eq!(prog, "xclip");
@@ -706,7 +714,10 @@ mod tests {
             read_unix_clipboard_with(None, Some(":0"), None, None, &mut x11_txt).expect("x11 text"),
             ClipboardContent::Text("hello x11".into())
         );
+    }
 
+    #[test]
+    fn read_unix_clipboard_errors_on_empty_x11_clipboard() {
         let mut x11_empty = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
             match args {
                 ["-selection", "clipboard", "-t", "TARGETS", "-o"] => {
@@ -724,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn read_unix_clipboard_with_covers_wsl_and_fallbacks() {
+    fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
         let png = b"\x89PNG\r\n\x1a\nclip-bytes".to_vec();
         let png_b64 = STANDARD.encode(&png);
 
@@ -758,7 +769,10 @@ mod tests {
                 .expect("wsl text"),
             ClipboardContent::Text("hello wsl".into())
         );
+    }
 
+    #[test]
+    fn read_powershell_clipboard_errors_on_nonzero_exit_and_empty_output() {
         let mut wsl_fail = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
             Ok((false, Vec::new()))
         };
@@ -778,7 +792,10 @@ mod tests {
                 .to_string()
                 .contains("empty")
         );
+    }
 
+    #[test]
+    fn read_unix_clipboard_errors_when_no_clipboard_tool_is_available() {
         let mut missing_tool = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
             Err(io::Error::new(io::ErrorKind::NotFound, "not found"))
         };
