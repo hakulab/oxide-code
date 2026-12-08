@@ -40,10 +40,9 @@ pub use render::markdown::{
 };
 pub use render::statusline::{
     ContextInput, ContextThresholds, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, SegmentStyle,
-    StatusContext, StatusLineConfig, StatusLineContextWindowInput, StatusLineCurrentUsageInput,
-    StatusLineInput, StatusLineStyle, StatusSegment, StatusSegmentKind, StatusSegmentRef,
-    WorkspaceInput, build_statusline, build_statusline_lines, parse_ansi_line, parse_ansi_lines,
-    render_statusline, run_statusline_command,
+    StatusContext, StatusLineConfig, StatusLineInput, StatusLineStyle, StatusSegment,
+    StatusSegmentKind, StatusSegmentRef, build_statusline, build_statusline_lines, parse_ansi_line,
+    parse_ansi_lines, render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
