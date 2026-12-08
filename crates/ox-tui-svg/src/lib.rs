@@ -177,6 +177,31 @@ fn write_background_row(svg: &mut String, buffer: &Buffer, row: u16, canvas: Can
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    fn cell_origin_and_size(self, index: u16) -> (f64, f64) {
+        match self {
+            Self::Horizontal => (f64::from(index).mul_add(CELL_W, f64::from(PAD_X)), CELL_W),
+            Self::Vertical => (
+                f64::from(TITLE_BAR_H + PAD_Y + u32::from(index) * CELL_H),
+                f64::from(CELL_H),
+            ),
+        }
+    }
+
+    const fn cross(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+}
+
 struct AxisRun {
     start: f64,
     end: f64,
@@ -186,8 +211,8 @@ struct AxisRun {
 
 fn write_box_drawing(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
     let mut layer = String::new();
-    write_horizontal_box_runs(&mut layer, buffer, canvas);
-    write_vertical_box_runs(&mut layer, buffer, canvas);
+    write_box_runs(&mut layer, buffer, canvas, Axis::Horizontal);
+    write_box_runs(&mut layer, buffer, canvas, Axis::Vertical);
     write_point_vector_glyphs(&mut layer, buffer, canvas);
     if layer.is_empty() {
         return;
@@ -197,60 +222,84 @@ fn write_box_drawing(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
     _ = writeln!(svg, "    </g>");
 }
 
-fn write_horizontal_box_runs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
+fn write_box_runs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette, axis: Axis) {
     let area = buffer.area;
     let half = BOX_STROKE / 2.0;
+    let (outer_len, inner_len) = match axis {
+        Axis::Horizontal => (area.height, area.width),
+        Axis::Vertical => (area.width, area.height),
+    };
 
-    for row in 0..area.height {
-        let y0 = f64::from(TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H);
-        let y = y0 + f64::from(CELL_H) / 2.0 - half;
+    for outer in 0..outer_len {
+        let (cross_origin, cross_size) = axis.cross().cell_origin_and_size(outer);
+        let cross_pos = cross_origin + cross_size / 2.0 - half;
         let mut active: Option<AxisRun> = None;
 
-        for col in 0..area.width {
+        for inner in 0..inner_len {
+            let (col, row) = match axis {
+                Axis::Horizontal => (inner, outer),
+                Axis::Vertical => (outer, inner),
+            };
             let cell = &buffer[(area.x + col, area.y + row)];
-            let Some(VectorGlyph::Box { left, right, .. }) = classify_vector_glyph(cell.symbol())
+            let Some(VectorGlyph::Box {
+                up,
+                down,
+                left,
+                right,
+            }) = classify_vector_glyph(cell.symbol())
             else {
-                flush_horizontal_run(svg, active.take(), y);
+                flush_box_run(svg, active.take(), axis, cross_pos);
                 continue;
             };
-            if !left && !right {
-                flush_horizontal_run(svg, active.take(), y);
+            let (has_start, has_end) = match axis {
+                Axis::Horizontal => (left, right),
+                Axis::Vertical => (up, down),
+            };
+            if !has_start && !has_end {
+                flush_box_run(svg, active.take(), axis, cross_pos);
                 continue;
             }
 
-            let x0 = f64::from(col).mul_add(CELL_W, f64::from(PAD_X));
-            let cx = x0 + CELL_W / 2.0;
-            let hx0 = if left { x0 } else { cx - half };
-            let hx1 = if right { x0 + CELL_W } else { cx + half };
+            let (origin, size) = axis.cell_origin_and_size(inner);
+            let center = origin + size / 2.0;
+            let start = if has_start { origin } else { center - half };
+            let end = if has_end {
+                origin + size
+            } else {
+                center + half
+            };
             let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
             let dim = cell.modifier.contains(Modifier::DIM);
 
             if let Some(run) = active.as_mut()
                 && run.fg == fg
                 && run.dim == dim
-                && (hx0 - run.end).abs() < 0.01
+                && (start - run.end).abs() < 0.01
             {
-                run.end = hx1;
+                run.end = end;
             } else {
-                flush_horizontal_run(svg, active.take(), y);
+                flush_box_run(svg, active.take(), axis, cross_pos);
                 active = Some(AxisRun {
-                    start: hx0,
-                    end: hx1,
+                    start,
+                    end,
                     fg,
                     dim,
                 });
             }
         }
-        flush_horizontal_run(svg, active, y);
+        flush_box_run(svg, active, axis, cross_pos);
     }
 }
 
-fn flush_horizontal_run(svg: &mut String, run: Option<AxisRun>, y: f64) {
+fn flush_box_run(svg: &mut String, run: Option<AxisRun>, axis: Axis, cross_pos: f64) {
     let Some(run) = run else {
         return;
     };
-    let w = run.end - run.start;
-    let x = run.start;
+    let len = run.end - run.start;
+    let (x, y, w, h) = match axis {
+        Axis::Horizontal => (run.start, cross_pos, len, BOX_STROKE),
+        Axis::Vertical => (cross_pos, run.start, BOX_STROKE, len),
+    };
     let fg = run.fg;
     let opacity = if run.dim {
         r#" fill-opacity="0.6""#
@@ -259,77 +308,7 @@ fn flush_horizontal_run(svg: &mut String, run: Option<AxisRun>, y: f64) {
     };
     _ = writeln!(
         svg,
-        r#"      <rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{BOX_STROKE:.2}" fill="{fg}"{opacity}/>"#
-    );
-}
-
-fn write_vertical_box_runs(svg: &mut String, buffer: &Buffer, canvas: CanvasPalette) {
-    let area = buffer.area;
-    let half = BOX_STROKE / 2.0;
-
-    for col in 0..area.width {
-        let x0 = f64::from(col).mul_add(CELL_W, f64::from(PAD_X));
-        let x = x0 + CELL_W / 2.0 - half;
-        let mut active: Option<AxisRun> = None;
-
-        for row in 0..area.height {
-            let cell = &buffer[(area.x + col, area.y + row)];
-            let Some(VectorGlyph::Box { up, down, .. }) = classify_vector_glyph(cell.symbol())
-            else {
-                flush_vertical_run(svg, active.take(), x);
-                continue;
-            };
-            if !up && !down {
-                flush_vertical_run(svg, active.take(), x);
-                continue;
-            }
-
-            let y0 = f64::from(TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H);
-            let cy = y0 + f64::from(CELL_H) / 2.0;
-            let vy0 = if up { y0 } else { cy - half };
-            let vy1 = if down {
-                y0 + f64::from(CELL_H)
-            } else {
-                cy + half
-            };
-            let fg = resolved_cell_fg(cell.fg, cell.bg, cell.modifier, canvas);
-            let dim = cell.modifier.contains(Modifier::DIM);
-
-            if let Some(run) = active.as_mut()
-                && run.fg == fg
-                && run.dim == dim
-                && (vy0 - run.end).abs() < 0.01
-            {
-                run.end = vy1;
-            } else {
-                flush_vertical_run(svg, active.take(), x);
-                active = Some(AxisRun {
-                    start: vy0,
-                    end: vy1,
-                    fg,
-                    dim,
-                });
-            }
-        }
-        flush_vertical_run(svg, active, x);
-    }
-}
-
-fn flush_vertical_run(svg: &mut String, run: Option<AxisRun>, x: f64) {
-    let Some(run) = run else {
-        return;
-    };
-    let h = run.end - run.start;
-    let y = run.start;
-    let fg = run.fg;
-    let opacity = if run.dim {
-        r#" fill-opacity="0.6""#
-    } else {
-        ""
-    };
-    _ = writeln!(
-        svg,
-        r#"      <rect x="{x:.2}" y="{y:.2}" width="{BOX_STROKE:.2}" height="{h:.2}" fill="{fg}"{opacity}/>"#
+        r#"      <rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" fill="{fg}"{opacity}/>"#
     );
 }
 
