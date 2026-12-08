@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: "render_snapshot(&app, 110, 16).replace(&fork_id, \"<fork-id>\")"
+---
+? Search sessions by title, id, model, or path...  [Current Folder] (3/3)
+--------------------------------------------------+-----------------------------------------------------------
+> (untitled) [fork]                               | (untitled)  (<fork-id>)
+  just now | claude-sonnet | 1 msg | …/c/ox       |
+  (untitled) [current]                            | > only one
+  just now | claude-sonnet | 1 msg | …/c/ox       |
+  Empty Session                                   |
+  just now | claude-sonnet | 0 msgs | …/c/ox      |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+--------------------------------------------------+-----------------------------------------------------------
+↑/↓ select | Tab scope | Enter resume | Ctrl+F fork | Ctrl+R rename | Ctrl+D delete | Esc close

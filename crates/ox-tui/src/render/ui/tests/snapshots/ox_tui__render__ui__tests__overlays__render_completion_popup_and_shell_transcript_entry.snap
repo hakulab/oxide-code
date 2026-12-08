@@ -1,0 +1,28 @@
+---
+source: crates/ox-tui/src/render/ui/tests/overlays.rs
+expression: "render_snapshot(&app, 90, 24)"
+---
+✓ [shell] !echo hi (exit 0)
+  hi
+
+✗ [shell:local] !false (exit 1)
+  boom
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────
+> /help  Show available slash commands and keybindings
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ /he
+──────────────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k

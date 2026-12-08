@@ -1,9 +1,9 @@
 use crossterm::event::KeyCode;
+use insta::assert_snapshot;
+use ox_core::config::TuiConfigPatch;
 use unicode_width::UnicodeWidthStr as _;
 
-use ox_core::config::TuiConfigPatch;
-
-use super::{key, render_buffer, render_to_string, row_text, type_text};
+use super::{key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
@@ -30,27 +30,19 @@ fn render_displays_inline_overlays_between_transcript_and_input() {
         "Model",
         vec!["gemini-4-hydrogen".into(), "gpt-6.2".into()],
     ));
-    let select_screen = render_to_string(&app, 90, 16);
-    assert!(select_screen.contains("Model (Enter select, Esc cancel)"));
-    assert!(select_screen.contains("⌕  Type to filter..."));
-    assert!(select_screen.contains("────"));
-    assert!(select_screen.contains(">  gemini-4-hydrogen"));
-    assert!(select_screen.contains("   gpt-6.2"));
+    assert_snapshot!("inline_overlay_select", render_snapshot(&app, 90, 16));
 
     type_text(&mut app, "gpt");
-    let filtered_select = render_to_string(&app, 90, 16);
-    assert!(filtered_select.contains("⌕  gpt"));
-    assert!(filtered_select.contains(">  gpt-6.2"));
+    assert_snapshot!(
+        "inline_overlay_select_filtered",
+        render_snapshot(&app, 90, 16)
+    );
 
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-    let confirm_screen = render_to_string(&app, 90, 16);
-    assert!(confirm_screen.contains("Discard history?"));
-    assert!(confirm_screen.contains("[Yes]"));
-    assert!(confirm_screen.contains("[No]"));
+    assert_snapshot!("inline_overlay_confirm", render_snapshot(&app, 90, 16));
 
     app.open_overlay(Overlay::input("Tag"));
-    let input_screen = render_to_string(&app, 90, 16);
-    assert!(input_screen.contains("Tag (Enter confirm, Esc cancel)"));
+    assert_snapshot!("inline_overlay_input", render_snapshot(&app, 90, 16));
 }
 
 #[test]
@@ -109,9 +101,7 @@ fn render_select_overlay_slides_window_past_visible_limit() {
         app.handle_key(key(KeyCode::Down));
     }
 
-    let screen = render_to_string(&app, 90, 20);
-    assert!(screen.contains(">  option-7"));
-    assert!(!screen.contains("option-0"));
+    assert_snapshot!(render_snapshot(&app, 90, 20));
 }
 
 #[test]
@@ -125,15 +115,10 @@ fn render_palette_overlay_and_markdown_help_entry() {
     assert!(help_rendered.contains("Keybindings"));
 
     app.open_palette();
-    let palette_rendered = render_to_string(&app, 90, 24);
-    assert!(palette_rendered.contains("Command Palette"));
-    assert!(palette_rendered.contains("⌕  Type to filter..."));
-    assert!(palette_rendered.contains("────"));
+    assert_snapshot!("palette_default", render_snapshot(&app, 90, 24));
 
     type_text(&mut app, "zzzz-no-match");
-    let empty_rendered = render_to_string(&app, 90, 24);
-    assert!(empty_rendered.contains("⌕  zzzz-no-match"));
-    assert!(empty_rendered.contains("(no matching commands)"));
+    assert_snapshot!("palette_empty_filter", render_snapshot(&app, 90, 24));
 }
 
 #[test]
@@ -210,8 +195,6 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
         nerd: bool,
         prefix: char,
         candidates: Vec<TriggerCandidate>,
-        must_contain: &'static [&'static str],
-        must_omit: &'static [&'static str],
     }
 
     let mut past_window: Vec<TriggerCandidate> = (0..8)
@@ -233,34 +216,28 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
 
     let cases = [
         SourceTagCase {
-            name: "homogeneous tags hidden",
+            name: "homogeneous_tags",
             nerd: false,
             prefix: '@',
             candidates: vec![
                 candidate("src/main.rs", "@src/main.rs", "Entry point", "[file]"),
                 candidate("src/lib.rs", "@src/lib.rs", "Library root", "[file]"),
             ],
-            must_contain: &["> @src/main.rs", "  @src/lib.rs"],
-            must_omit: &["[file]"],
         },
         SourceTagCase {
-            name: "distinct tag past visible window keeps column visible",
+            name: "distinct_tag_past_window",
             nerd: false,
             prefix: '/',
             candidates: past_window,
-            must_contain: &["> [cmd] /cmd-0"],
-            must_omit: &[],
         },
         SourceTagCase {
-            name: "nerd icons replace mixed source tags",
+            name: "nerd_icons",
             nerd: true,
             prefix: '/',
             candidates: vec![
                 candidate("/help", "/help", "Show help", "[cmd]"),
                 candidate("/review", "/review", "Code review skill", "[skill]"),
             ],
-            must_contain: &["> \u{f120} /help", "  \u{f0e7} /review"],
-            must_omit: &["[cmd]", "[skill]"],
         },
     ];
 
@@ -279,21 +256,10 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
             selected: 0,
         }));
 
-        let rendered = render_to_string(&app, 100, 24);
-        for expected in case.must_contain {
-            assert!(
-                rendered.contains(expected),
-                "{}: expected {expected:?} in:\n{rendered}",
-                case.name
-            );
-        }
-        for omitted in case.must_omit {
-            assert!(
-                !rendered.contains(omitted),
-                "{}: unexpected {omitted:?} in:\n{rendered}",
-                case.name
-            );
-        }
+        assert_snapshot!(
+            format!("completion_{}", case.name),
+            render_snapshot(&app, 100, 24)
+        );
     }
 }
 
@@ -458,9 +424,5 @@ fn render_completion_popup_and_shell_transcript_entry() {
 
     type_text(&mut app, "/he");
 
-    let rendered = render_to_string(&app, 90, 24);
-    assert!(rendered.contains("[shell] !echo hi (exit 0)"));
-    assert!(rendered.contains("[shell:local] !false (exit 1)"));
-    assert!(rendered.contains("> /help"));
-    assert!(!rendered.contains("[cmd]"));
+    assert_snapshot!(render_snapshot(&app, 90, 24));
 }

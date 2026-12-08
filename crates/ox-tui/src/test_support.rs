@@ -108,3 +108,10 @@ pub(crate) fn buffer_text(buf: &Buffer) -> String {
     }
     out
 }
+
+pub(crate) fn buffer_snapshot(buf: &Buffer) -> String {
+    (0..buf.area.height)
+        .map(|y| row_text(buf, y).trim_end_matches(' ').to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}

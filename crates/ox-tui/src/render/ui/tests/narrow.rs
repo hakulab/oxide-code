@@ -1,34 +1,14 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
+use insta::assert_snapshot;
 use ox_core::agent::AgentEvent;
 
-use super::{key, render_to_string, type_text};
+use super::{key, render_snapshot, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
-
-fn assert_row_tokens(
-    surface: &str,
-    width: u16,
-    row: &str,
-    must_contain: &[&str],
-    must_omit: &[&str],
-) {
-    for expected in must_contain {
-        assert!(
-            row.contains(expected),
-            "width={width}: expected `{expected}` in {surface} `{row}`"
-        );
-    }
-    for omitted in must_omit {
-        assert!(
-            !row.contains(omitted),
-            "width={width}: unexpected `{omitted}` in {surface} `{row}`"
-        );
-    }
-}
 
 #[test]
 fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() {
@@ -41,76 +21,26 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
     type_text(&mut app, "/rewind");
     app.handle_key(key(KeyCode::Enter));
 
-    let cases: &[(u16, &[&str], &[&str])] = &[
-        (
-            104,
-            &[
-                "Rewind [turn 2/2]",
-                "↑/↓ turn",
-                "Shift+↑/↓ scroll",
-                "Ctrl+O expand",
-                "Enter rewind",
-                "f fork",
-                "Esc cancel",
-            ],
-            &[],
-        ),
-        (
-            98,
-            &[
-                "Rewind [turn 2/2]",
-                "↑/↓ turn",
-                "Shift+↑/↓ scroll",
-                "Enter rewind",
-                "f fork",
-                "Esc cancel",
-            ],
-            &["Ctrl+O"],
-        ),
-        (
-            80,
-            &[
-                "Rewind [turn 2/2]",
-                "↑/↓ turn",
-                "Enter rewind",
-                "f fork",
-                "Esc cancel",
-            ],
-            &["Ctrl+O expand"],
-        ),
-        (
-            60,
-            &[
-                "Rewind [turn 2/2]",
-                "↑/↓ turn",
-                "Enter rewind",
-                "Esc cancel",
-            ],
-            &["Shift+↑/↓", "Ctrl+O", "f fork"],
-        ),
-        (
-            50,
-            &["Rewind [turn 2/2]", "Enter rewind", "Esc cancel"],
-            &["↑/↓", "Shift+↑/↓", "Ctrl+O", "f fork"],
-        ),
-        (
-            40,
-            &["Rewind [turn 2/2]", "Enter rewind"],
-            &["Esc", "↑/↓", "Shift+↑/↓", "Ctrl+O", "f fork"],
-        ),
-        (
-            20,
-            &["Rewind [turn 2/2]"],
-            &["Enter", "Esc", "↑/↓", "f fork"],
-        ),
-        (14, &["Rewind [turn …"], &["Enter", "Esc"]),
-    ];
+    let summary = [104_u16, 98, 80, 60, 50, 40, 20, 14]
+        .into_iter()
+        .map(|width| {
+            let rendered = render_snapshot(&app, width, 12);
+            let footer = rendered.lines().last().expect("rewind footer row");
+            format!("{width:>3}: {footer}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    for &(width, must_contain, must_omit) in cases {
-        let rendered = render_to_string(&app, width, 12);
-        let footer = rendered.lines().last().expect("rewind footer row");
-        assert_row_tokens("footer", width, footer, must_contain, must_omit);
-    }
+    assert_snapshot!(summary, @"
+    104: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc cancel
+     98: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Enter rewind · f fork · Esc cancel
+     80: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · f fork · Esc cancel
+     60: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · Esc cancel
+     50: Rewind [turn 2/2] · Enter rewind · Esc cancel
+     40: Rewind [turn 2/2] · Enter rewind
+     20: Rewind [turn 2/2]
+     14: Rewind [turn …
+    ");
 
     for tiny in [0_u16, 1, 2] {
         _ = render_to_string(&app, tiny, 8);
@@ -152,90 +82,11 @@ fn open_narrow_resume_app() -> App {
 fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
     let app = open_narrow_resume_app();
 
-    let footer_cases: &[(u16, &[&str], &[&str])] = &[
-        (
-            100,
-            &[
-                "↑/↓ select",
-                "Tab scope",
-                "Enter resume",
-                "Ctrl+F fork",
-                "Ctrl+R rename",
-                "Ctrl+D delete",
-                "Esc close",
-            ],
-            &[],
-        ),
-        (
-            80,
-            &[
-                "↑/↓ select",
-                "Tab scope",
-                "Enter resume",
-                "Ctrl+E preview",
-                "Ctrl+F fork",
-                "Esc close",
-            ],
-            &["Ctrl+D", "Ctrl+R"],
-        ),
-        (
-            60,
-            &["↑/↓ select", "Tab scope", "Enter resume", "Esc close"],
-            &["Ctrl+E", "Ctrl+D", "Ctrl+R", "Ctrl+F"],
-        ),
-        (
-            50,
-            &["↑/↓ select", "Tab scope", "Enter resume", "Esc close"],
-            &["Ctrl+E", "Ctrl+D"],
-        ),
-        (
-            40,
-            &["↑/↓ select", "Enter resume", "Esc close"],
-            &["Tab", "Ctrl+E", "Ctrl+D"],
-        ),
-        (
-            20,
-            &["Enter resume"],
-            &["Esc", "Tab", "↑/↓", "Ctrl+E", "Ctrl+D"],
-        ),
-    ];
-
-    for &(width, must_contain, must_omit) in footer_cases {
-        let rendered = render_to_string(&app, width, 12);
-        let rows: Vec<&str> = rendered.lines().collect();
-        let search_row = rows[0];
-        let divider_row = rows[1];
-        let title_row = rows[2];
-        let meta_row = rows[3];
-        let footer = rows.last().expect("resume footer row");
-        assert!(
-            divider_row.contains('─'),
-            "width={width}: expected horizontal divider in `{divider_row}`"
+    for width in [100_u16, 80, 60, 50, 40, 20] {
+        assert_snapshot!(
+            format!("narrow_resume_w{width}"),
+            render_snapshot(&app, width, 12)
         );
-        assert_row_tokens("footer", width, footer, must_contain, must_omit);
-
-        if width >= 40 {
-            assert!(
-                search_row.contains("[Current Folder]") && search_row.contains("(1/1)"),
-                "width={width}: search bar `{search_row}`"
-            );
-        }
-        if width <= 60 {
-            assert!(
-                title_row.contains('…'),
-                "width={width}: expected truncated session title in `{title_row}`"
-            );
-            assert!(
-                meta_row.contains('…'),
-                "width={width}: expected truncated session metadata in `{meta_row}`"
-            );
-        }
-        if (40..=60).contains(&width) {
-            assert!(
-                title_row.contains("[current]"),
-                "width={width}: expected [current] badge preserved in `{title_row}`"
-            );
-        }
     }
 
     for tiny in [0_u16, 1, 2] {
@@ -254,52 +105,24 @@ fn narrow_composer_hints_drop_lower_priority_items() {
     ];
     let app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
 
-    let hint_cases: &[(u16, &[&str], &[&str])] = &[
-        (
-            100,
-            &[
-                "Enter send",
-                "Shift+Enter newline",
-                "Ctrl+O expand",
-                "/help",
-                "Ctrl+C quit",
-            ],
-            &[],
-        ),
-        (
-            80,
-            &[
-                "Enter send",
-                "Shift+Enter newline",
-                "Ctrl+O expand",
-                "/help",
-                "Ctrl+C quit",
-            ],
-            &[],
-        ),
-        (
-            60,
-            &["Enter send", "Shift+Enter newline", "/help", "Ctrl+C quit"],
-            &["Ctrl+O"],
-        ),
-        (
-            50,
-            &["Enter send", "Ctrl+O expand", "/help", "Ctrl+C quit"],
-            &["Shift+Enter"],
-        ),
-        (
-            40,
-            &["Enter send", "/help", "Ctrl+C quit"],
-            &["Shift+Enter", "Ctrl+O"],
-        ),
-        (20, &["Enter send", "/help"], &["Ctrl+C", "Shift+Enter"]),
-    ];
+    let summary = [100_u16, 80, 60, 50, 40, 20]
+        .into_iter()
+        .map(|width| {
+            let rendered = render_snapshot(&app, width, 14);
+            let hint_row = rendered.lines().last().expect("hints row");
+            format!("{width:>3}: {hint_row}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    for &(width, must_contain, must_omit) in hint_cases {
-        let rendered = render_to_string(&app, width, 14);
-        let hint_row = rendered.lines().last().expect("hints row");
-        assert_row_tokens("hints", width, hint_row, must_contain, must_omit);
-    }
+    assert_snapshot!(summary, @"
+    100: Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
+     80: Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
+     60: Enter send · Shift+Enter newline · /help · Ctrl+C quit
+     50: Enter send · Ctrl+O expand · /help · Ctrl+C quit
+     40: Enter send · /help · Ctrl+C quit
+     20: Enter send · /help
+    ");
 }
 
 #[test]
@@ -319,119 +142,93 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
     );
     app.evaluate_hints();
 
-    for (width, expected_rows, expect_dismiss, expect_ellipsis) in [
-        (100_u16, 1_usize, true, false),
-        (80, 1, true, false),
-        (60, 2, true, false),
-        (50, 2, true, false),
-        (40, 2, true, false),
-        (20, 2, false, true),
-    ] {
-        let rendered = render_to_string(&app, width, 16);
-        let rows: Vec<&str> = rendered.lines().collect();
-        let tip_start = rows
-            .iter()
-            .position(|row| row.contains("Tip:"))
-            .expect("Tip row");
-        let tip_rows = &rows[tip_start..];
-        let joined = tip_rows
-            .iter()
-            .map(|row| row.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
+    let summary = [100_u16, 80, 60, 50, 40, 20]
+        .into_iter()
+        .map(|width| {
+            let rendered = render_snapshot(&app, width, 16);
+            let rows: Vec<&str> = rendered.lines().collect();
+            let tip_start = rows
+                .iter()
+                .position(|row| row.contains("Tip:"))
+                .expect("Tip row");
+            let tip_block = rows[tip_start..].join("\n  ");
+            format!("width={width}:\n  {tip_block}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-        assert_eq!(
-            tip_rows.len(),
-            expected_rows,
-            "width={width}: tip_rows={tip_rows:?}"
-        );
-        assert_eq!(
-            joined.contains("(Esc to dismiss)"),
-            expect_dismiss,
-            "width={width}: joined={joined:?}"
-        );
-        assert_eq!(
-            joined.contains('…'),
-            expect_ellipsis,
-            "width={width}: joined={joined:?}"
-        );
-    }
+    assert_snapshot!(summary, @"
+    width=100:
+      Tip: Press Ctrl+O to expand collapsed tool output  (Esc to dismiss)
+    width=80:
+      Tip: Press Ctrl+O to expand collapsed tool output  (Esc to dismiss)
+    width=60:
+      Tip: Press Ctrl+O to expand collapsed tool output  (Esc
+      to dismiss)
+    width=50:
+      Tip: Press Ctrl+O to expand collapsed tool output
+      (Esc to dismiss)
+    width=40:
+      Tip: Press Ctrl+O to expand collapsed
+      tool output  (Esc to dismiss)
+    width=20:
+      Tip: Press Ctrl+O
+      to expand collapsed…
+    ");
 }
 
 #[test]
 fn narrow_overlays_and_completion_popup_truncate_gracefully() {
     let widths = [20_u16, 40, 50, 60, 80, 100];
 
-    for width in widths {
-        let mut select_app = App::new("gemini-4-hydrogen");
-        select_app.open_overlay(Overlay::select(
-            "Select Active Provider Model",
-            vec![
-                "very-long-model-identifier-with-version-suffix-20260101".into(),
-                "short".into(),
-            ],
-        ));
-        let select_screen = render_to_string(&select_app, width, 16);
-        assert!(select_screen.contains("short"), "select width={width}");
-        if width <= 40 {
-            assert!(
-                !select_screen.contains("(Enter select"),
-                "select title should drop hint at width={width}:\n{select_screen}"
-            );
-            assert!(
-                select_screen.contains('…'),
-                "select item should truncate at width={width}:\n{select_screen}"
-            );
-        }
+    let mut select_app = App::new("gemini-4-hydrogen");
+    select_app.open_overlay(Overlay::select(
+        "Select Active Provider Model",
+        vec![
+            "very-long-model-identifier-with-version-suffix-20260101".into(),
+            "short".into(),
+        ],
+    ));
 
-        let mut confirm_app = App::new("gemini-4-hydrogen");
-        confirm_app.open_overlay(Overlay::confirm(
-            "Approve tool execution",
-            "Allow bash to run a very long diagnostic command across the workspace?",
-        ));
-        let confirm_screen = render_to_string(&confirm_app, width, 16);
-        assert!(confirm_screen.contains("[Yes]"), "confirm width={width}");
-        if width <= 40 {
-            assert!(
-                confirm_screen.contains("workspace?") || confirm_screen.contains('…'),
-                "confirm message should wrap completely or truncate at width={width}:\n{confirm_screen}"
-            );
-        }
+    let mut confirm_app = App::new("gemini-4-hydrogen");
+    confirm_app.open_overlay(Overlay::confirm(
+        "Approve tool execution",
+        "Allow bash to run a very long diagnostic command across the workspace?",
+    ));
 
-        let mut palette_app = App::new("gemini-4-hydrogen");
-        palette_app.open_palette();
-        let palette_screen = render_to_string(&palette_app, width, 20);
-        assert!(
-            palette_screen.contains("Command") || palette_screen.contains('…'),
-            "palette width={width}:\n{palette_screen}"
-        );
+    let mut palette_app = App::new("gemini-4-hydrogen");
+    palette_app.open_palette();
 
-        let mut comp_app = App::new("gemini-4-hydrogen");
-        comp_app.set_active_trigger(Some(ActiveTrigger {
-            prefix: '@',
-            start_byte: 0,
-            end_byte: 1,
-            query: String::new(),
-            candidates: vec![TriggerCandidate {
-                label: "crates/ox-tui/src/render/statusline.rs".into(),
-                insert_text: "@crates/ox-tui/src/render/statusline.rs".into(),
-                description: "Built-in and external statusline renderer".into(),
-                source_tag: "[file]",
-            }],
-            selected: 0,
-        }));
-        let comp_screen = render_to_string(&comp_app, width, 16);
-        if width <= 40 {
-            assert!(
-                comp_screen.contains('…'),
-                "completion row should truncate at width={width}:\n{comp_screen}"
-            );
-        } else if width >= 100 {
-            assert!(
-                comp_screen.contains("Built-in and external statusline renderer"),
-                "completion full width={width}:\n{comp_screen}"
-            );
-        }
+    let mut comp_app = App::new("gemini-4-hydrogen");
+    comp_app.set_active_trigger(Some(ActiveTrigger {
+        prefix: '@',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates: vec![TriggerCandidate {
+            label: "crates/ox-tui/src/render/statusline.rs".into(),
+            insert_text: "@crates/ox-tui/src/render/statusline.rs".into(),
+            description: "Built-in and external statusline renderer".into(),
+            source_tag: "[file]",
+        }],
+        selected: 0,
+    }));
+
+    for (name, app, height) in [
+        ("select", &select_app, 16_u16),
+        ("confirm", &confirm_app, 16),
+        ("palette", &palette_app, 20),
+        ("completion", &comp_app, 16),
+    ] {
+        let frames = widths
+            .into_iter()
+            .map(|width| {
+                let frame = render_snapshot(app, width, height);
+                format!("=== width {width} ===\n{frame}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_snapshot!(format!("narrow_overlay_{name}"), frames);
     }
 
     for tiny in [0_u16, 1, 2, 5] {
@@ -471,24 +268,16 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
     });
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(12)));
 
-    let narrow = render_to_string(&app, 30, 16);
-    let rows: Vec<&str> = narrow.lines().collect();
-    let header_row = rows[0];
-    assert!(header_row.contains("ox"), "header={header_row:?}");
-    assert!(header_row.contains('…'), "header={header_row:?}");
-
-    let subagent_row = rows
-        .iter()
-        .find(|row| row.contains("reviewer"))
-        .expect("subagent strip row");
-    assert!(subagent_row.contains('…'), "subagent={subagent_row:?}");
-
-    let activity_row = rows
-        .iter()
+    let with_elapsed = render_to_string(&app, 30, 16);
+    let activity_row = with_elapsed
+        .lines()
         .find(|row| row.contains("Running"))
         .expect("activity row");
     assert!(activity_row.contains("(12s)"), "activity={activity_row:?}");
     assert!(activity_row.contains('…'), "activity={activity_row:?}");
+
+    app.set_turn_started_at(None);
+    assert_snapshot!(render_snapshot(&app, 30, 16));
 
     for tiny in [0_u16, 1, 2, 5, 10] {
         _ = render_to_string(&app, tiny, 12);

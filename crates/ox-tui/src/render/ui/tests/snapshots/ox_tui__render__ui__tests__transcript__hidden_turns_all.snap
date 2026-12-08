@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/transcript.rs
+expression: "render_snapshot(&app, 80, 16)"
+---
+── 3 earlier turns hidden ──
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k

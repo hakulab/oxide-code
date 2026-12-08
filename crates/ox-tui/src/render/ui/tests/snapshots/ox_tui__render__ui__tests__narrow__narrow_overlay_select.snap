@@ -1,0 +1,106 @@
+---
+source: crates/ox-tui/src/render/ui/tests/narrow.rs
+expression: frames
+---
+=== width 20 ===
+Type a prompt below
+and press Enter to
+begin (/help for
+commands).
+
+
+╭ Select Active P… ╮
+│ ⌕  Type to filt… │
+│ ──────────────── │
+│ >  very-long-mo… │
+│    short         │
+╰──────────────────╯
+────────────────────
+❯ Ask anything...
+────────────────────
+gemini-4-h… ◐ 0k
+=== width 40 ===
+Type a prompt below and press Enter to
+begin (/help for commands).
+
+
+
+
+╭ Select Active Provider Model ────────╮
+│ ⌕  Type to filter...                 │
+│ ──────────────────────────────────── │
+│ >  very-long-model-identifier-with-… │
+│    short                             │
+╰──────────────────────────────────────╯
+────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k
+=== width 50 ===
+Type a prompt below and press Enter to begin
+(/help for commands).
+
+
+
+
+╭ Select Active Provider Model ──────────────────╮
+│ ⌕  Type to filter...                           │
+│ ────────────────────────────────────────────── │
+│ >  very-long-model-identifier-with-version-su… │
+│    short                                       │
+╰────────────────────────────────────────────────╯
+──────────────────────────────────────────────────
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k
+=== width 60 ===
+Type a prompt below and press Enter to begin (/help for
+commands).
+
+
+
+
+╭ Select Active Provider Model (Enter select, Esc cancel) ─╮
+│ ⌕  Type to filter...                                     │
+│ ──────────────────────────────────────────────────────── │
+│ >  very-long-model-identifier-with-version-suffix-20260… │
+│    short                                                 │
+╰──────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k
+=== width 80 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+╭ Select Active Provider Model (Enter select, Esc cancel) ─────────────────────╮
+│ ⌕  Type to filter...                                                         │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ >  very-long-model-identifier-with-version-suffix-20260101                   │
+│    short                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k
+=== width 100 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+╭ Select Active Provider Model (Enter select, Esc cancel) ─────────────────────────────────────────╮
+│ ⌕  Type to filter...                                                                             │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
+│ >  very-long-model-identifier-with-version-suffix-20260101                                       │
+│    short                                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k

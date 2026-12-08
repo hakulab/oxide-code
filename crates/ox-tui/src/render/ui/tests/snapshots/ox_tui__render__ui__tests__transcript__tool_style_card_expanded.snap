@@ -1,0 +1,36 @@
+---
+source: crates/ox-tui/src/render/ui/tests/transcript.rs
+expression: "render_snapshot(&app, 80, 32)"
+---
+╭─ ▾ ⣾ scan
+│ args: {"k":1}
+╰───
+
+╭─ ▾ ✓ read
+│ args: {"p":"a"}
+│ out: out1
+│ out2
+╰───
+
+╭─ ▾ ✗ bash
+│ args: {"cmd":"ls"}
+│ err: err1
+│ err2
+╰───
+
+
+
+
+
+
+
+
+
+
+
+
+⣾ Thinking...
+────────────────────────────────────────────────────────────────────────────────
+❯ Working...
+────────────────────────────────────────────────────────────────────────────────
+gemini-4-hydrogen ◐ 0k                                            expanded

@@ -1,0 +1,16 @@
+---
+source: crates/ox-tui/src/render/ui/tests/narrow.rs
+expression: "render_snapshot(&app, width, 12)"
+---
+⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
+─────────────────────────────────────────────┬──────────────────────────────────────────────────────
+>  Implement narrow-width responsi… [current]│ Implement narrow-width responsive TUI chrome fitting
+   just now · claude-sonnet-4-5-20250929 · 1…│ across all surfaces  (session-long-1)
+                                             │
+                                             │ ❯ hello narrow world
+                                             │
+                                             │
+                                             │
+                                             │
+─────────────────────────────────────────────┴──────────────────────────────────────────────────────
+↑/↓ select · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close

@@ -1,0 +1,18 @@
+---
+source: crates/ox-tui/src/render/ui/tests/layout.rs
+expression: screen
+---
+Type a prompt below and press Enter to begin (/help for
+commands).
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────┐
+│  > a                                                     │
+│    bc                                                    │
+└──────────────────────────────────────────────────────────┘
+gemini-4-hydrogen ◐ 0k

@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: "render_snapshot(&app, 110, 16)"
+---
+? s-activezzz-no-match  [Current Folder] (0/3)
+--------------------------------------------------+-----------------------------------------------------------
+No matching sessions.                             | No session selected.
+Press Tab to search all projects.                 |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+                                                  |
+--------------------------------------------------+-----------------------------------------------------------
+↑/↓ select | Tab scope | Enter resume | Ctrl+F fork | Ctrl+R rename | Ctrl+D delete | Esc close
