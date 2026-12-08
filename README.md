@@ -55,7 +55,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 ### Prebuilt Binaries
 
-Download prebuilt archives for macOS Apple Silicon (`aarch64-apple-darwin`), Linux x86_64 (`x86_64-unknown-linux-gnu`), and Windows x86_64 (`x86_64-pc-windows-msvc`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the four official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
+Download prebuilt `.tar.gz` archives for macOS Apple Silicon (`aarch64-apple-darwin`) and Linux x86_64 (`x86_64-unknown-linux-gnu`) from [GitHub Releases](https://github.com/hakulab/oxide-code/releases). Each archive bundles `ox` alongside the four official plugins (`ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, `ox-plugin-statusline`), `LICENSE`, and `THIRD-PARTY-NOTICES`, with `.sha256` checksums and GitHub build provenance attestations (`gh attestation verify <archive> --repo hakulab/oxide-code`).
 
 ### Homebrew
 

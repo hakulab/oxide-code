@@ -87,7 +87,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).expect("read second"), "second");
     }
 
-    #[cfg(unix)]
     #[test]
     fn atomic_write_preserves_existing_file_permissions() {
         use std::os::unix::fs::PermissionsExt as _;

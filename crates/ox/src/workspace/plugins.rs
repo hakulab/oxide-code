@@ -242,9 +242,8 @@ fn resolve_plugin_binary(
     exe_dir: Option<&Path>,
     path_env: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    let filename = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
     if let Some(dir) = exe_dir {
-        let candidate = dir.join(&filename);
+        let candidate = dir.join(binary);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
@@ -255,7 +254,7 @@ fn resolve_plugin_binary(
         if !dir.is_absolute() {
             continue;
         }
-        let candidate = dir.join(&filename);
+        let candidate = dir.join(binary);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
@@ -265,22 +264,12 @@ fn resolve_plugin_binary(
 }
 
 fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
 #[derive(Clone, Copy)]
@@ -658,15 +647,12 @@ mod tests {
     }
 
     fn write_executable(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-        let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let path = dir.join(filename);
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("chmod executable");
-        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod executable");
         path
     }
 

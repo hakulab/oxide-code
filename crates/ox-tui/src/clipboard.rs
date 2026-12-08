@@ -189,19 +189,9 @@ pub fn read_local_clipboard() -> Result<ClipboardContent> {
         read_macos_clipboard()
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         read_unix_clipboard()
-    }
-
-    #[cfg(windows)]
-    {
-        read_windows_clipboard()
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        bail!("local OS clipboard reading is not supported on this platform")
     }
 }
 
@@ -291,13 +281,13 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
     Ok(Some(decode_clipboard_image(&declared, bytes)?))
 }
 
-#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+#[cfg(not(target_os = "macos"))]
 fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
     let output = Command::new(program).args(args).output()?;
     Ok((output.status.success(), output.stdout))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn read_unix_clipboard() -> Result<ClipboardContent> {
     let wayland = env::var("WAYLAND_DISPLAY").ok();
     let display = env::var("DISPLAY").ok();
@@ -312,7 +302,7 @@ fn read_unix_clipboard() -> Result<ClipboardContent> {
     )
 }
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn read_unix_clipboard_with(
     wayland: Option<&str>,
     display: Option<&str>,
@@ -342,7 +332,7 @@ fn read_unix_clipboard_with(
     bail!("no supported clipboard tool available (install `wl-paste` on Wayland or `xclip` on X11)")
 }
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn pick_preferred_image_mime(targets_output: &str) -> Option<&'static str> {
     const PREFERRED: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
     PREFERRED
@@ -351,7 +341,7 @@ fn pick_preferred_image_mime(targets_output: &str) -> Option<&'static str> {
         .find(|&candidate| targets_output.lines().any(|line| line.trim() == candidate))
 }
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn read_wayland_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<Option<ClipboardContent>> {
@@ -377,7 +367,7 @@ fn read_wayland_clipboard_with(
     bail!("Wayland clipboard is empty")
 }
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn read_x11_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<Option<ClipboardContent>> {
@@ -406,7 +396,7 @@ fn read_x11_clipboard_with(
     bail!("X11 clipboard is empty")
 }
 
-#[cfg(any(test, windows, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn read_powershell_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<ClipboardContent> {
@@ -453,11 +443,6 @@ fn read_powershell_clipboard_with(
         bail!("clipboard is empty");
     }
     Ok(ClipboardContent::Text(trimmed))
-}
-
-#[cfg(windows)]
-fn read_windows_clipboard() -> Result<ClipboardContent> {
-    read_powershell_clipboard_with(&mut run_cli_capture)
 }
 
 #[cfg(test)]
@@ -810,7 +795,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn run_cli_capture_captures_stdout_status_and_spawn_errors() {
         assert_eq!(

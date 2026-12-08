@@ -691,7 +691,6 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     #[test]
     fn load_attachment_from_path_follows_symlink_to_file() {
         let dir = tempfile::TempDir::new().expect("create temp dir");

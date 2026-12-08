@@ -7,12 +7,12 @@ The `ox` TUI delegates statusline rendering out of process to the bundled `ox-pl
 
 ## Shared Daemon Architecture
 
-On Unix systems, `ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket rather than spawning one plugin process per terminal:
+`ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket rather than spawning one plugin process per terminal:
 
 - **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache for command segments such as `git branch`.
 - **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients.
 - **Socket path resolution**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `$TMPDIR/ox-<uid>/statusline.sock`.
-- **Automatic fallback**: If the Unix socket is unavailable (or on Windows), `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
+- **Automatic fallback**: If the Unix socket is unavailable, `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
 
 ## Bundled Plugin Configuration
 

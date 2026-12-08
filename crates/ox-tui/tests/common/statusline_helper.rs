@@ -108,11 +108,9 @@ fn locate_statusline_binary() -> Option<PathBuf> {
         }
     }
 
-    let bin_name = format!("{PLUGIN_BINARY_BASE}{}", env::consts::EXE_SUFFIX);
-
     if let Ok(exe) = env::current_exe() {
         for dir in exe.ancestors().skip(1).take(6) {
-            let candidate = dir.join(&bin_name);
+            let candidate = dir.join(PLUGIN_BINARY_BASE);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -121,14 +119,14 @@ fn locate_statusline_binary() -> Option<PathBuf> {
 
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
-            let candidate = dir.join(&bin_name);
+            let candidate = dir.join(PLUGIN_BINARY_BASE);
             if is_file(&candidate) {
                 return Some(candidate);
             }
         }
     }
 
-    ensure_workspace_statusline_binary(&bin_name)
+    ensure_workspace_statusline_binary(PLUGIN_BINARY_BASE)
 }
 
 fn ensure_workspace_statusline_binary(bin_name: &str) -> Option<PathBuf> {

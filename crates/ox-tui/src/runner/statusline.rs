@@ -1,9 +1,7 @@
 //! Background statusline refresher talking to `ox-plugin-statusline` or a custom command.
 
 use std::env;
-#[cfg(unix)]
 use std::io::ErrorKind;
-#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,9 +10,7 @@ use std::time::Duration;
 use ox_jsonrpc::{Request, Response, read_line, write_message};
 use ratatui::text::Line;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
-#[cfg(unix)]
 use tokio::net::UnixStream;
-#[cfg(unix)]
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
@@ -27,11 +23,8 @@ use crate::render::statusline::{
 };
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
-#[cfg(unix)]
 const DAEMON_IDLE_TIMEOUT_SECS: &str = "30";
-#[cfg(unix)]
 const SOCKET_CONNECT_ATTEMPTS: usize = 5;
-#[cfg(unix)]
 const SOCKET_CONNECT_BACKOFF: Duration = Duration::from_millis(20);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 const RPC_RENDER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -189,7 +182,6 @@ fn spawn_plugin_worker() -> mpsc::UnboundedSender<PluginWorkerRequest> {
 }
 
 enum PluginTransport {
-    #[cfg(unix)]
     UnixSocket {
         reader: BufReader<OwnedReadHalf>,
         writer: OwnedWriteHalf,
@@ -204,7 +196,6 @@ enum PluginTransport {
 impl PluginTransport {
     async fn render(&mut self, id: u64, input: &StatusLineInput) -> Result<StatusLineOutput, ()> {
         match self {
-            #[cfg(unix)]
             Self::UnixSocket { reader, writer } => rpc_render(reader, writer, id, input).await,
             Self::StdioChild { reader, writer, .. } => rpc_render(reader, writer, id, input).await,
         }
@@ -319,13 +310,11 @@ where
     Vec::new()
 }
 
-#[cfg(unix)]
 async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {
     let socket_path = resolve_socket_path();
     connect_transport_with(&socket_path, discover_statusline_binary, binary_missing).await
 }
 
-#[cfg(unix)]
 async fn connect_transport_with<F>(
     socket_path: &Path,
     discover: F,
@@ -368,16 +357,6 @@ where
     }
 }
 
-#[cfg(not(unix))]
-async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport> {
-    let Some(bin) = discover_statusline_binary() else {
-        *binary_missing = true;
-        return None;
-    };
-    spawn_stdio_transport(&bin)
-}
-
-#[cfg(unix)]
 fn unix_transport(stream: UnixStream) -> PluginTransport {
     let (read_half, write_half) = stream.into_split();
     PluginTransport::UnixSocket {
@@ -386,7 +365,6 @@ fn unix_transport(stream: UnixStream) -> PluginTransport {
     }
 }
 
-#[cfg(unix)]
 fn spawn_detached_daemon(bin: &Path, socket_path: &Path) -> std::io::Result<()> {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("--socket")
@@ -418,12 +396,10 @@ fn spawn_stdio_transport(bin: &Path) -> Option<PluginTransport> {
 }
 
 fn discover_statusline_binary() -> Option<PathBuf> {
-    let bin_name = format!("{PLUGIN_BINARY_BASE}{}", env::consts::EXE_SUFFIX);
-
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join(&bin_name);
+        let sibling = dir.join(PLUGIN_BINARY_BASE);
         if is_executable_file(&sibling) {
             return Some(sibling);
         }
@@ -434,7 +410,7 @@ fn discover_statusline_binary() -> Option<PathBuf> {
         if !dir.is_absolute() {
             continue;
         }
-        let candidate = dir.join(&bin_name);
+        let candidate = dir.join(PLUGIN_BINARY_BASE);
         if is_executable_file(&candidate) {
             return Some(candidate);
         }
@@ -447,20 +423,9 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
-#[cfg(unix)]
 fn resolve_socket_path() -> PathBuf {
     let uid = current_uid();
     resolve_socket_path_from(
@@ -471,7 +436,6 @@ fn resolve_socket_path() -> PathBuf {
     )
 }
 
-#[cfg(unix)]
 fn resolve_socket_path_from(
     ox_sock: Option<PathBuf>,
     xdg_runtime_dir: Option<PathBuf>,
@@ -490,7 +454,6 @@ fn resolve_socket_path_from(
     base.join(format!("ox-{uid}")).join("statusline.sock")
 }
 
-#[cfg(unix)]
 fn current_uid() -> String {
     if let Ok(meta) = std::fs::metadata("/proc/self") {
         return meta.uid().to_string();
@@ -513,38 +476,27 @@ fn current_uid() -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::fs;
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
-    #[cfg(unix)]
     use std::path::PathBuf;
     use std::time::Duration;
 
-    #[cfg(unix)]
     use ox_jsonrpc::{Response, read_line, write_message};
-    #[cfg(unix)]
     use serde_json::json;
-    #[cfg(unix)]
     use tempfile::TempDir;
-    #[cfg(unix)]
     use tokio::io::BufReader;
-    #[cfg(unix)]
     use tokio::net::UnixListener;
     use tokio::sync::mpsc;
 
-    #[cfg(unix)]
     use super::{
-        PluginTransport, connect_transport_with, is_executable_file, render_with_reconnect_using,
-        resolve_socket_path_from, spawn_stdio_transport, unix_transport,
+        PluginTransport, StatuslineRefresher, connect_transport_with, is_executable_file,
+        is_width_only_change, render_with_reconnect_using, resolve_socket_path_from,
+        spawn_stdio_transport, unix_transport,
     };
-    use super::{StatuslineRefresher, is_width_only_change};
     use crate::app::App;
     use crate::render::statusline::StatusLineConfig;
-    #[cfg(unix)]
     use crate::test_support::line_text;
 
-    #[cfg(unix)]
     fn write_executable_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
         let path = dir.path().join(name);
         fs::write(&path, body).expect("write mock script");
@@ -552,7 +504,6 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
     #[test]
     fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
         let explicit = resolve_socket_path_from(
@@ -661,7 +612,6 @@ mod tests {
         refresher.complete_in_flight();
     }
 
-    #[cfg(unix)]
     #[test]
     fn executable_file_check_rejects_missing_dir_and_non_executable() {
         let dir = TempDir::new().expect("tempdir");
@@ -677,7 +627,6 @@ mod tests {
         assert!(is_executable_file(&exec));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout() {
         let dir = TempDir::new().expect("tempdir");
@@ -778,7 +727,6 @@ mod tests {
         server.await.expect("server task finished");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_binary() {
         let dir = TempDir::new().expect("tempdir");
