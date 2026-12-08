@@ -809,4 +809,18 @@ mod tests {
             .contains("no supported clipboard tool")
         );
     }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn run_cli_capture_captures_stdout_status_and_spawn_errors() {
+        assert_eq!(
+            run_cli_capture("printf", &["ok"]).expect("printf succeeds"),
+            (true, b"ok".to_vec())
+        );
+        assert_eq!(
+            run_cli_capture("false", &[]).expect("false runs"),
+            (false, Vec::new())
+        );
+        assert!(run_cli_capture("ox-nonexistent-clipboard-cli", &[]).is_err());
+    }
 }
