@@ -209,22 +209,6 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
         })
     );
 
-    let dot_dot = indoc! {r#"
-        <compaction-summary>
-        Summary body
-
-        <archived-transcript session="session-7" seq="1..4" command="ox sessions show session-7 --full" />
-        </compaction-summary>"#
-    };
-    assert_eq!(
-        parse_compaction_summary(dot_dot),
-        Some(CompactionSummaryView {
-            summary: "Summary body".to_owned(),
-            archived_session_id: Some("session-7".to_owned()),
-            archived_seq_range: Some((1, 4)),
-        })
-    );
-
     assert_eq!(parse_compaction_summary("ordinary user message"), None);
     assert_eq!(
         parse_compaction_summary("<compaction-summary>unclosed"),

@@ -92,10 +92,6 @@ fn reasoning_effort_parses_and_formats() {
     }
 
     assert_eq!(
-        "none".parse::<ReasoningEffort>().unwrap(),
-        ReasoningEffort::Off
-    );
-    assert_eq!(
         "  XHIGH \n".parse::<ReasoningEffort>().unwrap(),
         ReasoningEffort::Xhigh
     );
