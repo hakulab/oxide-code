@@ -207,26 +207,28 @@ fn sample_conversation(turns: usize) -> Vec<Message> {
 }
 
 fn sample_prior_summary() -> String {
-    let mut modified = String::new();
-    let mut read = String::new();
-    for idx in 0..24 {
-        _ = writeln!(modified, "crates/ox-core/src/modified_{idx}.rs");
-        _ = writeln!(read, "crates/ox-core/src/read_{idx}.rs");
-    }
+    let modified = (0..24)
+        .map(|idx| format!("crates/ox-core/src/modified_{idx}.rs"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let read = (0..24)
+        .map(|idx| format!("crates/ox-core/src/read_{idx}.rs"))
+        .collect::<Vec<_>>()
+        .join("\n");
     formatdoc! {"
         {SUMMARY_OPEN_TAG}
         ## Goal
         Refactor streaming parsers.
 
         <modified-files>
-        {modified}</modified-files>
+        {modified}
+        </modified-files>
 
         <read-files>
-        {read}</read-files>
-        {SUMMARY_CLOSE_TAG}
-    "}
-    .trim_end()
-    .to_owned()
+        {read}
+        </read-files>
+        {SUMMARY_CLOSE_TAG}"
+    }
 }
 
 fn sample_catalog_toml() -> String {
