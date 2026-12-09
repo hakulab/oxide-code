@@ -1,5 +1,5 @@
 //! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, fuzzy fallback,
-//! atomic edits batches, and unified diff display blocks.
+//! atomic edit batches, and unified diff display blocks.
 
 use std::fmt::Write as _;
 
@@ -71,12 +71,14 @@ pub fn spec() -> Value {
                                 "description": "When true, replace every occurrence of old_text. Defaults to false, which requires a unique match."
                             }
                         },
-                        "required": ["old_text", "new_text"]
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": false
                     },
                     "description": "Non-empty atomic batch of non-overlapping edits matched against the original file."
                 }
             },
-            "required": ["path", "edits"]
+            "required": ["path", "edits"],
+            "additionalProperties": false
         },
         "deferred": false,
         "display_arg": "path"
@@ -152,6 +154,11 @@ fn validate_edits(edits: &[EditOp]) -> Result<(), ToolError> {
         if op.old_text.is_empty() {
             return Err(ToolError::InvalidArgs(format!(
                 "edits[{idx}].old_text must not be empty"
+            )));
+        }
+        if op.old_text == op.new_text {
+            return Err(ToolError::InvalidArgs(format!(
+                "edits[{idx}].new_text must differ from old_text"
             )));
         }
     }
@@ -546,10 +553,15 @@ mod tests {
         assert!(item_props.contains_key("old_text"));
         assert!(item_props.contains_key("new_text"));
         assert!(item_props.contains_key("replace_all"));
+        assert_eq!(schema["additionalProperties"], json!(false));
         assert_eq!(schema["properties"]["edits"]["minItems"], json!(1));
         assert_eq!(
             schema["properties"]["edits"]["items"]["required"],
             json!(["old_text", "new_text"])
+        );
+        assert_eq!(
+            schema["properties"]["edits"]["items"]["additionalProperties"],
+            json!(false)
         );
     }
 
@@ -651,7 +663,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_rejects_overlapping_batch_and_invalid_args() {
+    async fn edit_rejects_overlapping_or_failing_batch_atomically() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("overlap.txt");
         fs::write(&file, "alpha beta gamma\n").expect("write");
@@ -674,6 +686,71 @@ mod tests {
         .await
         .expect_err("overlapping edits");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [
+                    { "old_text": "a", "new_text": "A", "replace_all": true },
+                    { "old_text": "alpha beta", "new_text": "X" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("overlapping replace_all edit");
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [
+                    { "old_text": "alpha", "new_text": "ALPHA" },
+                    { "old_text": "missing", "new_text": "Y" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("second edit missing");
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not found")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("overlap.txt");
+        fs::write(&file, "alpha beta gamma\n").expect("write");
+
+        let ctx = ToolContext::new(dir.path());
+        read::execute(&ctx, json!({ "path": "overlap.txt" }))
+            .await
+            .expect("read");
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [{ "old_text": "alpha", "new_text": "alpha" }]
+            }),
+        )
+        .await
+        .expect_err("no-op edit");
+        assert!(
+            matches!(err, ToolError::InvalidArgs(msg) if msg.contains("edits[0].new_text must differ from old_text"))
+        );
 
         let cases = [
             (
@@ -701,6 +778,10 @@ mod tests {
             (
                 "missing new_text",
                 json!({ "path": "overlap.txt", "edits": [{ "old_text": "a" }] }),
+            ),
+            (
+                "unknown field in edit item",
+                json!({ "path": "overlap.txt", "edits": [{ "old_text": "a", "new_text": "b", "extra": true }] }),
             ),
         ];
         for (label, args) in cases {
