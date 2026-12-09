@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::{Child, Command};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::message::ToolSpec;
 use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
@@ -105,7 +105,6 @@ impl Tool for BashTool {
             .id()
             .and_then(|raw| i32::try_from(raw).ok())
             .and_then(Pid::from_raw);
-        let mut pg_guard = ProcessGroupGuard::new(pgid);
 
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
@@ -116,7 +115,11 @@ impl Tool for BashTool {
             Some(MAX_OUTPUT_BYTES),
         ));
         let mut stderr_task = tokio::spawn(read_tail_with_spill(stderr, MAX_OUTPUT_BYTES, true));
-        let mut child_reaped = false;
+
+        // Declared after `child` so Rust drops this guard first, signaling `-pgid` and aborting
+        // reader tasks while `child` is still un-reaped and `pgid` cannot be recycled.
+        let mut pg_guard =
+            ProcessGroupGuard::new(pgid, stdout_task.abort_handle(), stderr_task.abort_handle());
 
         let termination = tokio::select! {
             biased;
@@ -125,24 +128,23 @@ impl Tool for BashTool {
                 Termination::TimedOut(timeout_secs)
             }
             res = async {
-                let status = child.wait().await?;
-                child_reaped = true;
                 let (stdout_res, stderr_res) = tokio::join!(&mut stdout_task, &mut stderr_task);
                 let stdout_capture = stdout_res.map_err(join_to_io)??;
                 let stderr_capture = stderr_res.map_err(join_to_io)??;
+                let status = child.wait().await?;
+                pg_guard.disarm();
                 Ok::<_, std::io::Error>((status, stdout_capture, stderr_capture))
             } => {
-                pg_guard.disarm();
                 let (status, stdout_capture, stderr_capture) = res?;
                 return Ok(build_tool_output(
-                    &stdout_capture,
-                    &stderr_capture,
+                    stdout_capture,
+                    stderr_capture,
                     Termination::from_exit_status(status),
                 ));
             }
         };
 
-        terminate_process_group(&mut child, pgid, child_reaped).await;
+        terminate_process_group(&mut child, pgid).await;
         pg_guard.disarm();
 
         let (stdout_capture, stderr_capture) = tokio::join!(
@@ -151,8 +153,8 @@ impl Tool for BashTool {
         );
 
         Ok(build_tool_output(
-            &stdout_capture,
-            &stderr_capture,
+            stdout_capture,
+            stderr_capture,
             termination,
         ))
     }
@@ -160,15 +162,23 @@ impl Tool for BashTool {
 
 struct ProcessGroupGuard {
     pgid: Option<Pid>,
+    stdout_abort: Option<AbortHandle>,
+    stderr_abort: Option<AbortHandle>,
 }
 
 impl ProcessGroupGuard {
-    fn new(pgid: Option<Pid>) -> Self {
-        Self { pgid }
+    fn new(pgid: Option<Pid>, stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
+        Self {
+            pgid,
+            stdout_abort: Some(stdout_abort),
+            stderr_abort: Some(stderr_abort),
+        }
     }
 
     fn disarm(&mut self) {
         self.pgid = None;
+        self.stdout_abort = None;
+        self.stderr_abort = None;
     }
 }
 
@@ -177,32 +187,29 @@ impl Drop for ProcessGroupGuard {
         if let Some(pgid) = self.pgid {
             _ = kill_process_group(pgid, Signal::KILL);
         }
+        if let Some(abort) = self.stdout_abort.take() {
+            abort.abort();
+        }
+        if let Some(abort) = self.stderr_abort.take() {
+            abort.abort();
+        }
     }
 }
 
-async fn terminate_process_group(child: &mut Child, pgid: Option<Pid>, child_reaped: bool) {
+async fn terminate_process_group(child: &mut Child, pgid: Option<Pid>) {
+    // Keep `child` un-reaped until after `SIGKILL` so the kernel pins `pgid` and never recycles
+    // it to an unrelated process, and so grandchildren trapping `SIGTERM` are still killed.
     if let Some(pgid) = pgid {
         _ = kill_process_group(pgid, Signal::TERM);
     }
 
-    if child_reaped {
-        tokio::time::sleep(TERM_GRACE_PERIOD).await;
-        if let Some(pgid) = pgid {
-            _ = kill_process_group(pgid, Signal::KILL);
-        }
-        return;
-    }
+    tokio::time::sleep(TERM_GRACE_PERIOD).await;
 
-    if tokio::time::timeout(TERM_GRACE_PERIOD, child.wait())
-        .await
-        .is_err()
-    {
-        if let Some(pgid) = pgid {
-            _ = kill_process_group(pgid, Signal::KILL);
-        }
-        _ = child.start_kill();
-        _ = tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await;
+    if let Some(pgid) = pgid {
+        _ = kill_process_group(pgid, Signal::KILL);
     }
+    _ = child.start_kill();
+    _ = tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await;
 }
 
 async fn drain_task(
@@ -227,7 +234,23 @@ fn join_to_io(err: tokio::task::JoinError) -> std::io::Error {
 struct StreamCapture {
     bytes: Vec<u8>,
     truncated: bool,
-    spill: Option<SpillResult>,
+    spill: Option<SpillFile>,
+}
+
+#[derive(Debug)]
+struct SpillFile {
+    file: NamedTempFile,
+    capped: bool,
+}
+
+impl SpillFile {
+    fn keep(self) -> Option<SpillResult> {
+        let (_, path) = self.file.keep().ok()?;
+        Some(SpillResult {
+            path,
+            capped: self.capped,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -238,15 +261,17 @@ struct SpillResult {
 
 struct SpillWriter {
     file: Option<BufWriter<NamedTempFile>>,
+    max_bytes: usize,
     written: usize,
     capped: bool,
     failed: bool,
 }
 
 impl SpillWriter {
-    fn new() -> Self {
+    fn new(max_bytes: usize) -> Self {
         Self {
             file: None,
+            max_bytes,
             written: 0,
             capped: false,
             failed: false,
@@ -289,7 +314,7 @@ impl SpillWriter {
             return;
         };
 
-        let remaining = MAX_SPILL_BYTES.saturating_sub(self.written);
+        let remaining = self.max_bytes.saturating_sub(self.written);
         let to_write = data.len().min(remaining);
         if to_write > 0 {
             if writer.write_all(&data[..to_write]).is_err() {
@@ -304,13 +329,12 @@ impl SpillWriter {
         }
     }
 
-    fn finish(mut self) -> Option<SpillResult> {
+    fn finish(mut self) -> Option<SpillFile> {
         let mut writer = self.file.take()?;
         writer.flush().ok()?;
-        let tmp = writer.into_inner().ok()?;
-        let (_, path) = tmp.keep().ok()?;
-        Some(SpillResult {
-            path,
+        let file = writer.into_inner().ok()?;
+        Some(SpillFile {
+            file,
             capped: self.capped,
         })
     }
@@ -322,7 +346,7 @@ async fn read_head_with_spill<R: AsyncRead + Unpin>(
     spill_threshold: Option<usize>,
 ) -> std::io::Result<StreamCapture> {
     let mut buf = Vec::new();
-    let mut spill = SpillWriter::new();
+    let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
     let mut total_seen: usize = 0;
     let mut chunk = vec![0u8; 8192];
 
@@ -363,7 +387,7 @@ async fn read_tail_with_spill<R: AsyncRead + Unpin>(
     spill_enabled: bool,
 ) -> std::io::Result<StreamCapture> {
     let mut buf = VecDeque::with_capacity(limit.min(8192));
-    let mut spill = SpillWriter::new();
+    let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
     let mut truncated = false;
     let mut chunk = vec![0u8; 8192];
 
@@ -411,8 +435,8 @@ async fn read_tail_with_spill<R: AsyncRead + Unpin>(
     })
 }
 
-fn spill_bytes(data: &[u8]) -> Option<SpillResult> {
-    let mut writer = SpillWriter::new();
+fn spill_bytes(data: &[u8]) -> Option<SpillFile> {
+    let mut writer = SpillWriter::new(MAX_SPILL_BYTES);
     writer.start(data);
     writer.finish()
 }
@@ -442,8 +466,8 @@ impl Termination {
 }
 
 fn build_tool_output(
-    stdout_capture: &StreamCapture,
-    stderr_capture: &StreamCapture,
+    stdout_capture: StreamCapture,
+    stderr_capture: StreamCapture,
     termination: Termination,
 ) -> ToolOutput {
     let stdout = String::from_utf8_lossy(&stdout_capture.bytes);
@@ -454,15 +478,20 @@ fn build_tool_output(
         && format_output(&stdout, &stderr, termination).len() > MAX_OUTPUT_BYTES
     {
         let raw = format_output(&stdout, &stderr, Termination::Exited(0));
-        spill_bytes(raw.as_bytes())
+        spill_bytes(raw.as_bytes()).and_then(SpillFile::keep)
     } else {
         None
     };
 
+    let stdout_spill = stdout_capture.spill.and_then(SpillFile::keep);
+    let stderr_spill = stderr_capture.spill.and_then(SpillFile::keep);
+
     let spill_notice = format_spill_notice(
-        stdout_capture.spill.as_ref(),
-        stderr_capture.spill.as_ref(),
+        stdout_spill.as_ref(),
+        stderr_spill.as_ref(),
         combined_spill.as_ref(),
+        !stdout.is_empty(),
+        !stderr.is_empty(),
     );
 
     let content = format_bounded_output(
@@ -484,6 +513,8 @@ fn format_spill_notice(
     stdout_spill: Option<&SpillResult>,
     stderr_spill: Option<&SpillResult>,
     combined_spill: Option<&SpillResult>,
+    stdout_non_empty: bool,
+    stderr_non_empty: bool,
 ) -> Option<String> {
     match (stdout_spill, stderr_spill, combined_spill) {
         (Some(out), Some(err), _) => Some(format!(
@@ -491,8 +522,22 @@ fn format_spill_notice(
             format_single_spill("full stdout", out),
             format_single_spill("full stderr", err),
         )),
-        (Some(out), None, _) => Some(format_single_spill("full output", out)),
-        (None, Some(err), _) => Some(format_single_spill("full output", err)),
+        (Some(out), None, _) => {
+            let label = if stderr_non_empty {
+                "full stdout"
+            } else {
+                "full output"
+            };
+            Some(format_single_spill(label, out))
+        }
+        (None, Some(err), _) => {
+            let label = if stdout_non_empty {
+                "full stderr"
+            } else {
+                "full output"
+            };
+            Some(format_single_spill(label, err))
+        }
         (None, None, Some(all)) => Some(format_single_spill("full output", all)),
         (None, None, None) => None,
     }
@@ -750,6 +795,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bash_kills_sigterm_ignoring_grandchild_on_timeout() {
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("trapped.pid");
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let command = formatdoc! {"
+            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
+            wait",
+            pid_file.display()
+        };
+        let out = tool
+            .execute(&ctx, json!({ "command": command, "timeout_secs": 1 }))
+            .await
+            .expect("timeout should return error ToolOutput");
+
+        assert!(out.is_error);
+        assert!(out.content.ends_with("[timed out after 1s]"));
+
+        let raw_pid: i32 = fs::read_to_string(&pid_file)
+            .expect("grandchild pid file written")
+            .trim()
+            .parse()
+            .expect("valid pid");
+        let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+
+        let mut exited = false;
+        for _ in 0..20 {
+            if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            exited,
+            "SIGTERM-ignoring grandchild {raw_pid} should be killed by SIGKILL escalation"
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_drop_mid_flight_kills_process_group() {
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("dropped.pid");
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let command = formatdoc! {"
+            sleep 30 &
+            echo $! > '{}'
+            wait",
+            pid_file.display()
+        };
+
+        let mut fut =
+            Box::pin(tool.execute(&ctx, json!({ "command": command, "timeout_secs": 30 })));
+        let ready = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::select! {
+                    _ = &mut fut => panic!("command finished before drop"),
+                    () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        })
+        .await;
+        ready.expect("grandchild pid file should appear");
+
+        let raw_pid: i32 = fs::read_to_string(&pid_file)
+            .expect("grandchild pid file readable")
+            .trim()
+            .parse()
+            .expect("valid pid");
+        let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+
+        drop(fut);
+
+        let mut exited = false;
+        for _ in 0..20 {
+            if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            exited,
+            "dropping execute future should kill grandchild {raw_pid} via ProcessGroupGuard"
+        );
+    }
+
+    #[tokio::test]
     async fn bash_preserves_partial_output_on_cancellation() {
         let dir = tempdir().unwrap();
         let ready_file = dir.path().join("ready");
@@ -921,6 +1064,53 @@ mod tests {
             .unwrap();
         assert_eq!(empty.bytes, b"");
         assert!(empty.truncated);
+    }
+
+    #[test]
+    fn spill_writer_enforces_max_bytes_cap_and_cleans_up_on_drop() {
+        let mut writer = SpillWriter::new(16);
+        writer.start(b"0123456789");
+        writer.write_chunk(b"abcdefghijklmno");
+
+        let spill = writer.finish().expect("spill file created");
+        assert!(spill.capped);
+
+        let path = spill.file.path().to_path_buf();
+        assert_eq!(
+            fs::read(&path).expect("spill readable"),
+            b"0123456789abcdef"
+        );
+
+        drop(spill);
+        assert!(
+            !path.exists(),
+            "unkept spill temp file should be deleted on drop"
+        );
+    }
+
+    #[test]
+    fn format_spill_notice_labels_single_stream_when_sibling_is_non_empty() {
+        let spill = SpillResult {
+            path: PathBuf::from("/tmp/ox-bash-test.log"),
+            capped: false,
+        };
+
+        assert_eq!(
+            format_spill_notice(Some(&spill), None, None, true, false).as_deref(),
+            Some("[full output saved to /tmp/ox-bash-test.log]"),
+        );
+        assert_eq!(
+            format_spill_notice(Some(&spill), None, None, true, true).as_deref(),
+            Some("[full stdout saved to /tmp/ox-bash-test.log]"),
+        );
+        assert_eq!(
+            format_spill_notice(None, Some(&spill), None, false, true).as_deref(),
+            Some("[full output saved to /tmp/ox-bash-test.log]"),
+        );
+        assert_eq!(
+            format_spill_notice(None, Some(&spill), None, true, true).as_deref(),
+            Some("[full stderr saved to /tmp/ox-bash-test.log]"),
+        );
     }
 
     #[test]
