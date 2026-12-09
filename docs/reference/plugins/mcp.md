@@ -3,7 +3,7 @@ title: MCP Plugin (ox-plugin-mcp)
 description: Plugin bridging stdio and Streamable HTTP MCP servers into ox.
 ---
 
-`ox-plugin-mcp` is an `oxide-code` plugin that bridges Model Context Protocol (MCP) servers into the `ox` tool registry over the [Plugin Protocol](plugin-protocol.md). It supports both local stdio MCP servers and remote Streamable HTTP MCP servers. See the [`ox-plugin-mcp` README](../../../plugins/ox-plugin-mcp/README.md) for crate build commands.
+`ox-plugin-mcp` is an `oxide-code` plugin that bridges Model Context Protocol (MCP) servers into the `ox` tool registry over the [Plugin Protocol](../extensions/plugin-protocol.md). It supports both local stdio MCP servers and remote Streamable HTTP MCP servers. See the [`ox-plugin-mcp` README](../../../plugins/ox-plugin-mcp/README.md) for crate build commands.
 
 ## Registering with `oxide-code`
 

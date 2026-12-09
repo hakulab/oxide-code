@@ -31,7 +31,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 TEMPLATE_DIR = SCRIPT_DIR / 'templates'
-PERFORMANCE_DOC = REPO_ROOT / 'docs' / 'reference' / 'performance.md'
+PERFORMANCE_DOC = REPO_ROOT / 'docs' / 'reference' / 'core' / 'performance.md'
 
 BYTES_PER_MIB = 1_048_576.0
 KIB_PER_MIB = 1_024.0
@@ -212,7 +212,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         '--write',
         action='store_true',
-        help='Write the rendered Markdown report to docs/reference/performance.md.',
+        help=(
+            'Write the rendered Markdown report to docs/reference/core/performance.md.'
+        ),
     )
 
     args = parser.parse_args(argv)
