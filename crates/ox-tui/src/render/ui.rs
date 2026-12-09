@@ -138,7 +138,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         &config.glyphs.attachment,
         frame.area().width,
     );
-    let hint_height = compute_hint_height(app, config, frame.area().width);
+    let hint_height = compute_hint_height(app, frame.area().width);
     let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
@@ -267,7 +267,6 @@ fn render_rewind_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let inner = inset_horizontal(area, config.layout.padding_x);
     let selected = state.selected_turn + 1;
     let total = state.turn_count;
     let prefix = format!("Rewind [turn {selected}/{total}]");
@@ -297,7 +296,7 @@ fn render_rewind_footer(
         ctx.theme.chrome.muted,
         config.glyphs.is_ascii(),
         frame,
-        inner,
+        area,
         hits,
     );
 }
@@ -380,19 +379,8 @@ pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) ->
     start..(start + window).min(len)
 }
 
-fn inset_horizontal(area: Rect, padding_x: u16) -> Rect {
-    let pad = padding_x.min(area.width / 2);
-    Rect {
-        x: area.x.saturating_add(pad),
-        y: area.y,
-        width: area.width.saturating_sub(pad.saturating_mul(2)),
-        height: area.height,
-    }
-}
-
 fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
-    let inner = inset_horizontal(area, config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
     let model = app.model_display_name();
@@ -401,7 +389,7 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
         + sep.width()
         + model.width()
         + app.cwd().map_or(0, |cwd| sep.width() + cwd.width());
-    if full_width <= inner_width {
+    if full_width <= width {
         let mut spans = vec![
             Span::styled("ox", ctx.theme.overlay.title),
             Span::styled(sep.clone(), ctx.theme.chrome.muted),
@@ -411,19 +399,19 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
             spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
             spans.push(Span::styled(cwd.to_owned(), ctx.theme.chrome.muted));
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
 
-    if inner_width == 0 {
+    if width == 0 {
         return;
     }
     let ox_w = "ox".width();
-    if ox_w + sep.width() >= inner_width {
-        let fitted = truncate_to_width("ox", inner_width, ascii);
+    if ox_w + sep.width() >= width {
+        let fitted = truncate_to_width("ox", width, ascii);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.overlay.title))),
-            inner,
+            area,
         );
         return;
     }
@@ -432,7 +420,7 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
         Span::styled("ox", ctx.theme.overlay.title),
         Span::styled(sep.clone(), ctx.theme.chrome.muted),
     ];
-    let after_ox = inner_width - ox_w - sep.width();
+    let after_ox = width - ox_w - sep.width();
     if let Some(cwd) = app.cwd()
         && model.width() + sep.width() + 4 <= after_ox
     {
@@ -449,46 +437,43 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
             ctx.theme.chrome.muted,
         ));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
+fn compute_hint_height(app: &App, area_width: u16) -> u16 {
     if app.quit_confirm_hint().is_some() {
         return 1;
     }
     let Some(hint) = app.active_hint() else {
         return 1;
     };
-    let inner_width = usize::from(
-        inset_horizontal(Rect::new(0, 0, area_width, 1), config.layout.padding_x).width,
-    );
-    let rows = wrap_raw_line_ranges(&contextual_hint_text(&hint.text), inner_width).len();
+    let rows =
+        wrap_raw_line_ranges(&contextual_hint_text(&hint.text), usize::from(area_width)).len();
     u16::try_from(rows)
         .unwrap_or(MAX_HINT_ROWS)
         .clamp(1, MAX_HINT_ROWS)
 }
 
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
-    let inner = inset_horizontal(area, config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     if let Some(quit_hint) = app.quit_confirm_hint() {
-        let fitted = truncate_to_width(quit_hint, inner_width, ascii);
+        let fitted = truncate_to_width(quit_hint, width, ascii);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
-            inner,
+            area,
         );
     } else if let Some(hint) = app.active_hint() {
         let lines = wrap_contextual_hint(
             &contextual_hint_text(&hint.text),
-            inner_width,
+            width,
             ctx.theme.chrome.muted,
             ascii,
         );
-        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(Paragraph::new(lines), area);
     } else {
-        let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, inner_width, ascii);
-        frame.render_widget(Paragraph::new(line), inner);
+        let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, width, ascii);
+        frame.render_widget(Paragraph::new(line), area);
     }
 }
 
@@ -519,8 +504,7 @@ fn render_subagent_strip(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner = inset_horizontal(area, config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
     let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
@@ -550,15 +534,15 @@ fn render_subagent_strip(
     }
 
     let total_width: usize = spans.iter().map(Span::width).sum();
-    if total_width > inner_width {
+    if total_width > width {
         let flat: String = spans.iter().map(|span| span.content.as_ref()).collect();
-        let fitted = truncate_to_width(&flat, inner_width, ascii);
+        let fitted = truncate_to_width(&flat, width, ascii);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
-            inner,
+            area,
         );
     } else {
-        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 }
 
@@ -576,15 +560,14 @@ fn render_activity_indicator(
         AppStatus::RunningTool(name) => format!("Running {name}..."),
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-    let inner = inset_horizontal(area, config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let width = usize::from(area.width);
     let spinner_prefix = format!("{spinner} ");
     let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
     let total_width = spinner_prefix.width()
         + label.width()
         + elapsed.as_deref().map_or(0, UnicodeWidthStr::width);
 
-    if total_width <= inner_width {
+    if total_width <= width {
         let mut spans = vec![
             Span::styled(spinner_prefix, ctx.theme.tool.running),
             Span::styled(label, ctx.theme.overlay.title),
@@ -592,26 +575,26 @@ fn render_activity_indicator(
         if let Some(secs_text) = elapsed {
             spans.push(Span::styled(secs_text, ctx.theme.chrome.muted));
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
 
-    if inner_width == 0 {
+    if width == 0 {
         return;
     }
     let prefix_w = spinner_prefix.width();
-    if prefix_w >= inner_width {
+    if prefix_w >= width {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                truncate_to_width(spinner, inner_width, ascii),
+                truncate_to_width(spinner, width, ascii),
                 ctx.theme.tool.running,
             ))),
-            inner,
+            area,
         );
         return;
     }
 
-    let remaining = inner_width - prefix_w;
+    let remaining = width - prefix_w;
     let mut spans = vec![Span::styled(spinner_prefix, ctx.theme.tool.running)];
     if let Some(secs_text) = elapsed
         && secs_text.width() + 4 <= remaining
@@ -628,7 +611,7 @@ fn render_activity_indicator(
             ctx.theme.overlay.title,
         ));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]

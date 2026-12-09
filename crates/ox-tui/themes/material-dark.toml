@@ -29,10 +29,6 @@ italic = true
 fg = "#938f99"
 italic = true
 
-[message.assistant_prefix]
-fg = "#81c995"
-bold = true
-
 [message.assistant_body]
 fg = "#e6e0e9"
 

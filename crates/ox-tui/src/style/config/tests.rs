@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 
 use super::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromeConfig,
-    TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiChromeConfig, TuiConfig,
+    TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
     builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
@@ -33,11 +33,9 @@ fn defaults_match_minimal_chrome_and_layout() {
             LayoutSlot::Statusline,
         ]
     );
-    assert_eq!(cfg.layout.padding_x, 0);
     assert_eq!(cfg.input.border, InputBorderStyle::TopBottom);
     assert_eq!(cfg.input.prompt, "❯ ");
     assert_eq!(cfg.input.placeholder, "Ask anything... (/help)");
-    assert_eq!(cfg.input.padding_x, 0);
     assert_eq!(cfg.input.min_height, 1);
     assert_eq!(cfg.input.max_height, 6);
     assert!(cfg.input.mouse.capture);
@@ -49,11 +47,8 @@ fn defaults_match_minimal_chrome_and_layout() {
     assert_eq!(cfg.input.triggers.file, '@');
     assert_eq!(cfg.input.triggers.skill, '$');
     assert!(cfg.input.triggers.shell_inject_default);
-    assert!(!cfg.chrome.transcript_border);
     assert_eq!(cfg.chrome.message_style, MessageStyle::Prompt);
-    assert_eq!(cfg.chrome.tool_style, ToolStyle::Compact);
     assert_eq!(cfg.chrome.density, Density::Normal);
-    assert!(!cfg.chrome.show_dividers);
     assert!(cfg.chrome.activity_indicator);
     assert_eq!(cfg.glyphs.accent_bar, "▎ ");
     assert_eq!(cfg.glyphs.tool_collapsed, "▸");
@@ -79,16 +74,13 @@ fn defaults_match_minimal_chrome_and_layout() {
 
 #[test]
 fn builtin_presets_load_and_layer_cleanly() {
-    assert_eq!(
-        builtin_tui_preset_names(),
-        &["default", "ascii", "nerd", "compact"]
-    );
+    assert_eq!(builtin_tui_preset_names(), &["default", "ascii", "nerd"]);
     assert!(load_builtin_tui_preset("unknown").is_none());
 
     let cases = [
-        ("default", "❯ ", "▎ ", "▸", "▾", " · ", 0, Density::Normal),
-        ("ascii", "> ", "| ", ">", "v", " | ", 0, Density::Normal),
-        (" ASCII ", "> ", "| ", ">", "v", " | ", 0, Density::Normal),
+        ("default", "❯ ", "▎ ", "▸", "▾", " · ", Density::Normal),
+        ("ascii", "> ", "| ", ">", "v", " | ", Density::Normal),
+        (" ASCII ", "> ", "| ", ">", "v", " | ", Density::Normal),
         (
             "nerd",
             "❯ ",
@@ -96,14 +88,11 @@ fn builtin_presets_load_and_layer_cleanly() {
             "\u{f196}",
             "\u{f147}",
             " · ",
-            0,
             Density::Normal,
         ),
-        ("compact", "❯ ", "▎ ", "▸", "▾", " · ", 0, Density::Compact),
     ];
 
-    for (name, prompt, accent_bar, tool_collapsed, tool_expanded, sep, padding_x, density) in cases
-    {
+    for (name, prompt, accent_bar, tool_collapsed, tool_expanded, sep, density) in cases {
         let patch = load_builtin_tui_preset(name).expect("built-in preset should load");
         let resolved = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
         assert_eq!(resolved.input.prompt, prompt, "{name}");
@@ -117,7 +106,6 @@ fn builtin_presets_load_and_layer_cleanly() {
             resolved.glyphs.spinner_frame(0),
             "{name}"
         );
-        assert_eq!(resolved.layout.padding_x, padding_x, "{name}");
         assert_eq!(resolved.chrome.density, density, "{name}");
     }
 }
@@ -211,15 +199,14 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
     let theme_toml = indoc! {r#"
         [layout]
         slots = ["header", "transcript", "input", "statusline"]
-        padding_x = 2
 
         [input]
         border = "rounded"
-        prompt = "> "
+        prompt = "» "
 
         [chrome]
-        density = "normal"
-        tool_style = "card"
+        density = "compact"
+        message_style = "accent_bar"
     "#};
     let user_toml = indoc! {r#"
         [input]
@@ -234,12 +221,12 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
 
     let theme_patch: TuiConfigPatch =
         toml::from_str(theme_toml).expect("theme tui patch should parse");
-    let preset_patch = load_builtin_tui_preset("compact").expect("compact preset should load");
+    let preset_patch = load_builtin_tui_preset("ascii").expect("ascii preset should load");
     let user_patch: TuiConfigPatch =
         toml::from_str(user_toml).expect("user tui patch should parse");
 
     let resolved = resolve_tui_config(Some(&theme_patch), Some(&preset_patch), &user_patch);
-    assert_eq!(resolved.glyphs.tool_collapsed, "▸");
+    assert_eq!(resolved.glyphs.tool_collapsed, ">");
     assert_eq!(
         resolved.layout.slots,
         vec![
@@ -250,8 +237,7 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
         ]
     );
     assert_eq!(resolved.input.prompt, "> ");
-    assert_eq!(resolved.chrome.tool_style, ToolStyle::Card);
-    assert_eq!(resolved.layout.padding_x, 0);
+    assert_eq!(resolved.chrome.message_style, MessageStyle::AccentBar);
     assert_eq!(resolved.chrome.density, Density::Compact);
     assert_eq!(resolved.input.border, InputBorderStyle::None);
     assert!(!resolved.chrome.activity_indicator);

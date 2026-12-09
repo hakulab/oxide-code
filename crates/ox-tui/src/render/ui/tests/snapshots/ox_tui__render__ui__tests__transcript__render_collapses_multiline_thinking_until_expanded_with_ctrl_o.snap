@@ -2,7 +2,7 @@
 source: crates/ox-tui/src/render/ui/tests/transcript.rs
 expression: render_snapshot_matrix(sections)
 ---
-=== default_plural_collapsed ===
+=== prompt_plural_collapsed ===
 ❯ inspect workspace
 
 ▎ ▸ step one (+2 lines)
@@ -20,7 +20,7 @@ done
 ❯ Working...
 ────────────────────────────────────────────────────────────────────────────────
 
-=== default_plural_expanded ===
+=== prompt_plural_expanded ===
 ❯ inspect workspace
 
 ▎ step one
@@ -40,12 +40,12 @@ done
 ❯ Working...
 ────────────────────────────────────────────────────────────────────────────────
 
-=== prefix_singular_collapsed ===
-you> inspect workspace
+=== accent_bar_singular_collapsed ===
+▎ inspect workspace
 
-thinking> ▸ first line (+1 line)
+▎ ▸ first line (+1 line)
 
-ox> done
+done
 
 
 
@@ -58,13 +58,13 @@ ox> done
 ❯ Working...
 ────────────────────────────────────────────────────────────────────────────────
 
-=== prefix_singular_expanded ===
-you> inspect workspace
+=== accent_bar_singular_expanded ===
+▎ inspect workspace
 
-thinking> first line
-second line
+▎ first line
+▎ second line
 
-ox> done
+done
 
 
 

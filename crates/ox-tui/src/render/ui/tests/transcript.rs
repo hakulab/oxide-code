@@ -8,8 +8,8 @@ use super::{
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
-    Density, GlyphFrames, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
-    load_builtin_tui_preset, resolve_tui_config,
+    Density, GlyphFrames, MessageStyle, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
+    resolve_tui_config,
 };
 
 #[test]
@@ -146,8 +146,6 @@ fn render_message_styles_cover_all_variants() {
     let cases = [
         ("accent_bar", MessageStyle::AccentBar),
         ("prompt", MessageStyle::Prompt),
-        ("prefix", MessageStyle::Prefix),
-        ("box", MessageStyle::Box),
     ];
 
     let sections = cases.into_iter().map(|(name, style)| {
@@ -171,19 +169,11 @@ fn render_message_styles_cover_all_variants() {
 }
 
 #[test]
-fn render_tool_styles_cover_compact_and_card_states() {
-    let cases = [
-        ("compact_collapsed", ToolStyle::Compact, false),
-        ("compact_expanded", ToolStyle::Compact, true),
-        ("card_collapsed", ToolStyle::Card, false),
-        ("card_expanded", ToolStyle::Card, true),
-    ];
+fn render_tool_calls_cover_collapsed_and_expanded_states() {
+    let cases = [("collapsed", false), ("expanded", true)];
 
-    let sections = cases.into_iter().map(|(name, tool_style, expanded)| {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.tool_style = tool_style;
-
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let sections = cases.into_iter().map(|(name, expanded)| {
+        let mut app = App::new("gemini-4-hydrogen");
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c1".into(),
             name: "scan".into(),
@@ -224,17 +214,12 @@ fn render_tool_styles_cover_compact_and_card_states() {
 }
 
 #[test]
-fn render_density_and_dividers_control_entry_spacing() {
-    let cases = [
-        ("compact", Density::Compact, false),
-        ("normal", Density::Normal, false),
-        ("normal_dividers", Density::Normal, true),
-    ];
+fn render_density_controls_entry_spacing() {
+    let cases = [("compact", Density::Compact), ("normal", Density::Normal)];
 
-    let sections = cases.into_iter().map(|(name, density, show_dividers)| {
+    let sections = cases.into_iter().map(|(name, density)| {
         let mut cfg = TuiConfig::default();
         cfg.chrome.density = density;
-        cfg.chrome.show_dividers = show_dividers;
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
         app.submit_user_message("first".into(), Vec::new());
@@ -276,7 +261,7 @@ fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
     ));
     app.set_turn_started_at(None);
 
-    // Narrow width (24 cols, padding_x=1 -> inner_width=22, content_width=20) forces wrapping.
+    // Narrow width (24 cols) forces wrapping.
     assert_snapshot!(render_snapshot(&app, 24, 16));
 }
 
@@ -284,13 +269,13 @@ fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
 fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
     let cases = [
         (
-            "default_plural",
+            "prompt_plural",
             MessageStyle::Prompt,
             "step one\nstep two\nstep three",
         ),
         (
-            "prefix_singular",
-            MessageStyle::Prefix,
+            "accent_bar_singular",
+            MessageStyle::AccentBar,
             "first line\nsecond line",
         ),
     ];
@@ -473,46 +458,39 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
 
 #[test]
 fn render_tool_header_styles_marker_muted_and_status_semantic() {
-    for (tool_style, marker_x, icon_x) in
-        [(ToolStyle::Compact, 0_u16, 3_u16), (ToolStyle::Card, 3, 6)]
-    {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.tool_style = tool_style;
+    let mut app = App::new("gemini-4-hydrogen");
+    let theme = app.theme().clone();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+    });
+    app.set_turn_started_at(None);
 
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        let theme = app.theme().clone();
-        app.apply_agent_event(AgentEvent::ToolCallStart {
-            id: "c1".into(),
-            name: "read".into(),
-            arguments: serde_json::json!({}),
-        });
-        app.apply_agent_event(AgentEvent::ToolResult {
-            call_id: "c1".into(),
-            name: "read".into(),
-            content: "ok".into(),
-            is_error: false,
-        });
-        app.set_turn_started_at(None);
+    let buf = render_buffer(&app, 80, 16);
+    let row = (0..16)
+        .find(|&y| buf[(0, y)].symbol() == "▸")
+        .expect("tool header row");
 
-        let buf = render_buffer(&app, 80, 16);
-        let row = (0..16)
-            .find(|&y| buf[(marker_x, y)].symbol() == "▸")
-            .expect("tool header row");
-
-        assert_eq!(buf[(marker_x, row)].style().fg, theme.chrome.muted.fg);
-        assert_eq!(
-            buf[(marker_x, row)].style().add_modifier,
-            theme.chrome.muted.add_modifier
-        );
-        assert_eq!(buf[(marker_x + 1, row)].symbol(), " ");
-        assert_eq!(buf[(marker_x + 2, row)].symbol(), " ");
-        assert_eq!(buf[(icon_x, row)].symbol(), "✓");
-        assert_eq!(buf[(icon_x, row)].style().fg, theme.tool.ok.fg);
-        assert_eq!(
-            buf[(icon_x, row)].style().add_modifier,
-            theme.tool.ok.add_modifier
-        );
-        assert_eq!(buf[(icon_x + 2, row)].symbol(), "r");
-        assert_eq!(buf[(icon_x + 2, row)].style().fg, theme.tool.ok.fg);
-    }
+    assert_eq!(buf[(0, row)].style().fg, theme.chrome.muted.fg);
+    assert_eq!(
+        buf[(0, row)].style().add_modifier,
+        theme.chrome.muted.add_modifier
+    );
+    assert_eq!(buf[(1, row)].symbol(), " ");
+    assert_eq!(buf[(2, row)].symbol(), " ");
+    assert_eq!(buf[(3, row)].symbol(), "✓");
+    assert_eq!(buf[(3, row)].style().fg, theme.tool.ok.fg);
+    assert_eq!(
+        buf[(3, row)].style().add_modifier,
+        theme.tool.ok.add_modifier
+    );
+    assert_eq!(buf[(5, row)].symbol(), "r");
+    assert_eq!(buf[(5, row)].style().fg, theme.tool.ok.fg);
 }
