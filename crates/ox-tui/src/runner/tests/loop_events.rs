@@ -1266,3 +1266,55 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
     loop_res.expect("run_loop_with_fork should exit cleanly");
     assert_eq!(suspend_calls, 1);
 }
+
+#[tokio::test]
+async fn run_loop_continues_normally_after_signal_stream_closes() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut signal_polls = 0usize;
+    let mut signals = Box::pin(stream::poll_fn(move |cx| {
+        signal_polls += 1;
+        assert!(
+            signal_polls <= 4,
+            "closed signal stream must not be re-polled in a spin loop"
+        );
+        sig_rx.poll_recv(cx)
+    }));
+
+    let driver = async move {
+        _ = frames_rx.recv().await.expect("initial frame");
+        drop(sig_tx);
+        // Yield so the loop observes the closed signal stream (`None`).
+        tokio::task::yield_now().await;
+
+        event_tx.send(Ok(Event::Key(key('o')))).expect("send key");
+        _ = frames_rx.recv().await.expect("frame after 'o'");
+        event_tx.send(Ok(Event::Key(key('k')))).expect("send key");
+        _ = frames_rx.recv().await.expect("frame after 'k'");
+        drop(event_tx);
+    };
+
+    let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        tokio::join!(
+            run_loop_with_fork(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                &mut signals,
+                noop_loop_handlers::<SnapshotBackend>(),
+            ),
+            driver,
+        )
+    })
+    .await
+    .expect("run_loop_with_fork should stay responsive after signal stream closes");
+
+    loop_res.expect("run_loop_with_fork should exit cleanly on event EOF");
+    assert_eq!(app.input(), "ok");
+}

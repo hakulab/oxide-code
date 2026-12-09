@@ -90,6 +90,28 @@ fn enter_screen(
     Ok(())
 }
 
+fn reenter_screen(
+    writer: &mut impl io::Write,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> io::Result<()> {
+    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
+    if mouse_capture {
+        execute!(writer, EnableMouseCapture)?;
+    }
+    if keyboard_enhancement {
+        // Pop before pushing so repeated resumes (such as `Ctrl+Z` followed by
+        // `SIGCONT`, or external `SIGSTOP` -> `SIGCONT`) keep the Kitty keyboard
+        // stack depth at 1. Popping an empty stack is a protocol no-op.
+        execute!(
+            writer,
+            PopKeyboardEnhancementFlags,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    Ok(())
+}
+
 fn leave_screen(
     writer: &mut impl io::Write,
     mouse_capture: bool,
@@ -124,7 +146,8 @@ pub(super) fn resume_terminal(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    let enter_err = enter_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement).err();
+    let enter_err =
+        reenter_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement).err();
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
 
@@ -214,7 +237,7 @@ mod tests {
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
     use indoc::indoc;
 
-    use super::{enter_screen, leave_screen, open_in_external_editor_with};
+    use super::{enter_screen, leave_screen, open_in_external_editor_with, reenter_screen};
 
     #[test]
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
@@ -285,6 +308,29 @@ mod tests {
         let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
         assert!(!disabled_seq.contains("\x1b[>1u"));
         assert!(!disabled_seq.contains("\x1b[<1u"));
+    }
+
+    #[test]
+    fn reenter_screen_pops_before_pushing_keyboard_enhancement() {
+        let mut enabled = Vec::new();
+        reenter_screen(&mut enabled, false, true).expect("reenter_screen should succeed");
+        let seq = String::from_utf8(enabled).expect("valid utf-8");
+        let pop_pos = seq
+            .find("\x1b[<1u")
+            .expect("reenter_screen must pop keyboard enhancement flags");
+        let push_pos = seq
+            .find("\x1b[>1u")
+            .expect("reenter_screen must push keyboard enhancement flags");
+        assert!(
+            pop_pos < push_pos,
+            "PopKeyboardEnhancementFlags must precede PushKeyboardEnhancementFlags, got: {seq:?}"
+        );
+
+        let mut disabled = Vec::new();
+        reenter_screen(&mut disabled, false, false).expect("reenter_screen should succeed");
+        let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
+        assert!(!disabled_seq.contains("\x1b[<1u"));
+        assert!(!disabled_seq.contains("\x1b[>1u"));
     }
 
     #[test]
