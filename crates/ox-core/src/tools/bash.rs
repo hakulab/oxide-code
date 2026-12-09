@@ -144,12 +144,12 @@ impl Tool for BashTool {
         };
 
         child.terminate().await;
-        readers_guard.disarm();
 
         let (stdout_capture, stderr_capture) = tokio::join!(
             drain_task(&mut stdout_task, DRAIN_TIMEOUT),
             drain_task(&mut stderr_task, DRAIN_TIMEOUT),
         );
+        readers_guard.disarm();
 
         Ok(build_tool_output(
             &args.command,

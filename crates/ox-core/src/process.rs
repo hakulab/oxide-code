@@ -30,8 +30,9 @@ pub enum ProcessOutput {
 
 /// Drop guard that sends `SIGKILL` to a Unix process group unless disarmed.
 ///
-/// Declare this guard *after* the owning child handle so Rust drops the guard first, signaling
-/// `-pgid` while the child is still un-reaped and its process group ID cannot be recycled.
+/// Ensure this guard drops before the owning child handle so `-pgid` is signaled while the child
+/// is still un-reaped and its process group ID cannot be recycled: as a local variable, declare
+/// this guard after the child handle; as a struct field, declare it before the child field.
 #[derive(Debug)]
 pub struct ProcessGroupGuard {
     pgid: Option<Pid>,
@@ -161,7 +162,7 @@ impl ProcessGroupChild {
         timeout: Option<Duration>,
         cancel: Option<&CancellationToken>,
     ) -> io::Result<ProcessOutput> {
-        let stdin = stdin_bytes.and_then(|_| self.take_stdin());
+        let stdin = self.take_stdin();
         let stdout = self.take_stdout();
         let stderr = self.take_stderr();
 
