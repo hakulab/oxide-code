@@ -16,7 +16,7 @@ The `ox` TUI delegates statusline rendering out of process to the bundled [`ox-p
 
 ## Bundled Plugin Configuration
 
-By default, `ox-plugin-statusline` renders rounded pill badges split into left and right groups:
+By default, `ox-plugin-statusline` renders pill badges split into left and right groups:
 
 - **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`).
@@ -27,11 +27,11 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 
 ![Comparison of pill, plain, and powerline statusline styles](../../assets/tui/statusline-styles.webp)
 
-| Style       | Description                                                                                                               |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `pill`      | Default. Rounded pill badges with theme-derived backgrounds and 1-cell Unicode icons (falling back to `[` / `]` in ASCII) |
-| `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels           |
-| `powerline` | Alternating pill backgrounds joined by chevron transitions (falling back to `>` / `<` in ASCII)                           |
+| Style       | Description                                                                                                                                                           |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pill`      | Default. Badge chips with theme-derived backgrounds and 1-cell Unicode icons (rounded caps with the `nerd` preset, padded chips on plain Unicode, `[` / `]` in ASCII) |
+| `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels                                                       |
+| `powerline` | Alternating pill backgrounds joined by chevron transitions with the `nerd` preset (falling back to `>` / `<` on plain Unicode and ASCII)                              |
 
 ### Segments
 

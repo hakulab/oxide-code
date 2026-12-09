@@ -32,8 +32,11 @@ pub(super) fn render_powerline_bar(
         },
     );
 
-    let left_chevron = if ctx.ascii { ">" } else { "\u{e0b0}" };
-    let right_chevron = if ctx.ascii { "<" } else { "\u{e0b2}" };
+    let (left_chevron, right_chevron) = if !ctx.ascii && ctx.nerd {
+        ("\u{e0b0}", "\u{e0b2}")
+    } else {
+        (">", "<")
+    };
 
     let min_gap = usize::from(!left_slots.is_empty());
     let mut spans = build_powerline_left(&left_slots, left_chevron, theme);
