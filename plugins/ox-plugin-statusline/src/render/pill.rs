@@ -3,8 +3,7 @@
 use super::{
     FitBudget, ParsedStatus, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
     context_tier_style, fit_status_segments, format_tokens_k, has_explicit_color,
-    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
-    segment_drop_priority,
+    parse_command_output, render_label_spans, resolved_segment_override,
 };
 use crate::color::{Color, Modifiers, Style, StyledSpan, contrast_fg_for};
 use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
@@ -81,8 +80,7 @@ fn collect_pill_slots(
             Some(SegmentSlot {
                 label,
                 overhead,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
+                priority: segment.effective_priority(),
                 payload,
             })
         })

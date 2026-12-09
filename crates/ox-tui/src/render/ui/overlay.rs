@@ -389,13 +389,23 @@ fn fit_palette_row(
     detail_style: Style,
     ascii: bool,
 ) -> Line<'static> {
+    if inner_width == 0 {
+        return Line::default();
+    }
     let prefix_w = prefix.width();
+    if prefix_w >= inner_width {
+        return Line::from(Span::styled(
+            truncate_to_width(prefix, inner_width, ascii),
+            name_style,
+        ));
+    }
+
     let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
     let shortcut_w = shortcut_text.as_deref().map_or(0, UnicodeWidthStr::width);
     let full_width = prefix_w + name_col_width + 2 + entry.description.width() + shortcut_w;
+    let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
 
     if full_width <= inner_width {
-        let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
         let mut spans = vec![
             Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
             Span::styled(format!("  {}", entry.description), detail_style),
@@ -406,64 +416,24 @@ fn fit_palette_row(
         return Line::from(spans);
     }
 
-    if inner_width == 0 {
-        return Line::default();
-    }
-    if inner_width <= prefix_w {
-        return Line::from(Span::styled(
-            truncate_to_width(prefix, inner_width, ascii),
-            name_style,
-        ));
-    }
-    let name_budget = inner_width - prefix_w;
-    if entry.name.width() >= name_budget {
-        return Line::from(Span::styled(
-            format!(
-                "{prefix}{}",
-                truncate_to_width(&entry.name, name_budget, ascii)
-            ),
-            name_style,
-        ));
-    }
-
-    let col_width = if name_col_width + 2 < name_budget {
-        name_col_width
-    } else {
-        entry.name.width()
-    };
-    let pad = " ".repeat(col_width.saturating_sub(entry.name.width()));
-    let remaining = inner_width.saturating_sub(prefix_w + col_width);
-    if remaining <= 2 {
-        return Line::from(Span::styled(format!("{prefix}{}", entry.name), name_style));
-    }
-
-    let detail_budget = remaining - 2;
-    let mut spans = vec![Span::styled(
-        format!("{prefix}{}{pad}", entry.name),
-        name_style,
-    )];
-    if let Some(shortcut) = shortcut_text
-        && shortcut_w + 4 <= detail_budget
+    if let Some(desc_budget) = inner_width.checked_sub(prefix_w + name_col_width + 2)
+        && desc_budget > 0
     {
-        let desc_budget = detail_budget - shortcut_w;
-        spans.push(Span::styled(
-            format!(
-                "  {}",
-                truncate_to_width(&entry.description, desc_budget, ascii)
+        return Line::from(vec![
+            Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
+            Span::styled(
+                format!(
+                    "  {}",
+                    truncate_to_width(&entry.description, desc_budget, ascii)
+                ),
+                detail_style,
             ),
-            detail_style,
-        ));
-        spans.push(Span::styled(shortcut, detail_style));
-    } else {
-        spans.push(Span::styled(
-            format!(
-                "  {}",
-                truncate_to_width(&entry.description, detail_budget, ascii)
-            ),
-            detail_style,
-        ));
+        ]);
     }
-    Line::from(spans)
+
+    let name_budget = inner_width - prefix_w;
+    let name = truncate_to_width(&entry.name, name_budget, ascii);
+    Line::from(Span::styled(format!("{prefix}{name}"), name_style))
 }
 
 struct SearchableListSpec<'a, T> {
@@ -597,4 +567,59 @@ fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'
         OVERLAY_HORIZONTAL_PADDING,
     )
     .title(title)
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::style::Style;
+    use unicode_width::UnicodeWidthStr as _;
+
+    use super::fit_palette_row;
+    use crate::input::overlay::{PaletteEntry, PaletteTarget};
+    use crate::test_support::line_text;
+
+    #[test]
+    fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
+        let entry = PaletteEntry {
+            name: "/clear".into(),
+            description: "Clear transcript".into(),
+            shortcut: Some("Ctrl+L".into()),
+            target: PaletteTarget::SlashCommand("clear".into()),
+        };
+        let render = |width: usize| -> String {
+            let line = fit_palette_row(
+                &entry,
+                ">  ",
+                12,
+                width,
+                Style::default(),
+                Style::default(),
+                false,
+            );
+            let text = line_text(&line);
+            assert!(
+                text.width() <= width,
+                "width={width} exceeded by {text:?} (w={})",
+                text.width()
+            );
+            text
+        };
+
+        // Full row: ">  /clear        Clear transcript  [Ctrl+L]" = 3 + 12 + 2 + 16 + 10 = 43.
+        assert_eq!(render(43), ">  /clear        Clear transcript  [Ctrl+L]");
+        // Drops [shortcut], keeps aligned name column and full description.
+        assert_eq!(render(42), ">  /clear        Clear transcript");
+        // Truncates description while preserving name column alignment.
+        assert_eq!(render(25), ">  /clear        Clear t…");
+        // Drops description when name column leaves no room for it (3 + 12 + 2 = 17).
+        assert_eq!(render(17), ">  /clear");
+        // Keeps full name when name alone fits in inner_width - prefix_w.
+        assert_eq!(render(9), ">  /clear");
+        // Truncates name when name alone overflows inner_width - prefix_w.
+        assert_eq!(render(7), ">  /cl…");
+        // Prefix-only guard and zero width.
+        assert_eq!(render(3), ">  ");
+        assert_eq!(render(2), ">…");
+        assert_eq!(render(0), "");
+    }
 }

@@ -35,15 +35,15 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 
 ### Segments
 
-| Segment                              | Description                                                |
-| ------------------------------------ | ---------------------------------------------------------- |
-| `model`                              | Active model display name (or wire model identifier)       |
-| `context`                            | Context token usage with 3-tier color thresholds           |
-| `expanded`                           | Shown as `expanded` when tool call details are expanded    |
-| `status`                             | Active agent state (`thinking`, `streaming`, or tool name) |
-| `{ command = ["..."] }`              | First stdout line from an external command as one segment  |
-| `{ segment = "...", fg = ..., ... }` | Built-in segment with per-segment style overrides          |
-| `{ command = [...], fg = ..., ... }` | Command segment with per-segment style overrides           |
+| Segment                                         | Description                                                |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| `model`                                         | Active model display name (or wire model identifier)       |
+| `context`                                       | Context token usage with 3-tier color thresholds           |
+| `expanded`                                      | Shown as `expanded` when tool call details are expanded    |
+| `status`                                        | Active agent state (`thinking`, `streaming`, or tool name) |
+| `{ command = ["..."] }`                         | First stdout line from an external command as one segment  |
+| `{ segment = "...", fg = ..., priority = ... }` | Built-in segment with optional style or priority overrides |
+| `{ command = [...], fg = ..., priority = ... }` | Command segment with optional style or priority overrides  |
 
 ```toml
 [statusline]
@@ -52,7 +52,7 @@ style = "pill"
 left = [
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7" },
   "context",
-  { command = ["git", "branch", "--show-current"], bg = "#a6e3a1" },
+  { command = ["git", "branch", "--show-current"], bg = "#a6e3a1", priority = 80 },
 ]
 right = ["expanded", "status"]
 
@@ -77,6 +77,20 @@ Segment styles resolve in three layers, from highest to lowest priority:
 3. **Layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
+
+### Narrow-Terminal Priority
+
+Each segment table accepts an optional signed integer `priority` field (`{ segment = "...", priority = ... }` or `{ command = [...], priority = ... }`) that controls which segments stay visible as the terminal narrows. Higher values stay visible longer. When `priority` is omitted, each segment kind uses a default priority:
+
+| Segment    | Default priority |
+| ---------- | ---------------- |
+| `model`    | `100`            |
+| `status`   | `60`             |
+| `context`  | `50`             |
+| `command`  | `40`             |
+| `expanded` | `10`             |
+
+Separators, the gap between `left` and `right`, and `pill` or `powerline` chrome are preserved when fitting a row to the terminal width. When a row overflows, whole segments are hidden across both `left` and `right` starting from the lowest `priority`, breaking ties by hiding `right` before `left` and then rightmost first. Only a sole remaining segment is truncated with an ellipsis to fit, or cleared if even its surrounding chrome does not fit in the available width.
 
 ## One-Shot External Command Mode
 

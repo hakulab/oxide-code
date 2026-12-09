@@ -13,12 +13,12 @@ commands).
 ╭ Command Palette ─╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
-│ >  /clear  Clea… │
+│ >  /clear        │
 │    /clear-screen │
-│    /compact  Co… │
-│    /copy  Copy … │
-│    /export  Exp… │
-│    /fork  Fork … │
+│    /compact      │
+│    /copy         │
+│    /export       │
+│    /fork         │
 ╰──────────────────╯
 ────────────────────
 ❯ Ask anything...

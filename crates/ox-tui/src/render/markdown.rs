@@ -213,7 +213,7 @@ impl<'a> MarkdownRenderer<'a> {
             base_style: opts.base_style,
             first_prefix: opts.first_prefix,
             width: opts.width,
-            rule_width: opts.width.map(|w| usize::from(w).clamp(12, 60)),
+            rule_width: opts.width.map(|w| usize::from(w).clamp(1, 60)),
             ascii: opts.ascii,
             out: Vec::new(),
             current_spans: Vec::new(),

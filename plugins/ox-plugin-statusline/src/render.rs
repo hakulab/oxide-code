@@ -4,6 +4,7 @@ mod pill;
 mod plain;
 mod powerline;
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
@@ -14,8 +15,6 @@ use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentRef,
 };
 use crate::protocol::{ResolvedTheme, StatusLineInput, StatusLineOutput};
-
-const MIN_TRUNCATED_LABEL_WIDTH: usize = 4;
 
 /// Stateful statusline engine owning the shared [`CommandCache`].
 #[derive(Debug, Clone, Default)]
@@ -128,8 +127,7 @@ struct RightAlignOpts {
 struct SegmentSlot<T> {
     label: String,
     overhead: usize,
-    can_truncate: bool,
-    drop_priority: u8,
+    priority: i32,
     payload: T,
 }
 
@@ -139,21 +137,6 @@ struct FitBudget {
     sep_width: usize,
     min_gap: usize,
     ascii: bool,
-}
-
-fn segment_can_truncate(segment: &StatusSegment) -> bool {
-    matches!(
-        segment.kind_ref(),
-        StatusSegmentRef::Model | StatusSegmentRef::Command(_)
-    )
-}
-
-fn segment_drop_priority(segment: &StatusSegment) -> u8 {
-    match segment.kind_ref() {
-        StatusSegmentRef::Model => 0,
-        StatusSegmentRef::Context | StatusSegmentRef::Status | StatusSegmentRef::Command(_) => 1,
-        StatusSegmentRef::Expanded => 2,
-    }
 }
 
 fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
@@ -278,76 +261,38 @@ fn fit_status_segments<T>(
         right.clear();
         return;
     }
-    if combined_width(left, right, budget) <= budget.available {
-        return;
-    }
 
-    while combined_width(left, right, budget) > budget.available && !right.is_empty() {
-        if left.is_empty() && right.len() == 1 {
-            break;
-        }
-        if let Some((drop_idx, _)) = right
+    while left.len() + right.len() > 1 && combined_width(left, right, budget) > budget.available {
+        let drop_target = left
             .iter()
             .enumerate()
-            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
-        {
-            right.remove(drop_idx);
+            .map(|(idx, slot)| (true, idx, slot.priority))
+            .chain(
+                right
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, slot)| (false, idx, slot.priority)),
+            )
+            .min_by_key(|&(is_left, idx, priority)| (priority, is_left, Reverse(idx)));
+
+        match drop_target {
+            Some((true, idx, _)) => {
+                left.remove(idx);
+            }
+            Some((false, idx, _)) => {
+                right.remove(idx);
+            }
+            None => break,
         }
     }
 
-    if combined_width(left, right, budget) <= budget.available {
-        return;
-    }
-
-    let primary = if left.is_empty() { right } else { left };
-
-    while primary.len() > 1 {
-        let current = group_width(primary, budget.sep_width);
-        if current <= budget.available {
-            return;
-        }
-        let total_reducible: usize = primary
-            .iter()
-            .filter(|slot| slot.can_truncate)
-            .map(|slot| slot.label.width().saturating_sub(MIN_TRUNCATED_LABEL_WIDTH))
-            .sum();
-        if current.saturating_sub(total_reducible) <= budget.available {
-            break;
-        }
-        if let Some((drop_idx, _)) = primary
-            .iter()
-            .enumerate()
-            .max_by_key(|(idx, slot)| (slot.drop_priority, *idx))
-        {
-            primary.remove(drop_idx);
-        }
-    }
-
-    if primary.len() > 1 {
-        for idx in 0..primary.len() {
-            let current = group_width(primary, budget.sep_width);
-            if current <= budget.available {
-                return;
-            }
-            let slot = &mut primary[idx];
-            if !slot.can_truncate {
-                continue;
-            }
-            let label_w = slot.label.width();
-            if label_w <= MIN_TRUNCATED_LABEL_WIDTH {
-                continue;
-            }
-            let overflow = current - budget.available;
-            let reducible = label_w - MIN_TRUNCATED_LABEL_WIDTH;
-            let target = label_w - overflow.min(reducible);
-            slot.label = truncate_to_width(&slot.label, target, budget.ascii);
-        }
-    } else if primary.len() == 1 && group_width(primary, budget.sep_width) > budget.available {
-        if primary[0].overhead >= budget.available {
-            primary.clear();
+    let last = if left.is_empty() { right } else { left };
+    if last.len() == 1 && group_width(last, budget.sep_width) > budget.available {
+        if last[0].overhead >= budget.available {
+            last.clear();
         } else {
-            let max_label = budget.available - primary[0].overhead;
-            primary[0].label = truncate_to_width(&primary[0].label, max_label, budget.ascii);
+            let max_label = budget.available - last[0].overhead;
+            last[0].label = truncate_to_width(&last[0].label, max_label, budget.ascii);
         }
     }
 }
@@ -623,18 +568,211 @@ mod tests {
     }
 
     #[test]
-    fn narrow_width_drops_expanded_then_truncates_model() {
-        let cfg = StatusLineConfig::default();
-        let mut input = sample_input();
-        input.model.display_name = Some("claude-sonnet-4-5-very-long-name".to_owned());
-        input.width = 24;
+    fn narrow_width_hides_whole_segments_in_default_priority_order() {
+        let cmd = vec!["git".to_owned(), "branch".to_owned()];
+        let mut outputs = BTreeMap::new();
+        outputs.insert(cmd.clone(), "main".to_owned());
 
-        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
-        let plain = strip_ansi(&line);
-        assert!(plain.width() <= 24, "exceeded width 24: {plain:?}");
-        assert!(!plain.contains("expanded"));
-        assert!(plain.contains("21%"));
-        assert!(plain.contains('…'));
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::Model,
+                StatusSegment::Status,
+                StatusSegment::Context,
+                StatusSegment::Command(cmd),
+            ],
+            vec![StatusSegment::Expanded],
+        )
+        .with_style(StatusLineStyle::Plain);
+
+        let mut input = sample_input();
+        input.model.display_name = Some("Sonnet 4.5".to_owned());
+        input.status = "tool:bash".to_owned();
+
+        let render_at = |width: u16| -> String {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            plain
+        };
+
+        // All 5 segments fit: " Sonnet 4.5 · bash · Ctx: 21% · main  expanded " = 47 cols.
+        let full = render_at(47);
+        assert!(full.contains("Sonnet 4.5"));
+        assert!(full.contains("bash"));
+        assert!(full.contains("Ctx: 21%"));
+        assert!(full.contains("main"));
+        assert!(full.contains("expanded"));
+
+        // 1. Expanded (10) hides first.
+        let no_expanded = render_at(46);
+        assert!(!no_expanded.contains("expanded"));
+        assert!(no_expanded.contains("main"));
+        assert!(no_expanded.contains("Ctx: 21%"));
+        assert!(no_expanded.contains("bash"));
+        assert!(no_expanded.contains("Sonnet 4.5"));
+
+        // 2. Command (40) hides next (" Sonnet 4.5 · bash · Ctx: 21% · main " = 37 cols).
+        let no_command = render_at(36);
+        assert!(!no_command.contains("main"));
+        assert!(no_command.contains("Ctx: 21%"));
+        assert!(no_command.contains("bash"));
+        assert!(no_command.contains("Sonnet 4.5"));
+
+        // 3. Context (50) hides next (" Sonnet 4.5 · bash · Ctx: 21% " = 30 cols).
+        let no_context = render_at(29);
+        assert!(!no_context.contains("Ctx: 21%"));
+        assert!(no_context.contains("bash"));
+        assert!(no_context.contains("Sonnet 4.5"));
+
+        // 4. Status (60) hides next (" Sonnet 4.5 · bash " = 19 cols).
+        let model_only = render_at(18);
+        assert!(!model_only.contains("bash"));
+        assert!(model_only.contains("Sonnet 4.5"));
+        assert!(!model_only.contains('…'));
+
+        // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Sonnet 4.5 " = 12 cols).
+        let truncated = render_at(10);
+        assert!(truncated.contains('…'));
+        assert!(truncated.trim().starts_with("Sonnet"));
+    }
+
+    #[test]
+    fn custom_priority_overrides_defaults_and_crosses_sides() {
+        let cmd = vec!["git".to_owned(), "branch".to_owned()];
+        let mut outputs = BTreeMap::new();
+        outputs.insert(cmd.clone(), "feat".to_owned());
+
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::Model, StatusSegment::Context],
+            vec![
+                StatusSegment::Command(cmd).with_priority(80),
+                StatusSegment::Expanded.with_priority(120),
+            ],
+        )
+        .with_style(StatusLineStyle::Plain);
+
+        let mut input = sample_input();
+        input.model.display_name = Some("Sonnet".to_owned());
+
+        let render_at = |width: u16| -> String {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            plain
+        };
+
+        // Full: " Sonnet · Ctx: 21%  feat · expanded " = 36 cols.
+        let full = render_at(36);
+        assert!(full.contains("Sonnet"));
+        assert!(full.contains("Ctx: 21%"));
+        assert!(full.contains("feat"));
+        assert!(full.contains("expanded"));
+
+        // Context (50, left) hides before right-side Command (80) and Expanded (120).
+        let no_context = render_at(35);
+        assert!(!no_context.contains("Ctx: 21%"));
+        assert!(no_context.contains("Sonnet"));
+        assert!(no_context.contains("feat"));
+        assert!(no_context.contains("expanded"));
+
+        // Command (80, right) hides next (" Sonnet  feat · expanded " = 25 cols).
+        let model_and_expanded = render_at(24);
+        assert!(!model_and_expanded.contains("feat"));
+        assert!(model_and_expanded.contains("Sonnet"));
+        assert!(model_and_expanded.contains("expanded"));
+
+        // Model (100, left) hides before Expanded (120, right) (" Sonnet  expanded " = 18 cols).
+        let expanded_only = render_at(17);
+        assert!(!expanded_only.contains("Sonnet"));
+        assert!(expanded_only.contains("expanded"));
+    }
+
+    #[test]
+    fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
+        let cmd_a = vec!["a".to_owned()];
+        let cmd_b = vec!["b".to_owned()];
+        let cmd_c = vec!["c".to_owned()];
+        let cmd_d = vec!["d".to_owned()];
+        let mut outputs = BTreeMap::new();
+        outputs.insert(cmd_a.clone(), "AAAA".to_owned());
+        outputs.insert(cmd_b.clone(), "BBBB".to_owned());
+        outputs.insert(cmd_c.clone(), "CCCC".to_owned());
+        outputs.insert(cmd_d.clone(), "DDDD".to_owned());
+
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::Command(cmd_a).with_priority(50),
+                StatusSegment::Command(cmd_b).with_priority(50),
+            ],
+            vec![
+                StatusSegment::Command(cmd_c).with_priority(50),
+                StatusSegment::Command(cmd_d).with_priority(50),
+            ],
+        )
+        .with_style(StatusLineStyle::Plain);
+
+        let input = sample_input();
+        let render_at = |width: u16| -> String {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            plain
+        };
+
+        // Full: " AAAA · BBBB  CCCC · DDDD " = 26 cols.
+        let full = render_at(26);
+        assert!(full.contains("AAAA") && full.contains("BBBB"));
+        assert!(full.contains("CCCC") && full.contains("DDDD"));
+
+        // Rightmost on right (DDDD) hides first.
+        let drop_d = render_at(25);
+        assert!(drop_d.contains("AAAA") && drop_d.contains("BBBB") && drop_d.contains("CCCC"));
+        assert!(!drop_d.contains("DDDD"));
+
+        // Remaining on right (CCCC) hides second (" AAAA · BBBB  CCCC " = 19 cols).
+        let drop_c = render_at(18);
+        assert!(drop_c.contains("AAAA") && drop_c.contains("BBBB"));
+        assert!(!drop_c.contains("CCCC"));
+
+        // Rightmost on left (BBBB) hides third (" AAAA · BBBB " = 13 cols).
+        let drop_b = render_at(12);
+        assert!(drop_b.contains("AAAA"));
+        assert!(!drop_b.contains("BBBB"));
+    }
+
+    #[test]
+    fn tiny_widths_never_exceed_budget_across_styles() {
+        let outputs = BTreeMap::new();
+        for style in [
+            StatusLineStyle::Plain,
+            StatusLineStyle::Pill,
+            StatusLineStyle::Powerline,
+        ] {
+            let cfg = StatusLineConfig::default().with_style(style);
+            for ascii in [false, true] {
+                for width in 0..=4_u16 {
+                    let mut input = sample_input();
+                    input.width = width;
+                    input.glyphs.ascii = ascii;
+                    let plain = strip_ansi(&render_statusline_line(&cfg, &input, &outputs));
+                    assert!(
+                        plain.width() <= usize::from(width),
+                        "style={style:?} ascii={ascii} width={width} produced {plain:?} (w={})",
+                        plain.width()
+                    );
+                    if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline) {
+                        assert_eq!(
+                            plain.width(),
+                            usize::from(width),
+                            "style={style:?} ascii={ascii} width={width} should pad to full row: {plain:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

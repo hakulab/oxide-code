@@ -5,8 +5,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::{
     FitBudget, ParsedStatus, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
     context_tier_style, fit_status_segments, format_tokens_k, has_explicit_color, pad_to_width,
-    parse_command_output, render_label_spans, resolved_segment_override, segment_can_truncate,
-    segment_drop_priority,
+    parse_command_output, render_label_spans, resolved_segment_override,
 };
 use crate::color::{Modifiers, Style, StyledSpan};
 use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentRef};
@@ -86,8 +85,7 @@ fn collect_plain_slots(
             Some(SegmentSlot {
                 label,
                 overhead: 0,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
+                priority: segment.effective_priority(),
                 payload,
             })
         })
