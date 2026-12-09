@@ -1,9 +1,11 @@
 //! NDJSON stdio and Unix domain socket transport loops for [`McpBridge`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, reject_socket_shutdown};
+use ox_jsonrpc::unix::{
+    SocketGuard, bind_private_unix_listener, reject_socket_shutdown, verify_peer_uid,
+};
 use ox_jsonrpc::{DispatchAction, serve_ndjson};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, oneshot};
@@ -51,7 +53,7 @@ where
 {
     let bridge = Arc::new(Mutex::new(McpBridge::new(config)));
     let socket_server = match listen_path {
-        Some(path) => Some(UnixSocketServer::start(path, Arc::clone(&bridge), ready).await?),
+        Some(path) => Some(UnixSocketServer::start(&path, Arc::clone(&bridge), ready)?),
         None => None,
     };
 
@@ -97,12 +99,12 @@ struct UnixSocketServer {
 }
 
 impl UnixSocketServer {
-    async fn start(
-        path: PathBuf,
+    fn start(
+        path: &Path,
         bridge: Arc<Mutex<McpBridge>>,
         ready: Option<oneshot::Sender<()>>,
     ) -> std::io::Result<Self> {
-        let (listener, guard) = bind_private_unix_listener(&path).await?;
+        let (listener, guard) = bind_private_unix_listener(path)?;
         if let Some(tx) = ready {
             _ = tx.send(());
         }
@@ -114,6 +116,10 @@ impl UnixSocketServer {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
+                if verify_peer_uid(&stream).is_err() {
+                    drop(stream);
+                    continue;
+                }
                 let conn_bridge = Arc::clone(&bridge);
                 let mut tasks = accept_tasks.lock().await;
                 while tasks.try_join_next().is_some() {}

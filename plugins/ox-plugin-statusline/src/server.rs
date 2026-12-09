@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{bind_private_unix_listener, is_socket_live, reject_socket_shutdown};
+use ox_jsonrpc::unix::{bind_private_unix_listener, reject_socket_shutdown, verify_peer_uid};
 use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, serve_ndjson};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -48,15 +48,10 @@ async fn serve_socket_with_ready(
     engine: Arc<StatuslineEngine>,
     ready: Option<oneshot::Sender<()>>,
 ) -> io::Result<()> {
-    let (listener, _guard) = match bind_private_unix_listener(&path).await {
+    let (listener, _guard) = match bind_private_unix_listener(&path) {
         Ok(bound) => bound,
 
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::AlreadyExists | io::ErrorKind::AddrInUse
-            ) && is_socket_live(&path).await =>
-        {
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
             if let Some(tx) = ready {
                 _ = tx.send(());
             }
@@ -83,6 +78,10 @@ async fn serve_socket_with_ready(
                     let Ok((stream, _)) = accepted else {
                         break;
                     };
+                    if verify_peer_uid(&stream).is_err() {
+                        drop(stream);
+                        continue;
+                    }
                     spawn_client(
                         &mut tasks,
                         stream,
@@ -103,6 +102,10 @@ async fn serve_socket_with_ready(
                     let Ok((stream, _)) = accepted else {
                         break;
                     };
+                    if verify_peer_uid(&stream).is_err() {
+                        drop(stream);
+                        continue;
+                    }
                     spawn_client(
                         &mut tasks,
                         stream,
@@ -385,5 +388,19 @@ mod tests {
             !sock_path.exists(),
             "SocketGuard should clean up socket file"
         );
+    }
+
+    #[tokio::test]
+    async fn serve_socket_rejects_non_socket_path() {
+        let dir = tempdir().expect("tempdir");
+        let regular_file = dir.path().join("not-a-socket");
+        std::fs::write(&regular_file, b"keep").expect("write regular file");
+
+        let engine = Arc::new(StatuslineEngine::new());
+        let err = serve_socket(regular_file.clone(), Duration::from_secs(5), engine)
+            .await
+            .expect_err("non-socket path must return an error");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(regular_file.exists());
     }
 }

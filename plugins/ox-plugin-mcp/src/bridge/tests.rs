@@ -325,6 +325,40 @@ async fn serve_with_socket_refuses_to_overwrite_non_socket_file() {
 }
 
 #[tokio::test]
+async fn serve_with_socket_rejects_second_listener_on_live_socket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("mcp.sock");
+    let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
+
+    let (second_stdio, _second_client) = tokio::io::duplex(64);
+    let err = serve_with_socket(
+        second_stdio,
+        tokio::io::sink(),
+        McpConfig::default(),
+        Some(sock_path),
+    )
+    .await
+    .expect_err("second listener on live socket must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+
+    stdio_client
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
+            "#}
+            .as_bytes(),
+        )
+        .await
+        .expect("write stdio shutdown");
+    drop(stdio_client);
+
+    server_task
+        .await
+        .expect("server task")
+        .expect("serve_with_socket succeeds");
+}
+
+#[tokio::test]
 async fn serve_with_socket_sets_0600_permissions_and_removes_socket_on_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock_path = dir.path().join("mcp.sock");
