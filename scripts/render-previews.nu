@@ -133,10 +133,7 @@ def main []: nothing -> nothing {
     let demo_svg_dir = ($tmp_root | path join "demo/frames")
     let demo_png_dir = ($tmp_root | path join "demo/png")
 
-    (
-      ^cargo build
-        -p ox-plugin-statusline
-    )
+    ^cargo build -p ox-plugin-statusline
 
     with-env {OX_PREVIEW_TMP_DIR: $tmp_root} {
       (
