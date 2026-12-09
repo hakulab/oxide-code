@@ -320,6 +320,8 @@ fn attach_chat_session(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use indoc::{formatdoc, indoc};
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
@@ -430,32 +432,13 @@ mod tests {
         let dir = TempDir::new().expect("create temp dir");
         let prompt_marker = dir.path().join("prompt-queried");
         let shutdown_marker = dir.path().join("plugin-shutdown");
-        let script_path = dir.path().join("mock-plugin.sh");
-        let prompt_path = prompt_marker.display();
-        let shutdown_path = shutdown_marker.display();
-        let plugin_script = formatdoc! {r#"
-            #!/bin/sh
-            while IFS= read -r line; do
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"chat-plugin","version":"0.1.0"}}}}\n'
-                        ;;
-                    *'"method":"prompt/sections"'*)
-                        touch '{prompt_path}'
-                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"chat_sec","content":"Chat plugin prompt"}}]}}}}\n'
-                        ;;
-                    *'"method":"shutdown"'*)
-                        touch '{shutdown_path}'
-                        printf '{{"jsonrpc":"2.0","id":3,"result":{{}}}}\n'
-                        exit 0
-                        ;;
-                esac
-            done"#
-        };
-        std::fs::write(&script_path, plugin_script).expect("write mock plugin script");
+        let script_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
         let script_path_display = script_path.display();
+        let prompt_path = prompt_marker.display();
+        let shutdown_path = shutdown_marker.display();
         let cfg_toml = formatdoc! {r#"
             default_model = "fast"
 
@@ -469,7 +452,7 @@ mod tests {
 
             [[plugins]]
             name = "chat-plugin"
-            command = ["sh", "{script_path_display}"]
+            command = ["sh", "{script_path_display}", "chat_prompt_shutdown", "{prompt_path}", "{shutdown_path}"]
             timeout_ms = 5000"#
         };
         tokio::fs::write(cfg_file.path(), cfg_toml)

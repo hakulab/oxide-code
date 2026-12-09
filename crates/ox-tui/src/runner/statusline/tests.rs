@@ -1,9 +1,7 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use indoc::indoc;
 use ox_jsonrpc::{Response, read_line, write_message};
 use serde_json::json;
 use tempfile::TempDir;
@@ -18,13 +16,6 @@ use super::{
 use crate::app::App;
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::line_text;
-
-fn write_executable_script(dir: &TempDir, name: &str, body: &str) -> PathBuf {
-    let path = dir.path().join(name);
-    fs::write(&path, body).expect("write mock script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
-    path
-}
 
 #[test]
 fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
@@ -250,16 +241,8 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     assert!(none.is_none());
     assert!(missing);
 
-    let stdio_script = write_executable_script(
-        &dir,
-        "mock-statusline",
-        indoc! {r#"
-            #!/bin/sh
-            if [ "$1" = "--socket" ]; then exit 1; fi
-            read line
-            printf '{"jsonrpc":"2.0","id":1,"result":{"lines":["from-stdio"]}}\n'
-        "#},
-    );
+    let stdio_script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_statusline.sh");
 
     let mut missing_flag = false;
     let mut fallback = connect_transport_with(

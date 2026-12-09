@@ -270,6 +270,7 @@ fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) ->
 
 #[cfg(test)]
 mod tests {
+    use indoc::formatdoc;
     use serde_json::json;
     use tempfile::tempdir;
 
@@ -344,15 +345,13 @@ mod tests {
         let tool = BashTool;
         let sentinel = "UNIQUE_STDERR_TAIL_SENTINEL_98765";
 
+        let command = formatdoc! {r#"
+            awk 'BEGIN {{ for (i = 0; i < 9000; i++) printf "0123456789\n" }}' >&2
+            printf '{sentinel}\n' >&2
+            exit 1"#
+        };
         let out = tool
-            .execute(
-                &ctx,
-                json!({
-                    "command": format!(
-                        "awk 'BEGIN {{ for (i = 0; i < 9000; i++) printf \"0123456789\\n\" }}' >&2; printf '{sentinel}\\n' >&2; exit 1"
-                    )
-                }),
-            )
+            .execute(&ctx, json!({ "command": command }))
             .await
             .unwrap();
 

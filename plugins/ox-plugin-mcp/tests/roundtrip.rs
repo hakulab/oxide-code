@@ -1,5 +1,6 @@
 //! End-to-end integration tests for the `ox-plugin-mcp` binary.
 
+use std::path::Path;
 use std::process::Stdio;
 
 use indoc::indoc;
@@ -9,18 +10,6 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::Command;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const MOCK_STDIO_SCRIPT: &str = indoc! {r#"
-    while IFS= read -r line; do
-      if printf '%s' "$line" | grep -q '"method":"initialize"'; then
-        printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock-stdio","version":"0.1.0"}}}\n'
-      elif printf '%s' "$line" | grep -q '"method":"tools/list"'; then
-        printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","description":"Echo text","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}\n'
-      elif printf '%s' "$line" | grep -q '"method":"tools/call"'; then
-        printf '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"stdio-ok"}],"isError":false}}\n'
-      fi
-    done
-"#};
 
 async fn start_mock_http_server() -> MockServer {
     let http_server = MockServer::start().await;
@@ -81,8 +70,7 @@ async fn start_mock_http_server() -> MockServer {
 async fn binary_bridges_stdio_and_http_mcp_servers() {
     let http_server = start_mock_http_server().await;
 
-    let script_file = NamedTempFile::with_suffix(".sh").expect("temp script");
-    std::fs::write(script_file.path(), MOCK_STDIO_SCRIPT).expect("write script");
+    let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.sh");
 
     let config_file = NamedTempFile::with_suffix(".toml").expect("temp config");
     std::fs::write(
@@ -90,12 +78,12 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
         format!(
             indoc! {r#"
                 [servers.local]
-                command = ["sh", "{script}"]
+                command = ["sh", "{script}", "echo"]
 
                 [servers.remote]
                 url = "{url}"
             "#},
-            script = script_file.path().display(),
+            script = script_path.display(),
             url = http_server.uri(),
         ),
     )
