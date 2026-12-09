@@ -2,7 +2,6 @@
 
 use std::env;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -451,23 +450,7 @@ fn resolve_socket_path_from(
 }
 
 fn current_uid() -> String {
-    if let Ok(meta) = std::fs::metadata("/proc/self") {
-        return meta.uid().to_string();
-    }
-    if let Ok(uid) = env::var("UID")
-        && !uid.is_empty()
-    {
-        return uid;
-    }
-    if let Ok(output) = std::process::Command::new("id").arg("-u").output()
-        && output.status.success()
-    {
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if !text.is_empty() {
-            return text;
-        }
-    }
-    "0".to_owned()
+    rustix::process::getuid().as_raw().to_string()
 }
 
 #[cfg(test)]
