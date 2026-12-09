@@ -3,7 +3,9 @@ use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
-use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, type_text};
+use super::{
+    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, type_text,
+};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, GlyphFrames, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
@@ -22,7 +24,7 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
     });
     app.set_turn_started_at(None);
 
-    assert_snapshot!("transcript_running", render_snapshot(&app, 90, 16));
+    let running = render_snapshot(&app, 90, 16);
 
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
@@ -48,11 +50,17 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         messages: Vec::new(),
     });
 
-    assert_snapshot!("transcript_compact", render_snapshot(&app, 90, 24));
+    let compact = render_snapshot(&app, 90, 24);
 
     // Toggle Ctrl+O to expand tool arguments and full output
     app.handle_key(ctrl('o'));
-    assert_snapshot!("transcript_expanded", render_snapshot(&app, 90, 28));
+    let expanded = render_snapshot(&app, 90, 28);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("running", running),
+        ("compact", compact),
+        ("expanded", expanded),
+    ]));
 }
 
 #[test]
@@ -94,15 +102,21 @@ fn render_displays_hidden_turns_divider_after_clear_screen() {
 
     // Default keeps 2 turns, hiding 1 earlier turn.
     app.clear_screen(None);
-    assert_snapshot!("hidden_turns_one", render_snapshot(&app, 80, 16));
+    let one = render_snapshot(&app, 80, 16);
 
     // Keeping 1 turn hides 2 earlier turns (plural label).
     app.clear_screen(Some(1));
-    assert_snapshot!("hidden_turns_two", render_snapshot(&app, 80, 16));
+    let two = render_snapshot(&app, 80, 16);
 
     // Keeping 0 turns still renders the divider instead of the empty placeholder.
     app.clear_screen(Some(0));
-    assert_snapshot!("hidden_turns_all", render_snapshot(&app, 80, 16));
+    let all = render_snapshot(&app, 80, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("one", one),
+        ("two", two),
+        ("all", all),
+    ]));
 }
 
 #[test]
@@ -136,7 +150,7 @@ fn render_message_styles_cover_all_variants() {
         ("box", MessageStyle::Box),
     ];
 
-    for (name, style) in cases {
+    let sections = cases.into_iter().map(|(name, style)| {
         let mut cfg = TuiConfig::default();
         cfg.chrome.message_style = style;
 
@@ -150,11 +164,10 @@ fn render_message_styles_cover_all_variants() {
             messages: Vec::new(),
         });
 
-        assert_snapshot!(
-            format!("message_style_{name}"),
-            render_snapshot(&app, 80, 22)
-        );
-    }
+        (name, render_snapshot(&app, 80, 22))
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]
@@ -166,7 +179,7 @@ fn render_tool_styles_cover_compact_and_card_states() {
         ("card_expanded", ToolStyle::Card, true),
     ];
 
-    for (name, tool_style, expanded) in cases {
+    let sections = cases.into_iter().map(|(name, tool_style, expanded)| {
         let mut cfg = TuiConfig::default();
         cfg.chrome.tool_style = tool_style;
 
@@ -204,8 +217,10 @@ fn render_tool_styles_cover_compact_and_card_states() {
         }
         app.set_turn_started_at(None);
 
-        assert_snapshot!(format!("tool_style_{name}"), render_snapshot(&app, 80, 32));
-    }
+        (name, render_snapshot(&app, 80, 32))
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]
@@ -216,7 +231,7 @@ fn render_density_and_dividers_control_entry_spacing() {
         ("normal_dividers", Density::Normal, true),
     ];
 
-    for (name, density, show_dividers) in cases {
+    let sections = cases.into_iter().map(|(name, density, show_dividers)| {
         let mut cfg = TuiConfig::default();
         cfg.chrome.density = density;
         cfg.chrome.show_dividers = show_dividers;
@@ -230,8 +245,10 @@ fn render_density_and_dividers_control_entry_spacing() {
             messages: Vec::new(),
         });
 
-        assert_snapshot!(format!("density_{name}"), render_snapshot(&app, 60, 14));
-    }
+        (name, render_snapshot(&app, 60, 14))
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]
@@ -278,26 +295,29 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
         ),
     ];
 
-    for (name, message_style, thinking) in cases {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.message_style = message_style;
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        app.submit_user_message("inspect workspace".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
-        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-        app.set_turn_started_at(None);
+    let sections = cases
+        .into_iter()
+        .flat_map(|(name, message_style, thinking)| {
+            let mut cfg = TuiConfig::default();
+            cfg.chrome.message_style = message_style;
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.submit_user_message("inspect workspace".into(), Vec::new());
+            app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
+            app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+            app.set_turn_started_at(None);
 
-        assert_snapshot!(
-            format!("thinking_{name}_collapsed"),
-            render_snapshot(&app, 80, 16)
-        );
+            let collapsed = render_snapshot(&app, 80, 16);
 
-        app.handle_key(ctrl('o'));
-        assert_snapshot!(
-            format!("thinking_{name}_expanded"),
-            render_snapshot(&app, 80, 18)
-        );
-    }
+            app.handle_key(ctrl('o'));
+            let expanded = render_snapshot(&app, 80, 18);
+
+            [
+                (format!("{name}_collapsed"), collapsed),
+                (format!("{name}_expanded"), expanded),
+            ]
+        });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]

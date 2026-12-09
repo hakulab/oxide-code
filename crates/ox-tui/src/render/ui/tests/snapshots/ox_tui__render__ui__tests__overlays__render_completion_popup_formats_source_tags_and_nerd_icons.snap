@@ -1,0 +1,81 @@
+---
+source: crates/ox-tui/src/render/ui/tests/overlays.rs
+expression: render_snapshot_matrix(sections)
+---
+=== homogeneous_tags ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> @src/main.rs  Entry point
+  @src/lib.rs   Library root
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== distinct_tag_past_window ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> [cmd] /cmd-0  Command 0
+  [cmd] /cmd-1  Command 1
+  [cmd] /cmd-2  Command 2
+  [cmd] /cmd-3  Command 3
+  [cmd] /cmd-4  Command 4
+  [cmd] /cmd-5  Command 5
+  [cmd] /cmd-6  Command 6
+  [cmd] /cmd-7  Command 7
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== nerd_icons ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>  /help    Show help
+   /review  Code review skill
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────

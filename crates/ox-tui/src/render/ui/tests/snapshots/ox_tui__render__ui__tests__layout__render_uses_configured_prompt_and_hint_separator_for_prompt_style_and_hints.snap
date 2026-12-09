@@ -1,0 +1,31 @@
+---
+source: crates/ox-tui/src/render/ui/tests/layout.rs
+expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"ascii\", ascii_screen),])"
+---
+=== default ===
+>> line one
+   line two
+
+
+
+
+
+⣾ Thinking...
+──────────────────────────────────────────────────────────────────────────────────────────
+>> Working...
+──────────────────────────────────────────────────────────────────────────────────────────
+Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
+
+=== ascii ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+------------------------------------------------------------------------------------------
+> Ask anything... (/help)
+------------------------------------------------------------------------------------------
+Enter send | Shift+Enter newline | Ctrl+O expand | /help | Ctrl+C quit

@@ -2,7 +2,10 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
+use super::{
+    key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
+    type_text,
+};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
@@ -30,19 +33,23 @@ fn render_displays_inline_overlays_between_transcript_and_input() {
         "Model",
         vec!["gemini-4-hydrogen".into(), "gpt-6.2".into()],
     ));
-    assert_snapshot!("inline_overlay_select", render_snapshot(&app, 90, 16));
+    let select = render_snapshot(&app, 90, 16);
 
     type_text(&mut app, "gpt");
-    assert_snapshot!(
-        "inline_overlay_select_filtered",
-        render_snapshot(&app, 90, 16)
-    );
+    let select_filtered = render_snapshot(&app, 90, 16);
 
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-    assert_snapshot!("inline_overlay_confirm", render_snapshot(&app, 90, 16));
+    let confirm = render_snapshot(&app, 90, 16);
 
     app.open_overlay(Overlay::input("Tag"));
-    assert_snapshot!("inline_overlay_input", render_snapshot(&app, 90, 16));
+    let input = render_snapshot(&app, 90, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("select", select),
+        ("select_filtered", select_filtered),
+        ("confirm", confirm),
+        ("input", input),
+    ]));
 }
 
 #[test]
@@ -115,10 +122,15 @@ fn render_palette_overlay_and_markdown_help_entry() {
     assert!(help_rendered.contains("Keybindings"));
 
     app.open_palette();
-    assert_snapshot!("palette_default", render_snapshot(&app, 90, 24));
+    let default_screen = render_snapshot(&app, 90, 24);
 
     type_text(&mut app, "zzzz-no-match");
-    assert_snapshot!("palette_empty_filter", render_snapshot(&app, 90, 24));
+    let empty_filter = render_snapshot(&app, 90, 24);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("default", default_screen),
+        ("empty_filter", empty_filter),
+    ]));
 }
 
 #[test]
@@ -241,7 +253,7 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
         },
     ];
 
-    for case in cases {
+    let sections = cases.into_iter().map(|case| {
         let mut cfg = TuiConfig::default();
         if case.nerd {
             cfg.glyphs.search = "\u{f002}".to_owned();
@@ -256,11 +268,10 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
             selected: 0,
         }));
 
-        assert_snapshot!(
-            format!("completion_{}", case.name),
-            render_snapshot(&app, 100, 24)
-        );
-    }
+        (case.name, render_snapshot(&app, 100, 24))
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]

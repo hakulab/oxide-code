@@ -1,0 +1,39 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: "render_snapshot_matrix([(\"turn_2\", turn_2), (\"turn_1\", turn_1),])"
+---
+=== turn_2 ===
+❯ first prompt
+
+first answer
+
+❯ second prompt
+
+second answer
+
+
+
+
+
+
+
+
+Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc cancel
+
+=== turn_1 ===
+❯ first prompt
+
+first answer
+
+❯ second prompt
+
+second answer
+
+
+
+
+
+
+
+
+Rewind [turn 1/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc cancel

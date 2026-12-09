@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::agent::AgentEvent;
 
-use super::{key, render_snapshot, render_to_string, type_text};
+use super::{key, render_snapshot, render_snapshot_matrix, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
@@ -82,12 +82,12 @@ fn open_narrow_resume_app() -> App {
 fn narrow_resume_fits_search_bar_session_list_and_footer_across_widths() {
     let app = open_narrow_resume_app();
 
-    for width in [100_u16, 80, 60, 50, 40, 20] {
-        assert_snapshot!(
-            format!("narrow_resume_w{width}"),
-            render_snapshot(&app, width, 12)
-        );
-    }
+    let matrix = render_snapshot_matrix(
+        [100_u16, 80, 60, 50, 40, 20]
+            .into_iter()
+            .map(|width| (format!("width {width}"), render_snapshot(&app, width, 12))),
+    );
+    assert_snapshot!(matrix);
 
     for tiny in [0_u16, 1, 2] {
         _ = render_to_string(&app, tiny, 8);
@@ -214,22 +214,21 @@ fn narrow_overlays_and_completion_popup_truncate_gracefully() {
         selected: 0,
     }));
 
-    for (name, app, height) in [
+    let surfaces = [
         ("select", &select_app, 16_u16),
         ("confirm", &confirm_app, 16),
         ("palette", &palette_app, 20),
         ("completion", &comp_app, 16),
-    ] {
-        let frames = widths
-            .into_iter()
-            .map(|width| {
-                let frame = render_snapshot(app, width, height);
-                format!("=== width {width} ===\n{frame}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_snapshot!(format!("narrow_overlay_{name}"), frames);
-    }
+    ];
+    let matrix = render_snapshot_matrix(surfaces.into_iter().flat_map(|(name, app, height)| {
+        widths.into_iter().map(move |width| {
+            (
+                format!("{name} width {width}"),
+                render_snapshot(app, width, height),
+            )
+        })
+    }));
+    assert_snapshot!(matrix);
 
     for tiny in [0_u16, 1, 2, 5] {
         let mut app = App::new("gemini-4-hydrogen");
