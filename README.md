@@ -34,7 +34,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Open, reproducible configuration and package ecosystem**
 
   - Layered, read-only declarative TOML configuration across `config.toml`, `config.d/*.toml`, per-kind drop-in directories, and CLI overrides.
-  - Shareable `package_roots` bundling themes, skills, hooks, plugins, and prompts for Nix and Home Manager setups.
+  - Shareable `package_roots` bundling reusable declarative configuration and resources for Nix and Home Manager setups (see [Package Roots](docs/reference/core/configuration.md#package-roots)).
 
 - **Provider-agnostic multi-wire client and model catalog**
 
@@ -43,8 +43,8 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 
 - **Composable, declarative TUI**
 
-  - Mix TOML color palettes with glyph and layout presets (`default`, `nerd`, `ascii`, `compact`).
-  - Out-of-process statusline (`ox-plugin-statusline`) running as a shared Unix-socket daemon across concurrent TUI sessions with `pill`, `plain`, and `powerline` styles and custom command segments.
+  - Mix TOML color palettes ([Themes](docs/reference/tui/themes.md)) with composable glyph and layout presets ([TUI](docs/reference/tui/tui.md)).
+  - Out-of-process statusline (`ox-plugin-statusline`) running as a shared Unix-socket daemon across concurrent TUI sessions with configurable layout styles and custom command segments (see [Statusline](docs/reference/tui/statusline.md)).
 
 - **Native ACP and headless modes**
 

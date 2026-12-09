@@ -1,9 +1,19 @@
 ---
 title: Project Trust
-description: Per-repository trust approval store guarding project-local hooks, plugins, and commands.
+description: Per-repository trust approval store guarding project-local workspace resources.
 ---
 
-Project-local hooks, plugins, and commands can execute arbitrary code when `ox` opens a repository. The project trust store records user-approved project roots so untrusted repositories cannot run project-local extensions automatically.
+Project-local workspace files can alter agent behavior or launch external MCP servers when `ox` opens a repository. The project trust store records user-approved project roots so untrusted repositories cannot load project-local resources automatically.
+
+## Gated Project-Local Resources
+
+When a workspace is untrusted, `ox` skips these project-local resources and uses only global user and package configuration:
+
+- **Skills**: `.agents/skills/` and `.ox/skills/` (see [Skills](../extensions/skills.md)).
+- **Local memory**: Memory directories resolved inside the working directory, such as `.ox/memory/` under `memory.mode = "local"` or a relative `[memory].dir` within the workspace (see [Memory](../extensions/memory.md)).
+- **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt](system-prompt.md)).
+- **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models](models.md)).
+- **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin](../extensions/mcp-plugin.md)).
 
 ## Storage Location
 
