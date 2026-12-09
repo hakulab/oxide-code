@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
+use super::resume::ResumeOutcome;
 use super::{App, AppAction, FullscreenMode, LastClick};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{HitTarget, ResumeFooterAction, RewindFooterAction};
@@ -62,18 +63,9 @@ impl App {
     fn handle_rewind_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
-            MouseEventKind::ScrollUp => {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_add(step));
-                    state.needs_scroll_to_selected.set(false);
-                }
-                None
-            }
-
-            MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-                    state.scroll.set(state.scroll.get().saturating_sub(step));
-                    state.needs_scroll_to_selected.set(false);
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }
@@ -85,11 +77,9 @@ impl App {
                         let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() else {
                             return None;
                         };
-                        if idx >= state.turn_count {
+                        if !state.select_turn(idx) {
                             return None;
                         }
-                        state.selected_turn = idx;
-                        state.needs_scroll_to_selected.set(false);
                         if self.is_double_click(HitTarget::RewindTurn(idx), now) {
                             return self.confirm_rewind();
                         }
@@ -137,42 +127,29 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let move_list = {
-                    let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_ref() else {
-                        return None;
-                    };
-                    if state.renaming.is_some() || state.confirm_delete.is_some() {
-                        return None;
-                    }
-                    let over_preview = self
-                        .hit_map()
-                        .borrow()
-                        .hit_test_matching(mouse.column, mouse.row, |t| {
-                            matches!(t, HitTarget::ResumePreviewPane)
-                        })
-                        .is_some();
-                    if over_preview {
-                        let current = state.preview_scroll.get();
-                        let next = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                            current.saturating_sub(step)
-                        } else {
-                            current.saturating_add(step)
-                        };
-                        state.preview_scroll.set(next);
-                        None
-                    } else {
-                        let filtered_len =
-                            state.filtered_sessions(self.session.cwd.as_deref()).len();
-                        let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                            -1
-                        } else {
-                            1
-                        };
-                        Some((delta, filtered_len))
-                    }
+                let over_preview = self
+                    .hit_map()
+                    .borrow()
+                    .hit_test_matching(mouse.column, mouse.row, |t| {
+                        matches!(t, HitTarget::ResumePreviewPane)
+                    })
+                    .is_some();
+                let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
+                    return None;
                 };
-                if let Some((delta, filtered_len)) = move_list {
-                    self.move_resume_selection(delta, filtered_len);
+                if state.renaming.is_some() || state.confirm_delete.is_some() {
+                    return None;
+                }
+                let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                if over_preview {
+                    state.scroll_preview(step, up);
+                } else {
+                    let delta = if up { -1 } else { 1 };
+                    state.move_selection(
+                        delta,
+                        self.session.cwd.as_deref(),
+                        self.session.session_store.as_ref(),
+                    );
                 }
                 None
             }
@@ -186,82 +163,77 @@ impl App {
     }
 
     fn handle_resume_click(&mut self, col: u16, row: u16, now: Instant) -> Option<AppAction> {
+        let hit = self.hit_map().borrow().hit_test(col, row);
         let cwd = self.session.cwd.as_deref();
-        let (is_renaming, is_confirm_delete, filtered_len) = match self.fullscreen.as_ref() {
-            Some(FullscreenMode::Resume(state)) => (
-                state.renaming.is_some(),
-                state.confirm_delete.is_some(),
-                state.filtered_sessions(cwd).len(),
-            ),
-            _ => return None,
+        let active_session_id = self.session.session_id.as_deref();
+        let store = self.session.session_store.as_ref();
+
+        let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
+            return None;
         };
-        if is_renaming {
+        if state.renaming.is_some() {
             return None;
         }
-        let hit = self.hit_map().borrow().hit_test(col, row);
-        if is_confirm_delete {
+        if state.confirm_delete.is_some() {
             if let Some(HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(yes))) = hit {
+                state.confirm_delete(yes, cwd, store);
                 self.last_click = None;
-                self.confirm_resume_delete(yes);
             }
             return None;
         }
 
-        match hit {
+        let outcome = match hit {
             Some(HitTarget::ResumeSessionRow(idx)) => {
-                if idx >= filtered_len {
+                if !state.select_row(idx, cwd, store) {
                     return None;
                 }
-                if let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() {
-                    state.notice = None;
-                    state.selected = idx;
-                }
-                self.refresh_resume_preview();
+                let selected = state.confirm_selected(cwd);
                 if self.is_double_click(HitTarget::ResumeSessionRow(idx), now) {
-                    return self.confirm_resume_selected();
+                    return self.apply_resume_outcome(selected);
                 }
-                None
+                return None;
             }
 
             Some(
                 HitTarget::ResumeScopeToggle
                 | HitTarget::ResumeAction(ResumeFooterAction::ToggleScope),
             ) => {
+                state.toggle_scope(cwd, store);
                 self.last_click = None;
-                self.toggle_resume_scope();
-                None
+                ResumeOutcome::Continue
             }
 
             Some(HitTarget::ResumeAction(action)) => {
                 self.last_click = None;
                 match action {
-                    ResumeFooterAction::Resume => self.confirm_resume_selected(),
+                    ResumeFooterAction::Resume => state.confirm_selected(cwd),
                     ResumeFooterAction::TogglePreview => {
-                        self.toggle_resume_preview();
-                        None
+                        state.toggle_preview(cwd, store);
+                        ResumeOutcome::Continue
                     }
-                    ResumeFooterAction::Fork => self.fork_resume_selected(),
+                    ResumeFooterAction::Fork => state.fork_selected(cwd),
                     ResumeFooterAction::Rename => {
-                        self.start_resume_rename();
-                        None
+                        state.start_rename(cwd);
+                        ResumeOutcome::Continue
                     }
                     ResumeFooterAction::Delete => {
-                        self.request_resume_delete();
-                        None
+                        state.request_delete(cwd, active_session_id);
+                        ResumeOutcome::Continue
                     }
-                    ResumeFooterAction::Close => {
-                        self.fullscreen = None;
-                        None
+                    ResumeFooterAction::Close => ResumeOutcome::Close,
+                    ResumeFooterAction::ToggleScope | ResumeFooterAction::ConfirmDelete(_) => {
+                        ResumeOutcome::Continue
                     }
-                    ResumeFooterAction::ToggleScope | ResumeFooterAction::ConfirmDelete(_) => None,
                 }
             }
 
             _ => {
                 self.last_click = None;
-                None
+                ResumeOutcome::Continue
             }
-        }
+        };
+
+        self.apply_resume_outcome(outcome)
     }
 
     fn is_double_click(&mut self, target: HitTarget, now: Instant) -> bool {
@@ -385,11 +357,8 @@ impl App {
                             .is_some()
                 };
                 if over_transcript {
-                    if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                        self.transcript.scroll = self.transcript.scroll.saturating_add(step);
-                    } else {
-                        self.transcript.scroll = self.transcript.scroll.saturating_sub(step);
-                    }
+                    self.transcript
+                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }

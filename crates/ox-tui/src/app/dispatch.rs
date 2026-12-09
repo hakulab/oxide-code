@@ -6,12 +6,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::SteeringMode;
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
-use ox_core::message::ContentBlock;
 
-use super::{
-    App, AppAction, FullscreenMode, OverlayKind, PendingAttachment, PendingChord,
-    format_attachment_label,
-};
+use super::{App, AppAction, FullscreenMode, OverlayKind, PendingChord};
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -81,7 +77,7 @@ impl App {
             PasteResult::Inline(s) | PasteResult::Folded(s) => s,
         };
         self.composer.input.insert_str(&inserted);
-        self.reset_history_browsing();
+        self.composer.reset_history_browsing();
         self.refresh_trigger();
         self.evaluate_hints();
     }
@@ -101,7 +97,9 @@ impl App {
             filename,
             self.composer.attachment_max_bytes,
         ) {
-            Ok(block) => self.push_attachment(block, || "[attachment]".to_owned()),
+            Ok(block) => self
+                .composer
+                .push_attachment(block, || "[attachment]".to_owned()),
             Err(err) => self.push_system_message(format!("failed to attach image: {err}")),
         }
     }
@@ -109,26 +107,14 @@ impl App {
     fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             match load_attachment_from_path(&path, self.composer.attachment_max_bytes) {
-                Ok(block) => self.push_attachment(block, || format!("[{}]", path.display())),
+                Ok(block) => self
+                    .composer
+                    .push_attachment(block, || format!("[{}]", path.display())),
                 Err(err) => {
                     self.push_system_message(format!("failed to attach {}: {err}", path.display()));
                 }
             }
         }
-    }
-
-    fn push_attachment(&mut self, block: ContentBlock, fallback_label: impl FnOnce() -> String) {
-        let label = match &block {
-            ContentBlock::Attachment {
-                media_type,
-                filename,
-                ..
-            } => format_attachment_label(media_type, filename.as_deref()),
-            _ => fallback_label(),
-        };
-        self.composer
-            .pending_attachments
-            .push(PendingAttachment { label, block });
     }
 
     /// Handles a terminal key event and returns any [`AppAction`] for the runner to execute.
@@ -214,18 +200,10 @@ impl App {
     }
 
     fn adjust_active_transcript_scroll(&mut self, lines: u16, up: bool) {
-        let apply = |current: u16| {
-            if up {
-                current.saturating_add(lines)
-            } else {
-                current.saturating_sub(lines)
-            }
-        };
         if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
-            state.scroll.set(apply(state.scroll.get()));
-            state.needs_scroll_to_selected.set(false);
+            state.scroll_by(lines, up);
         } else {
-            self.transcript.scroll = apply(self.transcript.scroll);
+            self.transcript.scroll_by(lines, up);
         }
     }
 
@@ -331,7 +309,7 @@ impl App {
             self.composer
                 .input
                 .replace_range(trigger.start_byte, trigger.end_byte, &replacement);
-            self.reset_history_browsing();
+            self.composer.reset_history_browsing();
         }
     }
 
@@ -411,7 +389,7 @@ impl App {
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             self.composer.input.insert_char(ch);
-            self.reset_history_browsing();
+            self.composer.reset_history_browsing();
             self.refresh_trigger();
         }
     }
@@ -427,8 +405,8 @@ impl App {
                     self.should_quit = true;
                     Some(AppAction::Quit)
                 } else {
-                    self.delete_at_cursor();
-                    self.reset_history_browsing();
+                    self.composer.delete_at_cursor();
+                    self.composer.reset_history_browsing();
                     None
                 }
             }
@@ -508,8 +486,8 @@ impl App {
         if raw_cmd.is_empty() {
             return None;
         }
-        let text = self.take_expanded_input();
-        self.record_history(&text);
+        let text = self.composer.take_expanded_input();
+        self.composer.record_history(&text);
         let trimmed_expanded = text.trim_start();
         let command = trimmed_expanded
             .strip_prefix(shell_prefix)
@@ -521,8 +499,8 @@ impl App {
     }
 
     fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {
-        let text = self.take_expanded_input();
-        self.record_history(&text);
+        let text = self.composer.take_expanded_input();
+        self.composer.record_history(&text);
         self.dispatch_command(&text, command_prefix)
             .and_then(|effect| self.apply_command_effect(effect))
     }
@@ -532,8 +510,8 @@ impl App {
             self.push_system_message("Cannot attach files while the agent is busy.");
             return None;
         }
-        let text = self.take_expanded_input();
-        self.record_history(&text);
+        let text = self.composer.take_expanded_input();
+        self.composer.record_history(&text);
         let expanded = self.expand_skills_if_present(text);
         Some(AppAction::Steer {
             text: expanded,
@@ -542,9 +520,9 @@ impl App {
     }
 
     fn handle_prompt_submit(&mut self) -> AppAction {
-        let text = self.take_expanded_input();
+        let text = self.composer.take_expanded_input();
         if !text.trim().is_empty() {
-            self.record_history(&text);
+            self.composer.record_history(&text);
         }
         let expanded = self.expand_skills_if_present(text);
         let attachments = self
@@ -563,8 +541,8 @@ impl App {
         if !self.is_busy() || self.composer.input.as_str().trim().is_empty() {
             return None;
         }
-        let text = self.take_expanded_input();
-        self.record_history(&text);
+        let text = self.composer.take_expanded_input();
+        self.composer.record_history(&text);
         let expanded = self.expand_skills_if_present(text);
         Some(AppAction::Steer {
             text: expanded,
@@ -576,15 +554,15 @@ impl App {
         match command {
             CommandId::InsertNewline => {
                 self.composer.input.insert_char('\n');
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::Backspace => {
-                self.backspace_at_cursor();
-                self.reset_history_browsing();
+                self.composer.backspace_at_cursor();
+                self.composer.reset_history_browsing();
             }
             CommandId::Delete => {
-                self.delete_at_cursor();
-                self.reset_history_browsing();
+                self.composer.delete_at_cursor();
+                self.composer.reset_history_browsing();
             }
             CommandId::MoveCursorLeft => self.composer.input.move_left(),
             CommandId::MoveCursorRight => self.composer.input.move_right(),
@@ -596,117 +574,46 @@ impl App {
             CommandId::MoveWordRight => self.composer.input.move_word_right(),
             CommandId::KillToLineStart => {
                 self.composer.input.kill_to_line_start();
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::KillToLineEnd => {
                 self.composer.input.kill_to_line_end();
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::KillWordLeft => {
                 self.composer.input.kill_word_left();
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::KillWordRight => {
                 self.composer.input.kill_word_right();
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::Yank => {
                 self.composer.input.yank();
-                self.reset_history_browsing();
+                self.composer.reset_history_browsing();
             }
             CommandId::Undo => {
                 if self.composer.input.undo() {
-                    self.reset_history_browsing();
+                    self.composer.reset_history_browsing();
                 }
             }
             CommandId::Redo => {
                 if self.composer.input.redo() {
-                    self.reset_history_browsing();
+                    self.composer.reset_history_browsing();
                 }
             }
             CommandId::HistoryPrev => {
                 if !self.composer.input.move_up() {
-                    self.history_prev();
+                    self.composer.history_prev();
                 }
             }
             CommandId::HistoryNext => {
                 if !self.composer.input.move_down() {
-                    self.history_next();
+                    self.composer.history_next();
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),
             _ => {}
-        }
-    }
-
-    fn backspace_at_cursor(&mut self) {
-        if self.composer.input.cursor() == 0 && !self.composer.pending_attachments.is_empty() {
-            self.composer.pending_attachments.pop();
-            return;
-        }
-        if let Some((start, end)) = self
-            .composer
-            .paste_store
-            .span_ending_at(self.composer.input.as_str(), self.composer.input.cursor())
-        {
-            self.composer.input.replace_range(start, end, "");
-        } else {
-            self.composer.input.backspace();
-        }
-    }
-
-    fn delete_at_cursor(&mut self) {
-        if let Some((start, end)) = self
-            .composer
-            .paste_store
-            .span_starting_at(self.composer.input.as_str(), self.composer.input.cursor())
-        {
-            self.composer.input.replace_range(start, end, "");
-        } else {
-            self.composer.input.delete();
-        }
-    }
-
-    fn history_prev(&mut self) {
-        if self.composer.history.is_empty() {
-            return;
-        }
-        match self.composer.history_index {
-            None => {
-                self.composer.history_draft = Some(self.composer.input.as_str().to_owned());
-                let idx = self.composer.history.len() - 1;
-                self.composer.history_index = Some(idx);
-                self.composer
-                    .input
-                    .set_text(self.composer.history[idx].clone());
-            }
-
-            Some(0) => {}
-
-            Some(idx) => {
-                let prev = idx - 1;
-                self.composer.history_index = Some(prev);
-                self.composer
-                    .input
-                    .set_text(self.composer.history[prev].clone());
-            }
-        }
-    }
-
-    fn history_next(&mut self) {
-        let Some(idx) = self.composer.history_index else {
-            return;
-        };
-        if idx + 1 < self.composer.history.len() {
-            let next = idx + 1;
-            self.composer.history_index = Some(next);
-            self.composer
-                .input
-                .set_text(self.composer.history[next].clone());
-        } else {
-            self.composer.history_index = None;
-            let draft = self.composer.history_draft.take().unwrap_or_default();
-            self.composer.input.set_text(draft);
         }
     }
 
@@ -840,12 +747,8 @@ impl App {
             self.push_system_message("Cannot clear transcript while the agent is busy.");
             return;
         }
-        self.transcript.entries.clear();
-        self.transcript.visible_start = 0;
-        self.transcript.hidden_turns = 0;
-        self.transcript.messages.clear();
-        self.usage.latest_context_tokens = 0;
-        self.transcript.scroll = 0;
+        self.transcript.clear();
+        self.usage.reset_context();
     }
 
     fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
@@ -869,32 +772,12 @@ impl App {
         );
     }
 
-    fn take_expanded_input(&mut self) -> String {
-        let raw = self.composer.input.take_text();
-        let expanded = self.composer.paste_store.expand_all(&raw);
-        self.composer.paste_store.clear();
-        expanded
-    }
-
     fn expand_skills_if_present(&self, text: String) -> String {
         let Some(skills) = self.session.skills.as_deref() else {
             return text;
         };
         let trigger = self.tui_config.input.triggers.skill;
         expand_inline_skills(&text, trigger, skills)
-    }
-
-    fn record_history(&mut self, text: &str) {
-        if self.composer.history.last().map(String::as_str) != Some(text) {
-            self.composer.history.push(text.to_owned());
-        }
-        self.composer.history_index = None;
-        self.composer.history_draft = None;
-    }
-
-    fn reset_history_browsing(&mut self) {
-        self.composer.history_index = None;
-        self.composer.history_draft = None;
     }
 }
 
