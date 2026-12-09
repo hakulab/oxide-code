@@ -18,17 +18,17 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 
 === expanded ===
 ▾  ✓ query limit=5 query="tool display" tags=[2]
-  │ limit: 5
-  │ query: tool display
-  │ tags : ["tui","core"]
-  │
-  │ out: row 1
-  │ row 2
+   │ limit: 5
+   │ query: tool display
+   │ tags : ["tui","core"]
+   │
+   │ out: row 1
+   │ row 2
 
 ▾  ✗ exec ["cargo","check"]
-  │ args: ["cargo","check"]
-  │
-  │ err: exit status 101
+   │ args: ["cargo","check"]
+   │
+   │ err: exit status 101
 
 
 

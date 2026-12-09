@@ -53,13 +53,13 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 ▎ reading repo
 
 ▾  ✓ read path=Cargo.toml
-  │ path: Cargo.toml
-  │
-  │ out: first line
-  │ second line
+   │ path: Cargo.toml
+   │
+   │ out: first line
+   │ second line
 
 ▾  ✗ bash
-  │ err: permission denied
+   │ err: permission denied
 
 Done
 • item ok
