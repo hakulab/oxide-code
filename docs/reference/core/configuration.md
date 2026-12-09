@@ -3,7 +3,11 @@ title: Configuration
 description: Read-only TOML configuration discovery, layering, drop-ins, and schema reference.
 ---
 
-`ox` loads its configuration from a TOML file passed via `-c` / `--config <path>`, the `OX_CONFIG` environment variable, or XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`).
+`ox` loads its primary TOML configuration file from the first matching source:
+
+1. `-c` / `--config <path>`
+2. `OX_CONFIG` environment variable
+3. XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`)
 
 Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
 
@@ -32,7 +36,11 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`)
 5. CLI flags (`--model`, `--profile`, `--base-url`, `--api-key`, `--reasoning-effort`)
 
-Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`, `plugins`) append in order, and scalars (`default_model`, `theme`) take the highest-precedence non-empty value.
+Merge behavior depends on value kind:
+
+- **Maps** (`providers`, `models`, `profiles`): override by key.
+- **Lists** (`hooks`, `plugins`): append in order.
+- **Scalars** (`default_model`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
 
@@ -55,7 +63,11 @@ Map entries (`providers`, `models`, `profiles`) override by key, lists (`hooks`,
 └── AGENTS.md              # Package-level instructions
 ```
 
-Relative package root paths resolve against the configuration root directory. Symlinks are followed and roots are deduplicated by canonical path. Package roots supply reusable definitions (named providers, models, plugins, converters, and overridable `[compaction]`, `[tui]`, and `[statusline]` defaults) without taking over user-global preferences or security boundaries. Setting user-scoped or chaining keys (`default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, `package_roots`) inside a package root is rejected with a configuration error.
+Package roots follow these rules:
+
+- **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
+- **Reusable definitions**: Package roots supply named providers, models, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
+- **Disallowed keys**: Setting user-scoped or chaining keys (`default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, `package_roots`) inside a package root is rejected with a configuration error.
 
 ## Example
 
@@ -205,7 +217,17 @@ Each `[[hooks]]` entry defines an out-of-process command hook that runs on an ag
 
 ### `[[plugins]]`
 
-Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit. Entries with the same `name` fold in precedence order, `enabled = false` disables a plugin (including auto-enabled official plugins), and `command` may be omitted for official plugin overrides or disabled entries. See [Plugin Protocol](../extensions/plugin-protocol.md#configuration) for the full field schema and wire protocol, [Official Plugins](../extensions/official-plugins.md) for shipped plugins and auto-enable rules, and [MCP Plugin](../extensions/mcp-plugin.md) for MCP server configuration.
+Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit:
+
+- Entries with the same `name` fold in precedence order.
+- `enabled = false` disables a plugin, including auto-enabled official plugins.
+- `command` may be omitted for official plugin overrides or disabled entries.
+
+Related references:
+
+- [Plugin Protocol](../extensions/plugin-protocol.md#configuration): full field schema and wire protocol.
+- [Official Plugins](../extensions/official-plugins.md): shipped plugins and auto-enable rules.
+- [MCP Plugin](../extensions/mcp-plugin.md): MCP server configuration.
 
 ## TUI
 
