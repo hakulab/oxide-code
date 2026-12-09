@@ -11,7 +11,7 @@ permissions:
 jobs:
   cleanup:
     name: Cleanup Preview
-    uses: hakulab/devkit/.github/workflows/workers-cleanup.yml@v5
+    uses: hakulab/devkit/.github/workflows/workers-cleanup.yml@v6
     with:
       directory: website
       dev-shell: website-deploy

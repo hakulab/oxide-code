@@ -1,6 +1,6 @@
 # Releasing
 
-Follow devkit's [release guide](https://github.com/hakulab/devkit/blob/v5/docs/releasing.md) for the shared tag and publication rules. This page records the workspace layout, changelog drafting, tag publishing, and release gates specific to `oxide-code`.
+Follow devkit's [release guide](https://github.com/hakulab/devkit/blob/v6/docs/releasing.md) for the shared tag and publication rules. This page records the workspace layout, changelog drafting, tag publishing, and release gates specific to `oxide-code`.
 
 ## Workspace and Release Assets
 
@@ -25,7 +25,7 @@ The release workflow builds `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin
 2. Draft the `CHANGELOG.md` entry from merged pull requests with devkit's changelog generator:
 
    ```bash
-   nix run github:hakulab/devkit/v5#changelog -- vX.Y.Z
+   nix run github:hakulab/devkit/v6#changelog -- vX.Y.Z
    ```
 
 3. Merge the release preparation PR into `main` and wait for `.github/workflows/ci.yml` to pass on that commit.
@@ -41,11 +41,11 @@ git push origin vX.Y.Z
 
 The [Release workflow](.github/workflows/release.yml) runs these stages in order:
 
-1. **Tagged CI gate**: waits for a successful `ci.yml` run on the tagged commit via `hakulab/devkit/.github/actions/tagged-ci@v5`.
+1. **Tagged CI gate**: waits for a successful `ci.yml` run on the tagged commit via `hakulab/devkit/.github/actions/tagged-ci@v6`.
 2. **Release builds**: compiles all five binaries for every target, generates `THIRD-PARTY-NOTICES` with `cargo-about` using `about.toml` and `licenses/about.hbs`, and packages the `.tar.gz` archives and `.sha256` sidecars.
-3. **Nix cache pin**: runs `hakulab/devkit/.github/workflows/nix-cache.yml@v5` to build and pin `packages.default` in the `hakula` Cachix cache on `x86_64-linux` and `aarch64-darwin`.
-4. **GitHub Release**: attests every archive with `actions/attest@v4` and publishes the release and notes from `CHANGELOG.md` via `hakulab/devkit/.github/actions/publish-release@v5`.
-5. **Homebrew tap**: dispatches `update.yml` on `hakulab/homebrew-tap` for the `oxide-code` formula via `hakulab/devkit/.github/workflows/homebrew.yml@v5`.
+3. **Nix cache pin**: runs `hakulab/devkit/.github/workflows/nix-cache.yml@v6` to build and pin `packages.default` in the `hakula` Cachix cache on `x86_64-linux` and `aarch64-darwin`.
+4. **GitHub Release**: attests every archive with `actions/attest@v4` and publishes the release and notes from `CHANGELOG.md` via `hakulab/devkit/.github/actions/publish-release@v6`.
+5. **Homebrew tap**: dispatches `update.yml` on `hakulab/homebrew-tap` for the `oxide-code` formula via `hakulab/devkit/.github/workflows/homebrew.yml@v6`.
 
 ## Verify and Recover
 

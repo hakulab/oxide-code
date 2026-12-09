@@ -87,7 +87,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: hakulab/devkit/.github/workflows/workers-preview.yml@v5
+    uses: hakulab/devkit/.github/workflows/workers-preview.yml@v6
     with:
       directory: website
       dev-shell: website-deploy
@@ -102,7 +102,7 @@ jobs:
     needs: [build]
     permissions:
       contents: read
-    uses: hakulab/devkit/.github/workflows/workers-deploy.yml@v5
+    uses: hakulab/devkit/.github/workflows/workers-deploy.yml@v6
     with:
       directory: website
       dev-shell: website-deploy
