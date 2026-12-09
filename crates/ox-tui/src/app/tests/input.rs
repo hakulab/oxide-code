@@ -1063,4 +1063,13 @@ fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
     assert!(app.is_busy());
     assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
     assert!(app.is_busy());
+
+    // Command palette execution dispatches CommandId::Suspend -> AppAction::Suspend.
+    app.open_palette();
+    type_text(&mut app, "suspend");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Suspend)
+    );
+    assert!(app.overlay().is_none());
 }

@@ -132,12 +132,28 @@ pub(super) fn suspend_terminal(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    disable_raw_mode()?;
-    if let Err(err) = leave_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement) {
-        _ = enable_raw_mode();
+    suspend_terminal_with(
+        terminal,
+        |_| disable_raw_mode(),
+        |t| leave_screen(t.backend_mut(), mouse_capture, keyboard_enhancement),
+        |_| enable_raw_mode(),
+        Terminal::show_cursor,
+    )
+}
+
+fn suspend_terminal_with<T>(
+    state: &mut T,
+    disable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    leave: impl FnOnce(&mut T) -> io::Result<()>,
+    enable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    show_cursor: impl FnOnce(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    disable_raw(state)?;
+    if let Err(err) = leave(state) {
+        _ = enable_raw(state);
         return Err(err.into());
     }
-    _ = terminal.show_cursor();
+    _ = show_cursor(state);
     Ok(())
 }
 
@@ -146,10 +162,23 @@ pub(super) fn resume_terminal(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    let enter_err =
-        reenter_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement).err();
-    let raw_err = enable_raw_mode().err();
-    let clear_err = terminal.clear().err();
+    resume_terminal_with(
+        terminal,
+        |t| reenter_screen(t.backend_mut(), mouse_capture, keyboard_enhancement),
+        |_| enable_raw_mode(),
+        Terminal::clear,
+    )
+}
+
+fn resume_terminal_with<T>(
+    state: &mut T,
+    reenter: impl FnOnce(&mut T) -> io::Result<()>,
+    enable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    clear: impl FnOnce(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    let enter_err = reenter(state).err();
+    let raw_err = enable_raw(state).err();
+    let clear_err = clear(state).err();
 
     if let Some(err) = enter_err.or(raw_err).or(clear_err) {
         return Err(err.into());
@@ -162,9 +191,23 @@ pub(super) fn suspend_and_resume(
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> Result<()> {
-    suspend_terminal(terminal, mouse_capture, keyboard_enhancement)?;
-    let stop_res = rustix::process::kill_current_process_group(rustix::process::Signal::TSTP);
-    let resume_res = resume_terminal(terminal, mouse_capture, keyboard_enhancement);
+    suspend_and_resume_with(
+        terminal,
+        |t| suspend_terminal(t, mouse_capture, keyboard_enhancement),
+        |_| rustix::process::kill_current_process_group(rustix::process::Signal::TSTP),
+        |t| resume_terminal(t, mouse_capture, keyboard_enhancement),
+    )
+}
+
+fn suspend_and_resume_with<T>(
+    state: &mut T,
+    suspend: impl FnOnce(&mut T) -> Result<()>,
+    stop: impl FnOnce(&mut T) -> rustix::io::Result<()>,
+    resume: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
+    suspend(state)?;
+    let stop_res = stop(state);
+    let resume_res = resume(state);
     resume_res.and_then(|()| stop_res.map_err(Into::into))
 }
 
@@ -231,13 +274,17 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
 
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
     use crossterm::execute;
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
     use indoc::indoc;
 
-    use super::{enter_screen, leave_screen, open_in_external_editor_with, reenter_screen};
+    use super::{
+        enter_screen, leave_screen, open_in_external_editor_with, reenter_screen,
+        resume_terminal_with, suspend_and_resume_with, suspend_terminal_with,
+    };
 
     #[test]
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
@@ -331,6 +378,161 @@ mod tests {
         let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
         assert!(!disabled_seq.contains("\x1b[<1u"));
         assert!(!disabled_seq.contains("\x1b[>1u"));
+
+        let mut enable_mouse_seq = Vec::new();
+        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
+        let mut with_mouse = Vec::new();
+        reenter_screen(&mut with_mouse, true, true).expect("reenter_screen with mouse");
+        assert!(
+            with_mouse
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice()),
+            "reenter_screen with mouse_capture=true must emit EnableMouseCapture"
+        );
+    }
+
+    #[test]
+    fn suspend_and_resume_helpers_preserve_ordering_and_rollback_on_errors() {
+        // suspend_terminal_with: happy path calls disable_raw, leave, show_cursor.
+        let mut steps = Vec::new();
+        suspend_terminal_with(
+            &mut steps,
+            |s| {
+                s.push("disable_raw");
+                Ok(())
+            },
+            |s| {
+                s.push("leave");
+                Ok(())
+            },
+            |s| {
+                s.push("enable_raw");
+                Ok(())
+            },
+            |s| {
+                s.push("show_cursor");
+                Ok(())
+            },
+        )
+        .expect("suspend_terminal_with happy path");
+        assert_eq!(steps, ["disable_raw", "leave", "show_cursor"]);
+
+        // suspend_terminal_with: leave error rolls back raw mode and skips show_cursor.
+        let mut rollback_steps = Vec::new();
+        let err = suspend_terminal_with(
+            &mut rollback_steps,
+            |s| {
+                s.push("disable_raw");
+                Ok(())
+            },
+            |s| {
+                s.push("leave");
+                Err(io::Error::other("leave failed"))
+            },
+            |s| {
+                s.push("enable_raw");
+                Ok(())
+            },
+            |s| {
+                s.push("show_cursor");
+                Ok(())
+            },
+        )
+        .expect_err("leave error should propagate");
+        assert!(err.to_string().contains("leave failed"));
+        assert_eq!(rollback_steps, ["disable_raw", "leave", "enable_raw"]);
+
+        // resume_terminal_with: runs all steps and returns the first error in priority order.
+        let mut resume_steps = Vec::new();
+        resume_terminal_with(
+            &mut resume_steps,
+            |s| {
+                s.push("reenter");
+                Ok(())
+            },
+            |s| {
+                s.push("enable_raw");
+                Ok(())
+            },
+            |s| {
+                s.push("clear");
+                Ok(())
+            },
+        )
+        .expect("resume_terminal_with happy path");
+        assert_eq!(resume_steps, ["reenter", "enable_raw", "clear"]);
+
+        let mut err_steps = Vec::new();
+        let err = resume_terminal_with(
+            &mut err_steps,
+            |s| {
+                s.push("reenter");
+                Err(io::Error::other("reenter failed"))
+            },
+            |s| {
+                s.push("enable_raw");
+                Err(io::Error::other("raw failed"))
+            },
+            |s| {
+                s.push("clear");
+                Ok(())
+            },
+        )
+        .expect_err("reenter error should surface");
+        assert!(err.to_string().contains("reenter failed"));
+        assert_eq!(err_steps, ["reenter", "enable_raw", "clear"]);
+    }
+
+    #[test]
+    fn suspend_and_resume_with_always_resumes_and_prioritizes_resume_error() {
+        let mut order = Vec::new();
+        suspend_and_resume_with(
+            &mut order,
+            |s| {
+                s.push("suspend");
+                Ok(())
+            },
+            |s| {
+                s.push("stop");
+                Ok(())
+            },
+            |s| {
+                s.push("resume");
+                Ok(())
+            },
+        )
+        .expect("suspend_and_resume_with happy path");
+        assert_eq!(order, ["suspend", "stop", "resume"]);
+
+        let mut stop_err_order = Vec::new();
+        let err = suspend_and_resume_with(
+            &mut stop_err_order,
+            |s| {
+                s.push("suspend");
+                Ok(())
+            },
+            |s| {
+                s.push("stop");
+                Err(rustix::io::Errno::PERM)
+            },
+            |s| {
+                s.push("resume");
+                Ok(())
+            },
+        )
+        .expect_err("stop error should surface after resume");
+        assert_eq!(stop_err_order, ["suspend", "stop", "resume"]);
+        assert_ne!(err.to_string(), "");
+
+        let mut unit = ();
+        let err = suspend_and_resume_with(
+            &mut unit,
+            |()| Ok(()),
+            |()| Err(rustix::io::Errno::PERM),
+            |()| anyhow::bail!("resume failed"),
+        )
+        .expect_err("resume error should take precedence");
+        assert!(err.to_string().contains("resume failed"));
     }
 
     #[test]

@@ -178,7 +178,7 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     .await
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SignalEvent {
     Terminate,
     Continue,

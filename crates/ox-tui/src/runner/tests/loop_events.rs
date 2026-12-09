@@ -6,7 +6,7 @@ use std::time::Duration;
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
-use futures_util::stream;
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
@@ -17,8 +17,9 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
 use super::super::{
-    EditorOutcome, FRAME_INTERVAL, LoopHandlers, SignalEvent, SyncOutputBackend, draw_synchronized,
-    run_loop, run_loop_with_fork,
+    EditorOutcome, FRAME_INTERVAL, LoopHandlers, RedrawState, SignalEvent, StatuslineRefresher,
+    SyncOutputBackend, draw_synchronized, prepare_and_render, run_loop, run_loop_with_fork,
+    unix_signal_stream,
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire, noop_loop_handlers,
@@ -1317,4 +1318,54 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
 
     loop_res.expect("run_loop_with_fork should exit cleanly on event EOF");
     assert_eq!(app.input(), "ok");
+}
+
+#[tokio::test]
+async fn unix_signal_stream_delivers_sigcont_as_continue() {
+    let mut signals = unix_signal_stream().expect("install unix signal handlers");
+    assert!(
+        signals.next().now_or_never().is_none(),
+        "signal stream should be pending before any signal is delivered"
+    );
+
+    rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::CONT)
+        .expect("deliver SIGCONT to self");
+
+    let event = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, signals.next())
+        .await
+        .expect("SIGCONT should be delivered promptly");
+    assert_eq!(event, Some(SignalEvent::Continue));
+}
+
+#[tokio::test]
+async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let stale = std::time::Instant::now()
+        .checked_sub(Duration::from_secs(5))
+        .expect("subtract 5s");
+    assert_eq!(app.handle_key_at(ctrl('c'), stale), None);
+    assert!(app.quit_confirm_hint().is_some());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut refresher = StatuslineRefresher::new();
+    let mut spinner_tick = None;
+    let mut redraw = RedrawState {
+        needs_redraw: false,
+        redraw_pending: false,
+        last_draw: None,
+    };
+
+    prepare_and_render(
+        &mut terminal,
+        &mut app,
+        &mut refresher,
+        80,
+        &mut spinner_tick,
+        &mut redraw,
+    )
+    .expect("prepare_and_render should succeed");
+
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!redraw.needs_redraw);
+    assert!(redraw.last_draw.is_some());
 }
