@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -44,4 +46,12 @@ fn render_snapshot(app: &App, width: u16, height: u16) -> String {
 fn render_snapshot_with_cursor(app: &App, width: u16, height: u16) -> (String, Position) {
     let (buf, cursor) = render_frame(app, width, height);
     (buffer_snapshot(&buf), cursor)
+}
+
+fn render_snapshot_matrix<L: Display>(sections: impl IntoIterator<Item = (L, String)>) -> String {
+    sections
+        .into_iter()
+        .map(|(label, screen)| format!("=== {label} ===\n{screen}"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

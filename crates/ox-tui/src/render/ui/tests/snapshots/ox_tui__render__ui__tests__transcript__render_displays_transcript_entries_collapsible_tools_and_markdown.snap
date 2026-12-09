@@ -1,0 +1,77 @@
+---
+source: crates/ox-tui/src/render/ui/tests/transcript.rs
+expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compact),\n(\"expanded\", expanded),])"
+---
+=== running ===
+❯ check files
+  line two
+
+▎ reading repo
+
+▸  ⣾ read
+
+
+
+
+
+
+⣾ Running read...
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Working...
+──────────────────────────────────────────────────────────────────────────────────────────
+
+=== compact ===
+❯ check files
+  line two
+
+▎ reading repo
+
+▸  ✓ read  first line
+
+▸  ✗ bash  permission denied
+
+Done
+• item ok
+
+· max turns (2) reached
+
+
+
+
+
+
+
+Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────
+
+=== expanded ===
+❯ check files
+  line two
+
+▎ reading repo
+
+▾  ✓ read
+  │ args: {"path":"Cargo.toml"}
+  │ out: first line
+  │ second line
+
+▾  ✗ bash
+  │ err: permission denied
+
+Done
+• item ok
+
+· max turns (2) reached
+
+
+
+
+
+
+
+Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────

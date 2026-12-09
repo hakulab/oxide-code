@@ -1,0 +1,31 @@
+---
+source: crates/ox-tui/src/render/ui/tests/layout.rs
+expression: "render_snapshot_matrix([(\"active\", active), (\"compact\", compact),])"
+---
+=== active ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+⣾ reviewer: checking diff · tester (waiting)
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────
+
+=== compact ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+⣽ reviewer · tester (waiting)
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────

@@ -2,7 +2,10 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, row_text, type_text};
+use super::{
+    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
+    type_text,
+};
 use crate::app::{App, FullscreenMode, ResumeState};
 use crate::style::config::{
     TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
@@ -27,10 +30,15 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
     type_text(&mut app, "/rewind");
     app.handle_key(key(KeyCode::Enter));
 
-    assert_snapshot!("rewind_turn_2", render_snapshot(&app, 104, 16));
+    let turn_2 = render_snapshot(&app, 104, 16);
 
     app.handle_key(key(KeyCode::Up));
-    assert_snapshot!("rewind_turn_1", render_snapshot(&app, 104, 16));
+    let turn_1 = render_snapshot(&app, 104, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("turn_2", turn_2),
+        ("turn_1", turn_1),
+    ]));
 }
 
 #[test]
@@ -66,13 +74,19 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     app.handle_key(key(KeyCode::Enter));
 
     // Wide terminal (>= 100 cols): shows both list and preview side by side.
-    assert_snapshot!("resume_wide_split", render_snapshot(&app, 110, 16));
+    let wide_split = render_snapshot(&app, 110, 16);
 
     // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
-    assert_snapshot!("resume_narrow_list", render_snapshot(&app, 80, 16));
+    let narrow_list = render_snapshot(&app, 80, 16);
 
     app.handle_key(ctrl('e'));
-    assert_snapshot!("resume_narrow_preview", render_snapshot(&app, 80, 16));
+    let narrow_preview = render_snapshot(&app, 80, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("wide_split", wide_split),
+        ("narrow_list", narrow_list),
+        ("narrow_preview", narrow_preview),
+    ]));
 }
 
 #[test]
@@ -107,52 +121,44 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
+    let mut sections = Vec::new();
+
     // Wide layout with ASCII border, untitled session, fork badge, and shortened path.
-    assert_snapshot!(
-        "resume_ascii_wide",
-        render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>")
-    );
+    sections.push((
+        "wide",
+        render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>"),
+    ));
 
     // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
     type_text(&mut app, "s-empty");
-    assert_snapshot!(
-        "resume_ascii_empty_preview_wide",
-        render_snapshot(&app, 110, 16)
-    );
+    sections.push(("empty_preview_wide", render_snapshot(&app, 110, 16)));
 
     // Narrow preview-only mode on the empty session.
     app.handle_key(ctrl('e'));
-    assert_snapshot!(
-        "resume_ascii_empty_preview_narrow",
-        render_snapshot(&app, 80, 16)
-    );
+    sections.push(("empty_preview_narrow", render_snapshot(&app, 80, 16)));
     app.handle_key(ctrl('e'));
 
     // Rename footer (ASCII preset uses `|` separator).
     app.handle_key(ctrl('r'));
-    assert_snapshot!("resume_ascii_rename_footer", render_snapshot(&app, 100, 16));
+    sections.push(("rename_footer", render_snapshot(&app, 100, 16)));
     app.handle_key(key(KeyCode::Esc));
 
     // Delete-confirm footer (on non-active session).
     app.handle_key(ctrl('d'));
-    assert_snapshot!("resume_ascii_delete_footer", render_snapshot(&app, 100, 16));
+    sections.push(("delete_footer", render_snapshot(&app, 100, 16)));
     app.handle_key(key(KeyCode::Esc));
 
     // Clear query, then filter to s-active for the notice footer.
     app.handle_key(key(KeyCode::Esc));
     type_text(&mut app, "s-active");
     app.handle_key(ctrl('d'));
-    assert_snapshot!(
-        "resume_ascii_active_delete_notice",
-        render_snapshot(&app, 100, 16)
-    );
+    sections.push(("active_delete_notice", render_snapshot(&app, 100, 16)));
 
     // Empty filtered list in wide layout.
     type_text(&mut app, "zzz-no-match");
-    assert_snapshot!(
-        "resume_ascii_empty_filtered",
-        render_snapshot(&app, 110, 16)
-    );
+    sections.push(("empty_filtered", render_snapshot(&app, 110, 16)));
+
+    assert_snapshot!(render_snapshot_matrix(sections));
     assert_ne!(fork_id, "");
 }
 

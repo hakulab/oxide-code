@@ -7,8 +7,8 @@ use ox_core::client::StopReason;
 use ratatui::layout::Position;
 
 use super::{
-    ctrl, key, render_snapshot, render_snapshot_with_cursor, render_to_string, render_with_cursor,
-    shift, type_text,
+    ctrl, key, render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor,
+    render_to_string, render_with_cursor, shift, type_text,
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
@@ -65,30 +65,29 @@ fn render_layout_slot_combinations() {
         ("without_transcript", &[Input, Statusline], None),
     ];
 
-    for &(name, slots, cwd) in cases {
-        let mut cfg = TuiConfig::default();
-        cfg.layout.slots = slots.to_vec();
+    let mut sections: Vec<(&str, String)> = cases
+        .iter()
+        .map(|&(name, slots, cwd)| {
+            let mut cfg = TuiConfig::default();
+            cfg.layout.slots = slots.to_vec();
 
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        if let Some(dir) = cwd {
-            app = app.with_cwd(dir);
-        }
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            if let Some(dir) = cwd {
+                app = app.with_cwd(dir);
+            }
 
-        assert_snapshot!(
-            format!("layout_slots_{name}"),
-            render_snapshot(&app, 90, 14)
-        );
-    }
+            (name, render_snapshot(&app, 90, 14))
+        })
+        .collect();
 
     // Overlay still renders when the Input slot is omitted.
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![Transcript, Statusline];
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
-    assert_snapshot!(
-        "layout_slots_overlay_without_input",
-        render_snapshot(&app, 90, 14)
-    );
+    sections.push(("overlay_without_input", render_snapshot(&app, 90, 14)));
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]
@@ -115,23 +114,28 @@ fn render_input_border_styles_and_cursor_positioning() {
         ("none", InputBorderStyle::None, "$ ", 2, 4, 13),
     ];
 
-    for (name, border, prompt, padding_x, base_x, expected_y) in cases {
-        let mut cfg = TuiConfig::default();
-        cfg.input.border = border;
-        cfg.input.prompt = prompt.to_owned();
-        cfg.input.padding_x = padding_x;
+    let sections =
+        cases
+            .into_iter()
+            .map(|(name, border, prompt, padding_x, base_x, expected_y)| {
+                let mut cfg = TuiConfig::default();
+                cfg.input.border = border;
+                cfg.input.prompt = prompt.to_owned();
+                cfg.input.padding_x = padding_x;
 
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-        app.handle_key(key('a'));
-        app.handle_key(shift(KeyCode::Enter));
-        type_text(&mut app, "bc");
+                let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+                app.handle_key(key('a'));
+                app.handle_key(shift(KeyCode::Enter));
+                type_text(&mut app, "bc");
 
-        let (screen, cursor) = render_snapshot_with_cursor(&app, 60, 14);
+                let (screen, cursor) = render_snapshot_with_cursor(&app, 60, 14);
 
-        assert_snapshot!(format!("input_border_{name}"), screen);
-        assert_eq!(cursor.x, base_x + 2, "{name}");
-        assert_eq!(cursor.y, expected_y, "{name}");
-    }
+                assert_eq!(cursor.x, base_x + 2, "{name}");
+                assert_eq!(cursor.y, expected_y, "{name}");
+                (name, screen)
+            });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
 }
 
 #[test]
@@ -145,19 +149,18 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
     app.submit_user_message("line one\nline two".into(), Vec::new());
     app.set_turn_started_at(None);
 
-    assert_snapshot!(
-        "prompt_style_and_hints_default",
-        render_snapshot(&app, 90, 12)
-    );
+    let default_screen = render_snapshot(&app, 90, 12);
 
     let mut ascii_cfg = preset_config("ascii");
     ascii_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
     let ascii_app = App::new("gemini-4-hydrogen").with_tui_config(ascii_cfg);
-    assert_snapshot!(
-        "prompt_style_and_hints_ascii",
-        render_snapshot(&ascii_app, 90, 12)
-    );
+    let ascii_screen = render_snapshot(&ascii_app, 90, 12);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("default", default_screen),
+        ("ascii", ascii_screen),
+    ]));
 }
 
 #[test]
@@ -178,7 +181,7 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
         state: SubagentState::Waiting,
     });
 
-    assert_snapshot!("subagent_strip_active", render_snapshot(&app, 80, 12));
+    let active = render_snapshot(&app, 80, 12);
 
     app.tick_spinner();
     let ticked_screen = render_to_string(&app, 80, 12);
@@ -190,7 +193,12 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
         role: "reviewer".into(),
         state: SubagentState::Running(String::new()),
     });
-    assert_snapshot!("subagent_strip_compact", render_snapshot(&app, 80, 12));
+    let compact = render_snapshot(&app, 80, 12);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("active", active),
+        ("compact", compact),
+    ]));
 
     // Removing all subagents restores the exact zero-chrome idle layout.
     assert!(app.remove_subagent("sub-1"));
@@ -329,11 +337,16 @@ fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
     ];
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(config);
 
-    assert_snapshot!("hints_slot_fallback", render_snapshot(&app, 100, 20));
+    let fallback = render_snapshot(&app, 100, 20);
 
     activate_dynamic_hint(&mut app, "test.slot", "Press Ctrl+O to expand");
 
-    assert_snapshot!("hints_slot_with_tip", render_snapshot(&app, 100, 20));
+    let with_tip = render_snapshot(&app, 100, 20);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("fallback", fallback),
+        ("with_tip", with_tip),
+    ]));
 }
 
 #[test]
@@ -603,19 +616,18 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
         "\x1b[34m",
         "ext-row-2\x1b[0m\n\n",
     )));
-    assert_snapshot!(
-        "external_statusline_two_rows",
-        render_snapshot(&app, 60, 12)
-    );
+    let two_rows = render_snapshot(&app, 60, 12);
 
     // Output exceeding 4 lines caps the statusline slot height at 4 rows.
     app.set_statusline_lines(parse_ansi_lines(
         "line-1\nline-2\nline-3\nline-4\nline-5\n\n",
     ));
-    assert_snapshot!(
-        "external_statusline_capped_four_rows",
-        render_snapshot(&app, 60, 14)
-    );
+    let capped_four_rows = render_snapshot(&app, 60, 14);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("two_rows", two_rows),
+        ("capped_four_rows", capped_four_rows),
+    ]));
 }
 
 #[test]
