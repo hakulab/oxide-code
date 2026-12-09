@@ -2,8 +2,12 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{
+    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+};
+use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
+use ox_core::message::Message;
 use ratatui::layout::Position;
 
 use super::{
@@ -719,4 +723,123 @@ fn ctrl_c_with_non_empty_input_clears_composer_and_renders_quit_hint() {
         after.contains("Press Ctrl+C again to exit"),
         "expected Ctrl+C quit hint after clearing input in:\n{after}"
     );
+}
+
+#[test]
+fn render_pending_steering_strip_above_input() {
+    let png = attachment_from_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("shot.png".into()),
+        1024,
+    )
+    .expect("encode png");
+    let pdf = attachment_from_bytes(
+        b"%PDF-1.7\n",
+        "application/pdf",
+        Some("spec.pdf".into()),
+        1024,
+    )
+    .expect("encode pdf");
+
+    let mut app = App::new("test-model");
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    // Empty queue renders no pending steering strip.
+    let empty_screen = render_to_string(&app, 80, 14);
+    assert!(!empty_screen.contains("Queued:"));
+
+    // Multi-line text collapses to one line, single attachment uses label, multi uses count,
+    // and attachment-only omits text cleanly.
+    tx.send(
+        SteeringMessage::new("line one\n  line two", vec![png.clone()]),
+        SteeringMode::Queue,
+    )
+    .expect("queue item 1");
+    tx.send(
+        SteeringMessage::new("", vec![png.clone(), pdf.clone()]),
+        SteeringMode::Queue,
+    )
+    .expect("queue item 2");
+
+    let two_items = render_to_string(&app, 80, 14);
+    let activity_row = find_row(&two_items, "Thinking...");
+    let queued_row_1 = find_row(
+        &two_items,
+        "↳ Queued: line one line two [image/png: shot.png]",
+    );
+    let queued_row_2 = find_row(&two_items, "↳ Queued: [2 attachments]");
+    let input_row = two_items
+        .lines()
+        .enumerate()
+        .filter(|(_, row)| row.contains('❯'))
+        .map(|(idx, _)| idx)
+        .last()
+        .expect("expected input prompt row");
+    assert!(activity_row < queued_row_1);
+    assert_eq!(queued_row_1 + 1, queued_row_2);
+    assert!(queued_row_2 < input_row);
+
+    // 4-item overflow shows 2 rows + overflow count line.
+    tx.send("third item", SteeringMode::Queue)
+        .expect("queue item 3");
+    tx.send("fourth item", SteeringMode::Queue)
+        .expect("queue item 4");
+    let overflow_screen = render_to_string(&app, 80, 14);
+    assert!(overflow_screen.contains("↳ Queued: line one line two [image/png: shot.png]"));
+    assert!(overflow_screen.contains("↳ Queued: [2 attachments]"));
+    assert!(overflow_screen.contains("… +2 more queued"));
+    assert!(!overflow_screen.contains("third item"));
+
+    // Narrow width truncates cleanly without panicking.
+    let narrow = render_to_string(&app, 20, 14);
+    assert!(narrow.contains("↳ Queued:"));
+
+    // ASCII preset uses 7-bit ASCII prefix and overflow ellipsis.
+    let mut ascii_app = App::new("test-model").with_tui_config(preset_config("ascii"));
+    ascii_app.submit_user_message("initial".into(), Vec::new());
+    ascii_app.set_turn_started_at(None);
+    ascii_app.set_active_steering(Some(tx.clone()));
+    let ascii_screen = render_to_string(&ascii_app, 80, 14);
+    assert!(ascii_screen.contains("> Queued: line one line two [image/png: shot.png]"));
+    assert!(ascii_screen.contains("... +2 more queued"));
+    assert!(ascii_screen.is_ascii());
+
+    // Draining/injection clears queued items immediately.
+    while tx.pop_last().is_some() {}
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("injected"),
+        mode: SteeringMode::Queue,
+    });
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    // Done clears active steering even if items remained queued.
+    tx.send("leftover on done", SteeringMode::Queue)
+        .expect("queue leftover");
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("initial")],
+    });
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    // Error clears active steering.
+    app.submit_user_message("turn 2".into(), Vec::new());
+    app.set_active_steering(Some(tx.clone()));
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    app.apply_agent_event(AgentEvent::Error("boom".into()));
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    // Ctrl+C interrupt clears active steering.
+    app.submit_user_message("turn 3".into(), Vec::new());
+    app.set_active_steering(Some(tx));
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    assert!(app.handle_key(ctrl('c')).is_some());
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+    drop(rx.recv());
 }

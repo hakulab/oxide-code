@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use indoc::indoc;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 
@@ -371,4 +371,66 @@ fn apply_rewind_keeps_messages_and_entries_in_sync_with_injected_shell_turns() {
         app.entries(),
         &[TranscriptEntry::System("rewound to before turn #1".into())]
     );
+}
+
+#[test]
+fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
+    let mut app = App::new("test-model");
+    app.submit_user_message("initial turn".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta("partial reply".into()));
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("steered turn"),
+        mode: SteeringMode::Queue,
+    });
+    app.apply_agent_event(AgentEvent::Error("wire dropped".into()));
+
+    assert_eq!(
+        app.messages(),
+        &[Message::user("initial turn"), Message::user("steered turn")]
+    );
+    assert!(!app.is_busy());
+
+    // Rewind picker sees both the initial and steered turns and rewinds cleanly.
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::Rewind(state)) => {
+            assert_eq!(state.turn_count, 2);
+            assert_eq!(state.selected_turn, 1);
+        }
+        other => panic!("expected rewind fullscreen, got {other:?}"),
+    }
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Rewind {
+            turn_index: 1,
+            prefill: true,
+        })
+    );
+    assert_eq!(app.input(), "steered turn");
+    assert_eq!(app.messages(), &[Message::user("initial turn")]);
+}
+
+#[test]
+fn steering_injected_followed_by_done_does_not_duplicate_messages() {
+    let mut app = App::new("test-model");
+    app.submit_user_message("initial turn".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("steered turn"),
+        mode: SteeringMode::Queue,
+    });
+    assert_eq!(app.messages().len(), 2);
+
+    let final_messages = vec![
+        Message::user("initial turn"),
+        Message::assistant("first reply"),
+        Message::user("steered turn"),
+        Message::assistant("second reply"),
+    ];
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 2,
+        messages: final_messages.clone(),
+    });
+    assert_eq!(app.messages(), final_messages.as_slice());
 }

@@ -105,6 +105,20 @@ impl Message {
         }
     }
 
+    /// Creates a user message containing optional prompt text and attachment blocks.
+    pub fn user_with_attachments(text: impl Into<String>, attachments: Vec<ContentBlock>) -> Self {
+        let text = text.into();
+        let mut content = Vec::with_capacity(usize::from(!text.is_empty()) + attachments.len());
+        if !text.is_empty() {
+            content.push(ContentBlock::Text { text });
+        }
+        content.extend(attachments);
+        Self {
+            role: Role::User,
+            content,
+        }
+    }
+
     /// Creates an assistant message containing a single text block.
     pub fn assistant(text: impl Into<String>) -> Self {
         Self {

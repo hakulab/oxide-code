@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::client::Usage;
 use ox_core::message::Message;
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
@@ -23,6 +24,7 @@ use ox_core::state::StateStore;
 use ratatui::text::Line;
 use tokio::sync::mpsc;
 
+pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
@@ -534,6 +536,18 @@ impl App {
     /// Returns `true` while an agent turn is in progress.
     pub const fn is_busy(&self) -> bool {
         self.activity.is_busy()
+    }
+
+    /// Attaches or clears the active turn's [`SteeringSender`] for queued steering display and
+    /// atomic recall.
+    pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
+        self.activity.set_active_steering(steering);
+    }
+
+    /// Returns a FIFO snapshot of steering messages currently queued for the active turn.
+    #[must_use]
+    pub fn pending_steering(&self) -> Vec<SteeringMessage> {
+        self.activity.pending_steering()
     }
 
     /// Returns `true` while a visible spinner animation should tick.

@@ -428,7 +428,8 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
 async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
     let mut app = App::new("gemini-4-hydrogen");
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<(String, SteeringMode)>();
+    let (steer_tx, mut steer_rx) =
+        mpsc::unbounded_channel::<(ox_core::agent::SteeringMessage, SteeringMode)>();
 
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("steered ok"));
     let mut terminal = Terminal::new(backend).expect("create test terminal");
@@ -482,11 +483,17 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
 
     assert_eq!(
         steer_rx.try_recv().ok(),
-        Some(("q".into(), SteeringMode::Queue))
+        Some((
+            ox_core::agent::SteeringMessage::text("q"),
+            SteeringMode::Queue
+        ))
     );
     assert_eq!(
         steer_rx.try_recv().ok(),
-        Some(("i".into(), SteeringMode::Interrupt))
+        Some((
+            ox_core::agent::SteeringMessage::text("i"),
+            SteeringMode::Interrupt,
+        ))
     );
     assert!(steer_rx.try_recv().is_err());
     assert_eq!(app.history(), &["go", "q", "i"]);

@@ -712,12 +712,16 @@ fn handle_agent_event(
         active_turn.stream = None;
         active_turn.steering = None;
         active_turn.cancel = None;
+        app.set_active_steering(None);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
         return true;
     };
-    let immediate = matches!(event, AgentEvent::Done { .. } | AgentEvent::Error(_));
+    let immediate = matches!(
+        event,
+        AgentEvent::Done { .. } | AgentEvent::Error(_) | AgentEvent::SteeringInjected { .. }
+    );
     if let AgentEvent::TurnUsage(usage) = &event {
         record_turn_usage(app, *usage);
     }
