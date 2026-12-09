@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use ox_tui_previews::{demo_frames, preview_scenes};
 
 fn main() {
-    let out_dir = env::var_os("OX_PREVIEW_TMP_DIR").map_or_else(
-        || env::temp_dir().join("ox").join("previews"),
-        PathBuf::from,
-    );
+    let out_dir = env::var_os("OX_PREVIEW_TMP_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(
+            || env::temp_dir().join("ox").join("previews"),
+            PathBuf::from,
+        );
     export_previews_to(&out_dir);
 }
 

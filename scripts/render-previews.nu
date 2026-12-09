@@ -125,7 +125,7 @@ def main []: nothing -> nothing {
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
-  let ox_tmp = ($env.TMPDIR? | default "/tmp" | path join "ox")
+  let ox_tmp = ($env.TMPDIR? | default --empty "/tmp" | path join "ox")
   mkdir $ox_tmp
   let tmp_root = (mktemp --directory --tmpdir-path $ox_tmp "previews.XXXXXX")
 
