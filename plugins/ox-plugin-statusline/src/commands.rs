@@ -158,6 +158,7 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use tempfile::tempdir;
@@ -168,11 +169,13 @@ mod tests {
     async fn cache_reuses_output_within_ttl_and_refreshes_after_expiry() {
         let dir = tempdir().expect("tempdir");
         let counter_file = dir.path().join("count.txt");
-        let script = format!(
-            "n=$(cat '{p}' 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > '{p}'; echo \"run-$n\"",
-            p = counter_file.display()
-        );
-        let cmd = vec!["sh".to_owned(), "-c".to_owned(), script];
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
+        let cmd = vec![
+            "sh".to_owned(),
+            fixture.to_string_lossy().into_owned(),
+            counter_file.to_string_lossy().into_owned(),
+            "run".to_owned(),
+        ];
         let cache =
             CommandCache::with_ttl_and_timeout(Duration::from_millis(250), Duration::from_secs(5));
         let cwd = dir.path().to_string_lossy().into_owned();

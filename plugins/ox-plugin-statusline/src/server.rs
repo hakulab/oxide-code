@@ -214,6 +214,7 @@ impl Drop for ClientGuard {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -296,14 +297,11 @@ mod tests {
         let sock_dir = dir.path().join("nested");
         let sock_path = sock_dir.join("statusline.sock");
         let counter_file = dir.path().join("hits.txt");
-        let script = format!(
-            "n=$(cat '{p}' 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > '{p}'; echo \"git-$n\"",
-            p = counter_file.display()
-        );
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
         let config = json!({
             "left": [
                 "model",
-                { "command": ["sh", "-c", script] }
+                { "command": ["sh", fixture, counter_file, "git"] }
             ],
             "right": []
         });

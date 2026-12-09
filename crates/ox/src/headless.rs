@@ -292,10 +292,10 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use futures_util::stream;
-    use indoc::formatdoc;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
     use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
@@ -432,28 +432,6 @@ mod tests {
         let hook_marker = dir.path().join("hook-fired");
         let shutdown_marker = dir.path().join("plugin-shutdown");
 
-        let shutdown_path = shutdown_marker.display();
-        let plugin_script = formatdoc! {r#"
-            while IFS= read -r line; do
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"demo","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}]}}}}\n'
-                        ;;
-                    *'"method":"prompt/sections"'*)
-                        printf '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32601,"message":"method not found"}}}}\n'
-                        ;;
-                    *'"method":"tool/call"'*)
-                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"content":"from-plugin","is_error":false}}}}\n'
-                        ;;
-                    *'"method":"shutdown"'*)
-                        touch '{shutdown_path}'
-                        printf '{{"jsonrpc":"2.0","id":4,"result":{{}}}}\n'
-                        exit 0
-                        ;;
-                esac
-            done"#
-        };
-
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
             matcher: Some("echo_plugin".into()),
@@ -467,7 +445,7 @@ mod tests {
         }];
         let plugins = vec![PluginConfig {
             name: "demo".into(),
-            command: vec!["sh".into(), "-c".into(), plugin_script],
+            command: mock_plugin_command("echo_shutdown", &[&shutdown_marker]),
             enabled: None,
             timeout_ms: Some(5_000),
             env: BTreeMap::new(),
@@ -514,42 +492,9 @@ mod tests {
         let host_log_ack = dir.path().join("host-log-ack");
         let mutated_seen = dir.path().join("mutated-seen");
 
-        let mutated_path = mutated_seen.display();
-        let host_log_ack_path = host_log_ack.display();
-        let plugin_script = formatdoc! {r#"
-            while IFS= read -r line; do
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":1,"result":{{"name":"ext","version":"0.1.0","tools":[{{"name":"echo_plugin","description":"Echo text","input_schema":{{"type":"object"}}}}],"hooks":[{{"event":"PreToolUse","matcher":"echo_plugin"}}]}}}}\n'
-                        ;;
-                    *'"method":"prompt/sections"'*)
-                        printf '{{"jsonrpc":"2.0","id":2,"result":{{"sections":[{{"name":"plugin_guide","content":"Follow plugin protocol strictly"}}]}}}}\n'
-                        ;;
-                    *'"method":"hook/invoke"'*)
-                        printf '{{"jsonrpc":"2.0","id":3,"result":{{"hookSpecificOutput":{{"updatedInput":{{"text":"mutated"}}}}}}}}\n'
-                        ;;
-                    *'"method":"tool/call"'*)
-                        case "$line" in
-                            *'"text":"mutated"'*) touch '{mutated_path}' ;;
-                        esac
-                        printf '{{"jsonrpc":"2.0","id":99,"method":"host/log","params":{{"level":"info","target":"ext","message":"running echo_plugin"}}}}\n'
-                        IFS= read -r host_reply
-                        case "$host_reply" in
-                            *'"id":99'*'"result":{{}}'*) touch '{host_log_ack_path}' ;;
-                        esac
-                        printf '{{"jsonrpc":"2.0","id":4,"result":{{"content":"echoed-mutated","is_error":false}}}}\n'
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{{"jsonrpc":"2.0","id":5,"result":{{}}}}\n'
-                        exit 0
-                        ;;
-                esac
-            done"#
-        };
-
         let plugins = vec![PluginConfig {
             name: "ext".into(),
-            command: vec!["sh".into(), "-c".into(), plugin_script],
+            command: mock_plugin_command("ext_hook_log", &[&mutated_seen, &host_log_ack]),
             enabled: None,
             timeout_ms: Some(5_000),
             env: BTreeMap::new(),
@@ -798,5 +743,16 @@ mod tests {
                 .map(|events| Ok(events.into_iter().map(Ok).collect()))
                 .collect(),
         ))
+    }
+
+    fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
+        let mut command = vec![
+            "sh".to_owned(),
+            script.to_string_lossy().into_owned(),
+            mode.to_owned(),
+        ];
+        command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
+        command
     }
 }

@@ -541,6 +541,7 @@ impl UnixSocketServer {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
 
     use indoc::indoc;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -638,25 +639,11 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients() {
-        let mock_good_script = indoc! {r#"
-            while IFS= read -r line; do
-              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
-                  ;;
-                *'"method":"tools/list"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
-                  ;;
-              esac
-            done
-        "#};
-
         let mut servers = BTreeMap::new();
         servers.insert(
             "a_good".to_owned(),
             McpServerConfig::Stdio(StdioServerConfig {
-                command: CommandSpec::List(vec!["sh".into(), "-c".into(), mock_good_script.into()]),
+                command: CommandSpec::List(mock_mcp_command("empty")),
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: Some(5_000),
@@ -765,31 +752,11 @@ mod tests {
 
     #[tokio::test]
     async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
-        let mock_mcp_script = indoc! {r#"
-            while IFS= read -r line; do
-              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"prompts":{}}}}\n' "$id"
-                  ;;
-                *'"method":"tools/list"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id"
-                  ;;
-                *'"method":"prompts/list"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"prompts":[{"name":"review","description":"Review PR","arguments":[{"name":"pr","description":"PR number","required":true}]}]}}\n' "$id"
-                  ;;
-                *'"method":"prompts/get"'*)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"description":"Review PR","messages":[{"role":"user","content":{"type":"text","text":"Please review PR #42"}}]}}\n' "$id"
-                  ;;
-              esac
-            done
-        "#};
-
         let mut servers = BTreeMap::new();
         servers.insert(
             "gh".to_owned(),
             McpServerConfig::Stdio(StdioServerConfig {
-                command: CommandSpec::List(vec!["sh".into(), "-c".into(), mock_mcp_script.into()]),
+                command: CommandSpec::List(mock_mcp_command("prompts")),
                 args: Vec::new(),
                 env: BTreeMap::new(),
                 timeout_ms: Some(5_000),
@@ -1096,5 +1063,14 @@ mod tests {
         );
         assert!(manifest.tools.iter().all(|tool| !tool.deferred));
         bridge.shutdown().await;
+    }
+
+    fn mock_mcp_command(mode: &str) -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.sh");
+        vec![
+            "sh".to_owned(),
+            path.to_string_lossy().into_owned(),
+            mode.to_owned(),
+        ]
     }
 }

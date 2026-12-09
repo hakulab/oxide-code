@@ -303,8 +303,8 @@ impl McpClient {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
 
-    use indoc::indoc;
     use wiremock::MockServer;
 
     use super::*;
@@ -391,20 +391,12 @@ mod tests {
             .expect("eof should fail");
         assert!(matches!(err, McpError::Closed));
 
-        let noisy_script = indoc! {r#"
-            while IFS= read -r line; do
-              id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-              case "$line" in
-                *'"method":"initialize"'*)
-                  printf '\n'
-                  printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n'
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
-                  ;;
-              esac
-            done
-        "#};
+        let mock_mcp = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mock_mcp.sh")
+            .to_string_lossy()
+            .into_owned();
         let noisy_cfg = McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), "-c".into(), noisy_script.into()]),
+            command: CommandSpec::List(vec!["sh".into(), mock_mcp, "noisy".into()]),
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(5_000),
