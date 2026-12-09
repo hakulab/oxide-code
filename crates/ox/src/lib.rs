@@ -135,7 +135,7 @@ pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.
     #[command(flatten)]
     pub(crate) provider: ProviderArgs,
-    /// Working directory for built-in tools (defaults to current directory).
+    /// Working directory for tools and workspace resources (defaults to current directory).
     #[arg(short = 'C', long)]
     pub(crate) cwd: Option<PathBuf>,
     /// Maximum number of model turns per prompt.
@@ -195,7 +195,7 @@ enum Command {
         #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
         socket: Option<PathBuf>,
     },
-    /// Run the multi-turn agent with built-in tools and stream output.
+    /// Run the multi-turn agent loop and stream output.
     Run(RunArgs),
     /// Manage persisted conversation sessions.
     Sessions {

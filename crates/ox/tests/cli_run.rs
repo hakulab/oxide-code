@@ -4,8 +4,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Once};
 
 use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
@@ -159,8 +159,25 @@ impl CliHarness {
     }
 }
 
+/// Ensures `ox-plugin-tools` is built beside `ox` so auto-enablement works even when running
+/// `cargo test -p ox` standalone.
+fn ensure_tools_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| {
+        let plugin_bin = Path::new(ox_bin()).with_file_name("ox-plugin-tools");
+        if !plugin_bin.exists() {
+            let status = Command::new("cargo")
+                .args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"])
+                .status()
+                .expect("build ox-plugin-tools");
+            assert!(status.success(), "building ox-plugin-tools failed");
+        }
+    });
+}
+
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
+    ensure_tools_plugin_built();
     let harness = CliHarness::new().await;
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -335,6 +352,7 @@ async fn run_no_session_does_not_create_session_db() {
 
 #[tokio::test]
 async fn run_with_hooks() {
+    ensure_tools_plugin_built();
     let harness = CliHarness::with_extra_toml_fn(|dir| {
         let marker = dir.join("hook-ran.txt");
         let marker_str = marker.display().to_string();

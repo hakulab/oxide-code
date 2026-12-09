@@ -5,10 +5,9 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::super::AgentEvent;
-use super::{AgentTestBuilder, scripted_wire, text_turn, tool_turn};
+use super::{AgentTestBuilder, scripted_wire, stub_file_tools_registry, text_turn, tool_turn};
 use crate::client::Wire;
 use crate::message::Message;
-use crate::tools::ToolRegistry;
 
 #[tokio::test]
 async fn skills_inject_always_on_start_and_matchers_once_per_session() {
@@ -16,7 +15,7 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
     std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
 
     let skills = write_test_skills(&dir.path().join("skills"));
-    let mut registry = ToolRegistry::with_defaults();
+    let mut registry = stub_file_tools_registry();
     registry.register(Arc::new(crate::skills::LoadSkillTool::new(Arc::clone(
         &skills,
     ))));

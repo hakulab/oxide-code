@@ -3,14 +3,14 @@ title: Architecture Overview
 description: Workspace layout, dependency boundaries, and out-of-process extension architecture of oxide-code.
 ---
 
-`oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, built-in filesystem / shell tools, terminal UI, and Agent Client Protocol (ACP) frontend. Extensions such as MCP bridges, hooks, and custom tools run out of process.
+`oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend. Filesystem / shell tools (`ox-plugin-tools`), MCP bridges, compaction, stats, statusline, and custom tools run out of process as plugins.
 
 ## Workspace Layout
 
 | Path                | Role                                                                                                                                                     |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/ox-jsonrpc` | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                                                         |
-| `crates/ox-core`    | Frontend-agnostic core library: message types, provider configuration, wire adapters, tools, and extension hosts.                                        |
+| `crates/ox-core`    | Frontend-agnostic core library: message types, provider configuration, wire adapters, tool registry, and extension hosts.                                |
 | `crates/ox-tui-svg` | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.                                                 |
 | `crates/ox-tui`     | Terminal UI crate built on `ox-core`.                                                                                                                    |
 | `crates/ox-acp`     | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                                                       |

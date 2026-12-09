@@ -193,7 +193,7 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
         let plugins = compactor_plugin_manager(plugin_summary).await;
         let mut agent = AgentTestBuilder::new(dir.path())
             .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .default_tools()
+            .stub_file_tools()
             .config(auto_compact_config(enabled, pct))
             .build()
             .with_plugins(plugins);

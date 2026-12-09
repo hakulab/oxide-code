@@ -1,11 +1,6 @@
-//! Core built-in tools, execution context, file drift tracking, and tool registry.
+//! Core tool trait, execution context, display payload types, and tool registry.
 
-pub mod bash;
 pub mod display;
-pub mod edit;
-pub mod file_tracker;
-pub mod read;
-pub mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -16,26 +11,15 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-pub use self::bash::BashTool;
 pub use self::display::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
     ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
     truncate_display_text,
 };
-pub use self::edit::EditTool;
-pub use self::file_tracker::{FileStamp, FileTracker};
-pub use self::read::ReadTool;
-pub use self::write::WriteTool;
 use crate::message::ToolSpec;
 
 /// Built-in meta-tool name used by the model to load schemas for deferred tools.
 pub const LOAD_TOOL_SCHEMAS_NAME: &str = "load_tool_schemas";
-
-/// Maximum tool output size in bytes before truncation.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
-/// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
-pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
@@ -104,18 +88,15 @@ impl ToolOutput {
 pub struct ToolContext {
     /// Working directory used to resolve relative paths and run commands.
     pub cwd: PathBuf,
-    /// Shared tracker enforcing read-before-edit and external drift detection.
-    pub file_tracker: Arc<FileTracker>,
-    /// Cancellation token observed by long-running tools such as `bash`.
+    /// Cancellation token observed by long-running tools.
     pub cancel: CancellationToken,
 }
 
 impl ToolContext {
-    /// Creates a new tool context rooted at `cwd` with a fresh [`FileTracker`].
+    /// Creates a new tool context rooted at `cwd`.
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
-            file_tracker: Arc::new(FileTracker::new()),
             cancel: CancellationToken::new(),
         }
     }
@@ -153,15 +134,6 @@ impl ToolRegistry {
     /// Creates an empty tool registry.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Creates a tool registry pre-populated with [`default_tools`].
-    pub fn with_defaults() -> Self {
-        let mut registry = Self::new();
-        for tool in default_tools() {
-            registry.register(tool);
-        }
-        registry
     }
 
     /// Registers a tool under its [`ToolSpec::name`], replacing any prior entry with the same name.
@@ -207,16 +179,6 @@ impl ToolRegistry {
             .ok_or_else(|| ToolError::NotFound(name.to_owned()))?;
         tool.execute(ctx, args).await
     }
-}
-
-/// Returns the 4 built-in core tools: `read`, `write`, `edit`, and `bash`.
-pub fn default_tools() -> Vec<Arc<dyn Tool>> {
-    vec![
-        Arc::new(ReadTool),
-        Arc::new(WriteTool),
-        Arc::new(EditTool),
-        Arc::new(BashTool),
-    ]
 }
 
 /// Returns the [`ToolSpec`] for the built-in [`LOAD_TOOL_SCHEMAS_NAME`] meta-tool.
@@ -332,35 +294,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_registry_lists_all_builtin_tools() {
-        let registry = ToolRegistry::with_defaults();
+    fn registry_lists_registered_tools_in_deterministic_order() {
+        let mut registry = ToolRegistry::new();
+        assert_eq!(registry.specs(), Vec::<ToolSpec>::new());
+
+        registry.register(Arc::new(StubDeferredTool {
+            name: "zeta",
+            deferred: false,
+        }));
+        registry.register(Arc::new(StubDeferredTool {
+            name: "alpha",
+            deferred: false,
+        }));
+
         let names: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
-        assert_eq!(names, vec!["bash", "edit", "read", "write"]);
-        assert!(registry.get("read").is_some());
+        assert_eq!(names, vec!["alpha", "zeta"]);
+        assert!(registry.get("alpha").is_some());
         assert!(registry.get("missing").is_none());
     }
 
     #[tokio::test]
     async fn registry_dispatch_and_not_found() {
-        let dir = tempdir().unwrap();
+        let dir = tempdir().expect("create tempdir");
         let ctx = ToolContext::new(dir.path());
-        let registry = ToolRegistry::with_defaults();
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubDeferredTool {
+            name: "echo",
+            deferred: false,
+        }));
 
-        let write_out = registry
-            .execute(
-                &ctx,
-                "write",
-                json!({ "path": "hello.txt", "content": "hi\n" }),
-            )
+        let out = registry
+            .execute(&ctx, "echo", json!({}))
             .await
-            .unwrap();
-        assert!(!write_out.is_error);
-
-        let read_out = registry
-            .execute(&ctx, "read", json!({ "path": "hello.txt" }))
-            .await
-            .unwrap();
-        assert_eq!(read_out.content, "1\thi");
+            .expect("registered tool succeeds");
+        assert!(!out.is_error);
+        assert_eq!(out.content, "ok");
 
         let err = registry
             .execute(&ctx, "unknown", json!({}))

@@ -3,13 +3,41 @@ use tempfile::tempdir;
 use super::*;
 use crate::client::{ClientError, ResponseEvent, StopReason};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+use crate::message::ToolSpec;
 use crate::test_support::ScriptedWire;
+
+struct StubTool(&'static str);
+
+#[async_trait]
+impl Tool for StubTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.0.to_owned(),
+            description: "stub tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok("ok"))
+    }
+}
+
+fn stub_registry(names: &[&'static str]) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    for name in names {
+        registry.register(Arc::new(StubTool(name)));
+    }
+    registry
+}
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done!", 12, 8))]));
-    let tools = Arc::new(ToolRegistry::with_defaults());
+    let tools = Arc::new(stub_registry(&["read", "write"]));
     let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5");
 
     let spec = SpawnSpec::new("summarize repo", dir.path());
@@ -35,7 +63,7 @@ async fn spawn_fresh_oneshot_collects_text_and_usage() {
 async fn spawn_fork_persistent_preserves_history_and_overrides() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("continued", 20, 10))]));
-    let tools = Arc::new(ToolRegistry::with_defaults());
+    let tools = Arc::new(stub_registry(&["read", "write", "edit", "bash"]));
     let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5")
         .with_max_turns(4)
         .with_hooks(HookRunner::default());
@@ -80,10 +108,10 @@ async fn nested_subagent_cannot_widen_allowed_tools() {
         Ok(text_turn("child done", 6, 3)),
     ]));
 
-    let mut base_tools = ToolRegistry::with_defaults();
+    let mut base_tools = stub_registry(&["read", "write", "edit", "bash"]);
     let placeholder = AgentSpawner::new(
         wire.clone(),
-        Arc::new(ToolRegistry::with_defaults()),
+        Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
         "claude-sonnet-5-5",
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
@@ -190,10 +218,10 @@ async fn invoke_subagent_tool_runs_and_enforces_nested_depth() {
         Ok(text_turn("handled depth limit", 5, 3)),
     ]));
 
-    let mut base_tools = ToolRegistry::with_defaults();
+    let mut base_tools = stub_registry(&["read", "write", "edit", "bash"]);
     let spawner = AgentSpawner::new(
         wire.clone(),
-        Arc::new(ToolRegistry::with_defaults()),
+        Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
         "claude-sonnet-5-5",
     )
     .with_max_depth(1);

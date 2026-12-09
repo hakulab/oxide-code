@@ -6,13 +6,12 @@ use tempfile::tempdir;
 
 use super::super::{AgentEvent, AgentStopReason};
 use super::{
-    AgentTestBuilder, FixedPermissionHandler, GatedStreamWire, scripted_wire, sh_hook, text_turn,
-    tool_turn,
+    AgentTestBuilder, FixedPermissionHandler, GatedStreamWire, scripted_wire, sh_hook,
+    stub_file_tools_registry, text_turn, tool_turn,
 };
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message};
-use crate::tools::ToolRegistry;
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
@@ -70,7 +69,7 @@ async fn lifecycle_hooks_fire_and_inject_context() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .model("claude-sonnet-5-5")
         .system("base-system")
         .build()
@@ -135,7 +134,7 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .default_tools()
+        .stub_file_tools()
         .model("gpt-6.2")
         .build()
         .with_hooks(hooks);
@@ -187,7 +186,7 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .default_tools()
+        .stub_file_tools()
         .model("gemini-4-hydrogen")
         .build()
         .with_hooks(hooks);
@@ -231,7 +230,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .model("gemini-4-hydrogen")
         .build()
         .with_hooks(hooks);
@@ -253,7 +252,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
 async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
     let dir = tempdir().expect("create tempdir");
     std::fs::write(dir.path().join("note.txt"), "hello").expect("write note");
-    let registry = Arc::new(ToolRegistry::with_defaults());
+    let registry = Arc::new(stub_file_tools_registry());
 
     let allow = r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#;
     let deny = r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"disallowed"}}'"#;
