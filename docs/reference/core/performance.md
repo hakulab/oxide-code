@@ -7,7 +7,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.py`](../../../scripts/bench-footprint.py) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.nu`](../../../scripts/bench-footprint.nu) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-09
 - **Commit**: `32105532`
@@ -20,7 +20,7 @@ How each metric is measured:
 - **Binary size**: Size of the resolved executable on disk in MiB, following symlinks and shell wrapper scripts to the underlying binary.
 - **`--version` startup**: Median and p95 wall-clock time across 20 sequential invocations of `<cli> --version`.
 - **`--version` peak RSS**: Median peak resident set size across 5 invocations using `/usr/bin/time -l` on macOS (bytes converted to MiB) or `/usr/bin/time -v` on Linux (KiB converted to MiB).
-- **Idle PTY RSS**: Resident set size of `ox --no-session --model claude-sonnet-5-5 --trust` sampled via `ps -o rss=` after 1.5 seconds in a 120x40 PTY once the initial TUI frame renders.
+- **Idle PTY RSS**: Resident set size of `ox --no-session --model claude-sonnet-5-5 --trust` sampled via `ps -o rss=` after 2 seconds in a PTY via `script` once the initial TUI frame renders.
 - **Criterion hot paths**: Median point estimates from `cargo bench -p ox-core --bench hot_paths` and `cargo bench -p ox-tui --bench render` (100 samples per benchmark).
 
 ### Reproducing Locally
@@ -28,10 +28,10 @@ How each metric is measured:
 Run the benchmark script from the repository root inside the Nix development shell:
 
 ```bash
-nix develop -c ./scripts/bench-footprint.py --build --compare --criterion
+nix develop -c ./scripts/bench-footprint.nu --build --compare --criterion
 ```
 
-Pass `--write` to update `docs/reference/core/performance.md` in place, `--json` to emit machine-readable JSON, or omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
+The script prints structured JSON to stdout. Omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
 
 ## CLI Footprint and Startup
 
