@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 
 use super::super::{
     EditorOutcome, FRAME_INTERVAL, LoopHandlers, RedrawState, SignalEvent, StatuslineRefresher,
-    SyncOutputBackend, draw_synchronized, prepare_and_render, run_loop, run_loop_with_fork,
-    unix_signal_stream,
+    SyncOutputBackend, draw_synchronized, poll_unix_signals, prepare_and_render, run_loop,
+    run_loop_with_fork, unix_signal_stream,
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire, noop_loop_handlers,
@@ -1318,6 +1318,28 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
 
     loop_res.expect("run_loop_with_fork should exit cleanly on event EOF");
     assert_eq!(app.input(), "ok");
+}
+
+#[test]
+fn poll_unix_signals_maps_term_hup_cont_and_pending() {
+    use std::task::Poll;
+
+    assert_eq!(
+        poll_unix_signals(Poll::Ready(Some(())), Poll::Pending, Poll::Pending),
+        Poll::Ready(Some(SignalEvent::Terminate))
+    );
+    assert_eq!(
+        poll_unix_signals(Poll::Pending, Poll::Ready(Some(())), Poll::Pending),
+        Poll::Ready(Some(SignalEvent::Terminate))
+    );
+    assert_eq!(
+        poll_unix_signals(Poll::Pending, Poll::Pending, Poll::Ready(Some(()))),
+        Poll::Ready(Some(SignalEvent::Continue))
+    );
+    assert_eq!(
+        poll_unix_signals(Poll::Pending, Poll::Pending, Poll::Pending),
+        Poll::Pending
+    );
 }
 
 #[tokio::test]

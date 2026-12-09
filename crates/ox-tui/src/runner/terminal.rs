@@ -359,105 +359,99 @@ mod tests {
 
     #[test]
     fn reenter_screen_pops_before_pushing_keyboard_enhancement() {
-        let mut enabled = Vec::new();
-        reenter_screen(&mut enabled, false, true).expect("reenter_screen should succeed");
-        let seq = String::from_utf8(enabled).expect("valid utf-8");
-        let pop_pos = seq
-            .find("\x1b[<1u")
-            .expect("reenter_screen must pop keyboard enhancement flags");
-        let push_pos = seq
-            .find("\x1b[>1u")
-            .expect("reenter_screen must push keyboard enhancement flags");
-        assert!(
-            pop_pos < push_pos,
-            "PopKeyboardEnhancementFlags must precede PushKeyboardEnhancementFlags, got: {seq:?}"
-        );
-
-        let mut disabled = Vec::new();
-        reenter_screen(&mut disabled, false, false).expect("reenter_screen should succeed");
-        let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
-        assert!(!disabled_seq.contains("\x1b[<1u"));
-        assert!(!disabled_seq.contains("\x1b[>1u"));
-
         let mut enable_mouse_seq = Vec::new();
         execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
-        let mut with_mouse = Vec::new();
-        reenter_screen(&mut with_mouse, true, true).expect("reenter_screen with mouse");
-        assert!(
-            with_mouse
+
+        for (mouse_capture, keyboard_enhancement) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut out = Vec::new();
+            reenter_screen(&mut out, mouse_capture, keyboard_enhancement)
+                .expect("reenter_screen should succeed");
+            let has_mouse = out
                 .windows(enable_mouse_seq.len())
-                .any(|w| w == enable_mouse_seq.as_slice()),
-            "reenter_screen with mouse_capture=true must emit EnableMouseCapture"
-        );
+                .any(|w| w == enable_mouse_seq.as_slice());
+            assert_eq!(has_mouse, mouse_capture);
+
+            let seq = String::from_utf8(out).expect("valid utf-8");
+            if keyboard_enhancement {
+                let pop_pos = seq
+                    .find("\x1b[<1u")
+                    .expect("reenter_screen must pop keyboard enhancement flags");
+                let push_pos = seq
+                    .find("\x1b[>1u")
+                    .expect("reenter_screen must push keyboard enhancement flags");
+                assert!(
+                    pop_pos < push_pos,
+                    "PopKeyboardEnhancementFlags must precede PushKeyboardEnhancementFlags, got: {seq:?}"
+                );
+            } else {
+                assert!(!seq.contains("\x1b[<1u"));
+                assert!(!seq.contains("\x1b[>1u"));
+            }
+        }
+    }
+
+    fn record_io_ok(tag: &'static str) -> impl FnOnce(&mut Vec<&'static str>) -> io::Result<()> {
+        move |steps| {
+            steps.push(tag);
+            Ok(())
+        }
+    }
+
+    fn record_io_err(
+        tag: &'static str,
+        msg: &'static str,
+    ) -> impl FnOnce(&mut Vec<&'static str>) -> io::Result<()> {
+        move |steps| {
+            steps.push(tag);
+            Err(io::Error::other(msg))
+        }
     }
 
     #[test]
     fn suspend_and_resume_helpers_preserve_ordering_and_rollback_on_errors() {
-        // suspend_terminal_with: happy path calls disable_raw, leave, show_cursor.
         let mut steps = Vec::new();
         suspend_terminal_with(
             &mut steps,
-            |s| {
-                s.push("disable_raw");
-                Ok(())
-            },
-            |s| {
-                s.push("leave");
-                Ok(())
-            },
-            |s| {
-                s.push("enable_raw");
-                Ok(())
-            },
-            |s| {
-                s.push("show_cursor");
-                Ok(())
-            },
+            record_io_ok("disable_raw"),
+            record_io_ok("leave"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
         )
         .expect("suspend_terminal_with happy path");
         assert_eq!(steps, ["disable_raw", "leave", "show_cursor"]);
 
-        // suspend_terminal_with: leave error rolls back raw mode and skips show_cursor.
+        let mut raw_err_steps = Vec::new();
+        let err = suspend_terminal_with(
+            &mut raw_err_steps,
+            record_io_err("disable_raw", "disable failed"),
+            record_io_ok("leave"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
+        )
+        .expect_err("disable_raw error should propagate");
+        assert!(err.to_string().contains("disable failed"));
+        assert_eq!(raw_err_steps, ["disable_raw"]);
+
         let mut rollback_steps = Vec::new();
         let err = suspend_terminal_with(
             &mut rollback_steps,
-            |s| {
-                s.push("disable_raw");
-                Ok(())
-            },
-            |s| {
-                s.push("leave");
-                Err(io::Error::other("leave failed"))
-            },
-            |s| {
-                s.push("enable_raw");
-                Ok(())
-            },
-            |s| {
-                s.push("show_cursor");
-                Ok(())
-            },
+            record_io_ok("disable_raw"),
+            record_io_err("leave", "leave failed"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
         )
         .expect_err("leave error should propagate");
         assert!(err.to_string().contains("leave failed"));
         assert_eq!(rollback_steps, ["disable_raw", "leave", "enable_raw"]);
 
-        // resume_terminal_with: runs all steps and returns the first error in priority order.
         let mut resume_steps = Vec::new();
         resume_terminal_with(
             &mut resume_steps,
-            |s| {
-                s.push("reenter");
-                Ok(())
-            },
-            |s| {
-                s.push("enable_raw");
-                Ok(())
-            },
-            |s| {
-                s.push("clear");
-                Ok(())
-            },
+            record_io_ok("reenter"),
+            record_io_ok("enable_raw"),
+            record_io_ok("clear"),
         )
         .expect("resume_terminal_with happy path");
         assert_eq!(resume_steps, ["reenter", "enable_raw", "clear"]);
@@ -465,22 +459,24 @@ mod tests {
         let mut err_steps = Vec::new();
         let err = resume_terminal_with(
             &mut err_steps,
-            |s| {
-                s.push("reenter");
-                Err(io::Error::other("reenter failed"))
-            },
-            |s| {
-                s.push("enable_raw");
-                Err(io::Error::other("raw failed"))
-            },
-            |s| {
-                s.push("clear");
-                Ok(())
-            },
+            record_io_err("reenter", "reenter failed"),
+            record_io_err("enable_raw", "raw failed"),
+            record_io_ok("clear"),
         )
         .expect_err("reenter error should surface");
         assert!(err.to_string().contains("reenter failed"));
         assert_eq!(err_steps, ["reenter", "enable_raw", "clear"]);
+
+        let mut clear_err_steps = Vec::new();
+        let err = resume_terminal_with(
+            &mut clear_err_steps,
+            record_io_ok("reenter"),
+            record_io_ok("enable_raw"),
+            record_io_err("clear", "clear failed"),
+        )
+        .expect_err("clear error should surface");
+        assert!(err.to_string().contains("clear failed"));
+        assert_eq!(clear_err_steps, ["reenter", "enable_raw", "clear"]);
     }
 
     #[test]
@@ -533,6 +529,15 @@ mod tests {
         )
         .expect_err("resume error should take precedence");
         assert!(err.to_string().contains("resume failed"));
+
+        let err = suspend_and_resume_with(
+            &mut unit,
+            |()| anyhow::bail!("suspend failed"),
+            |()| Ok(()),
+            |()| Ok(()),
+        )
+        .expect_err("suspend error should short-circuit");
+        assert!(err.to_string().contains("suspend failed"));
     }
 
     #[test]

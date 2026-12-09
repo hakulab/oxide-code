@@ -189,17 +189,26 @@ fn unix_signal_stream() -> Result<impl Stream<Item = SignalEvent> + Unpin> {
     let mut sighup = signal(SignalKind::hangup())?;
     let mut sigcont = signal(SignalKind::from_raw(rustix::process::Signal::CONT.as_raw()))?;
     Ok(futures_util::stream::poll_fn(move |cx| {
-        if let Poll::Ready(Some(())) = sigterm.poll_recv(cx) {
-            return Poll::Ready(Some(SignalEvent::Terminate));
-        }
-        if let Poll::Ready(Some(())) = sighup.poll_recv(cx) {
-            return Poll::Ready(Some(SignalEvent::Terminate));
-        }
-        if let Poll::Ready(Some(())) = sigcont.poll_recv(cx) {
-            return Poll::Ready(Some(SignalEvent::Continue));
-        }
-        Poll::Pending
+        poll_unix_signals(
+            sigterm.poll_recv(cx),
+            sighup.poll_recv(cx),
+            sigcont.poll_recv(cx),
+        )
     }))
+}
+
+const fn poll_unix_signals(
+    sigterm: Poll<Option<()>>,
+    sighup: Poll<Option<()>>,
+    sigcont: Poll<Option<()>>,
+) -> Poll<Option<SignalEvent>> {
+    if matches!(sigterm, Poll::Ready(Some(()))) || matches!(sighup, Poll::Ready(Some(()))) {
+        return Poll::Ready(Some(SignalEvent::Terminate));
+    }
+    if matches!(sigcont, Poll::Ready(Some(()))) {
+        return Poll::Ready(Some(SignalEvent::Continue));
+    }
+    Poll::Pending
 }
 
 enum EditorOutcome {
