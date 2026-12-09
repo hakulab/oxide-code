@@ -393,7 +393,7 @@ mod tests {
         let pre_edit = client
             .call_tool_with_cancel(
                 "edit",
-                json!({ "path": "note.txt", "old_text": "world", "new_text": "rust" }),
+                json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
                 Some(dir_a.path()),
                 None,
             )
@@ -417,7 +417,7 @@ mod tests {
         let edit_a = client
             .call_tool_with_cancel(
                 "edit",
-                json!({ "path": "note.txt", "old_text": "world", "new_text": "rust" }),
+                json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
                 Some(dir_a.path()),
                 None,
             )

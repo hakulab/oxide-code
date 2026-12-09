@@ -1,5 +1,5 @@
-//! `edit` tool for targeted text replacement in files with BOM/CRLF preservation, fuzzy fallback,
-//! atomic multi-edit batches, and unified diff display blocks.
+//! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, fuzzy fallback,
+//! atomic edit batches, and unified diff display blocks.
 
 use std::fmt::Write as _;
 
@@ -17,11 +17,7 @@ const DIFF_CONTEXT_LINES: usize = 3;
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     path: String,
-    old_text: Option<String>,
-    new_text: Option<String>,
-    #[serde(default)]
-    replace_all: bool,
-    edits: Option<Vec<EditOp>>,
+    edits: Vec<EditOp>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -29,11 +25,8 @@ struct EditArgs {
 struct EditOp {
     old_text: String,
     new_text: String,
-}
-
-enum EditMode {
-    Single { op: EditOp, replace_all: bool },
-    Batch(Vec<EditOp>),
+    #[serde(default)]
+    replace_all: bool,
 }
 
 struct NormalizedText {
@@ -51,7 +44,7 @@ struct ResolvedSpan<'a> {
 pub fn spec() -> Value {
     json!({
         "name": "edit",
-        "description": "Replace text in a file using either old_text/new_text or an atomic edits batch. The file must have been read and unchanged on disk.",
+        "description": "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. The file must have been read and unchanged on disk.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -59,20 +52,9 @@ pub fn spec() -> Value {
                     "type": "string",
                     "description": "Path to the file to edit (relative to cwd or absolute)."
                 },
-                "old_text": {
-                    "type": "string",
-                    "description": "Substring to find and replace (mutually exclusive with edits)."
-                },
-                "new_text": {
-                    "type": "string",
-                    "description": "Replacement text for old_text."
-                },
-                "replace_all": {
-                    "type": "boolean",
-                    "description": "When true, replace every occurrence instead of requiring a unique match (not valid with edits)."
-                },
                 "edits": {
                     "type": "array",
+                    "minItems": 1,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -83,22 +65,28 @@ pub fn spec() -> Value {
                             "new_text": {
                                 "type": "string",
                                 "description": "Replacement text."
+                            },
+                            "replace_all": {
+                                "type": "boolean",
+                                "description": "When true, replace every occurrence of old_text. Defaults to false, which requires a unique match."
                             }
                         },
-                        "required": ["old_text", "new_text"]
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": false
                     },
-                    "description": "Atomic batch of non-overlapping edits matched against the original file (mutually exclusive with old_text/new_text)."
+                    "description": "Non-empty atomic batch of non-overlapping edits matched against the original file."
                 }
             },
-            "required": ["path"]
+            "required": ["path", "edits"],
+            "additionalProperties": false
         },
         "deferred": false,
         "display_arg": "path"
     })
 }
 
-/// Applies a single replacement or atomic batch of non-overlapping edits to a tracked file,
-/// preserving BOM and line endings, then updates `ctx.file_tracker`.
+/// Applies an atomic batch of non-overlapping edits to a tracked file, preserving BOM and line
+/// endings, then updates `ctx.file_tracker`.
 pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
     let args: EditArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
@@ -106,8 +94,7 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     if args.path.trim().is_empty() {
         return Err(ToolError::InvalidArgs("path must not be empty".into()));
     }
-
-    let mode = parse_edit_mode(args.old_text, args.new_text, args.replace_all, args.edits)?;
+    validate_edits(&args.edits)?;
 
     let resolved = ctx.resolve_path(&args.path);
     ctx.file_tracker.check_unchanged(&resolved)?;
@@ -121,41 +108,13 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     let lf_body = normalize_lf(body);
     let mut fuzzy_body: Option<NormalizedText> = None;
 
-    let (mut spans, summary) = match &mode {
-        EditMode::Single { op, replace_all } => {
-            let matched = match_edit_op(
-                body,
-                &lf_body,
-                &mut fuzzy_body,
-                op,
-                *replace_all,
-                &args.path,
-                None,
-            )?;
-            let count = matched.len();
-            (
-                matched,
-                format!("Replaced {count} occurrence(s) in {}", args.path),
-            )
-        }
-        EditMode::Batch(ops) => {
-            let mut spans = Vec::with_capacity(ops.len());
-            for (idx, op) in ops.iter().enumerate() {
-                let matched = match_edit_op(
-                    body,
-                    &lf_body,
-                    &mut fuzzy_body,
-                    op,
-                    false,
-                    &args.path,
-                    Some(idx),
-                )?;
-                spans.extend(matched);
-            }
-            let count = ops.len();
-            (spans, format!("Applied {count} edit(s) in {}", args.path))
-        }
-    };
+    let mut spans = Vec::with_capacity(args.edits.len());
+    for (idx, op) in args.edits.iter().enumerate() {
+        let matched = match_edit_op(body, &lf_body, &mut fuzzy_body, op, &args.path, idx)?;
+        spans.extend(matched);
+    }
+    let count = args.edits.len();
+    let summary = format!("Applied {count} edit(s) in {}", args.path);
 
     spans.sort_unstable_by_key(|span| (span.start, span.end));
     for pair in spans.windows(2) {
@@ -187,58 +146,23 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     Ok(ToolOutput::ok(summary).with_display(display))
 }
 
-fn parse_edit_mode(
-    old_text: Option<String>,
-    new_text: Option<String>,
-    replace_all: bool,
-    edits: Option<Vec<EditOp>>,
-) -> Result<EditMode, ToolError> {
-    let has_single = old_text.is_some() || new_text.is_some();
-    let has_batch = edits.is_some();
-
-    if has_single && has_batch {
-        return Err(ToolError::InvalidArgs(
-            "provide either old_text/new_text or edits, not both".into(),
-        ));
+fn validate_edits(edits: &[EditOp]) -> Result<(), ToolError> {
+    if edits.is_empty() {
+        return Err(ToolError::InvalidArgs("edits must not be empty".into()));
     }
-    if !has_single && !has_batch {
-        return Err(ToolError::InvalidArgs(
-            "provide either old_text/new_text or edits".into(),
-        ));
-    }
-
-    if let Some(ops) = edits {
-        if replace_all {
-            return Err(ToolError::InvalidArgs(
-                "replace_all cannot be combined with edits".into(),
-            ));
+    for (idx, op) in edits.iter().enumerate() {
+        if op.old_text.is_empty() {
+            return Err(ToolError::InvalidArgs(format!(
+                "edits[{idx}].old_text must not be empty"
+            )));
         }
-        if ops.is_empty() {
-            return Err(ToolError::InvalidArgs("edits must not be empty".into()));
+        if op.old_text == op.new_text {
+            return Err(ToolError::InvalidArgs(format!(
+                "edits[{idx}].new_text must differ from old_text"
+            )));
         }
-        for (idx, op) in ops.iter().enumerate() {
-            if op.old_text.is_empty() {
-                return Err(ToolError::InvalidArgs(format!(
-                    "edits[{idx}].old_text must not be empty"
-                )));
-            }
-        }
-        return Ok(EditMode::Batch(ops));
     }
-
-    let (Some(old_text), Some(new_text)) = (old_text, new_text) else {
-        return Err(ToolError::InvalidArgs(
-            "both old_text and new_text are required".into(),
-        ));
-    };
-    if old_text.is_empty() {
-        return Err(ToolError::InvalidArgs("old_text must not be empty".into()));
-    }
-
-    Ok(EditMode::Single {
-        op: EditOp { old_text, new_text },
-        replace_all,
-    })
+    Ok(())
 }
 
 fn detect_line_ending(body: &str) -> &'static str {
@@ -277,9 +201,8 @@ fn match_edit_op<'a>(
     lf_body: &NormalizedText,
     fuzzy_body: &mut Option<NormalizedText>,
     op: &'a EditOp,
-    replace_all: bool,
     display_path: &str,
-    batch_index: Option<usize>,
+    idx: usize,
 ) -> Result<Vec<ResolvedSpan<'a>>, ToolError> {
     let lf_old = op.old_text.replace("\r\n", "\n");
     let mut matches = find_spans(lf_body, &lf_old);
@@ -293,24 +216,16 @@ fn match_edit_op<'a>(
     }
 
     let count = matches.len();
-    let label = match batch_index {
-        Some(idx) => format!("edits[{idx}].old_text"),
-        None => "old_text".into(),
-    };
+    let label = format!("edits[{idx}].old_text");
 
     if count == 0 {
         return Err(ToolError::PreconditionFailed(format!(
             "{label} not found in '{display_path}'"
         )));
     }
-    if count > 1 && !replace_all {
-        let suffix = if batch_index.is_some() {
-            "Provide more context to disambiguate"
-        } else {
-            "Provide more context or set replace_all to true"
-        };
+    if count > 1 && !op.replace_all {
         return Err(ToolError::PreconditionFailed(format!(
-            "{label} matched {count} times in '{display_path}'. {suffix}"
+            "{label} matched {count} times in '{display_path}'. Provide more context or set replace_all to true"
         )));
     }
 
@@ -619,6 +534,37 @@ mod tests {
     use super::*;
     use crate::read;
 
+    #[test]
+    fn spec_requires_path_and_edits_only() {
+        let manifest = spec();
+        let schema = &manifest["input_schema"];
+        assert_eq!(schema["required"], json!(["path", "edits"]));
+
+        let props = schema["properties"].as_object().expect("properties object");
+        assert!(props.contains_key("path"));
+        assert!(props.contains_key("edits"));
+        assert!(!props.contains_key("old_text"));
+        assert!(!props.contains_key("new_text"));
+        assert!(!props.contains_key("replace_all"));
+
+        let item_props = schema["properties"]["edits"]["items"]["properties"]
+            .as_object()
+            .expect("item properties object");
+        assert!(item_props.contains_key("old_text"));
+        assert!(item_props.contains_key("new_text"));
+        assert!(item_props.contains_key("replace_all"));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["properties"]["edits"]["minItems"], json!(1));
+        assert_eq!(
+            schema["properties"]["edits"]["items"]["required"],
+            json!(["old_text", "new_text"])
+        );
+        assert_eq!(
+            schema["properties"]["edits"]["items"]["additionalProperties"],
+            json!(false)
+        );
+    }
+
     #[tokio::test]
     async fn edit_unique_ambiguous_missing_and_replace_all() {
         let dir = tempdir().expect("tempdir");
@@ -632,7 +578,7 @@ mod tests {
 
         let err = execute(
             &ctx,
-            json!({ "path": "items.txt", "old_text": "baz", "new_text": "qux" }),
+            json!({ "path": "items.txt", "edits": [{ "old_text": "baz", "new_text": "qux" }] }),
         )
         .await
         .expect_err("missing old_text");
@@ -640,7 +586,7 @@ mod tests {
 
         let err = execute(
             &ctx,
-            json!({ "path": "items.txt", "old_text": "foo", "new_text": "baz" }),
+            json!({ "path": "items.txt", "edits": [{ "old_text": "foo", "new_text": "baz" }] }),
         )
         .await
         .expect_err("ambiguous match");
@@ -650,7 +596,7 @@ mod tests {
 
         let out = execute(
             &ctx,
-            json!({ "path": "items.txt", "old_text": "bar", "new_text": "mid" }),
+            json!({ "path": "items.txt", "edits": [{ "old_text": "bar", "new_text": "mid" }] }),
         )
         .await
         .expect("unique edit");
@@ -669,11 +615,17 @@ mod tests {
 
         execute(
             &ctx,
-            json!({ "path": "items.txt", "old_text": "foo", "new_text": "end", "replace_all": true }),
+            json!({
+                "path": "items.txt",
+                "edits": [
+                    { "old_text": "foo", "new_text": "end", "replace_all": true },
+                    { "old_text": "mid", "new_text": "center" }
+                ]
+            }),
         )
         .await
-        .expect("replace_all");
-        assert_eq!(fs::read_to_string(&file).expect("read"), "end mid end\n");
+        .expect("replace_all inside batch");
+        assert_eq!(fs::read_to_string(&file).expect("read"), "end center end\n");
     }
 
     #[tokio::test]
@@ -711,7 +663,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn edit_rejects_overlapping_batch_and_invalid_args() {
+    async fn edit_rejects_overlapping_or_failing_batch_atomically() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("overlap.txt");
         fs::write(&file, "alpha beta gamma\n").expect("write");
@@ -734,24 +686,84 @@ mod tests {
         .await
         .expect_err("overlapping edits");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [
+                    { "old_text": "a", "new_text": "A", "replace_all": true },
+                    { "old_text": "alpha beta", "new_text": "X" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("overlapping replace_all edit");
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [
+                    { "old_text": "alpha", "new_text": "ALPHA" },
+                    { "old_text": "missing", "new_text": "Y" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("second edit missing");
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not found")));
+        assert_eq!(
+            fs::read_to_string(&file).expect("read"),
+            "alpha beta gamma\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("overlap.txt");
+        fs::write(&file, "alpha beta gamma\n").expect("write");
+
+        let ctx = ToolContext::new(dir.path());
+        read::execute(&ctx, json!({ "path": "overlap.txt" }))
+            .await
+            .expect("read");
+
+        let err = execute(
+            &ctx,
+            json!({
+                "path": "overlap.txt",
+                "edits": [{ "old_text": "alpha", "new_text": "alpha" }]
+            }),
+        )
+        .await
+        .expect_err("no-op edit");
+        assert!(
+            matches!(err, ToolError::InvalidArgs(msg) if msg.contains("edits[0].new_text must differ from old_text"))
+        );
 
         let cases = [
             (
                 "blank path",
-                json!({ "path": "  ", "old_text": "a", "new_text": "b" }),
+                json!({ "path": "  ", "edits": [{ "old_text": "a", "new_text": "b" }] }),
             ),
-            ("neither mode", json!({ "path": "overlap.txt" })),
+            ("missing edits", json!({ "path": "overlap.txt" })),
             (
-                "both modes",
-                json!({
-                    "path": "overlap.txt",
-                    "old_text": "a",
-                    "new_text": "b",
-                    "edits": [{ "old_text": "a", "new_text": "b" }]
-                }),
+                "top-level old_text and new_text",
+                json!({ "path": "overlap.txt", "old_text": "a", "new_text": "b" }),
             ),
             (
-                "replace_all with edits",
+                "top-level replace_all",
                 json!({
                     "path": "overlap.txt",
                     "replace_all": true,
@@ -761,11 +773,15 @@ mod tests {
             ("empty edits", json!({ "path": "overlap.txt", "edits": [] })),
             (
                 "empty old_text",
-                json!({ "path": "overlap.txt", "old_text": "", "new_text": "b" }),
+                json!({ "path": "overlap.txt", "edits": [{ "old_text": "", "new_text": "b" }] }),
             ),
             (
                 "missing new_text",
-                json!({ "path": "overlap.txt", "old_text": "a" }),
+                json!({ "path": "overlap.txt", "edits": [{ "old_text": "a" }] }),
+            ),
+            (
+                "unknown field in edit item",
+                json!({ "path": "overlap.txt", "edits": [{ "old_text": "a", "new_text": "b", "extra": true }] }),
             ),
         ];
         for (label, args) in cases {
