@@ -23,12 +23,20 @@ Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` YAML frontma
 ```markdown
 ---
 name: rust-review
-description: Check Rust changes for idioms, error handling, and test coverage.
+description: >-
+  Check Rust changes for idioms, error handling, and test coverage.
 activation: on_demand
-on_files: *.rs, Cargo.toml
-on_tools: edit, write
+on_files:
+  - "*.rs"
+  - Cargo.toml
+on_tools:
+  - edit
+  - write
 model: claude-sonnet-5-5
-tools: read, grep, glob
+tools:
+  - read
+  - grep
+  - glob
 ---
 
 # Rust Review
@@ -36,18 +44,18 @@ tools: read, grep, glob
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field            | Type      | Default                              | Description                                                              |
-| ---------------- | --------- | ------------------------------------ | ------------------------------------------------------------------------ |
-| `name`           | `string`  | Required                             | Unique skill identifier (single-line, quoted / unquoted)                 |
-| `description`    | `string`  | Required                             | Short summary rendered in the system prompt index                        |
-| `activation`     | `string`  | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start)  |
-| `on_files`       | `string`  | None                                 | Comma-separated file globs matched against `path` / `file_path` tool arg |
-| `on_tools`       | `string`  | None                                 | Comma-separated tool name globs matched before tool execution            |
-| `model`          | `string`  | None                                 | Optional model / profile hint for agent roles                            |
-| `tools`          | `string`  | None                                 | Optional comma-separated tool allowlist for agent roles                  |
-| `user_invocable` | `boolean` | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command           |
+| Field            | Type              | Default                              | Description                                                                            |
+| ---------------- | ----------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
+| `name`           | `string`          | Required                             | Unique skill identifier (single-line, quoted / unquoted)                               |
+| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index (single-line or YAML block scalar)   |
+| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start)                |
+| `on_files`       | `list` / `string` | None                                 | YAML list or comma-separated file globs matched against `path` / `file_path` tool args |
+| `on_tools`       | `list` / `string` | None                                 | YAML list or comma-separated tool name globs matched before tool execution             |
+| `model`          | `string`          | None                                 | Optional model / profile hint for agent roles                                          |
+| `tools`          | `list` / `string` | None                                 | Optional YAML list or comma-separated tool allowlist for agent roles                   |
+| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                         |
 
-Unknown frontmatter keys and `#` comment lines are ignored. Invalid `activation` or `user_invocable` values fail parsing.
+Scalar fields accept single-line values and YAML folded (`>`, `>-`, `>+`) or literal (`|`, `|-`, `|+`) block scalars. List fields accept YAML block sequences (`- item`), flow sequences (`[a, b]`), or comma-separated strings. Unknown frontmatter keys and `#` comment lines are ignored. Invalid `activation` or `user_invocable` values fail parsing.
 
 ## Progressive Disclosure and Auto-Loading
 

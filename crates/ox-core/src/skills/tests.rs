@@ -80,6 +80,69 @@ fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
 }
 
 #[test]
+fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
+    let path = Path::new("/skills/yaml/SKILL.md");
+    let (skill, body) = parse_skill_content(
+        path,
+        indoc! {r#"
+            ---
+            name: yaml-skill
+            description: >-
+              Check Rust changes for idioms, error handling,
+              and test coverage.
+            on_files:
+              - "*.rs"
+              - Cargo.toml
+            on_tools:
+              - edit
+              - write
+            tools: [read, grep, glob]
+            ---
+
+            # YAML Skill
+        "#},
+    )
+    .expect("parse yaml frontmatter");
+
+    assert_eq!(
+        skill.description,
+        "Check Rust changes for idioms, error handling, and test coverage."
+    );
+    assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml"]);
+    assert_eq!(skill.on_tools, vec!["edit", "write"]);
+    assert_eq!(
+        skill.tools,
+        Some(vec!["read".into(), "grep".into(), "glob".into()])
+    );
+    assert_eq!(body, "# YAML Skill\n");
+}
+
+#[test]
+fn repo_skills_parse_cleanly() {
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let skills_root = workspace_root.join(".agents").join("skills");
+
+    let benchmarks =
+        parse_skill_file(&skills_root.join("benchmarks").join(SKILL_FILENAME)).expect("benchmarks");
+    assert_eq!(benchmarks.name, "benchmarks");
+    assert!(!benchmarks.description.contains('\n'));
+    assert!(
+        benchmarks
+            .on_files
+            .contains(&"docs/reference/core/performance.md".to_owned())
+    );
+    assert!(benchmarks.matches_file("crates/ox-core/benches/hot_paths.rs"));
+
+    let tui_previews = parse_skill_file(&skills_root.join("tui-previews").join(SKILL_FILENAME))
+        .expect("tui-previews");
+    assert_eq!(tui_previews.name, "tui-previews");
+    assert!(!tui_previews.description.contains('\n'));
+}
+
+#[test]
 fn parse_skill_content_validates_required_fields_and_maps_errors() {
     let path = Path::new("/skills/demo/SKILL.md");
 
