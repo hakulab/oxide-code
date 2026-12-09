@@ -415,13 +415,9 @@ fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) 
             ctx.render.theme.chrome.border,
         )));
     }
-    let gap_lines = match ctx.config.chrome.density {
-        Density::Compact => 0,
-        Density::Normal => 1,
-        Density::Relaxed => 2,
-    };
-    for _ in 0..gap_lines {
-        lines.push(Line::default());
+    match ctx.config.chrome.density {
+        Density::Compact => {}
+        Density::Normal => lines.push(Line::default()),
     }
 }
 

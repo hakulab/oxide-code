@@ -90,14 +90,14 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ### `[tui.chrome]`
 
-| Field                | Type      | Default     | Description                                                                       |
-| -------------------- | --------- | ----------- | --------------------------------------------------------------------------------- |
-| `transcript_border`  | `boolean` | `false`     | Draw a box border around the transcript pane                                      |
-| `message_style`      | `string`  | `"prompt"`  | Message presentation: `"prompt"`, `"accent_bar"`, `"prefix"`, or `"box"`          |
-| `tool_style`         | `string`  | `"compact"` | Tool call presentation: `"compact"` or `"card"`                                   |
-| `density`            | `string`  | `"normal"`  | Vertical spacing between transcript entries: `"compact"`, `"normal"`, `"relaxed"` |
-| `show_dividers`      | `boolean` | `false`     | Draw horizontal divider rules between transcript entries                          |
-| `activity_indicator` | `boolean` | `true`      | Show the live activity spinner row above the input box while a turn is running    |
+| Field                | Type      | Default     | Description                                                                    |
+| -------------------- | --------- | ----------- | ------------------------------------------------------------------------------ |
+| `transcript_border`  | `boolean` | `false`     | Draw a box border around the transcript pane                                   |
+| `message_style`      | `string`  | `"prompt"`  | Message presentation: `"prompt"`, `"accent_bar"`, `"prefix"`, or `"box"`       |
+| `tool_style`         | `string`  | `"compact"` | Tool call presentation: `"compact"` or `"card"`                                |
+| `density`            | `string`  | `"normal"`  | Vertical spacing between transcript entries: `"compact"` or `"normal"`         |
+| `show_dividers`      | `boolean` | `false`     | Draw horizontal divider rules between transcript entries                       |
+| `activity_indicator` | `boolean` | `true`      | Show the live activity spinner row above the input box while a turn is running |
 
 ### `[tui.glyphs]`
 

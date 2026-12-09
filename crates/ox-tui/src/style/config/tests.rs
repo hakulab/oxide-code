@@ -218,7 +218,7 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
         prompt = "> "
 
         [chrome]
-        density = "relaxed"
+        density = "normal"
         tool_style = "card"
     "#};
     let user_toml = indoc! {r#"
