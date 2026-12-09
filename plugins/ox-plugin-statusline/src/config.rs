@@ -102,7 +102,7 @@ pub enum StatusSegmentKind {
     Command(Vec<String>),
 }
 
-/// Borrowed view of a [`StatusSegment`] without its optional style override.
+/// Borrowed view of a [`StatusSegment`] without its optional style or priority overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusSegmentRef<'a> {
     /// Active model identifier.
