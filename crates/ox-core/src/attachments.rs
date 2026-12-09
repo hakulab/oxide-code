@@ -1,6 +1,5 @@
 //! Multimodal attachment loading, MIME inference, and resolution across models and plugins.
 
-use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,19 +139,20 @@ pub fn load_attachment_from_path(
     path: &Path,
     max_bytes: usize,
 ) -> Result<ContentBlock, AttachmentLoadError> {
-    let file = File::open(path).map_err(|source| AttachmentLoadError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let Some(file) =
+        crate::fs::open_regular_nonblocking(path).map_err(|source| AttachmentLoadError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+    else {
+        return Err(AttachmentLoadError::NotAFile {
+            path: path.to_path_buf(),
+        });
+    };
     let metadata = file.metadata().map_err(|source| AttachmentLoadError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    if !metadata.is_file() {
-        return Err(AttachmentLoadError::NotAFile {
-            path: path.to_path_buf(),
-        });
-    }
     let size_bytes = metadata.len();
     if size_bytes > max_bytes as u64 {
         return Err(AttachmentLoadError::TooLarge {

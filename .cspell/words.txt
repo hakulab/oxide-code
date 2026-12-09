@@ -2,6 +2,7 @@ astrojs
 cachix
 Catppuccin
 clippy
+CLOEXEC
 cmark
 Consolas
 cwebp
@@ -31,6 +32,7 @@ libiconv
 libwebp
 magick
 Menlo
+mkfifo
 MSVC
 ncpu
 nixfmt
@@ -51,6 +53,7 @@ pname
 Popen
 pydocstyle
 rasterizes
+RDONLY
 rects
 resvg
 rfind

@@ -155,7 +155,11 @@ impl TrustStore {
             trusted_roots: &self.roots,
         };
         let encoded = toml::to_string_pretty(&payload)?;
-        ox_fs::atomic_write(&self.path, encoded).map_err(|source| TrustError::Io {
+        ox_fs::ensure_private_parent_dir(&self.path).map_err(|source| TrustError::Io {
+            path: self.path.parent().unwrap_or(&self.path).to_path_buf(),
+            source,
+        })?;
+        ox_fs::atomic_write_private(&self.path, encoded).map_err(|source| TrustError::Io {
             path: self.path.clone(),
             source,
         })
