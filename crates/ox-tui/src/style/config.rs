@@ -368,7 +368,9 @@ fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
         target.chord_timeout_ms = chord_timeout_ms.max(50);
     }
     if let Some(mouse) = &patch.mouse {
-        apply_fields!(target.mouse, mouse, copy: [capture]);
+        if let Some(capture) = mouse.capture {
+            target.mouse.capture = capture;
+        }
         if let Some(scroll_lines) = mouse.scroll_lines {
             target.mouse.scroll_lines = scroll_lines.max(1);
         }
