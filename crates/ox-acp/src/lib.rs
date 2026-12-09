@@ -720,7 +720,13 @@ mod tests {
         assert_eq!(chunk1["params"]["update"]["content"]["text"], "part1");
 
         let cancel_json = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/cancel\",\"params\":{{\"sessionId\":\"{session_id}\"}}}}\n"
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/cancel",
+                "params": { "sessionId": session_id },
+            })
         );
         let split_at = cancel_json.len() / 2;
         harness

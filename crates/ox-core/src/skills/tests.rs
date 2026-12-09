@@ -258,14 +258,14 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
     write_skill(
         &global_root,
         "review",
-        indoc! {"
+        indoc! {r#"
             ---
             name: 'review'
-            description: \"Review code carefully\"
+            description: "Review code carefully"
             ---
 
             Review body.
-        "},
+        "#},
     );
 
     let registry = SkillRegistry::discover(&[missing_root, local_root, global_root]);

@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indoc::{formatdoc, indoc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, sse_response, write_anthropic_config};
+use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_anthropic_config};
 
 /// Valid 1x1 transparent PNG image bytes.
 const TINY_PNG: &[u8] = &[
@@ -25,27 +25,52 @@ const TINY_PNG: &[u8] = &[
 ];
 
 fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
-    let partial_json = serde_json::to_string(&input.to_string()).expect("serialize tool input");
-    formatdoc! {r#"
-        event: message_start
-        data: {{"type":"message_start","message":{{"usage":{{"input_tokens":10}}}}}}
-
-        event: content_block_start
-        data: {{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"{id}","name":"{name}","input":{{}}}}}}
-
-        event: content_block_delta
-        data: {{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{partial_json}}}}}
-
-        event: content_block_stop
-        data: {{"type":"content_block_stop","index":0}}
-
-        event: message_delta
-        data: {{"type":"message_delta","delta":{{"stop_reason":"tool_use"}},"usage":{{"output_tokens":8}}}}
-
-        event: message_stop
-        data: {{"type":"message_stop"}}
-
-    "#}
+    sse_events(&[
+        (
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": 10 } },
+            }),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": {},
+                },
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": input.to_string(),
+                },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": "tool_use" },
+                "usage": { "output_tokens": 8 },
+            }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
 }
 
 struct CliHarness {

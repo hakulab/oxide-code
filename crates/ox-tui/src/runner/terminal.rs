@@ -207,7 +207,13 @@ mod tests {
 
         // Script writes CRLF trailing newline.
         let crlf_script = temp.path().join("edit_crlf.sh");
-        fs::write(&crlf_script, "printf 'hello\\r\\n' > \"$1\"\n").expect("write crlf script");
+        fs::write(
+            &crlf_script,
+            indoc! {r#"
+                printf 'hello\r\n' > "$1"
+            "#},
+        )
+        .expect("write crlf script");
         let edited_crlf =
             open_in_external_editor_with(&format!("sh {}", crlf_script.display()), "")
                 .expect("CRLF editor round-trip should succeed");

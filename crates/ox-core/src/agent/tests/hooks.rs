@@ -32,16 +32,18 @@ async fn lifecycle_hooks_fire_and_inject_context() {
             HookEvent::SessionStart,
             None,
             format!(
-                r#"echo SessionStart >> '{}'; printf '%s' '{{"systemMessage":"session-ctx"}}'"#,
-                log_file.display()
+                "echo SessionStart >> '{}'; printf '%s' '{}'",
+                log_file.display(),
+                json!({ "systemMessage": "session-ctx" }),
             ),
         ),
         sh_hook(
             HookEvent::UserPromptSubmit,
             None,
             format!(
-                r#"echo UserPromptSubmit >> '{}'; printf '%s' '{{"hookSpecificOutput":{{"additionalContext":"prompt-ctx"}}}}'"#,
-                log_file.display()
+                "echo UserPromptSubmit >> '{}'; printf '%s' '{}'",
+                log_file.display(),
+                json!({ "hookSpecificOutput": { "additionalContext": "prompt-ctx" } }),
             ),
         ),
         sh_hook(

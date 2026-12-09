@@ -264,13 +264,17 @@ fn sample_catalog_toml() -> String {
 fn sample_openai_sse_payload() -> String {
     let mut payload = String::new();
     for idx in 0..48 {
+        let data = json!({
+            "type": "response.output_text.delta",
+            "delta": format!("token chunk {idx} with markdown `code` and prose. "),
+        });
         _ = writedoc!(
             payload,
-            r#"
+            "
                 event: response.output_text.delta
-                data: {{"type":"response.output_text.delta","delta":"token chunk {idx} with markdown `code` and prose. "}}
+                data: {data}
 
-            "#
+            "
         );
     }
     payload.push_str(indoc! {r#"
@@ -299,13 +303,21 @@ fn sample_anthropic_sse_payload() -> String {
 
     "#});
     for idx in 0..48 {
+        let data = json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+                "type": "text_delta",
+                "text": format!("token chunk {idx} with markdown `code` and prose. "),
+            },
+        });
         _ = writedoc!(
             payload,
-            r#"
+            "
                 event: content_block_delta
-                data: {{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"token chunk {idx} with markdown `code` and prose. "}}}}
+                data: {data}
 
-            "#
+            "
         );
     }
     payload.push_str(indoc! {r#"

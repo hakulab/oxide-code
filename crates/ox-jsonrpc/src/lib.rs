@@ -468,19 +468,19 @@ mod tests {
         let line = read_line_into(&mut reader, &mut buf)
             .await
             .expect("read completed line");
-        assert_eq!(line.as_deref(), Some("{\"text\":\"café\"}"));
+        assert_eq!(line.as_deref(), Some(r#"{"text":"café"}"#));
         assert_eq!(buf, Vec::<u8>::new());
 
         // Line terminated by EOF without trailing newline.
         writer
-            .write_all(b"  {\"eof\":true}  ")
+            .write_all(br#"  {"eof":true}  "#)
             .await
             .expect("write");
         drop(writer);
         let final_line = read_line_into(&mut reader, &mut buf)
             .await
             .expect("read eof line");
-        assert_eq!(final_line.as_deref(), Some("{\"eof\":true}"));
+        assert_eq!(final_line.as_deref(), Some(r#"{"eof":true}"#));
         assert_eq!(
             read_line_into(&mut reader, &mut buf).await.expect("eof"),
             None
