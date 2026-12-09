@@ -14,6 +14,7 @@ The `oxide-code` workspace ships official plugins under `plugins/`, each built a
 | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool indexes |
 | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                |
 | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio                         |
+| [`ox-plugin-tools`](../../../plugins/ox-plugin-tools/README.md)           | Provides core `read`, `write`, `edit`, and `bash` tools with drift tracking and `$/cancelRequest`        |
 
 ## Installing and Locating Binaries
 
@@ -39,6 +40,7 @@ The repository flake bundles all official plugins with `ox` by default and expos
 | ------------ | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled under `[[plugins]]` when installed                                                                                                                        |
 | `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled under `[[plugins]]` when installed                                                                                                                        |
+| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled under `[[plugins]]` when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`)                                                            |
 | `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled under `[[plugins]]` when `mcp.toml` / `mcp.json` is discovered (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true` |
 | `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `[statusline].command` is set                                                                     |
 
