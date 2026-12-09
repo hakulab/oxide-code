@@ -307,39 +307,39 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
 
 #[test]
 fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
-    let exact_60 = "é".repeat(60);
-    let over_60 = "é".repeat(61);
+    let sixty = "é".repeat(60);
     let cases = [
-        ("exact_60", format!("{exact_60}\nsecond")),
-        ("over_60", format!("{over_60}\nsecond")),
-        ("leading_blank", "\nfirst real line\nsecond".to_owned()),
+        (
+            "exact_60",
+            format!("{sixty}\nsecond"),
+            format!("▎ ▸ {sixty} (+1 line)"),
+        ),
+        (
+            "over_60",
+            format!("{sixty}é\nsecond"),
+            format!("▎ ▸ {sixty}... (+1 line)"),
+        ),
+        (
+            "leading_blank",
+            "\nfirst real line\nsecond".to_owned(),
+            "▎ ▸ first real line (+2 lines)".to_owned(),
+        ),
     ];
 
-    let summary = cases
-        .into_iter()
-        .map(|(name, thinking)| {
-            let mut app = App::new("gemini-4-hydrogen");
-            app.submit_user_message("hi".into(), Vec::new());
-            app.set_turn_started_at(None);
-            app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+    for (name, thinking, expected_row) in cases {
+        let mut app = App::new("gemini-4-hydrogen");
+        app.submit_user_message("hi".into(), Vec::new());
+        app.set_turn_started_at(None);
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
 
-            let screen = render_snapshot(&app, 100, 12);
-            assert!(!screen.contains("second"), "{name}:\n{screen}");
-            let thinking_row = screen
-                .lines()
-                .find(|row| row.contains("▎ ▸"))
-                .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
-            format!("{name}: {thinking_row}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    // cspell:ignore éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé
-    assert_snapshot!(summary, @"
-    exact_60: ▎ ▸ éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé (+1 line)
-    over_60: ▎ ▸ éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé... (+1 line)
-    leading_blank: ▎ ▸ first real line (+2 lines)
-    ");
+        let screen = render_snapshot(&app, 100, 12);
+        assert!(!screen.contains("second"), "{name}:\n{screen}");
+        let thinking_row = screen
+            .lines()
+            .find(|row| row.contains("▎ ▸"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+        assert_eq!(thinking_row, expected_row, "{name}");
+    }
 }
 
 #[test]

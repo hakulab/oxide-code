@@ -91,7 +91,7 @@ Slots are grouped into 7 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 
 | Slot                      | Usage                                                           |
 | ------------------------- | --------------------------------------------------------------- |
-| `chrome.border`           | Unfocused pane and card borders                                 |
+| `chrome.border`           | Unfocused input, divider, and pane borders                      |
 | `chrome.border_focused`   | Active input or overlay borders                                 |
 | `chrome.muted`            | Placeholders and secondary metadata                             |
 | `chrome.status_bar`       | Status bar foreground and background                            |

@@ -67,7 +67,7 @@ macro_rules! impl_theme_apply {
 /// Window chrome, borders, muted labels, and status bar styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChromeTheme {
-    /// Border style for panes and cards.
+    /// Border style for unfocused panes and dividers.
     pub border: Style,
     /// Focused border style for active input or overlay panes.
     pub border_focused: Style,
