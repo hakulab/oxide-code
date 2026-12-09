@@ -132,7 +132,7 @@
     <g transform="translate(32, 199.5)">
       <rect y="2" width="4" height="46" rx="2" fill="#fab387" />
       <text class="sans item-title" x="20" y="21">Declarative, Reproducible Config</text>
-      <text class="body item-desc" x="20" y="46">Layered read-only TOML &amp; package_roots for Git and Nix.</text>
+      <text class="body item-desc" x="20" y="46">Layered read-only TOML, themes &amp; shareable bundles for Git and Nix.</text>
     </g>
 
     <line class="card-rule" x1="32" y1="277" x2="556" y2="277" />
@@ -147,8 +147,8 @@
 
     <g transform="translate(32, 414.5)">
       <rect y="2" width="4" height="46" rx="2" fill="#cba6f7" />
-      <text class="sans item-title" x="20" y="21">Hookable Permissions, Skills &amp; Native ACP</text>
-      <text class="body item-desc" x="20" y="46">Scriptable hooks, deterministic skills, TUI (ox) &amp; ox acp.</text>
+      <text class="sans item-title" x="20" y="21">TUI, Headless CLI &amp; Native ACP</text>
+      <text class="body item-desc" x="20" y="46">Themeable terminal UI, scriptable runs &amp; editor integration.</text>
     </g>
   </g>
 </svg>
