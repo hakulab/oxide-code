@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import math
@@ -369,12 +370,12 @@ def parse_peak_rss_mib(stderr: str, *, is_macos: bool) -> float | None:
         match = MACOS_RSS_RE.search(stderr)
         if match is None:
             return None
-        return round(float(match.group(1)) / BYTES_PER_MIB, 2)
+        return float(match.group(1)) / BYTES_PER_MIB
 
     match = LINUX_RSS_RE.search(stderr)
     if match is None:
         return None
-    return round(float(match.group(1)) / KIB_PER_MIB, 2)
+    return float(match.group(1)) / KIB_PER_MIB
 
 
 def measure_pty_idle_rss(
@@ -385,37 +386,39 @@ def measure_pty_idle_rss(
     master, slave = pty.openpty()
     proc: subprocess.Popen[bytes] | None = None
     try:
-        fcntl.ioctl(
-            slave,
-            termios.TIOCSWINSZ,
-            struct.pack('HHHH', PTY_ROWS, PTY_COLS, 0, 0),
-        )
-        env = os.environ.copy()
-        env.setdefault('TERM', 'xterm-256color')
         try:
-            proc = subprocess.Popen(
-                [str(binary), *args],
-                stdin=slave,
-                stdout=slave,
-                stderr=slave,
-                env=env,
-                start_new_session=True,
-            )
+            try:
+                fcntl.ioctl(
+                    slave,
+                    termios.TIOCSWINSZ,
+                    struct.pack('HHHH', PTY_ROWS, PTY_COLS, 0, 0),
+                )
+                env = os.environ.copy()
+                env.setdefault('TERM', 'xterm-256color')
+                proc = subprocess.Popen(
+                    [str(binary), *args],
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    env=env,
+                    start_new_session=True,
+                )
+            finally:
+                os.close(slave)
+
+            drain_pty_until_deadline(master, proc, time.monotonic() + wait_sec)
+
+            if proc.poll() is not None:
+                return None
+
+            kib = sample_rss_kib(proc.pid)
+            if kib is None:
+                return None
+            return round(kib / KIB_PER_MIB, 2)
         finally:
-            os.close(slave)
-
-        drain_pty_until_deadline(master, proc, time.monotonic() + wait_sec)
-
-        if proc.poll() is not None:
-            return None
-
-        kib = sample_rss_kib(proc.pid)
-        if kib is None:
-            return None
-        return round(kib / KIB_PER_MIB, 2)
+            if proc is not None and proc.poll() is None:
+                terminate_process_group(proc)
     finally:
-        if proc is not None and proc.poll() is None:
-            terminate_process_group(proc)
         os.close(master)
 
 
@@ -469,7 +472,7 @@ def sample_rss_kib(pid: int) -> float | None:
 def terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except ProcessLookupError, PermissionError:
         return
 
     try:
@@ -477,9 +480,10 @@ def terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except ProcessLookupError, PermissionError:
             return
-        proc.wait(timeout=SHUTDOWN_TIMEOUT_SEC)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=SHUTDOWN_TIMEOUT_SEC)
 
 
 def run_cargo(args: list[str], *, cwd: Path) -> None:
@@ -498,6 +502,7 @@ def run_cargo(args: list[str], *, cwd: Path) -> None:
 
 
 def run_criterion_benches(repo_root: Path) -> list[CriterionResult]:
+    started_at = time.time()
     run_cargo(['bench', '-p', 'ox-core', '--bench', 'hot_paths'], cwd=repo_root)
     run_cargo(['bench', '-p', 'ox-tui', '--bench', 'render'], cwd=repo_root)
 
@@ -506,6 +511,8 @@ def run_criterion_benches(repo_root: Path) -> list[CriterionResult]:
 
     results: list[CriterionResult] = []
     for estimate_file in estimate_files:
+        if estimate_file.stat().st_mtime < started_at - 1.0:
+            continue
         meta = json.loads(
             (estimate_file.parent / 'benchmark.json').read_text(encoding='utf-8')
         )

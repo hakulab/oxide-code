@@ -30,7 +30,7 @@ Run the benchmark script from the repository root inside the Nix development she
 nix develop -c ./scripts/bench-footprint.py --build --compare --criterion
 ```
 
-Pass `--json` to emit machine-readable JSON, or omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
+Pass `--write` to update `docs/reference/performance.md` in place, `--json` to emit machine-readable JSON, or omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
 
 ## CLI Footprint and Startup
 
