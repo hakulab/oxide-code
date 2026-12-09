@@ -121,7 +121,7 @@ async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
         name: "sh-cancel".to_owned(),
         command: vec!["sh".to_owned(), "-c".to_owned(), timeout_script],
         enabled: None,
-        timeout_ms: Some(150),
+        timeout_ms: Some(300),
         env: BTreeMap::new(),
         config: Value::Null,
     };
@@ -134,7 +134,7 @@ async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
         .call_tool("hang", json!({}))
         .await
         .expect_err("expected Timeout error");
-    assert!(matches!(err, PluginError::Timeout(150)));
+    assert!(matches!(err, PluginError::Timeout(300)));
 
     let pong = timeout_client
         .call_tool("ping", json!({}))

@@ -645,15 +645,23 @@ mod tests {
         ];
 
         for (name, raw_line) in protocol_cases {
-            let (client_io, mut peer_io) = tokio::io::duplex(1024);
+            let (client_io, peer_io) = tokio::io::duplex(1024);
             let (client_read, client_write) = tokio::io::split(client_io);
+            let (peer_read, mut peer_write) = tokio::io::split(peer_io);
             let transport =
                 PluginTransport::from_io(client_read, client_write, Arc::new(NoopHostCallback));
 
             let line = format!("{raw_line}\n");
             tokio::spawn(async move {
-                peer_io.write_all(line.as_bytes()).await.expect("write raw");
-                peer_io.flush().await.expect("flush raw");
+                let mut reader = tokio::io::BufReader::new(peer_read);
+                _ = ox_jsonrpc::read_line(&mut reader)
+                    .await
+                    .expect("read request");
+                peer_write
+                    .write_all(line.as_bytes())
+                    .await
+                    .expect("write raw");
+                peer_write.flush().await.expect("flush raw");
             });
 
             let err = transport
