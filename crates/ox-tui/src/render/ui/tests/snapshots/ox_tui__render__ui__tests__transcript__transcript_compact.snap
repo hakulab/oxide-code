@@ -7,9 +7,9 @@ expression: "render_snapshot(&app, 90, 24)"
 
 ▎ reading repo
 
-▸ ✓ read  first line
+▸  ✓ read  first line
 
-▸ ✗ bash  permission denied
+▸  ✗ bash  permission denied
 
 Done
 • item ok

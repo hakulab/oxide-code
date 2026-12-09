@@ -7,12 +7,12 @@ expression: "render_snapshot(&app, 90, 28)"
 
 ▎ reading repo
 
-▾ ✓ read
+▾  ✓ read
   │ args: {"path":"Cargo.toml"}
   │ out: first line
   │ second line
 
-▾ ✗ bash
+▾  ✗ bash
   │ err: permission denied
 
 Done

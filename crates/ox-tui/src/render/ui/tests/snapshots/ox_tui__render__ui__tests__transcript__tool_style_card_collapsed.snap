@@ -2,14 +2,14 @@
 source: crates/ox-tui/src/render/ui/tests/transcript.rs
 expression: "render_snapshot(&app, 80, 32)"
 ---
-╭─ ▸ ⣾ scan
+╭─ ▸  ⣾ scan
 ╰───
 
-╭─ ▸ ✓ read
+╭─ ▸  ✓ read
 │ out1
 ╰───
 
-╭─ ▸ ✗ bash
+╭─ ▸  ✗ bash
 │ err1
 ╰───
 
