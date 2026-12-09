@@ -532,6 +532,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_handles_multibyte_utf8_with_crlf_fuzzy_and_whitespace_only_miss() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("unicode.txt");
+        fs::write(
+            &file,
+            "こんにちは \u{201C}世界\u{201D} 🚀   \r\n保留する行 🦀\r\n",
+        )
+        .unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        ReadTool
+            .execute(&ctx, json!({ "path": "unicode.txt" }))
+            .await
+            .unwrap();
+
+        let edit = EditTool;
+
+        // Whitespace-only old_text that is absent must not match via empty fuzzy normalization.
+        let err = edit
+            .execute(
+                &ctx,
+                json!({
+                    "path": "unicode.txt",
+                    "old_text": "    \t",
+                    "new_text": "x"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not found")));
+
+        // Multibyte UTF-8 with CRLF + fuzzy quotes/trailing spaces preserves untouched lines and CRLF.
+        edit.execute(
+            &ctx,
+            json!({
+                "path": "unicode.txt",
+                "old_text": "こんにちは \"世界\" 🚀\n保留する行 🦀",
+                "new_text": "やあ \"宇宙\" ✨\n保留する行 🦀"
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "やあ \"宇宙\" ✨\r\n保留する行 🦀\r\n"
+        );
+    }
+
+    #[tokio::test]
     async fn edit_batch_applies_non_overlapping_and_rejects_overlaps() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("multi.txt");

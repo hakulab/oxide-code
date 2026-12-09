@@ -153,13 +153,14 @@ impl Tool for ReadTool {
             let start_line = start_idx + 1;
             let end_line = start_idx + collected;
             let next_offset = end_line + 1;
+            if single_line_truncated {
+                output.push_str(TRUNCATION_NOTICE);
+            }
             if end_line < total_lines {
                 _ = write!(
                     output,
                     "\n[Showing lines {start_line}-{end_line} of {total_lines}. Use offset={next_offset} to continue.]"
                 );
-            } else if single_line_truncated {
-                output.push_str(TRUNCATION_NOTICE);
             }
         }
 
@@ -365,6 +366,48 @@ mod tests {
             format!(
                 "[Showing lines 1-{shown_lines} of 1000. Use offset={next_offset} to continue.]"
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn read_handles_oversized_single_line_and_missing_trailing_newline() {
+        let dir = tempdir().unwrap();
+        let long_line = "a".repeat(MAX_OUTPUT_BYTES + 128);
+        let sole = dir.path().join("sole.txt");
+        fs::write(&sole, &long_line).unwrap();
+        let followed = dir.path().join("followed.txt");
+        fs::write(&followed, format!("{long_line}\nsecond")).unwrap();
+        let no_eof_nl = dir.path().join("no_nl.txt");
+        fs::write(&no_eof_nl, "one\ntwo\nthree").unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        let tool = ReadTool;
+
+        let sole_out = tool
+            .execute(&ctx, json!({ "path": "sole.txt" }))
+            .await
+            .unwrap();
+        assert!(sole_out.content.ends_with(TRUNCATION_NOTICE));
+        assert!(!sole_out.content.contains("Use offset="));
+
+        let followed_out = tool
+            .execute(&ctx, json!({ "path": "followed.txt" }))
+            .await
+            .unwrap();
+        assert!(followed_out.content.contains(TRUNCATION_NOTICE));
+        assert!(
+            followed_out
+                .content
+                .ends_with("\n[Showing lines 1-1 of 2. Use offset=2 to continue.]")
+        );
+
+        let sliced = tool
+            .execute(&ctx, json!({ "path": "no_nl.txt", "limit": 1 }))
+            .await
+            .unwrap();
+        assert_eq!(
+            sliced.content,
+            "1\tone\n[Showing lines 1-1 of 3. Use offset=2 to continue.]"
         );
     }
 
