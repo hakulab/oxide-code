@@ -38,6 +38,7 @@ struct OfficialPluginSpec {
     name: &'static str,
     binary: &'static str,
     policy: AutoEnablePolicy,
+    default_timeout_ms: Option<u64>,
 }
 
 const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
@@ -45,16 +46,25 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         name: "compaction",
         binary: "ox-plugin-compaction",
         policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
     },
     OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+    },
+    OfficialPluginSpec {
+        name: "tools",
+        binary: "ox-plugin-tools",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: Some(0),
     },
     OfficialPluginSpec {
         name: "mcp",
         binary: "ox-plugin-mcp",
         policy: AutoEnablePolicy::WhenMcpConfigured,
+        default_timeout_ms: None,
     },
 ];
 
@@ -101,7 +111,10 @@ fn resolve_effective_plugins_with_ctx(
         {
             continue;
         }
-        if let Some(entry) = user_entry.take_if(|entry| !entry.command.is_empty()) {
+        if let Some(mut entry) = user_entry.take_if(|entry| !entry.command.is_empty()) {
+            if entry.timeout_ms.is_none() {
+                entry.timeout_ms = spec.default_timeout_ms;
+            }
             effective.push(entry);
             continue;
         }
@@ -149,6 +162,9 @@ fn resolve_effective_plugins_with_ctx(
         let resolved = match user_entry {
             Some(mut entry) => {
                 entry.command = command;
+                if entry.timeout_ms.is_none() {
+                    entry.timeout_ms = spec.default_timeout_ms;
+                }
                 entry
             }
 
@@ -156,7 +172,7 @@ fn resolve_effective_plugins_with_ctx(
                 name: spec.name.to_owned(),
                 command,
                 enabled: None,
-                timeout_ms: None,
+                timeout_ms: spec.default_timeout_ms,
                 env: BTreeMap::new(),
                 config: Value::Null,
             },
@@ -861,6 +877,55 @@ mod tests {
             super::resolve_effective_plugins_with_ctx(&force_enabled, &no_files_ctx);
         assert_eq!(forced_resolved.len(), 1);
         assert_eq!(forced_resolved[0].command, vec![mcp_bin_str]);
+    }
+
+    #[test]
+    fn resolve_effective_plugins_auto_enables_tools_with_unbounded_default_timeout() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let tools_bin = write_executable(exe_dir.path(), "ox-plugin-tools");
+        let tools_bin_str = tools_bin.to_string_lossy().into_owned();
+
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: None,
+        };
+
+        let auto = super::resolve_effective_plugins_with_ctx(&[], &ctx);
+        assert_eq!(auto.len(), 1);
+        assert_eq!(auto[0].name, "tools");
+        assert_eq!(auto[0].command, vec![tools_bin_str.clone()]);
+        assert_eq!(auto[0].timeout_ms, Some(0));
+
+        let env_only = vec![PluginConfig {
+            env: BTreeMap::from([("FOO".to_owned(), "bar".to_owned())]),
+            ..plugin_entry("tools")
+        }];
+        let with_env = super::resolve_effective_plugins_with_ctx(&env_only, &ctx);
+        assert_eq!(with_env.len(), 1);
+        assert_eq!(with_env[0].timeout_ms, Some(0));
+        assert_eq!(with_env[0].env.get("FOO").map(String::as_str), Some("bar"));
+
+        let custom_timeout = vec![PluginConfig {
+            timeout_ms: Some(15_000),
+            ..plugin_entry("tools")
+        }];
+        let overridden = super::resolve_effective_plugins_with_ctx(&custom_timeout, &ctx);
+        assert_eq!(overridden.len(), 1);
+        assert_eq!(overridden[0].command, vec![tools_bin_str]);
+        assert_eq!(overridden[0].timeout_ms, Some(15_000));
+
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("tools")
+        }];
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&disabled, &ctx),
+            []
+        );
     }
 
     #[tokio::test]

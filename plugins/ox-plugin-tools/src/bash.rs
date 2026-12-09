@@ -1,0 +1,860 @@
+//! `bash` tool for executing shell commands with timeout, process-group cleanup, output
+//! truncation, and spill-to-file support.
+
+use std::collections::VecDeque;
+use std::io::{BufWriter, Write as _};
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::PathBuf;
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use indoc::formatdoc;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::process::Command;
+use tokio::task::{AbortHandle, JoinHandle};
+
+use crate::process::ProcessGroupChild;
+use crate::{
+    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
+    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
+    truncate_display_text,
+};
+
+/// Default command timeout in seconds.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+
+const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BashArgs {
+    command: String,
+    timeout_secs: Option<u64>,
+}
+
+/// Returns the JSON manifest entry for the `bash` tool.
+pub fn spec() -> Value {
+    json!({
+        "name": "bash",
+        "description": "Execute a shell command via `sh -c` in the workspace directory.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "Shell command string to execute."
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional timeout in seconds (defaults to 120)."
+                }
+            },
+            "required": ["command"]
+        },
+        "deferred": false,
+        "display_arg": "command"
+    })
+}
+
+/// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
+/// process group on timeout, cancellation, or dropped execution.
+pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+    let args: BashArgs =
+        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+
+    let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
+    if timeout_secs == 0 {
+        return Err(ToolError::InvalidArgs(
+            "timeout_secs must be greater than 0".into(),
+        ));
+    }
+
+    if ctx.cancel.is_cancelled() {
+        let mut display = ToolDisplay::default().with_preview("cancelled");
+        if let Some(summary) = sanitize_single_line(&args.command) {
+            display = display.with_summary(summary);
+        }
+        return Ok(ToolOutput::error("[cancelled]").with_display(display));
+    }
+
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(&args.command)
+        .current_dir(&ctx.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("EDITOR", "true")
+        .env("GIT_EDITOR", "true")
+        .env("VISUAL", "true");
+
+    let mut child = ProcessGroupChild::spawn(&mut cmd)?;
+
+    let stdout = child.take_stdout().expect("stdout piped");
+    let stderr = child.take_stderr().expect("stderr piped");
+
+    let mut stdout_task = tokio::spawn(read_head_with_spill(
+        stdout,
+        MAX_OUTPUT_BYTES + 1,
+        Some(MAX_OUTPUT_BYTES),
+    ));
+    let mut stderr_task = tokio::spawn(read_tail_with_spill(stderr, MAX_OUTPUT_BYTES, true));
+
+    let mut readers_guard =
+        AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
+
+    let termination = tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => Termination::Cancelled,
+        () = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+            Termination::TimedOut(timeout_secs)
+        }
+        res = async {
+            let (stdout_res, stderr_res) = tokio::join!(&mut stdout_task, &mut stderr_task);
+            let stdout_capture = stdout_res.map_err(join_to_io)??;
+            let stderr_capture = stderr_res.map_err(join_to_io)??;
+            let status = child.wait().await?;
+            readers_guard.disarm();
+            Ok::<_, std::io::Error>((status, stdout_capture, stderr_capture))
+        } => {
+            let (status, stdout_capture, stderr_capture) = res?;
+            return Ok(build_tool_output(
+                &args.command,
+                stdout_capture,
+                stderr_capture,
+                Termination::from_exit_status(status),
+            ));
+        }
+    };
+
+    child.terminate().await;
+
+    let (stdout_capture, stderr_capture) = tokio::join!(
+        drain_task(&mut stdout_task, DRAIN_TIMEOUT),
+        drain_task(&mut stderr_task, DRAIN_TIMEOUT),
+    );
+    readers_guard.disarm();
+
+    Ok(build_tool_output(
+        &args.command,
+        stdout_capture,
+        stderr_capture,
+        termination,
+    ))
+}
+
+struct AbortReadersGuard {
+    stdout_abort: Option<AbortHandle>,
+    stderr_abort: Option<AbortHandle>,
+}
+
+impl AbortReadersGuard {
+    fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
+        Self {
+            stdout_abort: Some(stdout_abort),
+            stderr_abort: Some(stderr_abort),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.stdout_abort = None;
+        self.stderr_abort = None;
+    }
+}
+
+impl Drop for AbortReadersGuard {
+    fn drop(&mut self) {
+        if let Some(abort) = self.stdout_abort.take() {
+            abort.abort();
+        }
+        if let Some(abort) = self.stderr_abort.take() {
+            abort.abort();
+        }
+    }
+}
+
+async fn drain_task(
+    task: &mut JoinHandle<std::io::Result<StreamCapture>>,
+    timeout: Duration,
+) -> StreamCapture {
+    match tokio::time::timeout(timeout, &mut *task).await {
+        Ok(Ok(Ok(capture))) => capture,
+        Ok(Ok(Err(_)) | Err(_)) => StreamCapture::default(),
+        Err(_) => {
+            task.abort();
+            StreamCapture::default()
+        }
+    }
+}
+
+fn join_to_io(err: tokio::task::JoinError) -> std::io::Error {
+    std::io::Error::other(err)
+}
+
+#[derive(Debug, Default)]
+struct StreamCapture {
+    bytes: Vec<u8>,
+    truncated: bool,
+    spill: Option<SpillFile>,
+}
+
+#[derive(Debug)]
+struct SpillFile {
+    file: NamedTempFile,
+    capped: bool,
+}
+
+impl SpillFile {
+    fn keep(self) -> Option<SpillResult> {
+        let (_, path) = self.file.keep().ok()?;
+        Some(SpillResult {
+            path,
+            capped: self.capped,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SpillResult {
+    path: PathBuf,
+    capped: bool,
+}
+
+struct SpillWriter {
+    file: Option<BufWriter<NamedTempFile>>,
+    max_bytes: usize,
+    written: usize,
+    capped: bool,
+    failed: bool,
+}
+
+impl SpillWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            file: None,
+            max_bytes,
+            written: 0,
+            capped: false,
+            failed: false,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn start(&mut self, existing: &[u8]) {
+        self.start_slices(existing, &[]);
+    }
+
+    fn start_slices(&mut self, first: &[u8], second: &[u8]) {
+        if self.file.is_some() || self.failed {
+            return;
+        }
+        match tempfile::Builder::new()
+            .prefix("ox-bash-")
+            .suffix(".log")
+            .tempfile()
+        {
+            Ok(tmp) => {
+                self.file = Some(BufWriter::new(tmp));
+                self.write_chunk(first);
+                self.write_chunk(second);
+            }
+            Err(_) => {
+                self.failed = true;
+            }
+        }
+    }
+
+    fn write_chunk(&mut self, data: &[u8]) {
+        if self.failed || self.capped || data.is_empty() {
+            return;
+        }
+        let Some(writer) = self.file.as_mut() else {
+            return;
+        };
+
+        let remaining = self.max_bytes.saturating_sub(self.written);
+        let to_write = data.len().min(remaining);
+        if to_write > 0 {
+            if writer.write_all(&data[..to_write]).is_err() {
+                self.file = None;
+                self.failed = true;
+                return;
+            }
+            self.written += to_write;
+        }
+        if to_write < data.len() {
+            self.capped = true;
+        }
+    }
+
+    fn finish(mut self) -> Option<SpillFile> {
+        let mut writer = self.file.take()?;
+        writer.flush().ok()?;
+        let file = writer.into_inner().ok()?;
+        Some(SpillFile {
+            file,
+            capped: self.capped,
+        })
+    }
+}
+
+async fn read_head_with_spill<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+    spill_threshold: Option<usize>,
+) -> std::io::Result<StreamCapture> {
+    let mut buf = Vec::new();
+    let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
+    let mut total_seen: usize = 0;
+    let mut chunk = vec![0u8; 8192];
+
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let slice = &chunk[..n];
+        total_seen = total_seen.saturating_add(n);
+
+        if spill.is_active() {
+            spill.write_chunk(slice);
+        } else if let Some(threshold) = spill_threshold
+            && total_seen > threshold
+        {
+            spill.start(&buf);
+            spill.write_chunk(slice);
+        }
+
+        if buf.len() < limit {
+            let remaining = limit - buf.len();
+            let to_copy = slice.len().min(remaining);
+            buf.extend_from_slice(&slice[..to_copy]);
+        }
+    }
+
+    Ok(StreamCapture {
+        bytes: buf,
+        truncated: spill_threshold.is_some_and(|threshold| total_seen > threshold),
+        spill: spill.finish(),
+    })
+}
+
+async fn read_tail_with_spill<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+    spill_enabled: bool,
+) -> std::io::Result<StreamCapture> {
+    let mut buf = VecDeque::with_capacity(limit.min(8192));
+    let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
+    let mut truncated = false;
+    let mut chunk = vec![0u8; 8192];
+
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let slice = &chunk[..n];
+
+        if spill_enabled {
+            if spill.is_active() {
+                spill.write_chunk(slice);
+            } else if !truncated && buf.len().saturating_add(slice.len()) > limit {
+                let (head, tail) = buf.as_slices();
+                spill.start_slices(head, tail);
+                spill.write_chunk(slice);
+            }
+        }
+
+        if limit == 0 {
+            truncated = true;
+            continue;
+        }
+        if slice.len() >= limit {
+            if !buf.is_empty() || slice.len() > limit {
+                truncated = true;
+            }
+            buf.clear();
+            buf.extend(&slice[slice.len() - limit..]);
+        } else {
+            let overflow = (buf.len() + slice.len()).saturating_sub(limit);
+            if overflow > 0 {
+                buf.drain(..overflow);
+                truncated = true;
+            }
+            buf.extend(slice);
+        }
+    }
+
+    Ok(StreamCapture {
+        bytes: Vec::from(buf),
+        truncated,
+        spill: spill.finish(),
+    })
+}
+
+fn spill_bytes(data: &[u8]) -> Option<SpillFile> {
+    let mut writer = SpillWriter::new(MAX_SPILL_BYTES);
+    writer.start(data);
+    writer.finish()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Termination {
+    Exited(i32),
+    Signaled(i32),
+    TimedOut(u64),
+    Cancelled,
+}
+
+impl Termination {
+    fn from_exit_status(status: ExitStatus) -> Self {
+        if let Some(code) = status.code() {
+            Self::Exited(code)
+        } else if let Some(sig) = status.signal() {
+            Self::Signaled(sig)
+        } else {
+            Self::Signaled(0)
+        }
+    }
+
+    fn is_success(self) -> bool {
+        matches!(self, Self::Exited(0))
+    }
+}
+
+fn build_tool_output(
+    command: &str,
+    stdout_capture: StreamCapture,
+    stderr_capture: StreamCapture,
+    termination: Termination,
+) -> ToolOutput {
+    let stdout = String::from_utf8_lossy(&stdout_capture.bytes);
+    let stderr = String::from_utf8_lossy(&stderr_capture.bytes);
+
+    let combined_spill = if stdout_capture.spill.is_none()
+        && stderr_capture.spill.is_none()
+        && format_output(&stdout, &stderr, termination).len() > MAX_OUTPUT_BYTES
+    {
+        let raw = format_output(&stdout, &stderr, Termination::Exited(0));
+        spill_bytes(raw.as_bytes()).and_then(SpillFile::keep)
+    } else {
+        None
+    };
+
+    let stdout_spill = stdout_capture.spill.and_then(SpillFile::keep);
+    let stderr_spill = stderr_capture.spill.and_then(SpillFile::keep);
+
+    let spill_notice = format_spill_notice(
+        stdout_spill.as_ref(),
+        stderr_spill.as_ref(),
+        combined_spill.as_ref(),
+        !stdout.is_empty(),
+        !stderr.is_empty(),
+    );
+
+    let content = format_bounded_output(
+        &stdout,
+        &stderr,
+        stderr_capture.truncated,
+        termination,
+        spill_notice.as_deref(),
+        MAX_OUTPUT_BYTES,
+    );
+
+    let display = build_bash_display(&BashDisplayInput {
+        command,
+        stdout: &stdout,
+        stdout_truncated: stdout_capture.truncated,
+        stderr: &stderr,
+        stderr_truncated: stderr_capture.truncated,
+        termination,
+        stdout_spill: stdout_spill.as_ref(),
+        stderr_spill: stderr_spill.as_ref(),
+        combined_spill: combined_spill.as_ref(),
+    });
+
+    ToolOutput {
+        content,
+        is_error: !termination.is_success(),
+        display: Some(display),
+    }
+}
+
+struct BashDisplayInput<'a> {
+    command: &'a str,
+    stdout: &'a str,
+    stdout_truncated: bool,
+    stderr: &'a str,
+    stderr_truncated: bool,
+    termination: Termination,
+    stdout_spill: Option<&'a SpillResult>,
+    stderr_spill: Option<&'a SpillResult>,
+    combined_spill: Option<&'a SpillResult>,
+}
+
+fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
+    let &BashDisplayInput {
+        command,
+        stdout,
+        stdout_truncated,
+        stderr,
+        stderr_truncated,
+        termination,
+        stdout_spill,
+        stderr_spill,
+        combined_spill,
+    } = input;
+    let preview = match termination {
+        Termination::Exited(0) => {
+            let line_count = stdout.lines().count() + stderr.lines().count();
+            match line_count {
+                0 => "exit 0".to_owned(),
+                1 => "1 line".to_owned(),
+                n => format!("{n} lines"),
+            }
+        }
+        Termination::Exited(code) => format!("exit {code}"),
+        Termination::Signaled(sig) => match signal_name(sig) {
+            Some(name) => name.to_owned(),
+            None if sig > 0 => format!("signal {sig}"),
+            None => "signaled".to_owned(),
+        },
+        Termination::TimedOut(secs) => format!("timed out after {secs}s"),
+        Termination::Cancelled => "cancelled".to_owned(),
+    };
+
+    let mut display = ToolDisplay::default().with_preview(preview);
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+
+    if !stdout.is_empty() {
+        let (snippet, display_truncated) =
+            truncate_display_text(stdout, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        display = display.with_block(DisplayBlock::Text {
+            title: (!stderr.is_empty()).then(|| "stdout".to_owned()),
+            content: snippet,
+            is_error: false,
+            truncated: stdout_truncated || display_truncated,
+        });
+    }
+
+    if !stderr.is_empty() {
+        let (snippet, display_truncated) =
+            truncate_display_text(stderr, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        display = display.with_block(DisplayBlock::Text {
+            title: Some("stderr".to_owned()),
+            content: snippet,
+            is_error: true,
+            truncated: stderr_truncated || display_truncated,
+        });
+    }
+
+    let mut spill_fields = Vec::new();
+    if let Some(out) = stdout_spill {
+        spill_fields.push(DisplayField {
+            key: "stdout log".to_owned(),
+            value: out.path.display().to_string(),
+        });
+    }
+    if let Some(err) = stderr_spill {
+        spill_fields.push(DisplayField {
+            key: "stderr log".to_owned(),
+            value: err.path.display().to_string(),
+        });
+    }
+    if let Some(all) = combined_spill {
+        spill_fields.push(DisplayField {
+            key: "output log".to_owned(),
+            value: all.path.display().to_string(),
+        });
+    }
+    if !spill_fields.is_empty() {
+        display = display.with_block(DisplayBlock::Fields {
+            title: None,
+            fields: spill_fields,
+        });
+    }
+
+    display
+}
+
+fn format_spill_notice(
+    stdout_spill: Option<&SpillResult>,
+    stderr_spill: Option<&SpillResult>,
+    combined_spill: Option<&SpillResult>,
+    stdout_non_empty: bool,
+    stderr_non_empty: bool,
+) -> Option<String> {
+    match (stdout_spill, stderr_spill, combined_spill) {
+        (Some(out), Some(err), _) => Some(format!(
+            "{}\n{}",
+            format_single_spill("full stdout", out),
+            format_single_spill("full stderr", err),
+        )),
+        (Some(out), None, _) => {
+            let label = if stderr_non_empty {
+                "full stdout"
+            } else {
+                "full output"
+            };
+            Some(format_single_spill(label, out))
+        }
+        (None, Some(err), _) => {
+            let label = if stdout_non_empty {
+                "full stderr"
+            } else {
+                "full output"
+            };
+            Some(format_single_spill(label, err))
+        }
+        (None, None, Some(all)) => Some(format_single_spill("full output", all)),
+        (None, None, None) => None,
+    }
+}
+
+fn format_single_spill(label: &str, spill: &SpillResult) -> String {
+    let path = spill.path.display();
+    if spill.capped {
+        format!("[{label} saved to {path} (capped at 10 MiB)]")
+    } else {
+        format!("[{label} saved to {path}]")
+    }
+}
+
+fn format_bounded_output(
+    stdout: &str,
+    stderr: &str,
+    stderr_truncated: bool,
+    termination: Termination,
+    spill_notice: Option<&str>,
+    max_bytes: usize,
+) -> String {
+    let full = format_output(stdout, stderr, termination);
+    if !stderr_truncated && spill_notice.is_none() && full.len() <= max_bytes {
+        return full;
+    }
+
+    let status_line = format_status_line(termination);
+    let footer_len =
+        spill_notice.map_or(0, |s| s.len() + 1) + status_line.as_ref().map_or(0, |s| s.len() + 1);
+    let body_budget = max_bytes.saturating_sub(footer_len);
+
+    let mut body = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => {
+            let overhead = "stdout:\n".len() + "\nstderr:\n".len();
+            let content_budget = body_budget.saturating_sub(overhead);
+            let stderr_cap = (content_budget / 2).max(content_budget.saturating_sub(stdout.len()));
+            let stderr_part = truncate_utf8_tail(stderr, stderr_cap, stderr_truncated);
+            let stdout_cap = content_budget.saturating_sub(stderr_part.len());
+            let stdout_part = truncate_utf8(stdout, stdout_cap);
+            formatdoc! {"
+                stdout:
+                {stdout_part}
+                stderr:
+                {stderr_part}"
+            }
+        }
+
+        (false, true) => truncate_utf8(stdout, body_budget),
+
+        (true, false) => {
+            let stderr_cap = body_budget.saturating_sub("stderr:\n".len());
+            format!(
+                "stderr:\n{}",
+                truncate_utf8_tail(stderr, stderr_cap, stderr_truncated)
+            )
+        }
+
+        (true, true) => String::new(),
+    };
+
+    append_footer_line(&mut body, spill_notice);
+    append_footer_line(&mut body, status_line.as_deref());
+
+    body
+}
+
+fn format_output(stdout: &str, stderr: &str, termination: Termination) -> String {
+    let mut body = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => formatdoc! {"
+            stdout:
+            {stdout}
+            stderr:
+            {stderr}"
+        },
+        (false, true) => stdout.to_owned(),
+        (true, false) => format!("stderr:\n{stderr}"),
+        (true, true) => String::new(),
+    };
+
+    let status_line = format_status_line(termination);
+    append_footer_line(&mut body, status_line.as_deref());
+
+    body
+}
+
+fn format_status_line(termination: Termination) -> Option<String> {
+    match termination {
+        Termination::Exited(0) => None,
+        Termination::Exited(code) => Some(format!("[exit status: {code}]")),
+        Termination::Signaled(sig) => Some(format_signal_status(sig)),
+        Termination::TimedOut(secs) => Some(format!("[timed out after {secs}s]")),
+        Termination::Cancelled => Some("[cancelled]".to_owned()),
+    }
+}
+
+fn format_signal_status(sig: i32) -> String {
+    match signal_name(sig) {
+        Some(name) => format!("[terminated by signal {sig} ({name})]"),
+        None if sig > 0 => format!("[terminated by signal {sig}]"),
+        None => "[terminated by signal]".to_owned(),
+    }
+}
+
+fn signal_name(sig: i32) -> Option<&'static str> {
+    match sig {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        6 => Some("SIGABRT"),
+        9 => Some("SIGKILL"),
+        11 => Some("SIGSEGV"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    }
+}
+
+fn append_footer_line(body: &mut String, line: Option<&str>) {
+    if let Some(line) = line {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(line);
+    }
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+
+    let end = input.floor_char_boundary(max_bytes);
+    let mut truncated = input[..end].to_owned();
+    truncated.push_str(TRUNCATION_NOTICE);
+    truncated
+}
+
+fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
+    if !already_truncated && input.len() <= max_bytes {
+        return input.to_owned();
+    }
+
+    let start = input.ceil_char_boundary(input.len().saturating_sub(max_bytes));
+    format!("... [stderr truncated]\n{}", &input[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    fn extract_spill_path(output: &str) -> Option<PathBuf> {
+        let marker = "full output saved to ";
+        let rest = output.split_once(marker)?.1;
+        let end = rest.find([']', ' '])?;
+        Some(PathBuf::from(&rest[..end]))
+    }
+
+    #[tokio::test]
+    async fn bash_executes_stdout_stderr_and_nonzero_exit() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let ok = execute(&ctx, json!({ "command": "printf 'hello\\n'" }))
+            .await
+            .expect("ok command");
+        assert!(!ok.is_error);
+        assert_eq!(ok.content, "hello\n");
+        let ok_display = ok.display.expect("display");
+        assert_eq!(ok_display.preview.as_deref(), Some("1 line"));
+
+        let both = execute(
+            &ctx,
+            json!({ "command": "printf 'out\\n'; printf 'err\\n' >&2; exit 3" }),
+        )
+        .await
+        .expect("nonzero command");
+        assert!(both.is_error);
+        assert!(both.content.contains("stdout:\nout\n"));
+        assert!(both.content.contains("stderr:\nerr\n"));
+        assert!(both.content.contains("[exit status: 3]"));
+        assert_eq!(
+            both.display.expect("both display").preview.as_deref(),
+            Some("exit 3")
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_spills_oversized_stdout_to_temp_file() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let out = execute(
+            &ctx,
+            json!({ "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"a\" }'" }),
+        )
+        .await
+        .expect("oversized stdout");
+        assert!(!out.is_error);
+        assert!(out.content.contains(TRUNCATION_NOTICE));
+        let spill_path = extract_spill_path(&out.content).expect("spill path in notice");
+        let spilled = fs::read(&spill_path).expect("read spill file");
+        assert_eq!(spilled.len(), 80_000);
+        _ = fs::remove_file(&spill_path);
+    }
+
+    #[tokio::test]
+    async fn bash_handles_timeout_cancellation_and_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let timed_out = execute(&ctx, json!({ "command": "sleep 10", "timeout_secs": 1 }))
+            .await
+            .expect("timed out");
+        assert!(timed_out.is_error);
+        assert!(timed_out.content.contains("[timed out after 1s]"));
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let pre_cancelled = execute(
+            &ctx.clone().with_cancel(cancel),
+            json!({ "command": "echo hi" }),
+        )
+        .await
+        .expect("pre-cancelled");
+        assert!(pre_cancelled.is_error);
+        assert_eq!(pre_cancelled.content, "[cancelled]");
+
+        let err = execute(&ctx, json!({ "command": "echo hi", "timeout_secs": 0 }))
+            .await
+            .expect_err("zero timeout");
+        assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+}

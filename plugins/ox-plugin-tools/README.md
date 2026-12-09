@@ -1,0 +1,47 @@
+# ox-plugin-tools
+
+`ox-plugin-tools` is the official core filesystem and shell tools plugin for `oxide-code`. It serves `read`, `write`, `edit`, and `bash` over the stdio NDJSON-RPC 2.0 [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) with a session-scoped file drift tracker, atomic writes, process-group isolation, and `$/cancelRequest` cancellation.
+
+## Building
+
+```bash
+cargo build --release -p ox-plugin-tools
+nix build '.#ox-plugin-tools'
+```
+
+## Provided Tools
+
+| Tool    | `display_arg` | Behavior                                                                                                                         |
+| ------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `read`  | `path`        | Reads files with 1-indexed line numbers, `offset`/`limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks |
+| `write` | `path`        | Creates parent directories and writes atomically via same-directory rename while preserving permissions; checks drift on updates |
+| `edit`  | `path`        | Applies unique, `replace_all`, or atomic `edits` batches with BOM/CRLF preservation, fuzzy fallback, and unified diff display    |
+| `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files      |
+
+All four tools share a single `FileTracker` (`dev`, `ino`, `mtime`, `len`) across the plugin process lifetime. Existing files must be read before `write` or `edit` modifies them, and external edits or atomic renames trigger a precondition error until the file is read again. Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
+
+## Concurrency and Cancellation
+
+`ox-plugin-tools` dispatches each `tool/call` concurrently on its own task while serializing JSON-RPC response frames through a dedicated writer task, so fast `read`, `write`, or `edit` calls complete without blocking behind a long-running `bash` command.
+
+When the host sends a `$/cancelRequest` notification for an in-flight request ID, the plugin cancels that request's token, terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls. On `shutdown` or stdin EOF, all remaining in-flight tasks are cancelled and drained before exiting.
+
+## Configuration
+
+`ox` auto-enables `ox-plugin-tools` under `name = "tools"` with `timeout_ms = 0` (unbounded per-RPC timeout so `bash` commands honor their own `timeout_secs` parameter) whenever the binary is available beside `ox` or on `PATH`. It accepts no `[[plugins]].config` options.
+
+To enforce a host-side RPC timeout without repeating `command`:
+
+```toml
+[[plugins]]
+name = "tools"
+timeout_ms = 60000
+```
+
+To opt out of auto-enablement:
+
+```toml
+[[plugins]]
+name = "tools"
+enabled = false
+```
