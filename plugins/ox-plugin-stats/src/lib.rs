@@ -480,7 +480,7 @@ mod tests {
                 ts_ms: now - 10 * MS_PER_DAY,
                 session_id: Some("s0".to_owned()),
                 provider: "openai".to_owned(),
-                model: "gpt-4o".to_owned(),
+                model: "gpt-6.2-sol".to_owned(),
                 input_tokens: 3_000,
                 output_tokens: 1_000,
                 cache_read_tokens: 0,
@@ -552,7 +552,7 @@ mod tests {
                 .expect("output should deserialize");
         assert_eq!(day_out.mode, PluginCommandOutputMode::Markdown);
         assert!(day_out.content.contains("claude-sonnet"));
-        assert!(!day_out.content.contains("gpt-4o"));
+        assert!(!day_out.content.contains("gpt-6.2-sol"));
         assert!(day_out.content.contains("$0.0125"));
 
         client.shutdown(3).await;
@@ -577,7 +577,7 @@ mod tests {
             serde_json::from_value(all_resp.result.expect("all stats should succeed"))
                 .expect("output should deserialize");
         assert!(all_out.content.contains("claude-sonnet"));
-        assert!(all_out.content.contains("gpt-4o"));
+        assert!(all_out.content.contains("gpt-6.2-sol"));
         assert!(all_out.content.contains("$0.0625"));
 
         client.shutdown(3).await;

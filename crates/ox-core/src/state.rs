@@ -375,7 +375,7 @@ mod tests {
             .record_usage(&sample_event(2_000, "claude-opus", 200, 80))
             .expect("record second");
         store
-            .record_usage(&sample_event(3_000, "gemini-pro", 300, 120))
+            .record_usage(&sample_event(3_000, "gemini-4-neon", 300, 120))
             .expect("record third");
 
         let all = store.query_usage_since(None).expect("query all");
@@ -398,7 +398,7 @@ mod tests {
                     cost_micros: 500,
                 },
                 ModelUsageSummary {
-                    model: "gemini-pro".into(),
+                    model: "gemini-4-neon".into(),
                     turns: 1,
                     input_tokens: 300,
                     output_tokens: 120,

@@ -57,7 +57,7 @@ fn open_narrow_resume_app() -> App {
             .create_session(
                 "session-long-1",
                 "Implement narrow-width responsive TUI chrome fitting across all surfaces",
-                "claude-sonnet-4-5-20250929",
+                "claude-sonnet-5-5-20261201",
                 "/home/u/projects/oxide-code",
             )
             .unwrap();
@@ -69,7 +69,7 @@ fn open_narrow_resume_app() -> App {
             .unwrap();
     }
 
-    let mut app = App::new("claude-sonnet-4-5-20250929")
+    let mut app = App::new("claude-sonnet-5-5-20261201")
         .with_cwd("/home/u/projects/oxide-code")
         .with_session_id("session-long-1")
         .with_session_store(store);
@@ -247,7 +247,7 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
         LayoutSlot::Input,
         LayoutSlot::Statusline,
     ];
-    let mut app = App::new("claude-sonnet-4-5-20250929")
+    let mut app = App::new("claude-sonnet-5-5-20261201")
         .with_cwd("/home/u/projects/oxide-code-workspace")
         .with_tui_config(cfg);
     app.upsert_subagent(SubagentStatus {
