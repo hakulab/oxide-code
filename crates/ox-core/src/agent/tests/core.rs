@@ -100,7 +100,7 @@ async fn multi_turn_tool_call_roundtrip() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -175,7 +175,7 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .config(cfg)
         .build();
 
@@ -333,7 +333,7 @@ async fn tool_error_is_returned_to_model_without_crashing() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .default_tools()
+        .stub_file_tools()
         .build();
 
     let events: Vec<AgentEvent> = agent

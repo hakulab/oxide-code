@@ -350,7 +350,7 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
 }
 
 pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolRegistry> {
-    let mut base_registry = ToolRegistry::with_defaults();
+    let mut base_registry = ToolRegistry::new();
     for client in params.plugins {
         register_plugin_tools(&mut base_registry, client);
     }

@@ -37,7 +37,7 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .model("claude-sonnet-5-5")
         .build()
         .with_session(Arc::clone(&store), "session-1");
@@ -193,7 +193,7 @@ async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .default_tools()
+        .stub_file_tools()
         .model("claude-sonnet-5-5")
         .max_turns(1)
         .build()
@@ -245,7 +245,7 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     )]);
     let tool_agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&tool_wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .model("claude-sonnet-5-5")
         .build()
         .with_session(Arc::clone(&store), "missing-session");
@@ -400,7 +400,7 @@ async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .default_tools()
+        .stub_file_tools()
         .model("claude-sonnet-5-5")
         .build();
 

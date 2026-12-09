@@ -120,10 +120,43 @@ mod tests {
         }
     }
 
+    struct StubReadTool;
+
+    #[async_trait]
+    impl ox_core::tools::Tool for StubReadTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: "read".into(),
+                description: "Reads a file relative to cwd.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+                deferred: false,
+                display_arg: Some("path".into()),
+            }
+        }
+
+        async fn execute(
+            &self,
+            ctx: &ToolContext,
+            args: Value,
+        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| ox_core::tools::ToolError::InvalidArgs("missing path".into()))?;
+            let content = std::fs::read_to_string(ctx.resolve_path(path))?;
+            Ok(ox_core::tools::ToolOutput::ok(content))
+        }
+    }
+
     fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubReadTool));
         Agent::new(
             wire,
-            Arc::new(ToolRegistry::with_defaults()),
+            Arc::new(tools),
             ToolContext::new(cwd),
             AgentConfig::new("gemini-4-neon"),
         )

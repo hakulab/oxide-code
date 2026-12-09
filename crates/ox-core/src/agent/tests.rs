@@ -9,15 +9,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Agent, AgentConfig, PermissionHandler};
 use crate::client::{ClientError, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
-use crate::message::Message;
+use crate::message::{Message, ToolSpec};
 use crate::session::SessionStore;
 use crate::test_support::ScriptedWire;
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{Tool, ToolContext, ToolDisplay, ToolError, ToolOutput, ToolRegistry};
 
 fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
     Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))
@@ -64,8 +64,8 @@ impl<'a> AgentTestBuilder<'a> {
         self
     }
 
-    fn default_tools(self) -> Self {
-        self.tools(ToolRegistry::with_defaults())
+    fn stub_file_tools(self) -> Self {
+        self.tools(stub_file_tools_registry())
     }
 
     fn tools(self, tools: ToolRegistry) -> Self {
@@ -224,5 +224,74 @@ impl Wire for GatedStreamWire {
             rx,
             |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
         )))
+    }
+}
+
+fn stub_file_tools_registry() -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(StubReadTool));
+    registry.register(Arc::new(StubWriteTool));
+    registry
+}
+
+struct StubReadTool;
+
+#[async_trait]
+impl Tool for StubReadTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "read".into(),
+            description: "stub read".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+            deferred: false,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let path = args["path"]
+            .as_str()
+            .ok_or_else(|| ToolError::InvalidArgs("missing path".into()))?;
+        let content = std::fs::read_to_string(ctx.resolve_path(path))?;
+        let display = ToolDisplay::default().with_summary(path);
+        Ok(ToolOutput::ok(content).with_display(display))
+    }
+}
+
+struct StubWriteTool;
+
+#[async_trait]
+impl Tool for StubWriteTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "write".into(),
+            description: "stub write".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"]
+            }),
+            deferred: false,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let path = args["path"]
+            .as_str()
+            .ok_or_else(|| ToolError::InvalidArgs("missing path".into()))?;
+        let content = args["content"]
+            .as_str()
+            .ok_or_else(|| ToolError::InvalidArgs("missing content".into()))?;
+        std::fs::write(ctx.resolve_path(path), content)?;
+        let display = ToolDisplay::default().with_summary(path);
+        Ok(ToolOutput::ok(format!("Wrote {path}")).with_display(display))
     }
 }

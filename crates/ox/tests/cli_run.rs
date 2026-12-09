@@ -4,8 +4,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Once};
 
 use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
@@ -159,8 +159,46 @@ impl CliHarness {
     }
 }
 
+/// Ensures `ox-plugin-tools` is built beside `ox` so auto-enablement works even when running
+/// `cargo test -p ox` standalone.
+fn ensure_tools_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| {
+        let plugin_bin = Path::new(ox_bin()).with_file_name("ox-plugin-tools");
+        if !plugin_bin.exists() {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let mut cmd = Command::new(cargo);
+            cmd.args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"]);
+            if let Some(profile_dir) = plugin_bin.parent() {
+                if let Some(target_dir) = profile_dir.parent() {
+                    cmd.arg("--target-dir").arg(target_dir);
+                }
+                if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
+                    match profile {
+                        "debug" => {}
+                        "release" => {
+                            cmd.arg("--release");
+                        }
+                        other => {
+                            cmd.args(["--profile", other]);
+                        }
+                    }
+                }
+            }
+            let status = cmd.status().expect("build ox-plugin-tools");
+            assert!(status.success(), "building ox-plugin-tools failed");
+            assert!(
+                plugin_bin.exists(),
+                "expected ox-plugin-tools binary at {}",
+                plugin_bin.display()
+            );
+        }
+    });
+}
+
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
+    ensure_tools_plugin_built();
     let harness = CliHarness::new().await;
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -335,6 +373,7 @@ async fn run_no_session_does_not_create_session_db() {
 
 #[tokio::test]
 async fn run_with_hooks() {
+    ensure_tools_plugin_built();
     let harness = CliHarness::with_extra_toml_fn(|dir| {
         let marker = dir.join("hook-ran.txt");
         let marker_str = marker.display().to_string();
