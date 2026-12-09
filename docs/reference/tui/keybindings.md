@@ -110,32 +110,14 @@ Opened with `/resume`.
 
 ## Mouse
 
-When mouse capture is enabled (the default), left-clicking and scrolling work across interactive surfaces.
+When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
-| Surface                  | Action                                | Behavior                                                      |
-| ------------------------ | ------------------------------------- | ------------------------------------------------------------- |
-| Transcript               | Wheel up / down                       | Scroll transcript up or down                                  |
-| Transcript               | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details         |
-| Composer attachments     | Click attachment chip                 | Remove the clicked staged attachment while idle               |
-| Completion popup         | Wheel up / down                       | Move through candidates                                       |
-| Completion popup         | Click row                             | Accept the clicked candidate                                  |
-| Completion popup         | Click outside                         | Dismiss the popup                                             |
-| Overlays (list, palette) | Wheel up / down                       | Move selection up or down                                     |
-| Overlays (list, palette) | Click row                             | Activate the clicked item                                     |
-| Overlays (confirm)       | Click `[Yes]`                         | Confirm yes                                                   |
-| Overlays (confirm)       | Click `[No]`                          | Confirm no                                                    |
-| Overlays (any)           | Click outside                         | Dismiss the active overlay                                    |
-| `/rewind`                | Wheel up / down                       | Scroll transcript up or down                                  |
-| `/rewind`                | Click turn                            | Select the clicked user turn                                  |
-| `/rewind`                | Double-click turn                     | Rewind to the clicked user turn                               |
-| `/rewind`                | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details         |
-| `/rewind`                | Click footer action                   | Run the clicked footer action                                 |
-| `/resume`                | Wheel up / down on session list       | Move selection up or down                                     |
-| `/resume`                | Wheel up / down on preview pane       | Scroll preview pane up or down                                |
-| `/resume`                | Click session row                     | Select the clicked session                                    |
-| `/resume`                | Double-click session row              | Switch to the clicked session                                 |
-| `/resume`                | Click scope badge                     | Toggle between the current working directory and all projects |
-| `/resume`                | Click footer action                   | Run the clicked footer action                                 |
+| Surface               | Action                                | Behavior                                                           |
+| --------------------- | ------------------------------------- | ------------------------------------------------------------------ |
+| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details              |
+| Composer              | Click staged attachment chip          | Remove the attachment while idle                                   |
+| `/rewind`, `/resume`  | Double-click turn or session          | Rewind to the turn or switch to the session (single click selects) |
+| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects      |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`](tui.md#tuiinputmouse) in `config.toml` to disable mouse capture completely.
 
