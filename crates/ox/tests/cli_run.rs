@@ -169,18 +169,19 @@ fn ensure_tools_plugin_built() {
             let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
             let mut cmd = Command::new(cargo);
             cmd.args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"]);
-            if let Some(profile) = plugin_bin
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(std::ffi::OsStr::to_str)
-            {
-                match profile {
-                    "debug" => {}
-                    "release" => {
-                        cmd.arg("--release");
-                    }
-                    other => {
-                        cmd.args(["--profile", other]);
+            if let Some(profile_dir) = plugin_bin.parent() {
+                if let Some(target_dir) = profile_dir.parent() {
+                    cmd.arg("--target-dir").arg(target_dir);
+                }
+                if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
+                    match profile {
+                        "debug" => {}
+                        "release" => {
+                            cmd.arg("--release");
+                        }
+                        other => {
+                            cmd.args(["--profile", other]);
+                        }
                     }
                 }
             }
