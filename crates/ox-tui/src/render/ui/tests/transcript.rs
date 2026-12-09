@@ -3,7 +3,7 @@ use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
-use super::{ctrl, key, render_snapshot, render_to_string, type_text};
+use super::{ctrl, key, render_buffer, render_snapshot, render_to_string, type_text};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, GlyphFrames, MessageStyle, ToolStyle, TuiConfig, TuiConfigPatch,
@@ -373,7 +373,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
 
         for expected_frame in expected_frames {
             let screen = render_to_string(&app, 80, 14);
-            let expected = format!("{marker} {expected_frame} bash");
+            let expected = format!("{marker}  {expected_frame} bash");
             assert!(
                 screen.contains(&expected),
                 "{name}: expected `{expected}` in:\n{screen}"
@@ -401,7 +401,7 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
 
     for _ in 0..3 {
         let screen = render_to_string(&app, 80, 14);
-        assert!(screen.contains("▸ * bash"), "screen:\n{screen}");
+        assert!(screen.contains("▸  * bash"), "screen:\n{screen}");
         assert!(
             screen.contains("* reviewer: checking diff"),
             "screen:\n{screen}"
@@ -441,7 +441,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected activity spinner `{expected_spinner}` in:\n{screen}"
         );
         assert!(
-            screen.contains(&format!("▸ {expected_tool} bash")),
+            screen.contains(&format!("▸  {expected_tool} bash")),
             "expected tool spinner `{expected_tool}` in:\n{screen}"
         );
         assert!(
@@ -449,5 +449,51 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected subagent spinner `{expected_tool}` in:\n{screen}"
         );
         app.tick_spinner();
+    }
+}
+
+#[test]
+fn render_tool_header_styles_marker_muted_and_status_semantic() {
+    for (tool_style, marker_x, icon_x) in
+        [(ToolStyle::Compact, 0_u16, 3_u16), (ToolStyle::Card, 3, 6)]
+    {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.tool_style = tool_style;
+
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let theme = app.theme().clone();
+        app.apply_agent_event(AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+        });
+        app.apply_agent_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+        });
+        app.set_turn_started_at(None);
+
+        let buf = render_buffer(&app, 80, 16);
+        let row = (0..16)
+            .find(|&y| buf[(marker_x, y)].symbol() == "▸")
+            .expect("tool header row");
+
+        assert_eq!(buf[(marker_x, row)].style().fg, theme.chrome.muted.fg);
+        assert_eq!(
+            buf[(marker_x, row)].style().add_modifier,
+            theme.chrome.muted.add_modifier
+        );
+        assert_eq!(buf[(marker_x + 1, row)].symbol(), " ");
+        assert_eq!(buf[(marker_x + 2, row)].symbol(), " ");
+        assert_eq!(buf[(icon_x, row)].symbol(), "✓");
+        assert_eq!(buf[(icon_x, row)].style().fg, theme.tool.ok.fg);
+        assert_eq!(
+            buf[(icon_x, row)].style().add_modifier,
+            theme.tool.ok.add_modifier
+        );
+        assert_eq!(buf[(icon_x + 2, row)].symbol(), "r");
+        assert_eq!(buf[(icon_x + 2, row)].style().fg, theme.tool.ok.fg);
     }
 }

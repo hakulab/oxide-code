@@ -2,17 +2,17 @@
 source: crates/ox-tui/src/render/ui/tests/transcript.rs
 expression: "render_snapshot(&app, 80, 32)"
 ---
-╭─ ▾ ⣾ scan
+╭─ ▾  ⣾ scan
 │ args: {"k":1}
 ╰───
 
-╭─ ▾ ✓ read
+╭─ ▾  ✓ read
 │ args: {"p":"a"}
 │ out: out1
 │ out2
 ╰───
 
-╭─ ▾ ✗ bash
+╭─ ▾  ✗ bash
 │ args: {"cmd":"ls"}
 │ err: err1
 │ err2

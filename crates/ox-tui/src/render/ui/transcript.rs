@@ -41,6 +41,11 @@ struct ToolBody<'a> {
     summary_style: Style,
 }
 
+struct ToolHeader {
+    marker: Span<'static>,
+    title: Span<'static>,
+}
+
 struct RawEntrySpan {
     raw_range: Range<usize>,
     target: HitTarget,
@@ -586,22 +591,24 @@ fn render_tool_call(
             }),
         ),
     };
-    let header = format!("{marker} {icon} {name}");
+    let header = ToolHeader {
+        marker: Span::styled(format!("{marker}  "), theme.chrome.muted),
+        title: Span::styled(format!("{icon} {name}"), header_style),
+    };
 
     match ctx.config.chrome.tool_style {
         ToolStyle::Compact => {
-            render_tool_call_compact(out, &header, header_style, arguments, body, ctx);
+            render_tool_call_compact(out, header, arguments, body, ctx);
         }
         ToolStyle::Card => {
-            render_tool_call_card(out, &header, header_style, arguments, body, ctx);
+            render_tool_call_card(out, header, arguments, body, ctx);
         }
     }
 }
 
 fn render_tool_call_compact(
     out: &mut Vec<Line<'static>>,
-    header: &str,
-    header_style: Style,
+    header: ToolHeader,
     arguments: &str,
     body: Option<ToolBody<'_>>,
     ctx: TranscriptCtx<'_>,
@@ -611,13 +618,14 @@ fn render_tool_call_compact(
     {
         let summary = first_line_preview(body.text);
         out.push(Line::from(vec![
-            Span::styled(header.to_owned(), header_style),
+            header.marker,
+            header.title,
             Span::styled(format!("  {summary}"), body.summary_style),
         ]));
         return;
     }
 
-    out.push(Line::from(Span::styled(header.to_owned(), header_style)));
+    out.push(Line::from(vec![header.marker, header.title]));
     if ctx.render.expanded {
         let prefix = if ctx.ascii { "  | " } else { "  │ " };
         let body_style = ctx.render.theme.tool.body;
@@ -639,8 +647,7 @@ fn render_tool_call_compact(
 
 fn render_tool_call_card(
     out: &mut Vec<Line<'static>>,
-    header: &str,
-    header_style: Style,
+    header: ToolHeader,
     arguments: &str,
     body: Option<ToolBody<'_>>,
     ctx: TranscriptCtx<'_>,
@@ -653,7 +660,8 @@ fn render_tool_call_card(
     };
     out.push(Line::from(vec![
         Span::styled(top, border_style),
-        Span::styled(header.to_owned(), header_style),
+        header.marker,
+        header.title,
     ]));
     if ctx.render.expanded {
         if !arguments.is_empty() {
