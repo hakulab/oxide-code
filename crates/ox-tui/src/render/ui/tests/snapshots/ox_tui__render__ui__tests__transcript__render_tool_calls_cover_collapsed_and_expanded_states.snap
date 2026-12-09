@@ -38,19 +38,19 @@ expression: render_snapshot_matrix(sections)
 
 === expanded ===
 ▾  ⣾ scan k=1
-  │ k: 1
+   │ k: 1
 
 ▾  ✓ read p=a
-  │ p: a
-  │
-  │ out: out1
-  │ out2
+   │ p: a
+   │
+   │ out: out1
+   │ out2
 
 ▾  ✗ bash cmd=ls
-  │ cmd: ls
-  │
-  │ err: err1
-  │ err2
+   │ cmd: ls
+   │
+   │ err: err1
+   │ err2
 
 
 

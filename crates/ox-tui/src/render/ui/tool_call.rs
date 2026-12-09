@@ -114,13 +114,16 @@ pub(super) fn render_tool_call(
         return;
     }
 
-    let gutter_str = if ctx.ascii { "  | " } else { "  │ " };
+    let rail = if ctx.ascii { '|' } else { '│' };
+    let icon_col = marker.width() + 2;
+    let gutter_str = format!("{}{rail} ", " ".repeat(icon_col));
+    let gutter_width = gutter_str.width();
     let width = usize::from(ctx.inner_width);
     let gutter_ctx = GutterCtx {
         theme,
         gutter: Span::styled(gutter_str, theme.chrome.muted),
         width,
-        body_width: width.saturating_sub(gutter_str.width()),
+        body_width: width.saturating_sub(gutter_width),
         ascii: ctx.ascii,
     };
 

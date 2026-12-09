@@ -16,14 +16,14 @@ collapse tool output  (Esc to dismi…
 
 === narrow_expanded_36 ===
 ▾  ✓ patch crates/ox-tui/src/render…
-  │ crates/ox-tui/src/render/ui/tool
-  │ _call.rs +4 -2
-  │ @@ -1,2 +1,2 @@
-  │ -old line that wraps cleanly
-  │ inside gutter
-  │ +new line that wraps cleanly
-  │ inside gutter
-  │ … (truncated)
+   │ crates/ox-tui/src/render/ui/too
+   │ l_call.rs +4 -2
+   │ @@ -1,2 +1,2 @@
+   │ -old line that wraps cleanly
+   │ inside gutter
+   │ +new line that wraps cleanly
+   │ inside gutter
+   │ … (truncated)
 
 
 

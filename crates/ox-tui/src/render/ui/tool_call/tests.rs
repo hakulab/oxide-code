@@ -250,7 +250,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ctx,
     );
     assert_eq!(solo_out.len(), 2);
-    assert_eq!(line_text(&solo_out[1]), "  │ out: fallback line");
+    assert_eq!(line_text(&solo_out[1]), "   │ out: fallback line");
 
     // Followed by a real block: emits no stray separator gutter before the real block.
     let paired = ToolDisplay::default()
@@ -278,7 +278,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ctx,
     );
     assert_eq!(paired_out.len(), 2);
-    assert_eq!(line_text(&paired_out[1]), "  │ real body");
+    assert_eq!(line_text(&paired_out[1]), "   │ real body");
 }
 
 #[test]
@@ -312,8 +312,8 @@ fn fallback_output_strips_trailing_newline_and_crlf() {
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
     assert_eq!(texts.len(), 3, "no spurious trailing gutter row: {texts:?}");
-    assert_eq!(texts[1], "  │ out: first line");
-    assert_eq!(texts[2], "  │ second line");
+    assert_eq!(texts[1], "   │ out: first line");
+    assert_eq!(texts[2], "   │ second line");
     assert!(texts.iter().all(|t| !t.contains('\r')));
 }
 
@@ -360,9 +360,9 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
         ctx,
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
-    assert_eq!(texts[1], "  │ rs");
-    assert_eq!(texts[2], "  │  9 let a = 1;");
-    assert_eq!(texts[3], "  │ 10 let b = 2;");
+    assert_eq!(texts[1], "   │ rs");
+    assert_eq!(texts[2], "   │  9 let a = 1;");
+    assert_eq!(texts[3], "   │ 10 let b = 2;");
 }
 
 #[test]
@@ -412,5 +412,175 @@ fn fields_block_handles_empty_and_overlong_keys_safely() {
         let text = line_text(line);
         assert!(text.is_ascii(), "expected ASCII output: {text:?}");
         assert!(text.width() <= 40, "line exceeded width 40: {text:?}");
+    }
+}
+
+fn display_col_of(line: &str, needle: &str) -> usize {
+    let byte_idx = line
+        .find(needle)
+        .unwrap_or_else(|| panic!("expected {needle:?} in {line:?}"));
+    line[..byte_idx].width()
+}
+
+#[test]
+fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_custom_glyphs() {
+    let theme = Theme::default();
+    let presets = ["default", "nerd", "ascii"];
+
+    let mut glyph_cases: Vec<(String, TuiGlyphsConfig, bool)> = presets
+        .into_iter()
+        .map(|name| {
+            let patch = load_builtin_tui_preset(name).expect("built-in preset exists");
+            let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+            let ascii = cfg.glyphs.is_ascii();
+            (name.to_owned(), cfg.glyphs, ascii)
+        })
+        .collect();
+
+    let wide_ascii = TuiGlyphsConfig {
+        tool_expanded: "[-]".into(),
+        tool_collapsed: "[+]".into(),
+        tool_ok: "+".into(),
+        tool_error: "x".into(),
+        ..Default::default()
+    };
+    glyph_cases.push(("custom-wide-ascii".into(), wide_ascii, true));
+
+    let wide_unicode = TuiGlyphsConfig {
+        tool_expanded: "▼ ".into(),
+        ..Default::default()
+    };
+    glyph_cases.push(("custom-wide-unicode".into(), wide_unicode, false));
+
+    let empty_marker = TuiGlyphsConfig {
+        tool_expanded: String::new(),
+        ..Default::default()
+    };
+    glyph_cases.push(("custom-empty-marker".into(), empty_marker, false));
+
+    let statuses = [
+        ("ok", ToolCallStatus::Ok("line 1\nline 2".into())),
+        ("error", ToolCallStatus::Error("boom".into())),
+        ("running", ToolCallStatus::Running),
+    ];
+
+    for (case_name, glyphs, ascii) in &glyph_cases {
+        let running_glyph = glyphs.tool_running_frame(0);
+        let rail = if *ascii { "|" } else { "│" };
+        let ctx = ToolCallCtx {
+            render: RenderCtx {
+                width: 60,
+                theme: &theme,
+                expanded: true,
+            },
+            glyphs,
+            running_glyph,
+            inner_width: 60,
+            ascii: *ascii,
+        };
+
+        for (status_name, status) in &statuses {
+            let icon = match status {
+                ToolCallStatus::Ok(_) => glyphs.tool_ok.as_str(),
+                ToolCallStatus::Error(_) => glyphs.tool_error.as_str(),
+                ToolCallStatus::Running => running_glyph,
+            };
+
+            let mut out = Vec::new();
+            render_tool_call(
+                &mut out,
+                ToolCallView {
+                    name: "exec",
+                    arguments: r#"{"cmd":"cargo test"}"#,
+                    summary: Some("cargo test"),
+                    status,
+                    display: None,
+                },
+                ctx,
+            );
+            assert!(
+                out.len() >= 2,
+                "{case_name}/{status_name}: expected header + body lines"
+            );
+
+            let header = line_text(&out[0]);
+            let icon_col = display_col_of(&header, icon);
+            assert_eq!(
+                icon_col,
+                glyphs.tool_expanded.width() + 2,
+                "{case_name}/{status_name}: header={header:?}"
+            );
+
+            for (idx, body_line) in out.iter().enumerate().skip(1) {
+                let text = line_text(body_line);
+                let rail_col = display_col_of(&text, rail);
+                assert_eq!(
+                    rail_col, icon_col,
+                    "{case_name}/{status_name}: line {idx} rail misaligned (header={header:?}, line={text:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn expanded_wide_marker_degrades_gracefully_at_tiny_widths() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig {
+        tool_expanded: "[-]".into(),
+        tool_ok: "+".into(),
+        ..Default::default()
+    };
+
+    let display = ToolDisplay::default()
+        .with_block(DisplayBlock::Code {
+            lang: Some("rs".into()),
+            title: Some("snippet".into()),
+            start_line: Some(1),
+            content: "let x = 1;".into(),
+            truncated: true,
+        })
+        .with_block(DisplayBlock::Fields {
+            title: Some("meta".into()),
+            fields: vec![DisplayField {
+                key: "path".into(),
+                value: "src/lib.rs".into(),
+            }],
+        });
+    let status = ToolCallStatus::Ok("ok".into());
+
+    for width in 0..=12_u16 {
+        let ctx = ToolCallCtx {
+            render: RenderCtx {
+                width,
+                theme: &theme,
+                expanded: true,
+            },
+            glyphs: &glyphs,
+            running_glyph: "*",
+            inner_width: width,
+            ascii: true,
+        };
+        let mut out = Vec::new();
+        render_tool_call(
+            &mut out,
+            ToolCallView {
+                name: "inspect",
+                arguments: r#"{"path":"src/lib.rs"}"#,
+                summary: Some("src/lib.rs"),
+                status: &status,
+                display: Some(&display),
+            },
+            ctx,
+        );
+        assert!(
+            !out.is_empty(),
+            "width={width} should emit at least a header"
+        );
+        assert!(
+            line_width(&out[0]) <= usize::from(width),
+            "header overflowed width={width}: {:?}",
+            line_text(&out[0])
+        );
     }
 }
