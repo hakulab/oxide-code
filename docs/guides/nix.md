@@ -16,13 +16,13 @@ nix run github:hakulab/oxide-code
 Run only the minimal `ox` core binary (`packages.<system>.ox`):
 
 ```bash
-nix run github:hakulab/oxide-code#ox
+nix run 'github:hakulab/oxide-code#ox'
 ```
 
 Run an individual official plugin package:
 
 ```bash
-nix run github:hakulab/oxide-code#ox-plugin-mcp
+nix run 'github:hakulab/oxide-code#ox-plugin-mcp'
 ```
 
 ## Packages

@@ -28,7 +28,7 @@ It resolves the SQLite database path in precedence order:
 
 ```bash
 cargo build --release -p ox-plugin-stats
-nix build .#ox-plugin-stats
+nix build '.#ox-plugin-stats'
 ```
 
 ## Documentation

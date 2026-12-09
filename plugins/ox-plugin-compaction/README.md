@@ -6,7 +6,7 @@ Out-of-process conversation compaction plugin for `oxide-code` (`ox`). It handle
 
 ```bash
 cargo build --release -p ox-plugin-compaction
-nix build .#ox-plugin-compaction
+nix build '.#ox-plugin-compaction'
 ```
 
 ## Documentation
