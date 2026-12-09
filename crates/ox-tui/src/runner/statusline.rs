@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_core::plugin::resolve_plugin_binary;
+use ox_core::process::ProcessGroupChild;
 use ox_jsonrpc::{Request, send_request};
 use ratatui::text::Line;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -188,7 +189,7 @@ enum PluginTransport {
         writer: OwnedWriteHalf,
     },
     StdioChild {
-        _child: Box<Child>,
+        _child: Box<ProcessGroupChild>,
         reader: BufReader<ChildStdout>,
         writer: ChildStdin,
     },
@@ -392,6 +393,8 @@ fn unix_transport(stream: UnixStream) -> PluginTransport {
 }
 
 fn spawn_detached_daemon(bin: &Path, socket_path: &Path) -> std::io::Result<()> {
+    // Intentionally detached in its own process group without kill-on-drop so the shared
+    // statusline daemon outlives the TUI and exits on its own idle timeout.
     let mut cmd = tokio::process::Command::new(bin);
     cmd.arg("--socket")
         .arg(socket_path)
@@ -409,11 +412,10 @@ fn spawn_stdio_transport(bin: &Path) -> Option<PluginTransport> {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().ok()?;
-    let writer = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+        .stderr(Stdio::null());
+    let mut child = ProcessGroupChild::spawn(&mut cmd).ok()?;
+    let writer = child.take_stdin()?;
+    let stdout = child.take_stdout()?;
     Some(PluginTransport::StdioChild {
         _child: Box::new(child),
         reader: BufReader::new(stdout),

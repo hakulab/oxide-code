@@ -3,9 +3,11 @@
 mod config;
 
 use std::io::{ErrorKind, Write as _};
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::process::ProcessGroupGuard;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -253,8 +255,10 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .with_context(|| format!("spawn statusline command `{program}`"))?;
+    let mut pg_guard = ProcessGroupGuard::from_raw_pid(child.id());
 
     if let Some(mut stdin) = child.stdin.take()
         && let Err(err) = stdin.write_all(&payload)
@@ -266,6 +270,7 @@ pub fn run_statusline_command(command: &[String], input: &StatusLineInput) -> Re
     let output = child
         .wait_with_output()
         .with_context(|| format!("wait for statusline command `{program}`"))?;
+    pg_guard.disarm();
 
     if !output.status.success() {
         bail!(

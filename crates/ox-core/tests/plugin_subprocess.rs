@@ -3,9 +3,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use indoc::formatdoc;
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
+use tempfile::tempdir;
 
 #[tokio::test]
 async fn spawn_tool_call_and_shutdown() {
@@ -84,6 +89,106 @@ async fn spawn_crash_and_timeout_cleanup() {
         "unexpected error variant: {timeout_err:?}"
     );
     drop(hang_client);
+}
+
+#[tokio::test]
+async fn hung_plugin_timeout_and_drop_kill_grandchildren() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. RPC timeout terminates the plugin process group, including grandchildren.
+    let timeout_pid_file = dir.path().join("plugin-timeout.pid");
+    let timeout_script = formatdoc! {r#"
+        IFS= read -r _
+        sleep 30 &
+        echo $! > '{}'
+        printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-hang-gc","version":"0.1.0","tools":[{{"name":"hang","description":"Hangs","input_schema":{{"type":"object"}}}}]}}}}'
+        wait"#,
+        timeout_pid_file.display(),
+    };
+    let timeout_config = PluginConfig {
+        name: "sh-hang-gc".to_owned(),
+        command: vec!["sh".to_owned(), "-c".to_owned(), timeout_script],
+        enabled: None,
+        timeout_ms: Some(150),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+
+    let timeout_client = PluginClient::spawn(&timeout_config, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn sh-hang-gc plugin");
+    let timeout_grandchild = read_pid_file(&timeout_pid_file).await;
+
+    let err = timeout_client
+        .call_tool("hang", json!({}))
+        .await
+        .expect_err("expected Timeout error");
+    assert!(matches!(err, PluginError::Timeout(150)));
+    assert_process_exits(
+        timeout_grandchild,
+        "plugin RPC timeout should kill grandchild",
+    )
+    .await;
+    drop(timeout_client);
+
+    // 2. Dropping a live PluginClient kills its process group, including grandchildren.
+    let drop_pid_file = dir.path().join("plugin-drop.pid");
+    let drop_script = formatdoc! {r#"
+        IFS= read -r _
+        sleep 30 &
+        echo $! > '{}'
+        printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-drop-gc","version":"0.1.0"}}}}'
+        wait"#,
+        drop_pid_file.display(),
+    };
+    let drop_config = PluginConfig {
+        name: "sh-drop-gc".to_owned(),
+        command: vec!["sh".to_owned(), "-c".to_owned(), drop_script],
+        enabled: None,
+        timeout_ms: Some(5_000),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+
+    let drop_client = PluginClient::spawn(&drop_config, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn sh-drop-gc plugin");
+    let drop_grandchild = read_pid_file(&drop_pid_file).await;
+
+    drop(drop_client);
+    assert_process_exits(
+        drop_grandchild,
+        "dropping PluginClient should kill grandchild",
+    )
+    .await;
+}
+
+async fn read_pid_file(path: &Path) -> Pid {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(path)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+            && let Some(pid) = Pid::from_raw(pid)
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pid file {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn assert_process_exits(pid: Pid, context: &str) {
+    for _ in 0..40 {
+        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{context}: process {} still alive", pid.as_raw_nonzero());
 }
 
 fn fixture_command(script: &str) -> Vec<String> {

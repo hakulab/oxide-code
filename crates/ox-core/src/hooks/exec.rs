@@ -1,10 +1,8 @@
 //! Out-of-process command hook execution and output interpretation.
 
-use std::io::ErrorKind;
 use std::process::{Output, Stdio};
 
 use serde::Deserialize;
-use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use super::{
@@ -12,6 +10,7 @@ use super::{
     PermissionHookOutcome,
 };
 use crate::plugin::PluginHookResult;
+use crate::process::{ProcessGroupChild, ProcessOutput};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,51 +31,34 @@ pub(super) async fn execute_hook(
     let (program, args) = hook.command.split_first().ok_or(HookError::EmptyCommand)?;
     let payload = serde_json::to_vec(input)?;
 
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .current_dir(&input.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| HookError::Spawn {
+        .stderr(Stdio::piped());
+
+    let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(|source| HookError::Spawn {
+        program: program.clone(),
+        source,
+    })?;
+
+    let timeout_ms = hook.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS);
+    let output = match child
+        .wait_with_output(Some(&payload), Some(hook.timeout()), None)
+        .await
+        .map_err(|source| HookError::Io {
             program: program.clone(),
             source,
-        })?;
-
-    let stdin = child.stdin.take();
-    let timeout_ms = hook.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS);
-    let write_stdin = async move {
-        if let Some(mut stdin) = stdin {
-            if let Err(source) = stdin.write_all(&payload).await
-                && source.kind() != ErrorKind::BrokenPipe
-            {
-                return Err(source);
-            }
-            drop(stdin);
+        })? {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+            return Err(HookError::Timeout {
+                program: program.clone(),
+                timeout_ms,
+            });
         }
-        Ok(())
     };
-
-    let (write_res, output_res) = tokio::time::timeout(hook.timeout(), async {
-        tokio::join!(write_stdin, child.wait_with_output())
-    })
-    .await
-    .map_err(|_| HookError::Timeout {
-        program: program.clone(),
-        timeout_ms,
-    })?;
-
-    write_res.map_err(|source| HookError::Io {
-        program: program.clone(),
-        source,
-    })?;
-
-    let output = output_res.map_err(|source| HookError::Io {
-        program: program.clone(),
-        source,
-    })?;
 
     interpret_hook_output(program, &output)
 }

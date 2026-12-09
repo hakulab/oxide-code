@@ -8,9 +8,10 @@ use std::time::Duration;
 use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
+use crate::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 
 pub(super) struct RpcCall<'a> {
     pub(super) id: u64,
@@ -20,8 +21,8 @@ pub(super) struct RpcCall<'a> {
 }
 
 pub(super) struct PluginTransport {
-    _child: Option<Child>,
-    stdin: Pin<Box<dyn AsyncWrite + Send>>,
+    child: Option<ProcessGroupChild>,
+    stdin: Option<Pin<Box<dyn AsyncWrite + Send>>>,
     stdout: BufReader<Pin<Box<dyn AsyncRead + Send>>>,
     poisoned: bool,
 }
@@ -44,36 +45,33 @@ impl PluginTransport {
             command.env(OX_STATE_DB_ENV, path);
         }
 
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| PluginError::Spawn {
+            .stderr(Stdio::piped());
+
+        let mut child =
+            ProcessGroupChild::spawn(&mut command).map_err(|source| PluginError::Spawn {
                 program: program.clone(),
                 source,
             })?;
 
         let stdin = child
-            .stdin
-            .take()
+            .take_stdin()
             .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdin".into()))?;
         let stdout = child
-            .stdout
-            .take()
+            .take_stdout()
             .ok_or_else(|| PluginError::Protocol("failed to capture plugin stdout".into()))?;
         let stderr = child
-            .stderr
-            .take()
+            .take_stderr()
             .ok_or_else(|| PluginError::Protocol("failed to capture plugin stderr".into()))?;
 
         let plugin_name = config.name.clone();
         _ = tokio::spawn(forward_stderr_lines(stderr, plugin_name));
 
         Ok(Self {
-            _child: Some(child),
-            stdin: Box::pin(stdin),
+            child: Some(child),
+            stdin: Some(Box::pin(stdin)),
             stdout: BufReader::new(Box::pin(stdout)),
             poisoned: false,
         })
@@ -85,8 +83,8 @@ impl PluginTransport {
         W: AsyncWrite + Send + 'static,
     {
         Self {
-            _child: None,
-            stdin: Box::pin(writer),
+            child: None,
+            stdin: Some(Box::pin(writer)),
             stdout: BufReader::new(Box::pin(reader)),
             poisoned: false,
         }
@@ -106,7 +104,8 @@ impl PluginTransport {
         let timeout_ms = u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX);
 
         let timed = tokio::time::timeout(call.timeout, async {
-            ox_jsonrpc::write_message(&mut self.stdin, &request).await?;
+            let stdin = self.stdin.as_mut().ok_or(PluginError::Closed)?;
+            ox_jsonrpc::write_message(stdin, &request).await?;
             self.await_response(callback, &expected_id).await
         })
         .await;
@@ -115,7 +114,23 @@ impl PluginTransport {
             result
         } else {
             self.poisoned = true;
+            self.stdin = None;
+            if let Some(mut child) = self.child.take() {
+                child.terminate().await;
+            }
             Err(PluginError::Timeout(timeout_ms))
+        }
+    }
+
+    pub(super) async fn shutdown_child(&mut self) {
+        self.poisoned = true;
+        self.stdin = None;
+        if let Some(mut child) = self.child.take()
+            && tokio::time::timeout(TERM_GRACE_PERIOD, child.wait())
+                .await
+                .is_err()
+        {
+            child.terminate().await;
         }
     }
 
@@ -184,7 +199,8 @@ impl PluginTransport {
             Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
             Err(error) => ox_jsonrpc::Response::err(req_id, error),
         };
-        ox_jsonrpc::write_message(&mut self.stdin, &reply).await?;
+        let stdin = self.stdin.as_mut().ok_or(PluginError::Closed)?;
+        ox_jsonrpc::write_message(stdin, &reply).await?;
         Ok(())
     }
 }

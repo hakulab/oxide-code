@@ -10,15 +10,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use indoc::formatdoc;
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::message::ToolSpec;
+use crate::process::ProcessGroupChild;
 use crate::tools::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
     TRUNCATION_NOTICE, Tool, ToolContext, ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
@@ -30,9 +30,6 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 /// Maximum raw bytes written to a spill file when output exceeds [`MAX_OUTPUT_BYTES`].
 const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
-
-/// Grace period between `SIGTERM` and `SIGKILL` when terminating a process group.
-const TERM_GRACE_PERIOD: Duration = Duration::from_millis(200);
 
 /// Maximum wait when draining reader tasks after process-group termination.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
@@ -105,18 +102,12 @@ impl Tool for BashTool {
             .stderr(Stdio::piped())
             .env("EDITOR", "true")
             .env("GIT_EDITOR", "true")
-            .env("VISUAL", "true")
-            .process_group(0)
-            .kill_on_drop(true);
+            .env("VISUAL", "true");
 
-        let mut child = cmd.spawn()?;
-        let pgid = child
-            .id()
-            .and_then(|raw| i32::try_from(raw).ok())
-            .and_then(Pid::from_raw);
+        let mut child = ProcessGroupChild::spawn(&mut cmd)?;
 
-        let stdout = child.stdout.take().expect("stdout piped");
-        let stderr = child.stderr.take().expect("stderr piped");
+        let stdout = child.take_stdout().expect("stdout piped");
+        let stderr = child.take_stderr().expect("stderr piped");
 
         let mut stdout_task = tokio::spawn(read_head_with_spill(
             stdout,
@@ -125,10 +116,8 @@ impl Tool for BashTool {
         ));
         let mut stderr_task = tokio::spawn(read_tail_with_spill(stderr, MAX_OUTPUT_BYTES, true));
 
-        // Declared after `child` so Rust drops this guard first, signaling `-pgid` and aborting
-        // reader tasks while `child` is still un-reaped and `pgid` cannot be recycled.
-        let mut pg_guard =
-            ProcessGroupGuard::new(pgid, stdout_task.abort_handle(), stderr_task.abort_handle());
+        let mut readers_guard =
+            AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
 
         let termination = tokio::select! {
             biased;
@@ -141,7 +130,7 @@ impl Tool for BashTool {
                 let stdout_capture = stdout_res.map_err(join_to_io)??;
                 let stderr_capture = stderr_res.map_err(join_to_io)??;
                 let status = child.wait().await?;
-                pg_guard.disarm();
+                readers_guard.disarm();
                 Ok::<_, std::io::Error>((status, stdout_capture, stderr_capture))
             } => {
                 let (status, stdout_capture, stderr_capture) = res?;
@@ -154,13 +143,13 @@ impl Tool for BashTool {
             }
         };
 
-        terminate_process_group(&mut child, pgid).await;
-        pg_guard.disarm();
+        child.terminate().await;
 
         let (stdout_capture, stderr_capture) = tokio::join!(
             drain_task(&mut stdout_task, DRAIN_TIMEOUT),
             drain_task(&mut stderr_task, DRAIN_TIMEOUT),
         );
+        readers_guard.disarm();
 
         Ok(build_tool_output(
             &args.command,
@@ -171,33 +160,27 @@ impl Tool for BashTool {
     }
 }
 
-struct ProcessGroupGuard {
-    pgid: Option<Pid>,
+struct AbortReadersGuard {
     stdout_abort: Option<AbortHandle>,
     stderr_abort: Option<AbortHandle>,
 }
 
-impl ProcessGroupGuard {
-    fn new(pgid: Option<Pid>, stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
+impl AbortReadersGuard {
+    fn new(stdout_abort: AbortHandle, stderr_abort: AbortHandle) -> Self {
         Self {
-            pgid,
             stdout_abort: Some(stdout_abort),
             stderr_abort: Some(stderr_abort),
         }
     }
 
     fn disarm(&mut self) {
-        self.pgid = None;
         self.stdout_abort = None;
         self.stderr_abort = None;
     }
 }
 
-impl Drop for ProcessGroupGuard {
+impl Drop for AbortReadersGuard {
     fn drop(&mut self) {
-        if let Some(pgid) = self.pgid {
-            _ = kill_process_group(pgid, Signal::KILL);
-        }
         if let Some(abort) = self.stdout_abort.take() {
             abort.abort();
         }
@@ -205,22 +188,6 @@ impl Drop for ProcessGroupGuard {
             abort.abort();
         }
     }
-}
-
-async fn terminate_process_group(child: &mut Child, pgid: Option<Pid>) {
-    // Keep `child` un-reaped until after `SIGKILL` so the kernel pins `pgid` and never recycles
-    // it to an unrelated process, and so grandchildren trapping `SIGTERM` are still killed.
-    if let Some(pgid) = pgid {
-        _ = kill_process_group(pgid, Signal::TERM);
-    }
-
-    tokio::time::sleep(TERM_GRACE_PERIOD).await;
-
-    if let Some(pgid) = pgid {
-        _ = kill_process_group(pgid, Signal::KILL);
-    }
-    _ = child.start_kill();
-    _ = tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await;
 }
 
 async fn drain_task(
@@ -817,7 +784,7 @@ mod tests {
 
     use indoc::formatdoc;
     use rustix::io::Errno;
-    use rustix::process::test_kill_process;
+    use rustix::process::{Pid, test_kill_process};
     use serde_json::json;
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;

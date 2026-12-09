@@ -33,7 +33,8 @@ use tokio::time::Instant;
 use self::actions::{
     MAX_SHELL_OUTPUT_BYTES, apply_compact_result, copy_and_report_to, format_shell_output,
     handle_fork_session, handle_switch_session, run_local_shell_command,
-    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
+    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
+    write_file_and_report,
 };
 use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
@@ -302,6 +303,28 @@ impl BackgroundSenders {
     }
 }
 
+struct CancelOnDrop(CancellationToken);
+
+impl CancelOnDrop {
+    fn new() -> Self {
+        Self(CancellationToken::new())
+    }
+
+    fn child_token(&self) -> CancellationToken {
+        self.0.child_token()
+    }
+
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     terminal: &'ctx mut Terminal<B>,
     terminal_width: &'ctx mut u16,
@@ -309,6 +332,7 @@ struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     active_turn: &'ctx mut ActiveTurn,
     handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C, U, M>,
     background_tx: &'ctx BackgroundSenders,
+    shell_cancel: &'ctx CancelOnDrop,
 }
 
 #[cfg(test)]
@@ -373,6 +397,7 @@ where
 {
     let mut terminal_width = terminal.size()?.width;
     let mut active_turn = ActiveTurn::default();
+    let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
@@ -402,6 +427,7 @@ where
             maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
                 Some(SignalEvent::Terminate) => {
                     active_turn.cancel_and_clear();
+                    shell_cancel.cancel();
                     break;
                 }
                 Some(SignalEvent::Continue) => {
@@ -420,6 +446,7 @@ where
                     active_turn: &mut active_turn,
                     handlers: &mut handlers,
                     background_tx: &background_tx,
+                    shell_cancel: &shell_cancel,
                 };
                 if matches!(handle_terminal_event(maybe_event, &mut ctx).await?, LoopControl::Break) {
                     if redraw.redraw_pending {

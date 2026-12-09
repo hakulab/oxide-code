@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+use std::process::Stdio;
 
 use anyhow::Result;
 use ox_core::agent::{
@@ -10,6 +11,7 @@ use ox_core::agent::{
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
+use ox_core::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
@@ -93,7 +95,13 @@ where
         }
 
         AppAction::RunShell { command, inject } => {
-            spawn_shell_command(ctx.app, &ctx.background_tx.shell_cmd, command, inject);
+            spawn_shell_command(
+                ctx.app,
+                &ctx.background_tx.shell_cmd,
+                ctx.shell_cancel.child_token(),
+                command,
+                inject,
+            );
         }
 
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
@@ -125,7 +133,10 @@ where
             *ctx.terminal_width = ctx.terminal.size()?.width;
         }
 
-        AppAction::Quit => return Ok(LoopControl::Break),
+        AppAction::Quit => {
+            ctx.shell_cancel.cancel();
+            return Ok(LoopControl::Break);
+        }
     }
 
     Ok(LoopControl::Continue)
@@ -238,13 +249,15 @@ pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
 fn spawn_shell_command(
     app: &App,
     tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
+    cancel: CancellationToken,
     command: String,
     inject: bool,
 ) {
     let cwd = app.cwd().map(ToOwned::to_owned);
     let tx = tx.clone();
     tokio::spawn(async move {
-        let (output, exit_code) = run_local_shell_command(&command, cwd.as_deref()).await;
+        let (output, exit_code) =
+            run_local_shell_command_with_cancel(&command, cwd.as_deref(), cancel).await;
         _ = tx.send(ShellCommandOutcome {
             command,
             output,
@@ -254,20 +267,39 @@ fn spawn_shell_command(
     });
 }
 
+#[cfg(test)]
 pub(super) async fn run_local_shell_command(
     command: &str,
     cwd: Option<&str>,
 ) -> (String, Option<i32>) {
+    let cancel = CancellationToken::new();
+    run_local_shell_command_with_cancel(command, cwd, cancel).await
+}
+
+pub(super) async fn run_local_shell_command_with_cancel(
+    command: &str,
+    cwd: Option<&str>,
+    cancel: CancellationToken,
+) -> (String, Option<i32>) {
     let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(command);
+    cmd.arg("-c")
+        .arg(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    match cmd.output().await {
-        Ok(output) => (
+    let mut child = match ProcessGroupChild::spawn(&mut cmd) {
+        Ok(child) => child,
+        Err(err) => return (format!("failed to execute shell command: {err}"), None),
+    };
+    match child.wait_with_output(None, None, Some(&cancel)).await {
+        Ok(ProcessOutput::Completed(output)) => (
             format_shell_output(&output.stdout, &output.stderr),
             output.status.code(),
         ),
+        Ok(ProcessOutput::Cancelled | ProcessOutput::TimedOut) => ("[cancelled]".to_owned(), None),
         Err(err) => (format!("failed to execute shell command: {err}"), None),
     }
 }
