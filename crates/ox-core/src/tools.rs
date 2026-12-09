@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 pub use self::bash::BashTool;
 pub use self::edit::EditTool;
@@ -88,6 +89,8 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     /// Shared tracker enforcing read-before-edit and external drift detection.
     pub file_tracker: Arc<FileTracker>,
+    /// Cancellation token observed by long-running tools such as `bash`.
+    pub cancel: CancellationToken,
 }
 
 impl ToolContext {
@@ -96,7 +99,15 @@ impl ToolContext {
         Self {
             cwd: cwd.into(),
             file_tracker: Arc::new(FileTracker::new()),
+            cancel: CancellationToken::new(),
         }
+    }
+
+    /// Returns a copy of this context bound to `cancel`.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Resolves `path` against `self.cwd` when relative, or returns it as-is when absolute.

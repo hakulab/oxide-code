@@ -1,15 +1,22 @@
-//! Built-in `bash` tool for executing shell commands with timeout and output truncation.
+//! Built-in `bash` tool for executing shell commands with timeout, process-group cleanup,
+//! output truncation, and spill-to-file support.
 
 use std::collections::VecDeque;
-use std::process::Stdio;
+use std::io::{BufWriter, Write as _};
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::PathBuf;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use indoc::formatdoc;
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use crate::message::ToolSpec;
 use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
@@ -17,9 +24,19 @@ use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolE
 /// Default command timeout in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
+/// Maximum raw bytes written to a spill file when output exceeds [`MAX_OUTPUT_BYTES`].
+const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
+
+/// Grace period between `SIGTERM` and `SIGKILL` when terminating a process group.
+const TERM_GRACE_PERIOD: Duration = Duration::from_millis(200);
+
+/// Maximum wait when draining reader tasks after process-group termination.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// Built-in tool that runs a shell command via `sh -c` in the context's working directory.
 ///
-/// Terminates the direct shell process on timeout or cancellation.
+/// Isolates each command in its own Unix process group and terminates the entire group on
+/// timeout, cancellation, or dropped execution.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BashTool;
 
@@ -66,80 +83,307 @@ impl Tool for BashTool {
             ));
         }
 
+        if ctx.cancel.is_cancelled() {
+            return Ok(ToolOutput::error("[cancelled]"));
+        }
+
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(&args.command)
             .current_dir(&ctx.cwd)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .env("EDITOR", "true")
+            .env("GIT_EDITOR", "true")
+            .env("VISUAL", "true")
+            .process_group(0)
             .kill_on_drop(true);
 
         let mut child = cmd.spawn()?;
+        let pgid = child
+            .id()
+            .and_then(|raw| i32::try_from(raw).ok())
+            .and_then(Pid::from_raw);
+        let mut pg_guard = ProcessGroupGuard::new(pgid);
+
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
 
-        let (status, stdout_bytes, (stderr_bytes, stderr_truncated)) =
-            tokio::time::timeout(Duration::from_secs(timeout_secs), async {
-                let (stdout_res, stderr_res, status_res) = tokio::join!(
-                    read_bounded(stdout, MAX_OUTPUT_BYTES + 1),
-                    read_bounded_tail(stderr, MAX_OUTPUT_BYTES),
-                    child.wait(),
-                );
-                Ok::<_, std::io::Error>((status_res?, stdout_res?, stderr_res?))
-            })
-            .await
-            .map_err(|_| ToolError::Timeout(timeout_secs))??;
+        let mut stdout_task = tokio::spawn(read_head_with_spill(
+            stdout,
+            MAX_OUTPUT_BYTES + 1,
+            Some(MAX_OUTPUT_BYTES),
+        ));
+        let mut stderr_task = tokio::spawn(read_tail_with_spill(stderr, MAX_OUTPUT_BYTES, true));
+        let mut child_reaped = false;
 
-        let stdout = String::from_utf8_lossy(&stdout_bytes);
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
-        let content = format_bounded_output(
-            &stdout,
-            &stderr,
-            stderr_truncated,
-            status.code(),
-            MAX_OUTPUT_BYTES,
+        let termination = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => Termination::Cancelled,
+            () = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+                Termination::TimedOut(timeout_secs)
+            }
+            res = async {
+                let status = child.wait().await?;
+                child_reaped = true;
+                let (stdout_res, stderr_res) = tokio::join!(&mut stdout_task, &mut stderr_task);
+                let stdout_capture = stdout_res.map_err(join_to_io)??;
+                let stderr_capture = stderr_res.map_err(join_to_io)??;
+                Ok::<_, std::io::Error>((status, stdout_capture, stderr_capture))
+            } => {
+                pg_guard.disarm();
+                let (status, stdout_capture, stderr_capture) = res?;
+                return Ok(build_tool_output(
+                    &stdout_capture,
+                    &stderr_capture,
+                    Termination::from_exit_status(status),
+                ));
+            }
+        };
+
+        terminate_process_group(&mut child, pgid, child_reaped).await;
+        pg_guard.disarm();
+
+        let (stdout_capture, stderr_capture) = tokio::join!(
+            drain_task(&mut stdout_task, DRAIN_TIMEOUT),
+            drain_task(&mut stderr_task, DRAIN_TIMEOUT),
         );
 
-        Ok(ToolOutput {
-            content,
-            is_error: !status.success(),
+        Ok(build_tool_output(
+            &stdout_capture,
+            &stderr_capture,
+            termination,
+        ))
+    }
+}
+
+struct ProcessGroupGuard {
+    pgid: Option<Pid>,
+}
+
+impl ProcessGroupGuard {
+    fn new(pgid: Option<Pid>) -> Self {
+        Self { pgid }
+    }
+
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.pgid {
+            _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
+}
+
+async fn terminate_process_group(child: &mut Child, pgid: Option<Pid>, child_reaped: bool) {
+    if let Some(pgid) = pgid {
+        _ = kill_process_group(pgid, Signal::TERM);
+    }
+
+    if child_reaped {
+        tokio::time::sleep(TERM_GRACE_PERIOD).await;
+        if let Some(pgid) = pgid {
+            _ = kill_process_group(pgid, Signal::KILL);
+        }
+        return;
+    }
+
+    if tokio::time::timeout(TERM_GRACE_PERIOD, child.wait())
+        .await
+        .is_err()
+    {
+        if let Some(pgid) = pgid {
+            _ = kill_process_group(pgid, Signal::KILL);
+        }
+        _ = child.start_kill();
+        _ = tokio::time::timeout(TERM_GRACE_PERIOD, child.wait()).await;
+    }
+}
+
+async fn drain_task(
+    task: &mut JoinHandle<std::io::Result<StreamCapture>>,
+    timeout: Duration,
+) -> StreamCapture {
+    match tokio::time::timeout(timeout, &mut *task).await {
+        Ok(Ok(Ok(capture))) => capture,
+        Ok(Ok(Err(_)) | Err(_)) => StreamCapture::default(),
+        Err(_) => {
+            task.abort();
+            StreamCapture::default()
+        }
+    }
+}
+
+fn join_to_io(err: tokio::task::JoinError) -> std::io::Error {
+    std::io::Error::other(err)
+}
+
+#[derive(Debug, Default)]
+struct StreamCapture {
+    bytes: Vec<u8>,
+    truncated: bool,
+    spill: Option<SpillResult>,
+}
+
+#[derive(Debug, Clone)]
+struct SpillResult {
+    path: PathBuf,
+    capped: bool,
+}
+
+struct SpillWriter {
+    file: Option<BufWriter<NamedTempFile>>,
+    written: usize,
+    capped: bool,
+    failed: bool,
+}
+
+impl SpillWriter {
+    fn new() -> Self {
+        Self {
+            file: None,
+            written: 0,
+            capped: false,
+            failed: false,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.file.is_some()
+    }
+
+    fn start(&mut self, existing: &[u8]) {
+        self.start_slices(existing, &[]);
+    }
+
+    fn start_slices(&mut self, first: &[u8], second: &[u8]) {
+        if self.file.is_some() || self.failed {
+            return;
+        }
+        match tempfile::Builder::new()
+            .prefix("ox-bash-")
+            .suffix(".log")
+            .tempfile()
+        {
+            Ok(tmp) => {
+                self.file = Some(BufWriter::new(tmp));
+                self.write_chunk(first);
+                self.write_chunk(second);
+            }
+            Err(_) => {
+                self.failed = true;
+            }
+        }
+    }
+
+    fn write_chunk(&mut self, data: &[u8]) {
+        if self.failed || self.capped || data.is_empty() {
+            return;
+        }
+        let Some(writer) = self.file.as_mut() else {
+            return;
+        };
+
+        let remaining = MAX_SPILL_BYTES.saturating_sub(self.written);
+        let to_write = data.len().min(remaining);
+        if to_write > 0 {
+            if writer.write_all(&data[..to_write]).is_err() {
+                self.file = None;
+                self.failed = true;
+                return;
+            }
+            self.written += to_write;
+        }
+        if to_write < data.len() {
+            self.capped = true;
+        }
+    }
+
+    fn finish(mut self) -> Option<SpillResult> {
+        let mut writer = self.file.take()?;
+        writer.flush().ok()?;
+        let tmp = writer.into_inner().ok()?;
+        let (_, path) = tmp.keep().ok()?;
+        Some(SpillResult {
+            path,
+            capped: self.capped,
         })
     }
 }
 
-async fn read_bounded<R: AsyncRead + Unpin>(
+async fn read_head_with_spill<R: AsyncRead + Unpin>(
     mut reader: R,
     limit: usize,
-) -> std::io::Result<Vec<u8>> {
+    spill_threshold: Option<usize>,
+) -> std::io::Result<StreamCapture> {
     let mut buf = Vec::new();
+    let mut spill = SpillWriter::new();
+    let mut total_seen: usize = 0;
     let mut chunk = vec![0u8; 8192];
-    loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() < limit {
-            let remaining = limit - buf.len();
-            let to_copy = n.min(remaining);
-            buf.extend_from_slice(&chunk[..to_copy]);
-        }
-    }
-    Ok(buf)
-}
 
-async fn read_bounded_tail<R: AsyncRead + Unpin>(
-    mut reader: R,
-    limit: usize,
-) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut buf = VecDeque::with_capacity(limit.min(8192));
-    let mut truncated = false;
-    let mut chunk = vec![0u8; 8192];
     loop {
         let n = reader.read(&mut chunk).await?;
         if n == 0 {
             break;
         }
         let slice = &chunk[..n];
+        total_seen = total_seen.saturating_add(n);
+
+        if spill.is_active() {
+            spill.write_chunk(slice);
+        } else if let Some(threshold) = spill_threshold
+            && total_seen > threshold
+        {
+            spill.start(&buf);
+            spill.write_chunk(slice);
+        }
+
+        if buf.len() < limit {
+            let remaining = limit - buf.len();
+            let to_copy = slice.len().min(remaining);
+            buf.extend_from_slice(&slice[..to_copy]);
+        }
+    }
+
+    Ok(StreamCapture {
+        bytes: buf,
+        truncated: spill_threshold.is_some_and(|threshold| total_seen > threshold),
+        spill: spill.finish(),
+    })
+}
+
+async fn read_tail_with_spill<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+    spill_enabled: bool,
+) -> std::io::Result<StreamCapture> {
+    let mut buf = VecDeque::with_capacity(limit.min(8192));
+    let mut spill = SpillWriter::new();
+    let mut truncated = false;
+    let mut chunk = vec![0u8; 8192];
+
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let slice = &chunk[..n];
+
+        if spill_enabled {
+            if spill.is_active() {
+                spill.write_chunk(slice);
+            } else if !truncated && buf.len().saturating_add(slice.len()) > limit {
+                let (head, tail) = buf.as_slices();
+                spill.start_slices(head, tail);
+                spill.write_chunk(slice);
+            }
+        }
+
         if limit == 0 {
             truncated = true;
             continue;
@@ -159,23 +403,126 @@ async fn read_bounded_tail<R: AsyncRead + Unpin>(
             buf.extend(slice);
         }
     }
-    Ok((Vec::from(buf), truncated))
+
+    Ok(StreamCapture {
+        bytes: Vec::from(buf),
+        truncated,
+        spill: spill.finish(),
+    })
+}
+
+fn spill_bytes(data: &[u8]) -> Option<SpillResult> {
+    let mut writer = SpillWriter::new();
+    writer.start(data);
+    writer.finish()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Termination {
+    Exited(i32),
+    Signaled(i32),
+    TimedOut(u64),
+    Cancelled,
+}
+
+impl Termination {
+    fn from_exit_status(status: ExitStatus) -> Self {
+        if let Some(code) = status.code() {
+            Self::Exited(code)
+        } else if let Some(sig) = status.signal() {
+            Self::Signaled(sig)
+        } else {
+            Self::Signaled(0)
+        }
+    }
+
+    fn is_success(self) -> bool {
+        matches!(self, Self::Exited(0))
+    }
+}
+
+fn build_tool_output(
+    stdout_capture: &StreamCapture,
+    stderr_capture: &StreamCapture,
+    termination: Termination,
+) -> ToolOutput {
+    let stdout = String::from_utf8_lossy(&stdout_capture.bytes);
+    let stderr = String::from_utf8_lossy(&stderr_capture.bytes);
+
+    let combined_spill = if stdout_capture.spill.is_none()
+        && stderr_capture.spill.is_none()
+        && format_output(&stdout, &stderr, termination).len() > MAX_OUTPUT_BYTES
+    {
+        let raw = format_output(&stdout, &stderr, Termination::Exited(0));
+        spill_bytes(raw.as_bytes())
+    } else {
+        None
+    };
+
+    let spill_notice = format_spill_notice(
+        stdout_capture.spill.as_ref(),
+        stderr_capture.spill.as_ref(),
+        combined_spill.as_ref(),
+    );
+
+    let content = format_bounded_output(
+        &stdout,
+        &stderr,
+        stderr_capture.truncated,
+        termination,
+        spill_notice.as_deref(),
+        MAX_OUTPUT_BYTES,
+    );
+
+    ToolOutput {
+        content,
+        is_error: !termination.is_success(),
+    }
+}
+
+fn format_spill_notice(
+    stdout_spill: Option<&SpillResult>,
+    stderr_spill: Option<&SpillResult>,
+    combined_spill: Option<&SpillResult>,
+) -> Option<String> {
+    match (stdout_spill, stderr_spill, combined_spill) {
+        (Some(out), Some(err), _) => Some(format!(
+            "{}\n{}",
+            format_single_spill("full stdout", out),
+            format_single_spill("full stderr", err),
+        )),
+        (Some(out), None, _) => Some(format_single_spill("full output", out)),
+        (None, Some(err), _) => Some(format_single_spill("full output", err)),
+        (None, None, Some(all)) => Some(format_single_spill("full output", all)),
+        (None, None, None) => None,
+    }
+}
+
+fn format_single_spill(label: &str, spill: &SpillResult) -> String {
+    let path = spill.path.display();
+    if spill.capped {
+        format!("[{label} saved to {path} (capped at 10 MiB)]")
+    } else {
+        format!("[{label} saved to {path}]")
+    }
 }
 
 fn format_bounded_output(
     stdout: &str,
     stderr: &str,
     stderr_truncated: bool,
-    exit_code: Option<i32>,
+    termination: Termination,
+    spill_notice: Option<&str>,
     max_bytes: usize,
 ) -> String {
-    let full = format_output(stdout, stderr, exit_code);
-    if !stderr_truncated && full.len() <= max_bytes {
+    let full = format_output(stdout, stderr, termination);
+    if !stderr_truncated && spill_notice.is_none() && full.len() <= max_bytes {
         return full;
     }
 
-    let status_line = format_status_line(exit_code);
-    let footer_len = status_line.as_ref().map_or(0, |s| s.len() + 1);
+    let status_line = format_status_line(termination);
+    let footer_len =
+        spill_notice.map_or(0, |s| s.len() + 1) + status_line.as_ref().map_or(0, |s| s.len() + 1);
     let body_budget = max_bytes.saturating_sub(footer_len);
 
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
@@ -207,12 +554,13 @@ fn format_bounded_output(
         (true, true) => String::new(),
     };
 
-    append_status_line(&mut body, status_line.as_deref());
+    append_footer_line(&mut body, spill_notice);
+    append_footer_line(&mut body, status_line.as_deref());
 
     body
 }
 
-fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
+fn format_output(stdout: &str, stderr: &str, termination: Termination) -> String {
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
         (false, false) => formatdoc! {"
             stdout:
@@ -225,26 +573,51 @@ fn format_output(stdout: &str, stderr: &str, exit_code: Option<i32>) -> String {
         (true, true) => String::new(),
     };
 
-    let status_line = format_status_line(exit_code);
-    append_status_line(&mut body, status_line.as_deref());
+    let status_line = format_status_line(termination);
+    append_footer_line(&mut body, status_line.as_deref());
 
     body
 }
 
-fn format_status_line(exit_code: Option<i32>) -> Option<String> {
-    match exit_code {
-        Some(0) => None,
-        Some(code) => Some(format!("[exit status: {code}]")),
-        None => Some("[terminated by signal]".to_owned()),
+fn format_status_line(termination: Termination) -> Option<String> {
+    match termination {
+        Termination::Exited(0) => None,
+        Termination::Exited(code) => Some(format!("[exit status: {code}]")),
+        Termination::Signaled(sig) => Some(format_signal_status(sig)),
+        Termination::TimedOut(secs) => Some(format!("[timed out after {secs}s]")),
+        Termination::Cancelled => Some("[cancelled]".to_owned()),
     }
 }
 
-fn append_status_line(body: &mut String, status_line: Option<&str>) {
-    if let Some(status) = status_line {
+fn format_signal_status(sig: i32) -> String {
+    match signal_name(sig) {
+        Some(name) => format!("[terminated by signal {sig} ({name})]"),
+        None if sig > 0 => format!("[terminated by signal {sig}]"),
+        None => "[terminated by signal]".to_owned(),
+    }
+}
+
+fn signal_name(sig: i32) -> Option<&'static str> {
+    match sig {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        6 => Some("SIGABRT"),
+        9 => Some("SIGKILL"),
+        11 => Some("SIGSEGV"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    }
+}
+
+fn append_footer_line(body: &mut String, line: Option<&str>) {
+    if let Some(line) = line {
         if !body.is_empty() && !body.ends_with('\n') {
             body.push('\n');
         }
-        body.push_str(status);
+        body.push_str(line);
     }
 }
 
@@ -270,11 +643,24 @@ fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) ->
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use indoc::formatdoc;
+    use rustix::io::Errno;
+    use rustix::process::test_kill_process;
     use serde_json::json;
     use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    fn extract_spill_path(output: &str) -> Option<PathBuf> {
+        let marker = "full output saved to ";
+        let rest = output.split_once(marker)?.1;
+        let end = rest.find([']', ' '])?;
+        Some(PathBuf::from(&rest[..end]))
+    }
 
     #[tokio::test]
     async fn bash_captures_stdout_stderr_and_exit_status() {
@@ -303,16 +689,145 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bash_enforces_timeout() {
+    async fn bash_enforces_timeout_and_preserves_partial_output() {
         let dir = tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
         let tool = BashTool;
 
-        let err = tool
-            .execute(&ctx, json!({ "command": "sleep 5", "timeout_secs": 1 }))
+        let out = tool
+            .execute(
+                &ctx,
+                json!({ "command": "printf 'partial-before-timeout\\n'; sleep 5", "timeout_secs": 1 }),
+            )
             .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::Timeout(1)));
+            .expect("timeout should return error ToolOutput");
+
+        assert!(out.is_error);
+        assert!(out.content.contains("partial-before-timeout\n"));
+        assert!(out.content.ends_with("[timed out after 1s]"));
+    }
+
+    #[tokio::test]
+    async fn bash_kills_grandchild_processes_on_timeout() {
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let command = formatdoc! {"
+            sleep 30 &
+            echo $! > '{}'
+            wait",
+            pid_file.display()
+        };
+        let out = tool
+            .execute(&ctx, json!({ "command": command, "timeout_secs": 1 }))
+            .await
+            .expect("timeout should return error ToolOutput");
+
+        assert!(out.is_error);
+        assert!(out.content.ends_with("[timed out after 1s]"));
+
+        let raw_pid: i32 = fs::read_to_string(&pid_file)
+            .expect("grandchild pid file written")
+            .trim()
+            .parse()
+            .expect("valid pid");
+        let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+
+        let mut exited = false;
+        for _ in 0..20 {
+            if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            exited,
+            "grandchild process {raw_pid} should be terminated with its process group"
+        );
+    }
+
+    #[tokio::test]
+    async fn bash_preserves_partial_output_on_cancellation() {
+        let dir = tempdir().unwrap();
+        let ready_file = dir.path().join("ready");
+        let cancel = CancellationToken::new();
+        let ctx = ToolContext::new(dir.path()).with_cancel(cancel.clone());
+        let tool = BashTool;
+
+        let command = formatdoc! {"
+            printf 'partial-before-cancel\\n'
+            : > '{}'
+            sleep 10",
+            ready_file.display()
+        };
+
+        let trigger = tokio::spawn(async move {
+            for _ in 0..100 {
+                if Path::new(&ready_file).exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    cancel.cancel();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel.cancel();
+        });
+
+        let out = tool
+            .execute(&ctx, json!({ "command": command, "timeout_secs": 10 }))
+            .await
+            .expect("cancellation should return error ToolOutput");
+        trigger.await.expect("trigger task");
+
+        assert!(out.is_error);
+        assert!(out.content.contains("partial-before-cancel\n"));
+        assert!(out.content.ends_with("[cancelled]"));
+    }
+
+    #[tokio::test]
+    async fn bash_reports_signal_number_and_name() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+
+        let out = tool
+            .execute(&ctx, json!({ "command": "kill -9 $$" }))
+            .await
+            .expect("signal termination should return error ToolOutput");
+
+        assert!(out.is_error);
+        assert!(out.content.contains("[terminated by signal 9 (SIGKILL)]"));
+    }
+
+    #[tokio::test]
+    async fn bash_spills_oversized_stdout_to_temp_file() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let tool = BashTool;
+        let sentinel = "UNIQUE_STDOUT_END_SENTINEL_54321";
+
+        let command = formatdoc! {r#"
+            awk 'BEGIN {{ for (i = 0; i < 9000; i++) printf "0123456789\n" }}'
+            printf '{sentinel}\n'"#
+        };
+        let out = tool
+            .execute(&ctx, json!({ "command": command }))
+            .await
+            .expect("oversized stdout should succeed");
+
+        assert!(!out.is_error);
+        assert!(out.content.contains(TRUNCATION_NOTICE));
+
+        let spill_path =
+            extract_spill_path(&out.content).expect("spill path reported in truncation notice");
+        let full = fs::read_to_string(&spill_path).expect("spill file readable");
+        _ = fs::remove_file(&spill_path);
+
+        assert!(full.len() > MAX_OUTPUT_BYTES);
+        assert!(full.ends_with(&format!("{sentinel}\n")));
     }
 
     #[tokio::test]
@@ -355,6 +870,13 @@ mod tests {
             .await
             .unwrap();
 
+        if let Some(spill_path) = extract_spill_path(&out.content) {
+            assert!(spill_path.exists());
+            _ = fs::remove_file(spill_path);
+        } else {
+            panic!("expected spill path in truncated stderr output");
+        }
+
         assert!(out.is_error);
         assert!(out.content.contains("... [stderr truncated]\n"));
         assert!(out.content.contains(sentinel));
@@ -362,45 +884,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_bounded_stops_buffering_at_limit() {
+    async fn read_head_with_spill_stops_buffering_at_limit() {
         let data = vec![b'a'; 20_000];
-        let out = read_bounded(data.as_slice(), 100).await.unwrap();
-        assert_eq!(out.len(), 100);
-        assert!(out.iter().all(|&b| b == b'a'));
+        let capture = read_head_with_spill(data.as_slice(), 100, None)
+            .await
+            .unwrap();
+        assert_eq!(capture.bytes.len(), 100);
+        assert!(capture.bytes.iter().all(|&b| b == b'a'));
+        assert!(capture.spill.is_none());
     }
 
     #[tokio::test]
-    async fn read_bounded_tail_keeps_last_bytes_and_reports_truncation() {
-        let (small, small_truncated) = read_bounded_tail(b"hello".as_slice(), 10).await.unwrap();
-        assert_eq!(small, b"hello");
-        assert!(!small_truncated);
+    async fn read_tail_with_spill_keeps_last_bytes_and_reports_truncation() {
+        let small = read_tail_with_spill(b"hello".as_slice(), 10, false)
+            .await
+            .unwrap();
+        assert_eq!(small.bytes, b"hello");
+        assert!(!small.truncated);
 
-        let (exact, exact_truncated) = read_bounded_tail(b"hello".as_slice(), 5).await.unwrap();
-        assert_eq!(exact, b"hello");
-        assert!(!exact_truncated);
+        let exact = read_tail_with_spill(b"hello".as_slice(), 5, false)
+            .await
+            .unwrap();
+        assert_eq!(exact.bytes, b"hello");
+        assert!(!exact.truncated);
 
         let mut data = vec![b'x'; 20_000];
         data.extend_from_slice(b"TAIL_END");
-        let (tail, truncated) = read_bounded_tail(data.as_slice(), 16).await.unwrap();
-        assert!(truncated);
-        assert_eq!(tail, b"xxxxxxxxTAIL_END");
+        let tail = read_tail_with_spill(data.as_slice(), 16, false)
+            .await
+            .unwrap();
+        assert!(tail.truncated);
+        assert_eq!(tail.bytes, b"xxxxxxxxTAIL_END");
 
-        let (empty, zero_truncated) = read_bounded_tail(b"abc".as_slice(), 0).await.unwrap();
-        assert_eq!(empty, b"");
-        assert!(zero_truncated);
+        let empty = read_tail_with_spill(b"abc".as_slice(), 0, false)
+            .await
+            .unwrap();
+        assert_eq!(empty.bytes, b"");
+        assert!(empty.truncated);
     }
 
     #[test]
     fn format_output_handles_stderr_only_signals_and_missing_newline() {
-        assert_eq!(format_output("", "", Some(0)), "");
-        assert_eq!(format_output("", "oops", Some(0)), "stderr:\noops");
+        assert_eq!(format_output("", "", Termination::Exited(0)), "");
         assert_eq!(
-            format_output("partial", "", Some(1)),
+            format_output("", "oops", Termination::Exited(0)),
+            "stderr:\noops"
+        );
+        assert_eq!(
+            format_output("partial", "", Termination::Exited(1)),
             "partial\n[exit status: 1]"
         );
         assert_eq!(
-            format_output("", "boom\n", None),
-            "stderr:\nboom\n[terminated by signal]"
+            format_output("", "boom\n", Termination::Signaled(9)),
+            "stderr:\nboom\n[terminated by signal 9 (SIGKILL)]"
+        );
+        assert_eq!(
+            format_output("", "boom\n", Termination::Signaled(42)),
+            "stderr:\nboom\n[terminated by signal 42]"
+        );
+        assert_eq!(
+            format_output("out", "", Termination::TimedOut(5)),
+            "out\n[timed out after 5s]"
+        );
+        assert_eq!(
+            format_output("out", "", Termination::Cancelled),
+            "out\n[cancelled]"
         );
     }
 
@@ -424,7 +972,8 @@ mod tests {
             &large_stdout,
             "fatal: something broke\n",
             false,
-            Some(2),
+            Termination::Exited(2),
+            None,
             MAX_OUTPUT_BYTES,
         );
         assert!(out.contains(TRUNCATION_NOTICE));
@@ -433,7 +982,8 @@ mod tests {
 
         // Large stderr alone also preserves its tail and exit status.
         let large_stderr = format!("{}tail-error\n", "e".repeat(1024));
-        let err_only = format_bounded_output("", &large_stderr, false, Some(1), 128);
+        let err_only =
+            format_bounded_output("", &large_stderr, false, Termination::Exited(1), None, 128);
         assert!(err_only.contains("tail-error"));
         assert!(err_only.ends_with("[exit status: 1]"));
     }
