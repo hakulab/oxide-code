@@ -95,7 +95,6 @@ pub(super) fn render_input(
     hits: &mut HitMap,
 ) {
     let cfg = &config.input;
-    let attachment_glyph = &config.glyphs.attachment;
     let ascii = config.glyphs.is_ascii();
     let focused = app.overlay().is_none() && !app.is_busy();
     let border_style = if focused {
@@ -116,8 +115,7 @@ pub(super) fn render_input(
     let (lines, chip_rows) = build_input_lines(
         app,
         ctx,
-        cfg,
-        attachment_glyph,
+        config,
         prompt_style,
         &continuation_pad,
         content_area,
@@ -162,27 +160,23 @@ fn render_input_border(
     inner
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper bundling render_input state to avoid wrapping attachment chips more than once"
-)]
 fn build_input_lines(
     app: &App,
     ctx: RenderCtx<'_>,
-    cfg: &TuiInputConfig,
-    attachment_glyph: &str,
+    config: &TuiConfig,
     prompt_style: Style,
     continuation_pad: &str,
     content_area: Rect,
     hits: &mut HitMap,
 ) -> (Vec<Line<'static>>, usize) {
+    let cfg = &config.input;
     let content_width = usize::from(content_area.width);
     let mut lines = Vec::new();
     let chip_rows = if app.pending_attachments().is_empty() {
         0
     } else {
         let (full_text, chip_ranges) =
-            attachment_chip_text_with_ranges(app.pending_attachments(), attachment_glyph);
+            attachment_chip_text_with_ranges(app.pending_attachments(), &config.glyphs.attachment);
         let wrapped_ranges = wrap_raw_line_ranges(&full_text, content_width);
         record_attachment_chip_hits(
             &full_text,
