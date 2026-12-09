@@ -7,8 +7,8 @@ use ox_core::client::StopReason;
 use ratatui::layout::Position;
 
 use super::{
-    key, render_snapshot, render_snapshot_with_cursor, render_to_string, render_with_cursor, shift,
-    type_text,
+    ctrl, key, render_snapshot, render_snapshot_with_cursor, render_to_string, render_with_cursor,
+    shift, type_text,
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
@@ -615,5 +615,36 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
     assert_snapshot!(
         "external_statusline_capped_four_rows",
         render_snapshot(&app, 60, 14)
+    );
+}
+
+#[test]
+fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() {
+    let mut app = App::new("gemini-4-hydrogen");
+    activate_dynamic_hint(&mut app, "custom", "Use /help for commands");
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("Tip: Use /help for commands"));
+
+    // Armed Ctrl+C confirmation takes priority over contextual hints.
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    let armed_c = render_to_string(&app, 80, 12);
+    assert!(
+        armed_c.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint in:\n{armed_c}"
+    );
+    assert!(
+        !armed_c.contains("Tip: Use /help for commands"),
+        "quit confirmation hint should take priority over contextual hint in:\n{armed_c}"
+    );
+
+    // Armed Ctrl+D confirmation renders via the transient slot even when LayoutSlot::Hints is omitted.
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+    let mut no_hints_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    assert_eq!(no_hints_app.handle_key(ctrl('d')), None);
+    let armed_d = render_to_string(&no_hints_app, 80, 12);
+    assert!(
+        armed_d.contains("Press Ctrl+D again to exit"),
+        "expected transient Ctrl+D quit hint in:\n{armed_d}"
     );
 }

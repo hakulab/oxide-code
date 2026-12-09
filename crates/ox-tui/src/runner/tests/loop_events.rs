@@ -54,7 +54,9 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
             &mut terminal,
             &mut app,
             &mut events,
-            |messages, steering| agent.run_with_steering(messages, steering),
+            |messages, steering, cancel| {
+                agent.run_with_steering_and_cancel(messages, steering, cancel)
+            },
             |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
@@ -98,7 +100,7 @@ async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
             &mut terminal,
             &mut app,
             &mut events,
-            |_, _| Box::pin(stream::empty()),
+            |_, _, _| Box::pin(stream::empty()),
             |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
@@ -153,6 +155,7 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
 
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Key(ctrl('l'))),
+        Ok(Event::Key(ctrl('c'))),
         Ok(Event::Key(ctrl('c'))),
     ]));
 
@@ -237,15 +240,12 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     let mut app = App::new("gemini-4-hydrogen");
 
     // Ok path updates the input buffer with the edited text.
-    let mut ok_events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(ctrl('g'))),
-        Ok(Event::Key(ctrl('c'))),
-    ]));
+    let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     run_loop(
         &mut terminal,
         &mut app,
         &mut ok_events,
-        |_, _| Box::pin(stream::empty()),
+        |_, _, _| Box::pin(stream::empty()),
         |_, _| Ok(()),
         |_, initial| Ok(EditorOutcome::Updated(format!("{initial}from editor"))),
     )
@@ -255,15 +255,12 @@ async fn run_loop_handles_open_editor_ok_and_err() {
 
     // Recoverable editor failure appends a system message without crashing.
     let mut err_app = App::new("gemini-4-hydrogen");
-    let mut err_events = Box::pin(stream::iter(vec![
-        Ok(Event::Key(ctrl('g'))),
-        Ok(Event::Key(ctrl('c'))),
-    ]));
+    let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     run_loop(
         &mut terminal,
         &mut err_app,
         &mut err_events,
-        |_, _| Box::pin(stream::empty()),
+        |_, _, _| Box::pin(stream::empty()),
         |_, _| Ok(()),
         |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
     )
@@ -283,7 +280,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut terminal,
         &mut fatal_app,
         &mut fatal_events,
-        |_, _| Box::pin(stream::empty()),
+        |_, _, _| Box::pin(stream::empty()),
         |_, _| Ok(()),
         |_, _| anyhow::bail!("failed to restore terminal"),
     )
@@ -319,7 +316,6 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
             row: 0,
             modifiers: KeyModifiers::NONE,
         })),
-        Ok(Event::Key(ctrl('c'))),
     ]));
 
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
@@ -328,7 +324,6 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
 
     assert_eq!(app.input(), "hi");
     assert_eq!(app.scroll(), 3);
-    assert!(app.should_quit());
 }
 
 fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
@@ -462,7 +457,7 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
             &mut terminal,
             &mut app,
             &mut events,
-            move |_messages, mut steering| {
+            move |_messages, mut steering, _cancel| {
                 let steer_tx = steer_tx.clone();
                 Box::pin(stream::once(async move {
                     for _ in 0..2 {
@@ -511,7 +506,6 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Paste(pasted)),
         Ok(Event::Key(ctrl('g'))),
-        Ok(Event::Key(ctrl('c'))),
     ]));
 
     let mut editor_seen: Option<String> = None;
@@ -519,7 +513,7 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
         &mut terminal,
         &mut app,
         &mut events,
-        |_, _| Box::pin(stream::empty()),
+        |_, _, _| Box::pin(stream::empty()),
         |_, _| Ok(()),
         |_, initial| {
             editor_seen = Some(initial.to_owned());
@@ -638,7 +632,7 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
             &mut terminal,
             &mut app,
             &mut events,
-            |_, _| {
+            |_, _, _| {
                 let mut burst: Vec<AgentEvent> =
                     (0..64).map(|_| AgentEvent::TextDelta("x".into())).collect();
                 burst.push(AgentEvent::Done {
@@ -763,7 +757,7 @@ where
             &mut terminal,
             &mut app,
             &mut events,
-            |_, _| {
+            |_, _, _| {
                 let (mut rx, mut consumed_tx) = agent_rx_opt.take().expect("turn started once");
                 Box::pin(stream::poll_fn(move |cx| {
                     let poll = rx.poll_recv(cx);
@@ -866,13 +860,15 @@ async fn run_loop_ticks_spinner_only_while_busy() {
 
     let mut busy_app = App::new("gemini-4-hydrogen");
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let backend =
-        QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("⣻ Thinking..."));
+    let backend = QuitOnRenderBackend::close_on_render(80, 12, tx.clone(), |text| {
+        text.contains("⣻ Thinking...")
+    });
     let mut busy_terminal = Terminal::new(backend).expect("create test terminal");
 
     tx.send(Ok(Event::Key(key('h')))).expect("send key");
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
+    drop(tx);
 
     let mut busy_events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     tokio::time::timeout(
@@ -881,7 +877,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
             &mut busy_terminal,
             &mut busy_app,
             &mut busy_events,
-            |_, _| Box::pin(stream::pending()),
+            |_, _, _| Box::pin(stream::pending()),
             |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
@@ -946,6 +942,7 @@ async fn run_loop_dispatches_write_file_and_copy_actions() {
     );
     push_command_events(&mut raw_events, "/copy");
     raw_events.push(Ok(Event::Key(ctrl('c'))));
+    raw_events.push(Ok(Event::Key(ctrl('c'))));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = Box::pin(stream::iter(raw_events));
@@ -996,4 +993,118 @@ async fn run_loop_dispatches_shell_command_and_records_result() {
         TranscriptEntry::Shell { output, .. } => output.contains("shell-dispatch-ok"),
         _ => false,
     }));
+}
+
+#[tokio::test]
+async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (cancel_tx, cancel_rx) =
+        tokio::sync::oneshot::channel::<ox_core::agent::CancellationToken>();
+    let mut cancel_tx_opt = Some(cancel_tx);
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let driver = async move {
+        // Initial idle frame.
+        _ = frames_rx.recv().await;
+
+        // Submit a prompt to start a pending turn.
+        tx.send(Ok(Event::Key(key('h')))).expect("send key");
+        tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+            .expect("send enter");
+
+        let cancel = cancel_rx.await.expect("turn started with cancel token");
+        assert!(!cancel.is_cancelled());
+
+        // Press Ctrl+C while busy: cancels the turn without exiting.
+        tx.send(Ok(Event::Key(ctrl('c')))).expect("send ctrl+c");
+        loop {
+            let frame = frames_rx
+                .recv()
+                .await
+                .expect("runner should remain alive after interrupt");
+            if frame.contains("Interrupted.") {
+                break;
+            }
+        }
+        assert!(cancel.is_cancelled());
+
+        // Close event stream cleanly to verify the loop stayed alive until EOF.
+        drop(tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _, cancel| {
+                if let Some(tx) = cancel_tx_opt.take() {
+                    _ = tx.send(cancel);
+                }
+                Box::pin(stream::pending())
+            },
+            |_, _| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+        driver,
+    );
+
+    loop_res.expect("run_loop should exit cleanly on EOF after interrupt");
+    assert!(!app.should_quit());
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Interrupted.".into()))
+    );
+}
+
+#[tokio::test]
+async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() {
+    tokio::time::pause();
+
+    let mut app = App::new("gemini-4-hydrogen");
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let driver = async move {
+        // Initial idle frame.
+        _ = frames_rx.recv().await;
+
+        // Single Ctrl+C arms the quit-confirmation hint.
+        tx.send(Ok(Event::Key(ctrl('c')))).expect("send ctrl+c");
+        loop {
+            let frame = frames_rx.recv().await.expect("armed frame");
+            if frame.contains("Press Ctrl+C again to exit") {
+                break;
+            }
+        }
+
+        // Without any further keystroke, paused time auto-advances past the 1000ms window and
+        // redraws without the hint.
+        loop {
+            let frame = frames_rx.recv().await.expect("cleared frame");
+            if !frame.contains("Press Ctrl+C again to exit") {
+                break;
+            }
+        }
+
+        drop(tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+        driver,
+    );
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+    assert!(!app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), None);
 }

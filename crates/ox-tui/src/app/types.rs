@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ox_core::agent::SteeringMode;
 use ox_core::message::ContentBlock;
@@ -15,6 +15,9 @@ use crate::render::markdown::CodeBlockSnippet;
 
 /// Default number of recent turns kept visible when clearing the screen.
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
+
+/// Confirmation window for double-pressing `Ctrl+C` or `Ctrl+D` to exit.
+pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(1000);
 
 /// Execution status of a tool call displayed in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,8 +180,33 @@ pub enum AppAction {
         /// Raw argument string passed after the command name.
         args: String,
     },
+    /// Interrupt the currently running agent turn without exiting the TUI.
+    InterruptTurn,
     /// Exit the TUI cleanly.
     Quit,
+}
+
+/// Key that armed the pending quit confirmation hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuitConfirmKey {
+    CtrlC,
+    CtrlD,
+}
+
+impl QuitConfirmKey {
+    pub(super) const fn hint_text(self) -> &'static str {
+        match self {
+            Self::CtrlC => "Press Ctrl+C again to exit",
+            Self::CtrlD => "Press Ctrl+D again to exit",
+        }
+    }
+}
+
+/// Armed quit confirmation awaiting a matching second keypress within [`QUIT_CONFIRM_WINDOW`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PendingQuit {
+    pub(super) key: QuitConfirmKey,
+    pub(super) armed_at: Instant,
 }
 
 /// Active prefix of a multi-key chord sequence awaiting the next key event.

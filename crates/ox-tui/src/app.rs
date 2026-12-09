@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ox_core::client::Usage;
 use ox_core::message::Message;
@@ -27,10 +27,13 @@ use self::events::message_text;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
-use self::types::{ActiveOverlay, LastClick, OverlayKind, PendingChord};
+use self::types::{
+    ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
+};
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, ResumeState,
-    RewindState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
+    QUIT_CONFIRM_WINDOW, ResumeState, RewindState, SubagentState, SubagentStatus, ToolCallStatus,
+    TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
@@ -56,6 +59,7 @@ pub struct App {
     tui_config: TuiConfig,
     keymap: Keymap,
     pending_chord: Option<PendingChord>,
+    pending_quit: Option<PendingQuit>,
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
@@ -84,6 +88,7 @@ impl App {
             tui_config,
             keymap: Keymap::default(),
             pending_chord: None,
+            pending_quit: None,
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             fullscreen: None,
@@ -490,6 +495,40 @@ impl App {
     /// Returns `true` once the user has requested to quit.
     pub const fn should_quit(&self) -> bool {
         self.should_quit
+    }
+
+    /// Returns the inline quit-confirmation hint text when a double-press exit is armed.
+    #[must_use]
+    pub const fn quit_confirm_hint(&self) -> Option<&'static str> {
+        match self.pending_quit {
+            Some(pending) => Some(pending.key.hint_text()),
+            None => None,
+        }
+    }
+
+    /// Returns the remaining duration before the armed quit-confirmation hint expires.
+    #[must_use]
+    pub fn quit_confirm_remaining(&self, now: Instant) -> Option<Duration> {
+        self.pending_quit.map(|pending| {
+            QUIT_CONFIRM_WINDOW.saturating_sub(now.saturating_duration_since(pending.armed_at))
+        })
+    }
+
+    /// Clears the armed quit-confirmation state if [`QUIT_CONFIRM_WINDOW`] has elapsed at `now`,
+    /// returning `true` when it expired.
+    pub fn expire_pending_quit(&mut self, now: Instant) -> bool {
+        if let Some(pending) = self.pending_quit
+            && now.saturating_duration_since(pending.armed_at) >= QUIT_CONFIRM_WINDOW
+        {
+            self.pending_quit = None;
+            return true;
+        }
+        false
+    }
+
+    /// Clears any armed quit-confirmation state immediately.
+    pub const fn clear_pending_quit(&mut self) {
+        self.pending_quit = None;
     }
 
     /// Returns `true` while an agent turn is in progress.

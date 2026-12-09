@@ -1,16 +1,22 @@
+use std::time::{Duration, Instant};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::session::SessionStore;
 
-use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
+use super::super::{
+    App, AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
+};
 use super::{alt, ctrl, key, shift, super_key, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
-use crate::input::overlay::Overlay;
+use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
 
 #[test]
@@ -93,18 +99,24 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
-    // Ctrl+C always quits
+    // Ctrl+C clears non-empty input and arms exit confirmation; second Ctrl+C quits.
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert!(!app.should_quit());
     assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::Quit));
     assert!(app.should_quit());
 
-    // User keymap override
+    // User keymap override follows the same double-press quit confirmation.
     let mut app2 = App::new("gemini-4-hydrogen");
     app2.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
+    assert_eq!(app2.handle_key(ctrl('q')), None);
+    assert_eq!(app2.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
     assert_eq!(app2.handle_key(ctrl('q')), Some(AppAction::Quit));
 }
 
 #[test]
-fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
+fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_on_double_press_when_empty() {
     let mut app = App::new("gemini-4-hydrogen");
     type_text(&mut app, "ab");
 
@@ -120,7 +132,10 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_when_empty() {
     assert_eq!(app.input(), "");
     assert!(!app.should_quit());
 
-    // Ctrl+D on an empty buffer quits.
+    // First Ctrl+D on an empty buffer arms exit confirmation; second Ctrl+D quits.
+    assert_eq!(app.handle_key(ctrl('d')), None);
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
+    assert!(!app.should_quit());
     assert_eq!(app.handle_key(ctrl('d')), Some(AppAction::Quit));
     assert!(app.should_quit());
 }
@@ -667,6 +682,12 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     app.handle_key_at(ctrl('x'), t0);
     assert_eq!(
         app.handle_key_at(ctrl('c'), t0 + std::time::Duration::from_millis(10)),
+        None
+    );
+    assert_eq!(app.input(), "");
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t0 + std::time::Duration::from_millis(20)),
         Some(AppAction::Quit)
     );
     assert!(app.should_quit());
@@ -824,4 +845,181 @@ fn paste_clipboard_keybindings_return_paste_clipboard_action() {
     let mut app = App::new("test-model");
     assert_eq!(app.handle_key(ctrl('v')), Some(AppAction::PasteClipboard));
     assert_eq!(app.handle_key(alt('v')), Some(AppAction::PasteClipboard));
+}
+
+#[test]
+fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
+    let t0 = Instant::now();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory session store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("s1", "First", "test-model", "/work")
+        .expect("create session");
+
+    let mut app = App::new("test-model")
+        .with_cwd("/work")
+        .with_session_store(store)
+        .with_messages(vec![Message::user("turn 1"), Message::assistant("reply 1")]);
+
+    // 1a. Fullscreen Rewind: Ctrl+C cancels rewind and restores saved expanded state.
+    app.set_expanded(false);
+    type_text(&mut app, "/rewind");
+    app.handle_key_at(key(KeyCode::Enter), t0);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
+    app.handle_key_at(ctrl('o'), t0);
+    assert!(app.expanded());
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert!(app.fullscreen().is_none());
+    assert!(!app.expanded());
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+
+    // 1b. Fullscreen Resume: Ctrl+C closes the session picker.
+    type_text(&mut app, "/resume");
+    app.handle_key_at(key(KeyCode::Enter), t0);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert!(app.fullscreen().is_none());
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // 2. Inline overlay: Ctrl+C dismisses overlay cleanly.
+    app.open_overlay(Overlay::confirm("Confirm?", "Proceed?"));
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // 3. Active trigger popup: Ctrl+C dismisses trigger without clearing input.
+    app.handle_key_at(key('/'), t0);
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.input(), "/");
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // 4. Busy turn with running tool: Ctrl+C interrupts turn and cancels running tools.
+    app.set_input(String::new());
+    app.submit_user_message("run tool".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "sleep 60" }),
+    });
+    assert!(app.is_busy());
+    assert!(app.needs_spinner());
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t0),
+        Some(AppAction::InterruptTurn)
+    );
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert!(!app.is_busy());
+    assert!(!app.needs_spinner());
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Error(msg),
+            ..
+        } if id == "call_1" && msg == "Cancelled by user interrupt"
+    )));
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Interrupted.".into()))
+    );
+
+    // 5. Non-empty composer (text + attachment): Ctrl+C clears both and arms exit confirmation.
+    type_text(&mut app, "draft prompt");
+    app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
+    assert_ne!(app.pending_attachments(), []);
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert!(!app.should_quit());
+
+    // 6. Second Ctrl+C within confirmation window exits.
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t0 + Duration::from_millis(200)),
+        Some(AppAction::Quit)
+    );
+    assert!(app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), None);
+}
+
+#[test]
+fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
+    let t0 = Instant::now();
+    let mut app = App::new("test-model");
+
+    // Arm Ctrl+C, let window expire at exactly QUIT_CONFIRM_WINDOW -> re-arms instead of quitting.
+    assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert_eq!(app.handle_key_at(ctrl('c'), t0 + QUIT_CONFIRM_WINDOW), None);
+    assert!(!app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+
+    // Cross-key Ctrl+D within window re-arms with Ctrl+D instead of quitting.
+    let t_rearm = t0 + QUIT_CONFIRM_WINDOW + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(ctrl('d'), t_rearm), None);
+    assert!(!app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
+
+    // Reverse cross-key Ctrl+C within window re-arms with Ctrl+C instead of quitting.
+    let t_reverse = t_rearm + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(ctrl('c'), t_reverse), None);
+    assert!(!app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+
+    // Typing a plain character clears pending quit.
+    assert_eq!(
+        app.handle_key_at(key('a'), t_reverse + Duration::from_millis(50)),
+        None
+    );
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // Paste clears pending quit.
+    app.set_input(String::new());
+    app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(100));
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
+    app.handle_paste("hello".into());
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // Mouse click clears pending quit.
+    app.set_input(String::new());
+    app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(150));
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
+    app.handle_mouse_at(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        t_reverse + Duration::from_millis(160),
+    );
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    // Ctrl+D while busy with an empty composer does nothing and does not arm quit.
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert_eq!(
+        app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(200)),
+        None
+    );
+    assert!(app.is_busy());
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+
+    // /quit exits immediately without double-press.
+    type_text(&mut app, "/quit");
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), t_reverse + Duration::from_millis(250)),
+        Some(AppAction::Quit)
+    );
+    assert!(app.should_quit());
 }

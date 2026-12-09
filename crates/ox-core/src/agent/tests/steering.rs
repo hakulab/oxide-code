@@ -5,7 +5,9 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::super::{AgentEvent, AgentStopReason, SteeringMode, steering_channel};
+use super::super::{
+    AgentEvent, AgentStopReason, CancellationToken, SteeringMode, steering_channel,
+};
 use super::{AgentTestBuilder, GatedStreamWire, scripted_wire, text_turn, tool_turn};
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::message::Message;
@@ -519,6 +521,101 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_cancel() {
+    let dir = tempdir().expect("create tempdir");
+    let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
+    let tool_started = Arc::new(tokio::sync::Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(BlockingTool {
+        started: Arc::clone(&tool_started),
+    }));
+
+    let wire = Arc::new(GatedStreamWire::new(
+        vec![
+            vec![ResponseEvent::TextDelta("Initial ".into())],
+            vec![
+                ResponseEvent::ToolCall {
+                    id: "call_1".into(),
+                    name: "blocking_tool".into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                },
+                ResponseEvent::Done(StopReason::ToolUse),
+            ],
+        ],
+        true,
+        Arc::clone(&first_chunk_sent),
+    ));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .model("claude-sonnet-5-5")
+        .build();
+
+    let (tx, rx) = steering_channel();
+    let cancel = CancellationToken::new();
+    let tx_clone = tx.clone();
+    let cancel_clone = cancel.clone();
+    let chunk_notify = Arc::clone(&first_chunk_sent);
+    let tool_notify = Arc::clone(&tool_started);
+    tokio::spawn(async move {
+        chunk_notify.notified().await;
+        tx_clone
+            .send("Redirect to tool.", SteeringMode::Interrupt)
+            .expect("send steering interrupt");
+        tool_notify.notified().await;
+        cancel_clone.cancel();
+    });
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering_and_cancel(vec![Message::user("Original prompt")], rx, cancel)
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            content,
+            mode: SteeringMode::Interrupt,
+        } if content == "Redirect to tool."
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolCallStart { id, .. } if id == "call_1"
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Done { .. })),
+        "external cancellation must abort without emitting Done"
+    );
+    assert_eq!(wire.recorded_requests().len(), 2);
+}
+
+#[tokio::test]
+async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = scripted_wire(vec![text_turn("should never be requested")]);
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("claude-sonnet-5-5")
+        .build();
+
+    let (_tx, rx) = steering_channel();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering_and_cancel(vec![Message::user("hello")], rx, cancel)
+        .collect()
+        .await;
+
+    assert_eq!(events, []);
+    assert_eq!(wire.recorded_requests().len(), 0);
 }
 
 struct PreCompletionCase {

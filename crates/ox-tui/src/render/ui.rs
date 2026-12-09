@@ -155,7 +155,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         overlay_height,
         completion,
         has_subagents: !app.subagents().is_empty(),
-        has_active_hint: app.active_hint().is_some(),
+        has_active_hint: app.quit_confirm_hint().is_some() || app.active_hint().is_some(),
         hint_height,
         has_activity: app.is_busy(),
         input_height,
@@ -453,6 +453,9 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
 }
 
 fn compute_hint_height(app: &App, config: &TuiConfig, area_width: u16) -> u16 {
+    if app.quit_confirm_hint().is_some() {
+        return 1;
+    }
     let Some(hint) = app.active_hint() else {
         return 1;
     };
@@ -469,7 +472,13 @@ fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut F
     let inner = inset_horizontal(area, config.layout.padding_x);
     let inner_width = usize::from(inner.width);
     let ascii = config.glyphs.is_ascii();
-    if let Some(hint) = app.active_hint() {
+    if let Some(quit_hint) = app.quit_confirm_hint() {
+        let fitted = truncate_to_width(quit_hint, inner_width, ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
+            inner,
+        );
+    } else if let Some(hint) = app.active_hint() {
         let lines = wrap_contextual_hint(
             &contextual_hint_text(&hint.text),
             inner_width,

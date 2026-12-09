@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use crossterm::event::Event;
 use futures_util::{Stream, stream};
-use ox_core::agent::{AgentEventStream, SteeringReceiver};
+use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::{
     ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage, Wire,
 };
@@ -77,7 +77,8 @@ mod sessions;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-type BoxedStartTurn<'a> = Box<dyn FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream + 'a>;
+type BoxedStartTurn<'a> =
+    Box<dyn FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream + 'a>;
 type NoopRewind = fn(usize, &[Message]) -> Result<(), String>;
 type NoopEditor<B> = fn(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>;
 type BoxedFork<'a> =
@@ -94,7 +95,7 @@ fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> LoopHandlers<
     NoopCompact,
 > {
     LoopHandlers {
-        start_turn: Box::new(|_, _| Box::pin(stream::empty())),
+        start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
         on_rewind: |_, _| Ok(()),
         open_editor: |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         fork_session: Box::new(|_| Ok(None)),
@@ -116,11 +117,13 @@ where
     super::run_loop_with_fork(terminal, app, events, noop_loop_handlers::<B>()).await
 }
 
-/// [`TestBackend`] wrapper that sends `Ctrl+C` once the rendered buffer satisfies `predicate`.
+/// [`TestBackend`] wrapper that sends two `Ctrl+C` presses (or closes the event stream) once the
+/// rendered buffer satisfies `predicate`.
 struct QuitOnRenderBackend<P> {
     inner: TestBackend,
     predicate: P,
     quit_tx: Option<mpsc::UnboundedSender<io::Result<Event>>>,
+    send_ctrl_c: bool,
     draw_count: usize,
 }
 
@@ -135,6 +138,22 @@ impl<P: Fn(&str) -> bool> QuitOnRenderBackend<P> {
             inner: TestBackend::new(width, height),
             predicate,
             quit_tx: Some(quit_tx),
+            send_ctrl_c: true,
+            draw_count: 0,
+        }
+    }
+
+    fn close_on_render(
+        width: u16,
+        height: u16,
+        quit_tx: mpsc::UnboundedSender<io::Result<Event>>,
+        predicate: P,
+    ) -> Self {
+        Self {
+            inner: TestBackend::new(width, height),
+            predicate,
+            quit_tx: Some(quit_tx),
+            send_ctrl_c: false,
             draw_count: 0,
         }
     }
@@ -149,7 +168,9 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
         if self.quit_tx.is_some()
             && (self.predicate)(&buffer_text(self.inner.buffer()))
             && let Some(tx) = self.quit_tx.take()
+            && self.send_ctrl_c
         {
+            _ = tx.send(Ok(Event::Key(ctrl('c'))));
             _ = tx.send(Ok(Event::Key(ctrl('c'))));
         }
         Ok(())

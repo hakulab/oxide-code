@@ -5,7 +5,9 @@ use std::io;
 use std::path::Path;
 
 use anyhow::Result;
-use ox_core::agent::{AgentEvent, AgentEventStream, SteeringReceiver, steering_channel};
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, steering_channel,
+};
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
@@ -31,7 +33,7 @@ pub(super) async fn handle_app_action<'a, B, F, R, E, K, W, C>(
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
@@ -114,6 +116,10 @@ where
             args,
         ),
 
+        AppAction::InterruptTurn => {
+            ctx.active_turn.cancel_and_clear();
+        }
+
         AppAction::Quit => return Ok(LoopControl::Break),
     }
 
@@ -122,11 +128,13 @@ where
 
 fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
 where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {
     let (tx, rx) = steering_channel();
+    let cancel = CancellationToken::new();
     active_turn.steering = Some(tx);
-    active_turn.stream = Some(start_turn(messages, rx));
+    active_turn.cancel = Some(cancel.clone());
+    active_turn.stream = Some(start_turn(messages, rx, cancel));
 }
 
 fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
@@ -397,7 +405,7 @@ pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C>(
     active_turn: &mut ActiveTurn,
     handlers: &mut LoopHandlers<F, R, E, K, W, C>,
 ) where
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {
     match outcome.result {
         Ok(output) => match output.mode {

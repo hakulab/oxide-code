@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indoc::indoc;
-use ox_core::agent::{AgentEventStream, SteeringReceiver};
+use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
@@ -29,6 +29,7 @@ fn idle_active_turn() -> ActiveTurn {
     ActiveTurn {
         stream: None,
         steering: None,
+        cancel: None,
     }
 }
 
@@ -448,10 +449,12 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
     let mut active_turn = idle_active_turn();
     let mut started = Vec::new();
     let mut handlers = LoopHandlers {
-        start_turn: Box::new(|messages: Vec<Message>, _rx: SteeringReceiver| {
-            started.push(messages);
-            Box::pin(futures_util::stream::empty()) as AgentEventStream
-        }) as _,
+        start_turn: Box::new(
+            |messages: Vec<Message>, _rx: SteeringReceiver, _cancel: CancellationToken| {
+                started.push(messages);
+                Box::pin(futures_util::stream::empty()) as AgentEventStream
+            },
+        ) as _,
         ..noop_loop_handlers::<TestBackend>()
     };
 
