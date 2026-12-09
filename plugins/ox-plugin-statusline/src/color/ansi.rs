@@ -320,11 +320,109 @@ mod tests {
         let style = Style::default().fg(Color::Green);
         let spans = vec![
             StyledSpan::styled("foo", style),
+            StyledSpan::styled("", style),
             StyledSpan::styled("bar", style),
         ];
         assert_eq!(
             render_ansi_line(&spans),
             concat!("\x1b[32m", "foobar", "\x1b[0m")
         );
+    }
+
+    #[test]
+    fn parse_and_render_all_color_variants_roundtrip() {
+        let cases = [
+            (Color::Black, "30", "40"),
+            (Color::Red, "31", "41"),
+            (Color::Green, "32", "42"),
+            (Color::Yellow, "33", "43"),
+            (Color::Blue, "34", "44"),
+            (Color::Magenta, "35", "45"),
+            (Color::Cyan, "36", "46"),
+            (Color::Gray, "37", "47"),
+            (Color::DarkGray, "90", "100"),
+            (Color::LightRed, "91", "101"),
+            (Color::LightGreen, "92", "102"),
+            (Color::LightYellow, "93", "103"),
+            (Color::LightBlue, "94", "104"),
+            (Color::LightMagenta, "95", "105"),
+            (Color::LightCyan, "96", "106"),
+            (Color::White, "97", "107"),
+            (Color::Indexed(196), "38;5;196", "48;5;196"),
+            (Color::Rgb(12, 34, 56), "38;2;12;34;56", "48;2;12;34;56"),
+        ];
+
+        for (color, fg_code, bg_code) in cases {
+            let style = Style::default().fg(color).bg(color);
+            let encoded = render_ansi_line(&[StyledSpan::styled("x", style)]);
+            assert_eq!(
+                encoded,
+                format!("\x1b[{fg_code};{bg_code}mx\x1b[0m"),
+                "{color:?}"
+            );
+
+            let parsed = parse_ansi_spans(&encoded);
+            assert_eq!(parsed, vec![StyledSpan::styled("x", style)], "{color:?}");
+        }
+
+        let reset_line = render_ansi_line(&[StyledSpan::styled(
+            "r",
+            Style::default().fg(Color::Reset).bg(Color::Reset),
+        )]);
+        assert_eq!(reset_line, "\x1b[39;49mr\x1b[0m");
+    }
+
+    #[test]
+    fn parse_and_render_modifiers_and_selective_resets() {
+        let all_mods = Style::default()
+            .add_modifier(Modifiers::BOLD)
+            .add_modifier(Modifiers::DIM)
+            .add_modifier(Modifiers::ITALIC)
+            .add_modifier(Modifiers::UNDERLINED)
+            .add_modifier(Modifiers::REVERSED)
+            .add_modifier(Modifiers::CROSSED_OUT);
+
+        let encoded = render_ansi_line(&[
+            StyledSpan::styled("all", all_mods),
+            StyledSpan::raw("plain"),
+        ]);
+        assert_eq!(
+            encoded,
+            concat!("\x1b[1;2;3;4;7;9m", "all", "\x1b[0m", "plain")
+        );
+
+        let parsed =
+            parse_ansi_spans("\x1b[1;2;3;4;7;9;31;42;999;38;9mA\x1b[22;23;24;27;29;39;49mB\x1b[mC");
+        assert_eq!(
+            parsed,
+            vec![
+                StyledSpan::styled("A", all_mods.fg(Color::Red).bg(Color::Green)),
+                StyledSpan::raw("B"),
+                StyledSpan::raw("C"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_ansi_spans_strips_non_sgr_csi_and_osc_sequences() {
+        let cases = [
+            ("non-sgr CSI", "a\x1b[2Kb", "ab"),
+            ("unterminated CSI", "a\x1b[31", "a"),
+            ("BEL OSC", "a\x1b]0;title\x07b", "ab"),
+            (
+                "ST OSC",
+                "a \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\",
+                "a link",
+            ),
+            ("unknown ESC", "a\x1bXb", "a\x1bXb"),
+        ];
+
+        for (label, input, expected) in cases {
+            let text: String = parse_ansi_spans(input)
+                .into_iter()
+                .map(|span| span.text)
+                .collect();
+            assert_eq!(text, expected, "{label}");
+        }
     }
 }
