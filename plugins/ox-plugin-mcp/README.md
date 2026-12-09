@@ -12,5 +12,5 @@ nix build .#ox-plugin-mcp
 ## Documentation
 
 - [MCP Plugin Reference](../../docs/reference/extensions/mcp-plugin.md)
-- [Official Plugins](../../docs/reference/extensions/official-plugins.md#ox-plugin-mcp)
+- [Official Plugins](../../docs/reference/extensions/official-plugins.md)
 - [`ox mcp` CLI Reference](../../docs/reference/core/cli.md#ox-mcp)

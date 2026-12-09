@@ -5,12 +5,12 @@ description: Shipped official plugins, auto-enable rules, and configuration for 
 
 The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol](plugin-protocol.md), while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
 
-| Plugin      | Binary / Nix Package                                                      | Capabilities                                                                                                              |
-| ----------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`                       |
-| MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections          |
-| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                                 |
-| Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio (see [Statusline](../tui/statusline.md)) |
+| Plugin      | Binary / Nix Package                                                      | Capabilities                                                                                                                                       |
+| ----------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete` (see [Compaction](../core/compaction.md))      |
+| MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections (see [MCP Plugin](mcp-plugin.md)) |
+| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                                                          |
+| Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio (see [Statusline](../tui/statusline.md))                          |
 
 ## Installing and Locating Binaries
 
@@ -58,64 +58,6 @@ config = { max_tokens = 2048 }
 ```
 
 Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration](../core/configuration.md) for the full `[[plugins]]` schema.
-
-### `ox-plugin-mcp`
-
-Bridges local stdio and remote Streamable HTTP Model Context Protocol (MCP) servers into the `ox` tool and command registries, namespacing tools as `<server>__<tool>` and prompts as `<server>:<prompt>`. Discovered tools default to deferred loading (`defer_tools = true`) with a compact `mcp_tools` prompt section.
-
-```toml
-# Auto-enabled when ~/.config/ox/mcp.toml (or trusted .ox/mcp.toml) exists,
-# or with inline server configuration:
-[[plugins]]
-name = "mcp"
-
-[plugins.config.servers.local]
-command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
-```
-
-Inline `[[plugins]].config` tables are merged on top of `--config` during `initialize`. See [MCP Plugin](mcp-plugin.md) for CLI flags, configuration schemas, deferred tool discovery, and Unix-socket IPC.
-
-### `ox-plugin-stats`
-
-Provides the `/stats` slash command by opening the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`, returning an empty summary when the database file does not exist), aggregating rows from `usage_events`, and rendering a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost (ordered by turns descending, then model name ascending, followed by a total row). It also advertises a static contextual TUI hint (`stats_command`) reminding users about `/stats`.
-
-`ox-plugin-stats` is auto-enabled whenever installed. To disable it:
-
-```toml
-[[plugins]]
-name = "stats"
-enabled = false
-```
-
-`ox-plugin-stats` accepts no CLI flags or `[[plugins]].config` options. It resolves the SQLite database path in precedence order:
-
-1. `context.state_db_path` passed in `command/invoke`.
-2. `state_db_path` passed in `initialize`.
-3. The `OX_STATE_DB` environment variable.
-4. `$XDG_STATE_HOME/ox/state.db`.
-5. `$HOME/.local/state/ox/state.db`.
-
-Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`). See [Plugin Protocol](plugin-protocol.md) for the `initialize`, `command/list`, `command/invoke`, and `shutdown` RPC schemas.
-
-### `ox-plugin-compaction`
-
-Implements `compaction/compact` (`"compaction": true` in its manifest) to handle automatic and manual (`/compact`) conversation compaction by delegating summarization to `host/complete` and wrapping the result with `<modified-files>`, `<read-files>`, and `active_skills` inside `<compaction-summary>...</compaction-summary>`.
-
-`ox-plugin-compaction` is auto-enabled whenever installed. Configure it without repeating `command`:
-
-```toml
-[[plugins]]
-name = "compaction"
-config = { max_tokens = 2048 }
-```
-
-`ox-plugin-compaction` accepts no CLI flags and one optional `[[plugins]].config` field (`max_tokens`, forwarded in `host/complete` requests). See [Compaction](../core/compaction.md) for triggers, safe cut points, prompt resolution, and session boundaries, and [Plugin Protocol](plugin-protocol.md#compactioncompact) for RPC details.
-
-### `ox-plugin-statusline`
-
-Renders the TUI status bar out of process as a shared Unix-socket daemon (falling back to a private stdio child process) supporting configurable layout styles, built-in segments, and cached `{ command = [...] }` segments.
-
-Unlike the `ox-core` plugins above, `ox-plugin-statusline` is configured under `[statusline]` in `config.toml` and launched directly by `ox-tui`. Set `[statusline].enabled = false` to hide the status bar, or set `[statusline].command` to run a one-shot external command. See [Statusline](../tui/statusline.md) for layout, styling, standalone CLI flags, and `render` RPC details.
 
 ## Writing Custom Plugins
 

@@ -12,4 +12,4 @@ nix build .#ox-plugin-statusline
 ## Documentation
 
 - [Statusline Reference](../../docs/reference/tui/statusline.md)
-- [Official Plugins](../../docs/reference/extensions/official-plugins.md#ox-plugin-statusline)
+- [Official Plugins](../../docs/reference/extensions/official-plugins.md)

@@ -12,5 +12,5 @@ nix build .#ox-plugin-compaction
 ## Documentation
 
 - [Compaction Reference](../../docs/reference/core/compaction.md)
-- [Official Plugins](../../docs/reference/extensions/official-plugins.md#ox-plugin-compaction)
+- [Official Plugins](../../docs/reference/extensions/official-plugins.md)
 - [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md)
