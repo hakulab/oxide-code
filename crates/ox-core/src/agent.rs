@@ -120,7 +120,7 @@ pub enum AgentEvent {
     TurnUsage(Usage),
     /// A mid-stream steering message was injected into the conversation.
     SteeringInjected {
-        /// Injected user message (text and/or attachments).
+        /// Injected user message (text and / or attachments).
         message: Message,
         /// Delivery mode used to inject the steering message.
         mode: SteeringMode,

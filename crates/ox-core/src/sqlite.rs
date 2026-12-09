@@ -13,7 +13,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Opens or creates a SQLite database at `path`, creating missing parent directories with `0o700`
 /// permissions, configuring the busy timeout, enabling WAL journal mode, and enforcing `0o600`
-/// permissions on the database file and its WAL/SHM sidecars.
+/// permissions on the database file and its WAL / SHM sidecars.
 pub(crate) fn open_sqlite<E>(
     path: &Path,
     map_dir_err: impl Fn(PathBuf, io::Error) -> E,

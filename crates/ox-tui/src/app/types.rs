@@ -134,7 +134,7 @@ pub enum AppAction {
     },
     /// Inject a mid-stream steering message into the active agent run.
     Steer {
-        /// Steering payload (text and/or attachments) submitted by the user.
+        /// Steering payload (text and / or attachments) submitted by the user.
         message: SteeringMessage,
         /// Delivery mode (`Queue` or `Interrupt`).
         mode: SteeringMode,
