@@ -65,6 +65,10 @@
             end-of-file-fixer.excludes = [ "\\.snap$" ];
             trim-trailing-whitespace.excludes = [ "\\.snap$" ];
 
+            # Python
+            ruff.enable = true;
+            ruff-format.enable = true;
+
             # Rust
             clippy = {
               enable = true;
@@ -124,6 +128,7 @@
               cargo-deny
               cargo-insta
               cargo-llvm-cov
+              (python3.withPackages (ps: [ ps.jinja2 ]))
             ]);
 
             inputsFrom = [ preCommit ];

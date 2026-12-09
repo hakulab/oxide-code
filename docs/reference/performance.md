@@ -7,7 +7,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.nu`](../../scripts/bench-footprint.nu) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.py`](../../scripts/bench-footprint.py) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-06
 - **Hardware**: Apple M1 Pro (8 cores, `arm64`)
@@ -27,10 +27,10 @@ How each metric is measured:
 Run the benchmark script from the repository root inside the Nix development shell:
 
 ```bash
-nix develop -c ./scripts/bench-footprint.nu --build --compare --criterion
+nix develop -c ./scripts/bench-footprint.py --build --compare --criterion
 ```
 
-Pass `--json` to emit machine-readable JSON, or omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
+Pass `--write` to update `docs/reference/performance.md` in place, `--json` to emit machine-readable JSON, or omit `--compare` and `--criterion` for a quick footprint check of `ox` alone. Missing comparison CLIs on `PATH` are skipped automatically.
 
 ## CLI Footprint and Startup
 
