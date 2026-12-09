@@ -52,6 +52,8 @@ pub struct SvgOptions {
     pub title: String,
     /// Window chrome and default cell colors.
     pub canvas: CanvasPalette,
+    /// Optional visible terminal cursor position `(col, row)` rendered as a 2px vertical beam.
+    pub cursor: Option<(u16, u16)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,7 @@ pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
     write_background_fills(&mut svg, buffer, canvas);
     write_box_drawing(&mut svg, buffer, canvas);
     write_text_rows(&mut svg, buffer, canvas);
+    write_cursor(&mut svg, buffer, canvas, options.cursor);
 
     let border_w = width - 1.0;
     let border_h = height - 1;
@@ -246,6 +249,29 @@ fn write_text_row(svg: &mut String, row: u16, runs: Vec<TextRun>) {
         svg.push_str("</tspan>");
     }
     _ = writeln!(svg, "</text>");
+}
+
+fn write_cursor(
+    svg: &mut String,
+    buffer: &Buffer,
+    canvas: CanvasPalette,
+    cursor: Option<(u16, u16)>,
+) {
+    let Some((col, row)) = cursor else {
+        return;
+    };
+    if col >= buffer.area.width || row >= buffer.area.height {
+        return;
+    }
+
+    let x = f64::from(col).mul_add(CELL_W, f64::from(PAD_X));
+    let y = f64::from(TITLE_BAR_H + PAD_Y + u32::from(row) * CELL_H) + 1.0;
+    let height = f64::from(CELL_H) - 2.0;
+    let fg = canvas.fg;
+    _ = writeln!(
+        svg,
+        r#"    <rect x="{x:.1}" y="{y:.1}" width="2" height="{height:.1}" fill="{fg}"/>"#
+    );
 }
 
 fn write_escaped_xml(out: &mut String, input: &str) {

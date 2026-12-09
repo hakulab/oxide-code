@@ -106,6 +106,7 @@ fn bench_svg_snapshot(c: &mut Criterion) {
     let options = SvgOptions {
         title: "ox — benchmark".to_owned(),
         canvas: mocha_canvas(),
+        cursor: None,
     };
 
     let mut group = c.benchmark_group("ox_tui/svg");

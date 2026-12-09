@@ -13,11 +13,16 @@ const TEST_CANVAS: CanvasPalette = CanvasPalette {
 };
 
 fn render(buf: &Buffer, title: &str) -> String {
+    render_with_cursor(buf, title, None)
+}
+
+fn render_with_cursor(buf: &Buffer, title: &str, cursor: Option<(u16, u16)>) -> String {
     render_buffer_to_svg(
         buf,
         &SvgOptions {
             title: title.to_owned(),
             canvas: TEST_CANVAS,
+            cursor,
         },
     )
 }
@@ -202,4 +207,45 @@ fn renders_rounded_box_corners_as_vector_paths() {
         assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
     }
     insta::assert_snapshot!(svg);
+}
+
+#[test]
+fn cursor_none_emits_no_cursor_rect() {
+    let buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+
+    let svg = render_with_cursor(&buf, "no-cursor", None);
+
+    assert!(
+        !svg.contains(r#"width="2" height="16.0""#),
+        "cursor rect should not be emitted when cursor is None"
+    );
+}
+
+#[test]
+fn cursor_some_emits_beam_rect_at_cell_origin_with_canvas_fg() {
+    let buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+
+    // col = 4 -> x = 4 * 8.0 + 16 = 48.0
+    // row = 2 -> y = 34 + 12 + 2 * 18 + 1.0 = 83.0
+    // height = 18 - 2.0 = 16.0
+    let svg = render_with_cursor(&buf, "with-cursor", Some((4, 2)));
+
+    let expected = r##"    <rect x="48.0" y="83.0" width="2" height="16.0" fill="#e6e0e9"/>"##;
+    assert!(
+        svg.contains(expected),
+        "expected cursor beam rect `{expected}` in SVG:\n{svg}"
+    );
+}
+
+#[test]
+fn cursor_out_of_bounds_is_skipped() {
+    let buf = Buffer::empty(Rect::new(0, 0, 5, 2));
+
+    for oob in [(5, 0), (0, 2), (5, 2), (99, 99)] {
+        let svg = render_with_cursor(&buf, "oob-cursor", Some(oob));
+        assert!(
+            !svg.contains(r#"width="2" height="16.0""#),
+            "out-of-bounds cursor {oob:?} should be skipped"
+        );
+    }
 }

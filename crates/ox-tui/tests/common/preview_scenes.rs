@@ -18,13 +18,13 @@ use ox_tui::{
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use crate::cursor_backend::CursorTrackingBackend;
 use crate::statusline_helper::StatuslineHelper;
 
 const PREVIEW_COLS: u16 = 104;
@@ -180,7 +180,7 @@ fn render_app_svg(
     canvas: CanvasPalette,
 ) -> String {
     statusline.populate(app, PREVIEW_COLS);
-    let backend = TestBackend::new(PREVIEW_COLS, rows);
+    let backend = CursorTrackingBackend::new(PREVIEW_COLS, rows);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| render(app, frame))
@@ -189,6 +189,7 @@ fn render_app_svg(
     let options = SvgOptions {
         title: title.to_owned(),
         canvas,
+        cursor: terminal.backend().visible_cursor(),
     };
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }
@@ -491,7 +492,7 @@ fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
         ("powerline", "powerline", 7_u16),
     ];
 
-    let backend = TestBackend::new(PREVIEW_COLS, 10);
+    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 10);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| {
@@ -522,6 +523,7 @@ fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
     let options = SvgOptions {
         title: "ox - statusline styles".to_owned(),
         canvas: mocha_canvas(),
+        cursor: terminal.backend().visible_cursor(),
     };
     render_buffer_to_svg(terminal.backend().buffer(), &options)
 }
