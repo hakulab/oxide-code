@@ -701,7 +701,7 @@ fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() 
 }
 
 #[test]
-fn ctrl_c_with_non_empty_input_clears_composer_and_renders_quit_hint() {
+fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
     let mut app = App::new("gemini-4-hydrogen");
     type_text(&mut app, "draft prompt");
     let before = render_to_string(&app, 80, 12);
@@ -710,13 +710,20 @@ fn ctrl_c_with_non_empty_input_clears_composer_and_renders_quit_hint() {
     assert_eq!(app.handle_key(ctrl('c')), None);
 
     assert_eq!(app.input(), "");
-    let after = render_to_string(&app, 80, 12);
+    let after_clear = render_to_string(&app, 80, 12);
     assert!(
-        !after.contains("draft prompt"),
-        "expected Ctrl+C to clear input text in:\n{after}"
+        !after_clear.contains("draft prompt"),
+        "expected Ctrl+C to clear input text in:\n{after_clear}"
     );
     assert!(
-        after.contains("Press Ctrl+C again to exit"),
-        "expected Ctrl+C quit hint after clearing input in:\n{after}"
+        !after_clear.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C not to arm quit hint when clearing non-empty input in:\n{after_clear}"
+    );
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    let after_arm = render_to_string(&app, 80, 12);
+    assert!(
+        after_arm.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint when already empty in:\n{after_arm}"
     );
 }

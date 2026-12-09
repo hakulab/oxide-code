@@ -10,8 +10,8 @@ use crate::test_support::{ctrl, key, shift, super_key};
 fn default_keymap_maps_core_bindings_and_reserves_esc() {
     let keymap = Keymap::default();
     let expected = [
-        (ctrl('c'), CommandId::Quit),
-        (ctrl('d'), CommandId::QuitIfEmpty),
+        (ctrl('c'), CommandId::Interrupt),
+        (ctrl('d'), CommandId::DeleteOrEof),
         (ctrl('z'), CommandId::Suspend),
         (ctrl('l'), CommandId::ClearScreen),
         (ctrl('o'), CommandId::ToggleExpand),
@@ -309,7 +309,7 @@ fn from_config_overrides_unbinds_and_validates() {
     );
 
     let keymap = Keymap::from_config(&config).expect("valid config");
-    assert_eq!(keymap.resolve(&ctrl('c')), None);
+    assert_eq!(keymap.resolve(&ctrl('c')), Some(CommandId::Interrupt));
     assert_eq!(keymap.resolve(&ctrl('q')), Some(CommandId::Quit));
     assert_eq!(keymap.chords_for(CommandId::ToggleExpand), []);
     assert_eq!(

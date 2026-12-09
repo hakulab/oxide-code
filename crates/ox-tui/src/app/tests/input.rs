@@ -99,20 +99,36 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
-    // Ctrl+C clears non-empty input and arms exit confirmation; second Ctrl+C quits.
+    // Ctrl+C clears non-empty input without arming exit confirmation.
+    // A second Ctrl+C arms confirmation, and a third Ctrl+C exits.
     assert_eq!(app.handle_key(ctrl('c')), None);
     assert_eq!(app.input(), "");
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+    assert_eq!(app.handle_key(ctrl('c')), None);
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
     assert!(!app.should_quit());
     assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::Quit));
     assert!(app.should_quit());
 
-    // User keymap override follows the same double-press quit confirmation.
+    // CommandId::Quit exits immediately on a single press, even with text or while busy.
     let mut app2 = App::new("gemini-4-hydrogen");
     app2.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
-    assert_eq!(app2.handle_key(ctrl('q')), None);
-    assert_eq!(app2.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    type_text(&mut app2, "draft");
+    app2.submit_user_message("working".into(), Vec::new());
+    assert!(app2.is_busy());
     assert_eq!(app2.handle_key(ctrl('q')), Some(AppAction::Quit));
+    assert!(app2.should_quit());
+    assert_eq!(app2.quit_confirm_hint(), None);
+
+    // Command palette execution of CommandId::Quit also exits immediately.
+    let mut app3 = App::new("gemini-4-hydrogen");
+    app3.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
+    type_text(&mut app3, "unsent");
+    app3.open_palette();
+    type_text(&mut app3, "Ctrl+Q");
+    assert_eq!(app3.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
+    assert!(app3.should_quit());
 }
 
 #[test]
@@ -685,9 +701,14 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
         None
     );
     assert_eq!(app.input(), "");
-    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert_eq!(app.quit_confirm_hint(), None);
     assert_eq!(
         app.handle_key_at(ctrl('c'), t0 + std::time::Duration::from_millis(20)),
+        None
+    );
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t0 + std::time::Duration::from_millis(30)),
         Some(AppAction::Quit)
     );
     assert!(app.should_quit());
@@ -933,17 +954,23 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
         Some(&TranscriptEntry::System("Interrupted.".into()))
     );
 
-    // 5. Non-empty composer (text + attachment): Ctrl+C clears both and arms exit confirmation.
+    // 5. Non-empty composer (text + attachment): Ctrl+C clears both without arming quit.
     type_text(&mut app, "draft prompt");
     app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
     assert_ne!(app.pending_attachments(), []);
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert_eq!(app.input(), "");
     assert_eq!(app.pending_attachments(), []);
-    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // 6. Second Ctrl+C within confirmation window exits.
+    // 6. Ctrl+C while already idle and empty arms exit confirmation, and a second Ctrl+C exits.
+    assert_eq!(
+        app.handle_key_at(ctrl('c'), t0 + Duration::from_millis(100)),
+        None
+    );
+    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+    assert!(!app.should_quit());
     assert_eq!(
         app.handle_key_at(ctrl('c'), t0 + Duration::from_millis(200)),
         Some(AppAction::Quit)
