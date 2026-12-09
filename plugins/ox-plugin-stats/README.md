@@ -15,7 +15,11 @@ nix build '.#ox-plugin-stats'
 
 Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`).
 
-The plugin opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`, returning an empty summary when the database file does not exist), aggregates rows from `usage_events`, and renders a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost. Rows are ordered by turns descending, then model name ascending, followed by a total row.
+When `/stats` runs, `ox-plugin-stats`:
+
+- Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty summary when the database file does not exist.
+- Aggregates rows from `usage_events`, ordered by turns descending, then model name ascending, followed by a total row.
+- Renders a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost.
 
 ## State Database Resolution
 

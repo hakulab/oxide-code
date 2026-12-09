@@ -130,14 +130,32 @@ When the model calls `load_tool_schemas` with one or more tool names, `ox-core` 
 
 ## Protocol Behavior
 
-- **`initialize`**: Connects to each configured MCP server, completes the MCP `initialize` / `notifications/initialized` handshake, calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts], marks discovered tools according to each server's effective `defer_tools` setting (default `true`), builds the `mcp_tools` prompt section for deferred tools, and returns the aggregated `PluginManifest`.
+- **`initialize`**:
+
+  1. Connects to each configured MCP server and completes the MCP `initialize` / `notifications/initialized` handshake.
+  2. Calls `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts].
+  3. Marks discovered tools according to each server's effective `defer_tools` setting (default `true`).
+  4. Builds the `mcp_tools` prompt section for deferred tools and returns the aggregated `PluginManifest`.
+
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
+
 - **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
+
 - **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no deferred MCP tools are discovered), initializing lazily if needed.
+
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
+
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
+
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `shutdown`.
-- **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket file at the path (failing if a live socket or non-socket file already exists), binds the socket with `0o600` permissions, serves concurrent clients against the shared bridge state, and unlinks the socket on shutdown.
+
+- **Unix socket (`--listen` / `OX_MCP_SOCK`)**:
+
+  1. Creates missing parent directories with `0o700` permissions.
+  2. Removes any stale socket file at the path, failing if a live socket or non-socket file already exists.
+  3. Binds the socket with `0o600` permissions and serves concurrent clients against the shared bridge state.
+  4. Unlinks the socket on shutdown.
+
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
 [^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.

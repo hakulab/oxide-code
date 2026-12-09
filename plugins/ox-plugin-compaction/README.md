@@ -13,10 +13,10 @@ nix build '.#ox-plugin-compaction'
 
 When `ox-core` invokes `compaction/compact`, `ox-plugin-compaction` runs four steps:
 
-- **Fair tool-output budgeting**: Allocates a `64,000`-character shared budget across `ToolResult` bodies in the summarizer transcript via fair water-filling allocation, keeping small outputs intact and truncating oversized outputs with `\n[truncated]`.
-- **File tracking (`<modified-files>` and `<read-files>`)**: Extracts modified files (`write`, `edit`, `multi_edit`, `patch`, `apply_patch`) and read files (`read`, `view`, `read_file`) from `path` or `file_path` tool-call arguments in the compacted prefix, merges them with any prior summary lists, and omits paths present in `<modified-files>` from `<read-files>`.
-- **Incremental merge**: When `previous_summary` is present (because an earlier `<compaction-summary>` leads the compacted prefix), switches from the initial compaction template to an incremental merge prompt so the summary updates across cycles while dropping obsolete details.
-- **Summary wrapping**: Wraps non-empty model output in `<compaction-summary>...</compaction-summary>` alongside any non-empty `<modified-files>`, `<read-files>`, and `active_skills` blocks forwarded by `ox-core`.
+1. **Fair tool-output budgeting**: Allocates a `64,000`-character shared budget across `ToolResult` bodies in the summarizer transcript via fair water-filling allocation, keeping small outputs intact and truncating oversized outputs with `\n[truncated]`.
+2. **File tracking (`<modified-files>` and `<read-files>`)**: Extracts modified files (`write`, `edit`, `multi_edit`, `patch`, `apply_patch`) and read files (`read`, `view`, `read_file`) from `path` or `file_path` tool-call arguments in the compacted prefix, merges them with any prior summary lists, and omits paths present in `<modified-files>` from `<read-files>`.
+3. **Incremental merge**: When `previous_summary` is present (because an earlier `<compaction-summary>` leads the compacted prefix), switches from the initial compaction template to an incremental merge prompt so the summary updates across cycles while dropping obsolete details.
+4. **Summary wrapping**: Wraps non-empty model output in `<compaction-summary>...</compaction-summary>` alongside any non-empty `<modified-files>`, `<read-files>`, and `active_skills` blocks forwarded by `ox-core`.
 
 ## Prompt Resolution
 
