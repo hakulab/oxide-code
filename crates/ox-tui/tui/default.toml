@@ -2,13 +2,11 @@
 
 [layout]
 slots = ["transcript", "input", "statusline"]
-padding_x = 0
 
 [input]
 border = "top_bottom"
 prompt = "❯ "
 placeholder = "Ask anything... (/help)"
-padding_x = 0
 min_height = 1
 max_height = 6
 chord_timeout_ms = 500
@@ -29,11 +27,8 @@ skill = "$"
 shell_inject_default = true
 
 [chrome]
-transcript_border = false
 message_style = "prompt"
-tool_style = "compact"
 density = "normal"
-show_dividers = false
 activity_indicator = true
 
 [glyphs]

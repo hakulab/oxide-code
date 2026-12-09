@@ -3,8 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use super::{MarkdownThemePatch, StatusLineThemePatch, StyleSpec, Theme, ThemePatch, parse_color};
 use crate::style::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfigPatch,
-    resolve_tui_config,
+    Density, InputBorderStyle, LayoutSlot, MessageStyle, TuiConfigPatch, resolve_tui_config,
 };
 
 #[test]
@@ -17,10 +16,6 @@ fn default_theme_sets_distinct_semantic_styles() {
     assert_eq!(
         theme.message.user_body.fg,
         Some(Color::Rgb(0xcd, 0xd6, 0xf4))
-    );
-    assert_eq!(
-        theme.message.assistant_prefix.fg,
-        Some(Color::Rgb(0xa6, 0xe3, 0xa1))
     );
     assert_eq!(theme.tool.error.fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
     assert_eq!(
@@ -147,10 +142,7 @@ fn from_toml_applies_partial_overrides_on_base_palette() {
             .contains(Modifier::UNDERLINED)
     );
 
-    assert_eq!(
-        theme.message.assistant_prefix,
-        mocha.message.assistant_prefix
-    );
+    assert_eq!(theme.message.assistant_body, mocha.message.assistant_body);
     assert_eq!(theme.markdown.heading, mocha.markdown.heading);
 }
 
@@ -315,17 +307,15 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
 
         [tui.layout]
         slots = ["header", "transcript", "input", "statusline", "hints"]
-        padding_x = 2
 
         [tui.input]
         border = "rounded"
         prompt = "» "
 
         [tui.chrome]
-        message_style = "box"
-        tool_style = "card"
+        message_style = "accent_bar"
         density = "normal"
-        show_dividers = true
+        activity_indicator = true
     "#};
     let user_toml = indoc! {r#"
         [input]
@@ -333,7 +323,7 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
 
         [chrome]
         density = "compact"
-        show_dividers = false
+        activity_indicator = false
     "#};
 
     let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
@@ -352,13 +342,11 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
             LayoutSlot::Hints,
         ]
     );
-    assert_eq!(resolved.layout.padding_x, 2);
     assert_eq!(resolved.input.border, InputBorderStyle::None);
     assert_eq!(resolved.input.prompt, "» ");
-    assert_eq!(resolved.chrome.message_style, MessageStyle::Box);
-    assert_eq!(resolved.chrome.tool_style, ToolStyle::Card);
+    assert_eq!(resolved.chrome.message_style, MessageStyle::AccentBar);
     assert_eq!(resolved.chrome.density, Density::Compact);
-    assert!(!resolved.chrome.show_dividers);
+    assert!(!resolved.chrome.activity_indicator);
 }
 
 #[test]

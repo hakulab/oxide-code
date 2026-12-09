@@ -27,8 +27,6 @@ pub enum InputBorderStyle {
     TopBottom,
     /// Full rounded box border.
     Rounded,
-    /// Full plain box border.
-    Plain,
     /// No border around the input area.
     None,
 }
@@ -42,21 +40,6 @@ pub enum MessageStyle {
     /// Prompt glyph (`❯ `) on user messages, unprefixed assistant prose.
     #[default]
     Prompt,
-    /// Classic text prefixes (`you> `, `thinking> `, `ox> `).
-    Prefix,
-    /// Boxed user messages with unprefixed assistant prose.
-    Box,
-}
-
-/// Visual style for tool call entries in the transcript.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolStyle {
-    /// Single-line collapsible summary with an indented gutter when expanded.
-    #[default]
-    Compact,
-    /// Bordered card presentation for tool calls.
-    Card,
 }
 
 /// Vertical spacing density between transcript entries.
@@ -144,9 +127,6 @@ pub struct TuiLayoutPatch {
     /// Override for vertical slot ordering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slots: Option<Vec<LayoutSlot>>,
-    /// Override for horizontal padding.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub padding_x: Option<u16>,
 }
 
 /// Partial override for TUI mouse input settings (`[tui.input.mouse]`).
@@ -207,9 +187,6 @@ pub struct TuiInputPatch {
     /// Override for input placeholder text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
-    /// Override for input horizontal padding.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub padding_x: Option<u16>,
     /// Override for minimum input height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_height: Option<u16>,
@@ -234,21 +211,12 @@ pub struct TuiInputPatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromePatch {
-    /// Override for transcript border visibility.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transcript_border: Option<bool>,
     /// Override for conversation message style.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_style: Option<MessageStyle>,
-    /// Override for tool call presentation style.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_style: Option<ToolStyle>,
     /// Override for transcript vertical density.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<Density>,
-    /// Override for divider rules between entries.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub show_dividers: Option<bool>,
     /// Override for live activity indicator visibility above the input box.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_indicator: Option<bool>,
@@ -312,8 +280,8 @@ pub struct TuiHintsPatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfigPatch {
-    /// Optional TUI preset name (`default`, `ascii`, `nerd`, `compact`, or discovered
-    /// `tui/<name>.toml` stem) or path to a custom preset TOML file.
+    /// Optional TUI preset name (`default`, `ascii`, `nerd`, or discovered `tui/<name>.toml` stem)
+    /// or path to a custom preset TOML file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Partial layout overrides (`[tui.layout]`).
@@ -373,7 +341,7 @@ impl TuiConfigPatch {
             self.preset = Some(preset);
         }
 
-        merge_nested!(self, overlay, layout, [slots, padding_x]);
+        merge_nested!(self, overlay, layout, [slots]);
 
         if let Some(overlay_input) = overlay.input {
             let target = self.input.get_or_insert_default();
@@ -384,14 +352,7 @@ impl TuiConfigPatch {
             self,
             overlay,
             chrome,
-            [
-                transcript_border,
-                message_style,
-                tool_style,
-                density,
-                show_dividers,
-                activity_indicator,
-            ]
+            [message_style, density, activity_indicator]
         );
 
         merge_nested!(
@@ -440,7 +401,6 @@ fn merge_input_patch(target: &mut TuiInputPatch, overlay: TuiInputPatch) {
             border,
             prompt,
             placeholder,
-            padding_x,
             min_height,
             max_height,
             chord_timeout_ms,
@@ -484,13 +444,11 @@ mod tests {
         let base_toml = indoc! {r#"
             [layout]
             slots = ["header", "transcript", "input", "statusline"]
-            padding_x = 2
 
             [input]
             border = "rounded"
             prompt = "» "
             placeholder = "Ask..."
-            padding_x = 2
             min_height = 2
             max_height = 8
             chord_timeout_ms = 600
@@ -511,23 +469,18 @@ mod tests {
             shell_inject_default = true
 
             [chrome]
-            transcript_border = true
             message_style = "prompt"
-            tool_style = "card"
             density = "normal"
-            show_dividers = true
             activity_indicator = true
         "#};
         let overlay_toml = indoc! {r##"
             [layout]
             slots = ["statusline", "transcript", "input", "hints"]
-            padding_x = 3
 
             [input]
-            border = "plain"
+            border = "none"
             prompt = "> "
             placeholder = "Type..."
-            padding_x = 0
             min_height = 1
             max_height = 4
             chord_timeout_ms = 250
@@ -548,11 +501,8 @@ mod tests {
             shell_inject_default = false
 
             [chrome]
-            transcript_border = false
-            message_style = "box"
-            tool_style = "compact"
+            message_style = "accent_bar"
             density = "compact"
-            show_dividers = false
             activity_indicator = false
         "##};
 
@@ -571,25 +521,20 @@ mod tests {
                 LayoutSlot::Hints,
             ])
         );
-        assert_eq!(layout.padding_x, Some(3));
 
         let input = base.input.expect("input patch should be present");
         assert_merged_input(&input);
 
         let chrome = base.chrome.expect("chrome patch should be present");
-        assert_eq!(chrome.transcript_border, Some(false));
-        assert_eq!(chrome.message_style, Some(MessageStyle::Box));
-        assert_eq!(chrome.tool_style, Some(ToolStyle::Compact));
+        assert_eq!(chrome.message_style, Some(MessageStyle::AccentBar));
         assert_eq!(chrome.density, Some(Density::Compact));
-        assert_eq!(chrome.show_dividers, Some(false));
         assert_eq!(chrome.activity_indicator, Some(false));
     }
 
     fn assert_merged_input(input: &TuiInputPatch) {
-        assert_eq!(input.border, Some(InputBorderStyle::Plain));
+        assert_eq!(input.border, Some(InputBorderStyle::None));
         assert_eq!(input.prompt.as_deref(), Some("> "));
         assert_eq!(input.placeholder.as_deref(), Some("Type..."));
-        assert_eq!(input.padding_x, Some(0));
         assert_eq!(input.min_height, Some(1));
         assert_eq!(input.max_height, Some(4));
         assert_eq!(input.chord_timeout_ms, Some(250));

@@ -25,7 +25,7 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
         ```"
     };
 
-    let lines = render_markdown(md, Some(("ox> ", theme.message.assistant_prefix)), &theme);
+    let lines = render_markdown(md, Some(("ox> ", theme.message.user_prefix)), &theme);
     assert_eq!(lines.len(), 5);
 
     assert_eq!(lines[0].spans[0].content, "ox> ");
@@ -150,7 +150,7 @@ fn render_markdown_styles_italic_and_strikethrough() {
 #[test]
 fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() {
     let theme = Theme::default();
-    let prefix = Some(("ox> ", theme.message.assistant_prefix));
+    let prefix = Some(("ox> ", theme.message.user_prefix));
     let cases = [
         (
             "mixed blocks with prefix",
@@ -268,14 +268,14 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     let prefixed = render_markdown_incremental(
         &mut cache,
         first,
-        Some(("ox> ", latte_theme.message.assistant_prefix)),
+        Some(("ox> ", latte_theme.message.user_prefix)),
         &latte_theme,
     );
     assert_eq!(
         prefixed,
         render_markdown(
             first,
-            Some(("ox> ", latte_theme.message.assistant_prefix)),
+            Some(("ox> ", latte_theme.message.user_prefix)),
             &latte_theme
         )
     );
@@ -291,7 +291,7 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
 #[test]
 fn render_markdown_incremental_reuses_unchanged_trailing_code_block_and_commits_on_append() {
     let theme = Theme::default();
-    let prefix = Some(("ox> ", theme.message.assistant_prefix));
+    let prefix = Some(("ox> ", theme.message.user_prefix));
     let initial = indoc! {r#"
         Intro paragraph.
 

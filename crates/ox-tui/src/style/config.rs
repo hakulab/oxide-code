@@ -8,16 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 pub use crate::style::patch::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiChromePatch,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiChromePatch,
     TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
     TuiPastePatch, TuiTriggerPatch,
 };
 
-const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd", "compact"];
+const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
 const ASCII_TUI_PRESET_TOML: &str = include_str!("../../tui/ascii.toml");
 const NERD_TUI_PRESET_TOML: &str = include_str!("../../tui/nerd.toml");
-const COMPACT_TUI_PRESET_TOML: &str = include_str!("../../tui/compact.toml");
 
 static DEFAULT_TUI_CONFIG: LazyLock<TuiConfig> = LazyLock::new(|| {
     toml::from_str(DEFAULT_TUI_PRESET_TOML)
@@ -39,19 +38,12 @@ static NERD_PRESET_PATCH: LazyLock<TuiConfigPatch> = LazyLock::new(|| {
         .expect("bundled nerd TUI preset TOML must parse and resolve cleanly")
 });
 
-static COMPACT_PRESET_PATCH: LazyLock<TuiConfigPatch> = LazyLock::new(|| {
-    load_tui_preset_from_toml(COMPACT_TUI_PRESET_TOML)
-        .expect("bundled compact TUI preset TOML must parse and resolve cleanly")
-});
-
-/// Resolved vertical layout and horizontal padding settings for the TUI.
+/// Resolved vertical layout settings for the TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiLayoutConfig {
     /// Ordered list of vertical slots to render.
     pub slots: Vec<LayoutSlot>,
-    /// Horizontal padding in terminal columns applied to borderless panes.
-    pub padding_x: u16,
 }
 
 impl Default for TuiLayoutConfig {
@@ -124,8 +116,6 @@ pub struct TuiInputConfig {
     pub prompt: String,
     /// Muted placeholder text shown when the input buffer is empty.
     pub placeholder: String,
-    /// Horizontal padding in terminal columns inside the input box.
-    pub padding_x: u16,
     /// Minimum visible content rows in the input box.
     pub min_height: u16,
     /// Maximum visible content rows in the input box.
@@ -150,16 +140,10 @@ impl Default for TuiInputConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromeConfig {
-    /// Whether to draw a border around the transcript pane.
-    pub transcript_border: bool,
     /// Visual presentation for conversation messages.
     pub message_style: MessageStyle,
-    /// Visual presentation for tool calls.
-    pub tool_style: ToolStyle,
     /// Vertical spacing density between transcript entries.
     pub density: Density,
-    /// Whether to draw horizontal divider rules between transcript entries.
-    pub show_dividers: bool,
     /// Whether to show the live activity indicator row above the input box while busy.
     pub activity_indicator: bool,
 }
@@ -290,7 +274,7 @@ impl Default for TuiHintsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
-    /// Vertical slot ordering and horizontal padding.
+    /// Vertical slot ordering.
     pub layout: TuiLayoutConfig,
     /// Prompt input box appearance and sizing.
     pub input: TuiInputConfig,
@@ -330,7 +314,6 @@ impl TuiConfig {
     pub fn apply(&mut self, patch: &TuiConfigPatch) {
         if let Some(layout) = &patch.layout {
             apply_fields!(self.layout, layout, clone: [slots]);
-            apply_fields!(self.layout, layout, copy: [padding_x]);
         }
 
         if let Some(input) = &patch.input {
@@ -341,14 +324,7 @@ impl TuiConfig {
             apply_fields!(
                 self.chrome,
                 chrome,
-                copy: [
-                    transcript_border,
-                    message_style,
-                    tool_style,
-                    density,
-                    show_dividers,
-                    activity_indicator,
-                ]
+                copy: [message_style, density, activity_indicator]
             );
         }
 
@@ -384,7 +360,7 @@ impl TuiConfig {
 }
 
 fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
-    apply_fields!(target, patch, copy: [border, padding_x, min_height, max_height]);
+    apply_fields!(target, patch, copy: [border, min_height, max_height]);
     apply_fields!(target, patch, clone: [prompt, placeholder]);
     if let Some(chord_timeout_ms) = patch.chord_timeout_ms {
         target.chord_timeout_ms = chord_timeout_ms.max(50);
@@ -454,7 +430,6 @@ pub fn load_builtin_tui_preset(name: &str) -> Option<TuiConfigPatch> {
         "default" => &*DEFAULT_PRESET_PATCH,
         "ascii" => &*ASCII_PRESET_PATCH,
         "nerd" => &*NERD_PRESET_PATCH,
-        "compact" => &*COMPACT_PRESET_PATCH,
         _ => return None,
     };
     Some(cached.clone())

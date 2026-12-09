@@ -14,8 +14,7 @@ use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
-    GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, ToolStyle, TuiConfig,
-    load_builtin_tui_preset,
+    GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiConfig, load_builtin_tui_preset,
 };
 
 fn preset_config(name: &str) -> TuiConfig {
@@ -108,32 +107,29 @@ fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
 #[test]
 fn render_input_border_styles_and_cursor_positioning() {
     let cases = [
-        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 1, 3, 12),
-        ("rounded", InputBorderStyle::Rounded, "» ", 2, 6, 12),
-        ("plain", InputBorderStyle::Plain, "> ", 1, 5, 12),
-        ("none", InputBorderStyle::None, "$ ", 2, 4, 13),
+        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 2, 12),
+        ("rounded", InputBorderStyle::Rounded, "» ", 4, 12),
+        ("none", InputBorderStyle::None, "$ ", 2, 13),
     ];
 
-    let sections =
-        cases
-            .into_iter()
-            .map(|(name, border, prompt, padding_x, base_x, expected_y)| {
-                let mut cfg = TuiConfig::default();
-                cfg.input.border = border;
-                cfg.input.prompt = prompt.to_owned();
-                cfg.input.padding_x = padding_x;
+    let sections = cases
+        .into_iter()
+        .map(|(name, border, prompt, base_x, expected_y)| {
+            let mut cfg = TuiConfig::default();
+            cfg.input.border = border;
+            cfg.input.prompt = prompt.to_owned();
 
-                let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-                app.handle_key(key('a'));
-                app.handle_key(shift(KeyCode::Enter));
-                type_text(&mut app, "bc");
+            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            app.handle_key(key('a'));
+            app.handle_key(shift(KeyCode::Enter));
+            type_text(&mut app, "bc");
 
-                let (screen, cursor) = render_snapshot_with_cursor(&app, 60, 14);
+            let (screen, cursor) = render_snapshot_with_cursor(&app, 60, 14);
 
-                assert_eq!(cursor.x, base_x + 2, "{name}");
-                assert_eq!(cursor.y, expected_y, "{name}");
-                (name, screen)
-            });
+            assert_eq!(cursor.x, base_x + 2, "{name}");
+            assert_eq!(cursor.y, expected_y, "{name}");
+            (name, screen)
+        });
 
     assert_snapshot!(render_snapshot_matrix(sections));
 }
@@ -210,7 +206,6 @@ fn render_subagent_strip_appears_above_input_only_when_active() {
 fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     let mut cfg = TuiConfig::default();
     cfg.input.prompt = "> ".to_owned();
-    cfg.input.padding_x = 0;
     cfg.input.border = InputBorderStyle::TopBottom;
     cfg.input.min_height = 1;
     cfg.input.max_height = 5;
@@ -241,10 +236,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
 
 #[test]
 fn ascii_preset_renders_only_seven_bit_ascii_characters() {
-    let mut cfg = preset_config("ascii");
-    cfg.chrome.show_dividers = true;
-    cfg.chrome.tool_style = ToolStyle::Card;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("ascii"));
 
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -391,19 +383,11 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
 }
 
 #[test]
-fn render_records_transcript_viewport_height_for_borderless_and_bordered_configs() {
-    let borderless_app = App::new("gemini-4-hydrogen");
-    assert_eq!(borderless_app.viewport_height(), 0);
-    _ = render_to_string(&borderless_app, 80, 20);
-    let borderless_height = borderless_app.viewport_height();
-    assert!(borderless_height > 2);
-
-    let mut bordered_cfg = TuiConfig::default();
-    bordered_cfg.chrome.transcript_border = true;
-    let bordered_app = App::new("gemini-4-hydrogen").with_tui_config(bordered_cfg);
-    assert_eq!(bordered_app.viewport_height(), 0);
-    _ = render_to_string(&bordered_app, 80, 20);
-    assert_eq!(bordered_app.viewport_height(), borderless_height - 2);
+fn render_records_transcript_viewport_height() {
+    let app = App::new("gemini-4-hydrogen");
+    assert_eq!(app.viewport_height(), 0);
+    _ = render_to_string(&app, 80, 20);
+    assert!(app.viewport_height() > 2);
 }
 
 #[test]

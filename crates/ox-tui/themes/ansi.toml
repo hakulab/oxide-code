@@ -28,10 +28,6 @@ italic = true
 dim = true
 italic = true
 
-[message.assistant_prefix]
-fg = "green"
-bold = true
-
 [message.assistant_body]
 fg = "reset"
 

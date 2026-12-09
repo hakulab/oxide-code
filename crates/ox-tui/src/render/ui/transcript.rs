@@ -6,15 +6,14 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, inset_horizontal};
 use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
-use crate::style::config::{Density, MessageStyle, ToolStyle, TuiConfig};
+use crate::style::config::{Density, MessageStyle, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 #[derive(Clone, Copy)]
@@ -41,20 +40,14 @@ struct ToolBody<'a> {
     summary_style: Style,
 }
 
-struct ToolHeader {
-    marker: Span<'static>,
-    title: Span<'static>,
-}
-
 struct RawEntrySpan {
     raw_range: Range<usize>,
     target: HitTarget,
 }
 
+#[derive(Clone, Copy)]
 struct PreparedTranscript<'a> {
-    render_area: Rect,
-    content_rect: Rect,
-    block: Option<Block<'static>>,
+    area: Rect,
     inner_height: usize,
     ctx: TranscriptCtx<'a>,
 }
@@ -180,23 +173,12 @@ fn prepare_transcript_frame<'a>(
     area: Rect,
 ) -> PreparedTranscript<'a> {
     let ascii = config.glyphs.is_ascii();
-    let (render_area, content_rect, block) = if config.chrome.transcript_border {
-        let block = bordered_block(Borders::ALL, true, ctx.theme.chrome.border, ascii, 1);
-        let inner = block.inner(area);
-        (area, inner, Some(block))
-    } else {
-        let inset = inset_horizontal(area, config.layout.padding_x);
-        (inset, inset, None)
-    };
-
-    let inner_width = content_rect.width;
-    let viewport_height = content_rect.height;
+    let inner_width = area.width;
+    let viewport_height = area.height;
     app.set_viewport_height(viewport_height);
 
     PreparedTranscript {
-        render_area,
-        content_rect,
-        block,
+        area,
         inner_height: usize::from(viewport_height),
         ctx: TranscriptCtx {
             render: ctx,
@@ -238,15 +220,12 @@ fn finish_transcript_render(
         raw_to_wrapped,
         start,
         prepared.inner_height,
-        prepared.content_rect,
+        prepared.area,
         hits,
     );
 
-    let mut widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    if let Some(block) = prepared.block {
-        widget = widget.block(block);
-    }
-    frame.render_widget(widget, prepared.render_area);
+    let widget = Paragraph::new(lines).scroll((scroll_y, 0));
+    frame.render_widget(widget, prepared.area);
 }
 
 fn record_visible_entry_hits(
@@ -407,14 +386,6 @@ fn push_hidden_turns_banner(
 }
 
 fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) {
-    if ctx.config.chrome.show_dividers {
-        let rule_len = usize::from(ctx.inner_width).clamp(1, 80);
-        let rule = if ctx.ascii { "-" } else { "─" };
-        lines.push(Line::from(Span::styled(
-            rule.repeat(rule_len),
-            ctx.render.theme.chrome.border,
-        )));
-    }
     match ctx.config.chrome.density {
         Density::Compact => {}
         Density::Normal => lines.push(Line::default()),
@@ -449,21 +420,6 @@ fn render_user_entry(
             let continuation = " ".repeat(input_prompt.width());
             push_wrapped_lines(out, input_prompt, Some(&continuation), text, wrap_style);
         }
-
-        MessageStyle::Prefix => {
-            push_wrapped_lines(out, "you> ", None, text, wrap_style);
-        }
-
-        MessageStyle::Box => {
-            let (top, side, bottom) = if ctx.ascii {
-                ("+---", "| ", "+---")
-            } else {
-                ("╭───", "│ ", "╰───")
-            };
-            out.push(Line::from(Span::styled(top, prefix_style)));
-            push_wrapped_lines(out, side, Some(side), text, wrap_style);
-            out.push(Line::from(Span::styled(bottom, prefix_style)));
-        }
     }
 }
 
@@ -481,29 +437,16 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
     let rendered = collapsed.as_deref().unwrap_or(trimmed);
 
     let theme = ctx.render.theme;
-    match ctx.config.chrome.message_style {
-        MessageStyle::Prefix => {
-            let wrap_style = LineWrapStyle {
-                prefix: theme.message.thinking_prefix,
-                body: theme.message.thinking_body,
-                width: ctx.inner_width,
-            };
-            push_wrapped_lines(out, "thinking> ", None, rendered, wrap_style);
-        }
-
-        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
-            let wrap_style = LineWrapStyle {
-                prefix: theme
-                    .message
-                    .thinking_prefix
-                    .remove_modifier(Modifier::ITALIC),
-                body: theme.message.thinking_body,
-                width: ctx.inner_width,
-            };
-            let gutter = ctx.config.glyphs.accent_bar.as_str();
-            push_wrapped_lines(out, gutter, Some(gutter), rendered, wrap_style);
-        }
-    }
+    let wrap_style = LineWrapStyle {
+        prefix: theme
+            .message
+            .thinking_prefix
+            .remove_modifier(Modifier::ITALIC),
+        body: theme.message.thinking_body,
+        width: ctx.inner_width,
+    };
+    let gutter = ctx.config.glyphs.accent_bar.as_str();
+    push_wrapped_lines(out, gutter, Some(gutter), rendered, wrap_style);
 }
 
 fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<String> {
@@ -536,14 +479,10 @@ fn render_assistant_entry(
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
-    let first_prefix = match ctx.config.chrome.message_style {
-        MessageStyle::Prefix => Some(("ox> ", ctx.render.theme.message.assistant_prefix)),
-        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => None,
-    };
     out.extend(render_markdown_incremental_with_options(
         cache,
         text,
-        first_prefix,
+        None,
         ctx.render.theme,
         Some(ctx.inner_width),
         ctx.ascii,
@@ -587,113 +526,37 @@ fn render_tool_call(
             }),
         ),
     };
-    let header = ToolHeader {
-        marker: Span::styled(format!("{marker}  "), theme.chrome.muted),
-        title: Span::styled(format!("{icon} {name}"), header_style),
-    };
+    let marker_span = Span::styled(format!("{marker}  "), theme.chrome.muted);
+    let title_span = Span::styled(format!("{icon} {name}"), header_style);
 
-    match ctx.config.chrome.tool_style {
-        ToolStyle::Compact => {
-            render_tool_call_compact(out, header, arguments, body, ctx);
-        }
-        ToolStyle::Card => {
-            render_tool_call_card(out, header, arguments, body, ctx);
-        }
-    }
-}
-
-fn render_tool_call_compact(
-    out: &mut Vec<Line<'static>>,
-    header: ToolHeader,
-    arguments: &str,
-    body: Option<ToolBody<'_>>,
-    ctx: TranscriptCtx<'_>,
-) {
     if let Some(body) = body
         && !ctx.render.expanded
     {
         let summary = first_line_preview(body.text);
         out.push(Line::from(vec![
-            header.marker,
-            header.title,
+            marker_span,
+            title_span,
             Span::styled(format!("  {summary}"), body.summary_style),
         ]));
         return;
     }
 
-    out.push(Line::from(vec![header.marker, header.title]));
+    out.push(Line::from(vec![marker_span, title_span]));
     if ctx.render.expanded {
         let prefix = if ctx.ascii { "  | " } else { "  │ " };
         let body_style = ctx.render.theme.tool.body;
         if !arguments.is_empty() {
-            push_tool_body(out, prefix, body_style, "args", arguments, body_style);
+            push_tool_body(out, prefix, "args", arguments, body_style);
         }
         if let Some(body) = body {
-            push_tool_body(
-                out,
-                prefix,
-                body.body_style,
-                body.label,
-                body.text,
-                body.body_style,
-            );
+            push_tool_body(out, prefix, body.label, body.text, body.body_style);
         }
     }
-}
-
-fn render_tool_call_card(
-    out: &mut Vec<Line<'static>>,
-    header: ToolHeader,
-    arguments: &str,
-    body: Option<ToolBody<'_>>,
-    ctx: TranscriptCtx<'_>,
-) {
-    let border_style = ctx.render.theme.chrome.border;
-    let (top, side, bottom) = if ctx.ascii {
-        ("+- ", "| ", "+---")
-    } else {
-        ("╭─ ", "│ ", "╰───")
-    };
-    out.push(Line::from(vec![
-        Span::styled(top, border_style),
-        header.marker,
-        header.title,
-    ]));
-    if ctx.render.expanded {
-        if !arguments.is_empty() {
-            push_tool_body(
-                out,
-                side,
-                border_style,
-                "args",
-                arguments,
-                ctx.render.theme.tool.body,
-            );
-        }
-        if let Some(body) = body {
-            push_tool_body(
-                out,
-                side,
-                border_style,
-                body.label,
-                body.text,
-                body.body_style,
-            );
-        }
-    } else if let Some(body) = body {
-        let summary = first_line_preview(body.text);
-        out.push(Line::from(vec![
-            Span::styled(side, border_style),
-            Span::styled(summary, body.summary_style),
-        ]));
-    }
-    out.push(Line::from(Span::styled(bottom, border_style)));
 }
 
 fn push_tool_body(
     out: &mut Vec<Line<'static>>,
     prefix: &'static str,
-    prefix_style: Style,
     label: &str,
     text: &str,
     body_style: Style,
@@ -701,12 +564,12 @@ fn push_tool_body(
     let mut lines = text.split('\n');
     let first = lines.next().unwrap_or_default();
     out.push(Line::from(vec![
-        Span::styled(prefix, prefix_style),
+        Span::styled(prefix, body_style),
         Span::styled(format!("{label}: {first}"), body_style),
     ]));
     for rest in lines {
         out.push(Line::from(vec![
-            Span::styled(prefix, prefix_style),
+            Span::styled(prefix, body_style),
             Span::styled(rest.to_owned(), body_style),
         ]));
     }
@@ -721,16 +584,7 @@ fn first_line_preview(text: &str) -> String {
 }
 
 fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
-    let prefix = match ctx.config.chrome.message_style {
-        MessageStyle::Prefix => "[system] ",
-        MessageStyle::AccentBar | MessageStyle::Prompt | MessageStyle::Box => {
-            if ctx.ascii {
-                "* "
-            } else {
-                "· "
-            }
-        }
-    };
+    let prefix = if ctx.ascii { "* " } else { "· " };
     let style = ctx.render.theme.message.system;
     let wrap_style = LineWrapStyle {
         prefix: style,

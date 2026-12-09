@@ -10,9 +10,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
-use super::{
-    bordered_block, inset_horizontal, list_item_prefix, search_icon_prefix, visible_window,
-};
+use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
@@ -95,9 +93,8 @@ fn render_horizontal_divider(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner = inset_horizontal(area, view.config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
-    if inner_width == 0 || inner.height == 0 {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
         return;
     }
 
@@ -112,21 +109,21 @@ fn render_horizontal_divider(
     };
 
     let split_col = junction_x
-        .filter(|&x| x >= inner.x && x < inner.x.saturating_add(inner.width))
-        .map(|x| usize::from(x - inner.x));
+        .filter(|&x| x >= area.x && x < area.x.saturating_add(area.width))
+        .map(|x| usize::from(x - area.x));
 
     let text: String = if let Some(col) = split_col {
-        let mut s = String::with_capacity(inner_width * rule.len_utf8());
+        let mut s = String::with_capacity(width * rule.len_utf8());
         for _ in 0..col {
             s.push(rule);
         }
         s.push(junction);
-        for _ in (col + 1)..inner_width {
+        for _ in (col + 1)..width {
             s.push(rule);
         }
         s
     } else {
-        std::iter::repeat_n(rule, inner_width).collect()
+        std::iter::repeat_n(rule, width).collect()
     };
 
     frame.render_widget(
@@ -134,7 +131,7 @@ fn render_horizontal_divider(
             text,
             view.render.theme.chrome.border,
         ))),
-        inner,
+        area,
     );
 }
 
@@ -145,8 +142,7 @@ fn render_search_bar(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let inner = inset_horizontal(area, view.config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let inner_width = usize::from(area.width);
     if inner_width == 0 {
         return;
     }
@@ -176,7 +172,7 @@ fn render_search_bar(
         icon_prefix.width() + full_query.width() + 2 + scope_badge.width() + count_text.width();
     if full_width <= inner_width {
         push_scope_badge_hit(
-            inner,
+            area,
             icon_prefix.width() + full_query.width() + 2,
             scope_badge,
             hits,
@@ -188,7 +184,7 @@ fn render_search_bar(
             Span::styled(scope_badge, view.render.theme.overlay.selected),
             Span::styled(count_text, view.render.theme.chrome.muted),
         ];
-        frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
 
@@ -199,7 +195,7 @@ fn render_search_bar(
                 truncate_to_width(&view.config.glyphs.search, inner_width, ascii),
                 view.render.theme.overlay.title,
             ))),
-            inner,
+            area,
         );
         return;
     }
@@ -216,7 +212,7 @@ fn render_search_bar(
     if badge_and_count_w + 4 <= after_icon {
         let query_budget = after_icon - badge_and_count_w;
         let fitted_query = truncate_to_width(short_query, query_budget, ascii);
-        push_scope_badge_hit(inner, icon_w + fitted_query.width() + 2, scope_badge, hits);
+        push_scope_badge_hit(area, icon_w + fitted_query.width() + 2, scope_badge, hits);
         spans.push(Span::styled(fitted_query, query_style));
         spans.push(Span::styled("  ", view.render.theme.chrome.muted));
         spans.push(Span::styled(
@@ -238,7 +234,7 @@ fn render_search_bar(
         ));
     }
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
@@ -263,10 +259,9 @@ fn render_session_list(
     hits: &mut HitMap,
 ) {
     hits.push(area, HitTarget::ResumeListPane);
-    let inner = inset_horizontal(area, view.config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let inner_width = usize::from(area.width);
     let ascii = view.config.glyphs.is_ascii();
-    let max_rows = (usize::from(inner.height) / 2).max(1);
+    let max_rows = (usize::from(area.height) / 2).max(1);
     view.state.list_page_size.set(max_rows);
     if filtered.is_empty() {
         let mut lines = vec![Line::from(Span::styled(
@@ -279,7 +274,7 @@ fn render_session_list(
                 view.render.theme.chrome.muted,
             )));
         }
-        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(Paragraph::new(lines), area);
         return;
     }
 
@@ -318,14 +313,14 @@ fn render_session_list(
             view.render.theme.chrome.muted,
         )));
 
-        let row_y = inner
+        let row_y = area
             .y
             .saturating_add(u16::try_from(offset.saturating_mul(2)).unwrap_or(u16::MAX));
-        let row_rect = Rect::new(inner.x, row_y, inner.width, 2).intersection(inner);
+        let row_rect = Rect::new(area.x, row_y, area.width, 2).intersection(area);
         hits.push(row_rect, HitTarget::ResumeSessionRow(idx));
     }
 
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn build_session_title_line(
@@ -412,7 +407,7 @@ fn render_preview_pane(
         frame.render_widget(block, area);
         inner
     } else {
-        inset_horizontal(area, view.config.layout.padding_x)
+        area
     };
 
     let Some(session) = selected else {
@@ -473,12 +468,11 @@ fn render_resume_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let inner = inset_horizontal(area, view.config.layout.padding_x);
-    let inner_width = usize::from(inner.width);
+    let width = usize::from(area.width);
     let ascii = view.config.glyphs.is_ascii();
 
     if let Some(id) = &view.state.confirm_delete {
-        render_resume_delete_prompt(view, id, frame, inner, hits);
+        render_resume_delete_prompt(view, id, frame, area, hits);
         return;
     }
 
@@ -488,14 +482,14 @@ fn render_resume_footer(
         let sep = hint_separator(ascii);
         let suffix = format!("  (Enter save{sep}Esc cancel)");
         let full_w = prefix.width() + draft_text.width() + suffix.width();
-        let line = if full_w <= inner_width {
+        let line = if full_w <= width {
             Line::from(vec![
                 Span::styled(prefix, view.render.theme.overlay.title),
                 Span::styled(draft_text, view.render.theme.overlay.selected),
                 Span::styled(suffix, view.render.theme.chrome.muted),
             ])
-        } else if prefix.width() < inner_width {
-            let rem = inner_width - prefix.width();
+        } else if prefix.width() < width {
+            let rem = width - prefix.width();
             Line::from(vec![
                 Span::styled(prefix, view.render.theme.overlay.title),
                 Span::styled(
@@ -505,20 +499,20 @@ fn render_resume_footer(
             ])
         } else {
             Line::from(Span::styled(
-                truncate_to_width(prefix, inner_width, ascii),
+                truncate_to_width(prefix, width, ascii),
                 view.render.theme.overlay.title,
             ))
         };
-        frame.render_widget(Paragraph::new(line), inner);
+        frame.render_widget(Paragraph::new(line), area);
         return;
     }
 
     if let Some(notice) = &view.state.notice {
         let line = Line::from(Span::styled(
-            truncate_to_width(notice, inner_width, ascii),
+            truncate_to_width(notice, width, ascii),
             view.render.theme.overlay.selected,
         ));
-        frame.render_widget(Paragraph::new(line), inner);
+        frame.render_widget(Paragraph::new(line), area);
         return;
     }
 
@@ -564,7 +558,7 @@ fn render_resume_footer(
         view.render.theme.chrome.muted,
         ascii,
         frame,
-        inner,
+        area,
         hits,
     );
 }

@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, inset_horizontal, visible_window};
+use super::{bordered_block, visible_window};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -37,7 +37,7 @@ pub(super) fn render_completion_popup(
     hits.push(area, HitTarget::CompletionPopup);
     let ascii = config.glyphs.is_ascii();
     let block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
-    let inner = inset_horizontal(block.inner(area), config.layout.padding_x);
+    let inner = block.inner(area);
     frame.render_widget(block, area);
     let range = visible_window(
         trigger.candidates.len(),

@@ -502,7 +502,7 @@ mod tests {
     async fn resolve_tui_preset_loads_builtin_discovered_stem_file_and_rejects_invalid() {
         assert_eq!(resolve_tui_preset(None).expect("none preset"), None);
 
-        for name in ["default", "ascii", "nerd", "compact"] {
+        for name in ["default", "ascii", "nerd"] {
             let patch = resolve_tui_preset(Some(name))
                 .expect("built-in preset")
                 .expect("built-in preset patch");

@@ -67,7 +67,7 @@ macro_rules! impl_theme_apply {
 /// Window chrome, borders, muted labels, and status bar styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChromeTheme {
-    /// Border style for panes and cards.
+    /// Border style for unfocused panes and dividers.
     pub border: Style,
     /// Focused border style for active input or overlay panes.
     pub border_focused: Style,
@@ -96,8 +96,6 @@ pub struct MessageTheme {
     pub thinking_prefix: Style,
     /// Body text for model reasoning.
     pub thinking_body: Style,
-    /// Prefix label for assistant responses.
-    pub assistant_prefix: Style,
     /// Body text for assistant responses.
     pub assistant_body: Style,
     /// System notice or harness error text.
@@ -114,7 +112,6 @@ impl_theme_apply!(
         user_body,
         thinking_prefix,
         thinking_body,
-        assistant_prefix,
         assistant_body,
         system,
     ]
@@ -417,8 +414,6 @@ pub struct MessageThemePatch {
     pub thinking_prefix: Option<StyleSpec>,
     /// Thinking body style override.
     pub thinking_body: Option<StyleSpec>,
-    /// Assistant prefix style override.
-    pub assistant_prefix: Option<StyleSpec>,
     /// Assistant body style override.
     pub assistant_body: Option<StyleSpec>,
     /// System notice style override.

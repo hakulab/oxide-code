@@ -270,7 +270,7 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
 
             [tui.chrome]
             density = "compact"
-            show_dividers = true
+            activity_indicator = true
         "#},
     )
     .unwrap();
@@ -288,7 +288,7 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
             slots = ["transcript", "input"]
 
             [tui.chrome]
-            show_dividers = false
+            activity_indicator = false
         "#},
     )
     .unwrap();
@@ -326,7 +326,7 @@ fn statusline_and_tui_tables_deep_merge_across_layers() {
         Some(&toml::Value::String("compact".into()))
     );
     assert_eq!(
-        chrome.get("show_dividers"),
+        chrome.get("activity_indicator"),
         Some(&toml::Value::Boolean(false))
     );
 }

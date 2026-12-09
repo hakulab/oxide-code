@@ -13,7 +13,6 @@ use super::{key, render_buffer, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
-use crate::style::config::{ToolStyle, TuiConfig};
 use crate::test_support::buffer_text;
 
 fn resume_state(app: &App) -> &ResumeState {
@@ -769,23 +768,10 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
 
 #[test]
 fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_line_thinking() {
-    let cases = [
-        (
-            "compact-borderless-bottom",
-            ToolStyle::Compact,
-            false,
-            false,
-        ),
-        ("card-borderless-bottom", ToolStyle::Card, false, false),
-        ("compact-bordered-scrolled", ToolStyle::Compact, true, true),
-        ("card-bordered-scrolled", ToolStyle::Card, true, true),
-    ];
+    let cases = [("bottom", false), ("scrolled", true)];
 
-    for (label, tool_style, bordered, scrolled) in cases {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.tool_style = tool_style;
-        cfg.chrome.transcript_border = bordered;
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    for (label, scrolled) in cases {
+        let mut app = App::new("gemini-4-hydrogen");
 
         app.submit_user_message("start".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("single line thought".into()));

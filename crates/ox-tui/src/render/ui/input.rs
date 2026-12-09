@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{bordered_block, inset_horizontal};
+use super::bordered_block;
 use crate::app::{App, PendingAttachment};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
@@ -58,7 +58,7 @@ pub(super) fn compute_input_height(
     ))
     .unwrap_or(0);
     let border_rows = match cfg.border {
-        InputBorderStyle::TopBottom | InputBorderStyle::Rounded | InputBorderStyle::Plain => 2,
+        InputBorderStyle::TopBottom | InputBorderStyle::Rounded => 2,
         InputBorderStyle::None => 0,
     };
     content_lines
@@ -68,12 +68,10 @@ pub(super) fn compute_input_height(
 
 fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     let border_chrome = match cfg.border {
-        InputBorderStyle::Rounded | InputBorderStyle::Plain => 4,
+        InputBorderStyle::Rounded => 4,
         InputBorderStyle::TopBottom | InputBorderStyle::None => 0,
     };
-    let inner_width = area_width.saturating_sub(border_chrome);
-    let pad = cfg.padding_x.min(inner_width / 2);
-    usize::from(inner_width.saturating_sub(pad.saturating_mul(2)))
+    usize::from(area_width.saturating_sub(border_chrome))
 }
 
 fn attachment_chip_rows(
@@ -106,9 +104,7 @@ pub(super) fn render_input(
         ctx.theme.chrome.border
     };
 
-    let inner = render_input_border(cfg.border, border_style, ascii, frame, area);
-
-    let content_area = inset_horizontal(inner, cfg.padding_x);
+    let content_area = render_input_border(cfg.border, border_style, ascii, frame, area);
     let prompt_style = if focused {
         ctx.theme.message.user_prefix
     } else {
@@ -159,7 +155,6 @@ fn render_input_border(
             0,
         ),
         InputBorderStyle::Rounded => bordered_block(Borders::ALL, true, border_style, ascii, 1),
-        InputBorderStyle::Plain => bordered_block(Borders::ALL, false, border_style, ascii, 1),
         InputBorderStyle::None => return area,
     };
     let inner = block.inner(area);

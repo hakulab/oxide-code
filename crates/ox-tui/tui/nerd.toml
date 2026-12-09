@@ -1,7 +1,6 @@
 # Nerd Font glyph preset for patched terminal fonts.
 
 [glyphs]
-accent_bar = "▎ "
 tool_collapsed = "\uf196"
 tool_expanded = "\uf147"
 tool_ok = "\uf00c"
