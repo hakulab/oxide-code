@@ -104,6 +104,11 @@ impl FrameRecorder {
     }
 
     fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
+        assert_eq!(
+            total_ms % SPINNER_FRAME_MS,
+            0,
+            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
+        );
         let mut remaining = total_ms;
         while remaining > 0 {
             let step = remaining.min(SPINNER_FRAME_MS);
@@ -157,6 +162,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         recorder,
         "",
         "Fix timeout handling in @crates/ox-core/",
+        None,
     );
 
     // Open the `@` file trigger popup on the first match.
@@ -181,14 +187,13 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 650);
 
-    // Accept the file path and type the rest of the prompt.
+    // Accept the file path, finish typing the prompt, and hold before submit.
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
     recorder.capture(app, 240);
 
-    type_input(app, recorder, completed, " and add a test");
-    recorder.capture(app, 650);
+    type_input(app, recorder, completed, " and add a test", Some(650));
 }
 
 fn record_scene_3_skill_and_tools(
@@ -202,11 +207,22 @@ fn record_scene_3_skill_and_tools(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
         Vec::new(),
     );
+    recorder.capture_animated(app, 600, elapsed_ms);
+
     app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "Touching a Rust source file, loading the `rust` skill first, then inspecting plugin.rs."
-            .to_owned(),
+        "Touching a Rust source file, ".to_owned(),
     ));
-    recorder.capture_animated(app, 1300, elapsed_ms);
+    recorder.capture_animated(app, 240, elapsed_ms);
+
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "loading the `rust` skill first, ".to_owned(),
+    ));
+    recorder.capture_animated(app, 240, elapsed_ms);
+
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "then inspecting plugin.rs.".to_owned(),
+    ));
+    recorder.capture_animated(app, 720, elapsed_ms);
 
     // Auto-load the `rust` skill before inspecting the Rust source file.
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -214,9 +230,8 @@ fn record_scene_3_skill_and_tools(
         name: "load_skill".to_owned(),
         arguments: json!({ "name": "rust" }),
     });
-    recorder.capture_animated(app, 1500, elapsed_ms);
+    recorder.capture_animated(app, 960, elapsed_ms);
 
-    // Finish skill load and read `crates/ox-core/src/plugin.rs`.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_1".to_owned(),
         name: "load_skill".to_owned(),
@@ -225,40 +240,47 @@ fn record_scene_3_skill_and_tools(
                 .to_owned(),
         is_error: false,
     });
+    recorder.capture_animated(app, 360, elapsed_ms);
+
+    // Read `crates/ox-core/src/plugin.rs`.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_2".to_owned(),
         name: "read".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
     });
-    recorder.capture_animated(app, 1600, elapsed_ms);
+    recorder.capture_animated(app, 960, elapsed_ms);
 
-    // Edit `crates/ox-core/src/plugin.rs` to add timeout handling.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_2".to_owned(),
         name: "read".to_owned(),
         content: "84: let resp = transport.request(req).await?;".to_owned(),
         is_error: false,
     });
+    recorder.capture_animated(app, 480, elapsed_ms);
+
+    // Edit `crates/ox-core/src/plugin.rs` to add timeout handling.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_3".to_owned(),
         name: "edit".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
     });
-    recorder.capture_animated(app, 1500, elapsed_ms);
+    recorder.capture_animated(app, 1080, elapsed_ms);
 
-    // Run the targeted `cargo test` check.
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_3".to_owned(),
         name: "edit".to_owned(),
         content: "Updated crates/ox-core/src/plugin.rs (+12 -3)".to_owned(),
         is_error: false,
     });
+    recorder.capture_animated(app, 480, elapsed_ms);
+
+    // Run the targeted `cargo test` check.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_4".to_owned(),
         name: "bash".to_owned(),
         arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
     });
-    recorder.capture_animated(app, 1600, elapsed_ms);
+    recorder.capture_animated(app, 1440, elapsed_ms);
 
     // Hold on the passing test output.
     app.apply_agent_event(AgentEvent::ToolResult {
@@ -269,7 +291,7 @@ fn record_scene_3_skill_and_tools(
                 .to_owned(),
         is_error: false,
     });
-    recorder.capture_animated(app, 1800, elapsed_ms);
+    recorder.capture_animated(app, 1200, elapsed_ms);
 }
 
 fn record_scene_4_summary_and_command(
@@ -287,7 +309,7 @@ fn record_scene_4_summary_and_command(
         "- Wrapped plugin RPC requests in `tokio::time::timeout` and mapped `Elapsed` to `PluginError::Timeout`.\n\n"
             .to_owned(),
     ));
-    recorder.capture_animated(app, 280, elapsed_ms);
+    recorder.capture_animated(app, 240, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -300,12 +322,14 @@ fn record_scene_4_summary_and_command(
         "}
         .to_owned(),
     ));
-    recorder.capture_animated(app, 320, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Added `plugin::tests::timeout_returns_error`, and `cargo test -p ox-core` passes.\n"
             .to_owned(),
     ));
+    recorder.capture_animated(app, 120, elapsed_ms);
+
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 64_000,
         output_tokens: 380,
@@ -319,7 +343,7 @@ fn record_scene_4_summary_and_command(
         turns: 1,
         messages,
     });
-    recorder.capture(app, 2800);
+    recorder.capture(app, 2600);
 
     // Type `/s` and open slash-command completion.
     app.set_input("/".to_owned());
@@ -334,12 +358,12 @@ fn record_scene_4_summary_and_command(
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1400);
+    recorder.capture(app, 1100);
 
     // Accept `/stats` from the completion popup.
     app.set_active_trigger(None);
     app.set_input("/stats".to_owned());
-    recorder.capture(app, 500);
+    recorder.capture(app, 450);
 
     // Execute `/stats` to render the session usage table.
     app.set_input(String::new());
@@ -360,15 +384,27 @@ fn record_scene_4_summary_and_command(
         | --- | --- | --- | --- | --- | --- |
         | `claude-opus-5-5` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
     "});
-    recorder.capture(app, 3800);
+    recorder.capture(app, 3600);
 }
 
-fn type_input(app: &mut App, recorder: &mut FrameRecorder, prefix: &str, text: &str) {
+fn type_input(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    prefix: &str,
+    text: &str,
+    final_delay_ms: Option<u32>,
+) {
     let mut current = prefix.to_owned();
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
         current.push(ch);
         app.set_input(current.clone());
-        recorder.capture(app, keystroke_delay_ms(ch));
+        let delay_ms = if chars.peek().is_none() {
+            final_delay_ms.unwrap_or_else(|| keystroke_delay_ms(ch))
+        } else {
+            keystroke_delay_ms(ch)
+        };
+        recorder.capture(app, delay_ms);
     }
 }
 
