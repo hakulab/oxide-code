@@ -433,7 +433,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::PathBuf;
 
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_tui::Theme;
@@ -1143,7 +1143,11 @@ mod tests {
             model = "gemini-4-hydrogen"
         "#};
 
-        let blank_preset = format!("{base}\n[tui]\npreset = \"   \"\n");
+        let blank_preset = formatdoc! {r#"
+            {base}
+            [tui]
+            preset = "   "
+        "#};
         let runtime = resolve_provider_from_toml(&blank_preset, ProviderLookup::default())
             .await
             .expect("blank tui preset should be ignored");
@@ -1152,15 +1156,24 @@ mod tests {
         let invalid_tables = [
             (
                 "invalid `[tui]` configuration",
-                "[tui]\nunknown_field = true\n",
+                indoc! {"
+                    [tui]
+                    unknown_field = true
+                "},
             ),
             (
                 "invalid `[statusline]` configuration",
-                "[statusline]\nenabled = \"yes\"\n",
+                indoc! {r#"
+                    [statusline]
+                    enabled = "yes"
+                "#},
             ),
             (
                 "invalid `[keybindings]` configuration",
-                "[keybindings]\nquit = 123\n",
+                indoc! {"
+                    [keybindings]
+                    quit = 123
+                "},
             ),
         ];
 

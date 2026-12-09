@@ -1,8 +1,10 @@
 //! Shared helpers for offline `ox` CLI integration tests.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use indoc::formatdoc;
+use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 /// Path to the compiled `ox` binary under test.
@@ -32,27 +34,55 @@ pub fn write_anthropic_config(dir: &Path, base_url: &str, extra_toml: &str) -> P
 
 /// Builds a canned Anthropic SSE response streaming a single text block.
 pub fn anthropic_text_sse(text: &str) -> String {
-    let text_json = serde_json::to_string(text).expect("serialize text");
-    formatdoc! {r#"
-        event: message_start
-        data: {{"type":"message_start","message":{{"usage":{{"input_tokens":10}}}}}}
+    sse_events(&[
+        (
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": 10 } },
+            }),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": { "type": "text", "text": "" },
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": text },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": "end_turn" },
+                "usage": { "output_tokens": 5 },
+            }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
+}
 
-        event: content_block_start
-        data: {{"type":"content_block_start","index":0,"content_block":{{"type":"text","text":""}}}}
-
-        event: content_block_delta
-        data: {{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{text_json}}}}}
-
-        event: content_block_stop
-        data: {{"type":"content_block_stop","index":0}}
-
-        event: message_delta
-        data: {{"type":"message_delta","delta":{{"stop_reason":"end_turn"}},"usage":{{"output_tokens":5}}}}
-
-        event: message_stop
-        data: {{"type":"message_stop"}}
-
-    "#}
+/// Formats a sequence of `(event, data)` pairs as an SSE body.
+pub fn sse_events(events: &[(&str, Value)]) -> String {
+    let mut body = String::new();
+    for (event, data) in events {
+        _ = writeln!(body, "event: {event}");
+        _ = writeln!(body, "data: {data}");
+        body.push('\n');
+    }
+    body
 }
 
 /// Builds a 200 OK SSE `ResponseTemplate` with `body`.

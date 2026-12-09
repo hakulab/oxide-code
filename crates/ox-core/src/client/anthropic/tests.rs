@@ -1,5 +1,6 @@
 use futures_util::StreamExt as _;
 use indoc::{formatdoc, indoc};
+use serde_json::json;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -408,12 +409,17 @@ async fn handles_stop_sequence_and_unknown_stop_reasons() {
     ];
 
     for (raw_reason, expected) in cases {
-        let chunk = formatdoc! {r#"
-            data: {{"type":"message_delta","delta":{{"stop_reason":"{raw_reason}"}}}}
+        let delta = json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": raw_reason },
+        });
+        let stop = json!({ "type": "message_stop" });
+        let chunk = formatdoc! {"
+            data: {delta}
 
-            data: {{"type":"message_stop"}}
+            data: {stop}
 
-        "#};
+        "};
         let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
             vec![chunk.into_bytes()],
             AnthropicSseParser::default(),
