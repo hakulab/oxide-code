@@ -42,16 +42,16 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ### Extensions and Protocols
 
-| Document                                                     | Topic                                                                                                  |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| [ACP](reference/extensions/acp.md)                           | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates                                       |
-| [Hooks](reference/extensions/hooks.md)                       | Out-of-process command hooks, lifecycle events, and error policy                                       |
-| [MCP Plugin](reference/extensions/mcp-plugin.md)             | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration                                     |
-| [Memory](reference/extensions/memory.md)                     | Per-project Markdown memory directory and prompt index injection                                       |
-| [Official Plugins](reference/extensions/official-plugins.md) | Shipped `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-statusline` plugins |
-| [Plugin Protocol](reference/extensions/plugin-protocol.md)   | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks                                                |
-| [Skills](reference/extensions/skills.md)                     | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`                                       |
-| [Subagents](reference/extensions/subagents.md)               | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`                                         |
+| Document                                                     | Topic                                                              |
+| ------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [ACP](reference/extensions/acp.md)                           | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates   |
+| [Hooks](reference/extensions/hooks.md)                       | Out-of-process command hooks, lifecycle events, and error policy   |
+| [MCP Plugin](reference/extensions/mcp-plugin.md)             | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
+| [Memory](reference/extensions/memory.md)                     | Per-project Markdown memory directory and prompt index injection   |
+| [Official Plugins](reference/extensions/official-plugins.md) | Shipped official plugins, auto-enable rules, and configuration     |
+| [Plugin Protocol](reference/extensions/plugin-protocol.md)   | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks            |
+| [Skills](reference/extensions/skills.md)                     | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
+| [Subagents](reference/extensions/subagents.md)               | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`     |
 
 ## Architecture
 

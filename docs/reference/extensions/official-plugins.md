@@ -1,36 +1,36 @@
 ---
 title: Official Plugins
-description: Shipped ox-plugin-compaction, ox-plugin-mcp, ox-plugin-stats, and ox-plugin-statusline plugins for oxide-code.
+description: Shipped official plugins, auto-enable rules, and configuration for oxide-code.
 ---
 
-The `oxide-code` workspace ships four official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. `ox-plugin-compaction`, `ox-plugin-mcp`, and `ox-plugin-stats` implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol](plugin-protocol.md), while `ox-plugin-statusline` serves `ox-tui` `render` requests over a shared Unix-socket daemon or stdio.
+The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol](plugin-protocol.md), while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
 
-| Plugin      | Binary / Nix Package                                                      | Capabilities                                                                                                     |
-| ----------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`              |
-| MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections |
-| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                        |
-| Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines (`pill`, `plain`, `powerline`) via a shared Unix-socket daemon or stdio  |
+| Plugin      | Binary / Nix Package                                                      | Capabilities                                                                                                              |
+| ----------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`                       |
+| MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections          |
+| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                                 |
+| Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio (see [Statusline](../tui/statusline.md)) |
 
 ## Installing and Locating Binaries
 
 ### Building from the Workspace
 
-Build all four plugins alongside `ox` with Cargo:
+Build all official plugins alongside `ox` with Cargo:
 
 ```bash
 cargo build --release --workspace
 ```
 
-The compiled binaries are written to `target/release/ox-plugin-compaction`, `target/release/ox-plugin-mcp`, `target/release/ox-plugin-stats`, and `target/release/ox-plugin-statusline`. To build a single plugin crate, pass `-p <name>` (for example, `cargo build --release -p ox-plugin-stats`).
+The compiled plugin binaries are written to `target/release/<binary>` for each crate listed in the table above. To build a single plugin crate, pass `-p <binary>` (for example, `cargo build --release -p ox-plugin-stats`).
 
 ### Installing with Nix
 
-The repository flake bundles all four official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide](../../guides/nix.md) for flake, overlay, and Home Manager setup.
+The repository flake bundles all official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide](../../guides/nix.md) for flake, overlay, and Home Manager setup.
 
 ## Auto-Enablement and Configuration
 
-`ox` automatically enables the three `ox-core` official plugins (`compaction`, `stats`, and `mcp`) under `[[plugins]]` from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`. `ox-plugin-statusline` is managed directly by `ox-tui` under `[statusline]` when installed.
+`ox` automatically enables `ox-core` official plugins under `[[plugins]]` from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`, while `ox-tui` manages TUI plugins directly under their own configuration sections:
 
 | Name         | Binary                 | Host      | Auto-enable policy                                                                                                                                                       |
 | ------------ | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -113,7 +113,7 @@ config = { max_tokens = 2048 }
 
 ### `ox-plugin-statusline`
 
-Renders the TUI status bar out of process as a shared Unix-socket daemon (falling back to a private stdio child process) supporting `pill`, `plain`, and `powerline` styles, built-in segments, and cached `{ command = [...] }` segments.
+Renders the TUI status bar out of process as a shared Unix-socket daemon (falling back to a private stdio child process) supporting configurable layout styles, built-in segments, and cached `{ command = [...] }` segments.
 
 Unlike the `ox-core` plugins above, `ox-plugin-statusline` is configured under `[statusline]` in `config.toml` and launched directly by `ox-tui`. Set `[statusline].enabled = false` to hide the status bar, or set `[statusline].command` to run a one-shot external command. See [Statusline](../tui/statusline.md) for layout, styling, standalone CLI flags, and `render` RPC details.
 

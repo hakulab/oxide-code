@@ -27,18 +27,15 @@ nix run github:hakulab/oxide-code#ox-plugin-mcp
 
 ## Packages
 
-The flake exports six packages per system:
+The flake exports core and plugin packages per system:
 
-- `packages.<system>.default`: `ox` wrapped with `ox-plugin-compaction`, `ox-plugin-mcp`, `ox-plugin-stats`, and `ox-plugin-statusline` on its `PATH`.
+- `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH`.
 - `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins.
-- `packages.<system>.ox-plugin-compaction`: Conversation compaction plugin.
-- `packages.<system>.ox-plugin-mcp`: MCP bridge plugin.
-- `packages.<system>.ox-plugin-stats`: Usage statistics (`/stats`) plugin.
-- `packages.<system>.ox-plugin-statusline`: Bundled statusline renderer plugin.
+- `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins](../reference/extensions/official-plugins.md) for package names and descriptions.
 
 ## Overlay
 
-Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox`, `pkgs.ox-plugin-compaction`, `pkgs.ox-plugin-mcp`, `pkgs.ox-plugin-stats`, and `pkgs.ox-plugin-statusline`:
+Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox` alongside `pkgs.<plugin>` for each shipped plugin listed in [Official Plugins](../reference/extensions/official-plugins.md):
 
 ```nix
 {
@@ -58,7 +55,7 @@ Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.o
 
 ## Home Manager
 
-Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.homeManagerModules.oxide-code`) in your Home Manager configuration to enable `programs.oxide-code`. Official plugins (`compaction`, `mcp`, `stats`, and `statusline`) are installed by default and can be disabled individually:
+Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.homeManagerModules.oxide-code`) in your Home Manager configuration to enable `programs.oxide-code`. Official plugins are installed by default and can be disabled individually under `defaultPlugins.<name>` (see [Official Plugins](../reference/extensions/official-plugins.md) for plugin names):
 
 ```nix
 { inputs, ... }:
@@ -87,9 +84,6 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
 
 - `programs.oxide-code.enable`: Install `ox` and manage its configuration.
 - `programs.oxide-code.package`: Core package to install (defaults to `packages.<system>.ox` from this flake).
-- `programs.oxide-code.defaultPlugins.compaction`: Install `ox-plugin-compaction` (defaults to `true`).
-- `programs.oxide-code.defaultPlugins.mcp`: Install `ox-plugin-mcp` (defaults to `true`).
-- `programs.oxide-code.defaultPlugins.stats`: Install `ox-plugin-stats` (defaults to `true`).
-- `programs.oxide-code.defaultPlugins.statusline`: Install `ox-plugin-statusline` (defaults to `true`).
+- `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins](../reference/extensions/official-plugins.md)).
 - `programs.oxide-code.plugins`: Extra plugin packages installed alongside `ox` in `home.packages`.
 - `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration](../reference/core/configuration.md) reference for the full schema.
