@@ -86,6 +86,8 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
         Err(TryLockError::Error(err)) => return Err(err),
     }
 
+    lock_file.set_permissions(Permissions::from_mode(0o600))?;
+
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
             std::fs::remove_file(path)?;
@@ -112,11 +114,11 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     Ok((listener, guard))
 }
 
-/// Verifies that the peer connected to `stream` belongs to the current user ID.
+/// Verifies that the peer connected to `stream` belongs to the current effective user ID.
 ///
 /// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match.
 pub fn verify_peer_uid(stream: &UnixStream) -> io::Result<()> {
-    verify_peer_uid_expected(stream, rustix::process::getuid().as_raw())
+    verify_peer_uid_expected(stream, rustix::process::geteuid().as_raw())
 }
 
 /// Verifies that the peer connected to `stream` has the expected Unix user ID.
@@ -234,21 +236,33 @@ mod tests {
         drop(listener);
         drop(guard);
 
-        // Stale socket with an unlocked companion `.lock` file left behind.
+        // Stale socket with an unlocked, overly permissive companion `.lock` file left behind.
         let stale_with_lock = dir.path().join("stale-with-lock.sock");
         let stale_listener = UnixListener::bind(&stale_with_lock).expect("bind stale socket");
         drop(stale_listener);
         let lock_path = lock_path_for(&stale_with_lock);
-        OpenOptions::new()
+        let stale_lock_file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
+            .mode(0o644)
             .open(&lock_path)
             .expect("create stale lock file");
+        stale_lock_file
+            .set_permissions(Permissions::from_mode(0o644))
+            .expect("set permissive lock mode");
+        drop(stale_lock_file);
         assert!(stale_with_lock.exists());
         assert!(lock_path.exists());
+        assert_eq!(
+            std::fs::metadata(&lock_path)
+                .expect("stale lock metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
 
         let (listener, guard) = bind_private_unix_listener(&stale_with_lock)
             .expect("stale socket with unlocked .lock should be replaced");
@@ -334,7 +348,7 @@ mod tests {
         verify_peer_uid(&client).expect("current uid matches on client");
         verify_peer_uid(&server).expect("current uid matches on server");
 
-        let wrong_uid = rustix::process::getuid().as_raw().wrapping_add(1);
+        let wrong_uid = rustix::process::geteuid().as_raw().wrapping_add(1);
         let err = verify_peer_uid_expected(&server, wrong_uid)
             .expect_err("mismatched uid must be rejected");
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
