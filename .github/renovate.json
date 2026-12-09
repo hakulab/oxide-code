@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>hakulab/devkit#v5"],
+  "extends": ["github>hakulab/devkit#v6"],
   "packageRules": [
     {
       "description": "Group Astro and Starlight ecosystem updates together with automerge.",
