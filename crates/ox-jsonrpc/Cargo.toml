@@ -16,4 +16,5 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+indoc.workspace = true
 tempfile.workspace = true

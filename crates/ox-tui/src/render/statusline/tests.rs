@@ -1,3 +1,4 @@
+use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
 use ratatui::Terminal;
@@ -41,12 +42,10 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
 fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd preset");
     let tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-    let cfg: StatusLineConfig = toml::from_str(
-        r#"
+    let cfg: StatusLineConfig = toml::from_str(indoc! {r#"
         style = "powerline"
         left = ["model", "context"]
-        "#,
-    )
+    "#})
     .expect("parse statusline config");
 
     let mut app = App::new("claude-opus-5-5")

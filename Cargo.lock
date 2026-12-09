@@ -1836,6 +1836,7 @@ dependencies = [
 name = "ox-jsonrpc"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "indoc",
  "serde",
  "serde_json",
  "tempfile",

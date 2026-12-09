@@ -1,4 +1,5 @@
 use crossterm::event::KeyCode;
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
@@ -209,15 +210,13 @@ fn fullscreen_rewind_f_forks_selected_turn_and_prefills_composer() {
 
 #[test]
 fn fullscreen_rewind_honors_custom_viewport_keybindings() {
-    let mut app = app_with_keymap_and_two_turns(
-        r#"
+    let mut app = app_with_keymap_and_two_turns(indoc! {r#"
         "scroll-up" = "Alt+K"
         "scroll-down" = "Alt+J"
         "page-up" = "Ctrl+B"
         "page-down" = "Ctrl+F"
         "toggle-expand" = "Ctrl+T"
-        "#,
-    );
+    "#});
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -251,15 +250,13 @@ fn fullscreen_rewind_honors_custom_viewport_keybindings() {
 
 #[test]
 fn fullscreen_rewind_ignores_unbound_viewport_keys() {
-    let mut app = app_with_keymap_and_two_turns(
-        r#"
+    let mut app = app_with_keymap_and_two_turns(indoc! {r#"
         "scroll-up" = []
         "scroll-down" = []
         "page-up" = []
         "page-down" = []
         "toggle-expand" = []
-        "#,
-    );
+    "#});
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
