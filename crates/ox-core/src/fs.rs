@@ -49,6 +49,7 @@ pub(crate) fn read_optional(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
     use tempfile::TempDir;
@@ -90,8 +91,6 @@ mod tests {
 
     #[test]
     fn atomic_write_preserves_existing_file_permissions() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let dir = TempDir::new().expect("tempdir");
         let target = dir.path().join("script.sh");
         fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");

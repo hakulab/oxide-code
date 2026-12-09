@@ -407,6 +407,7 @@ pub(crate) async fn collect_plugin_prompt_sections(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -609,8 +610,6 @@ mod tests {
     }
 
     fn write_executable(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))

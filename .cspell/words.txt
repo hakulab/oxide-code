@@ -15,6 +15,7 @@ esbuild
 fcntl
 flac
 ftyp
+getuid
 Ghostty
 hakula
 hakulattic
@@ -55,6 +56,7 @@ rposition
 RRGGBB
 rusqlite
 rustc
+rustix
 rustls
 serde
 shfmt

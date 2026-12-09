@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use indoc::{formatdoc, indoc};
@@ -189,8 +190,6 @@ fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
 
 #[test]
 fn load_from_read_only_directory_and_symlinked_config() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("nix-store");
     let ro_root = dir.path().join("ro-ox");

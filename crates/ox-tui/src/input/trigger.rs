@@ -293,7 +293,7 @@ fn walk_workspace_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
             }
             walk_workspace_files(root, &path, out);
         } else if let Ok(rel) = path.strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+            out.push(rel.to_string_lossy().into_owned());
         }
     }
 }
