@@ -38,6 +38,13 @@ let
       };
     };
 
+  plugins = import ./plugins.nix pkgs.lib;
+
+  extraBuildInputs = {
+    ox-plugin-mcp = [ pkgs.aws-lc ];
+    ox-plugin-stats = [ pkgs.sqlite ];
+  };
+
   ox = mkPackage {
     pname = "ox";
     description = "Minimal Rust core AI coding agent harness";
@@ -47,37 +54,18 @@ let
     ];
   };
 
-  ox-plugin-compaction = mkPackage {
-    pname = "ox-plugin-compaction";
-    description = "Conversation compaction plugin for oxide-code";
-  };
-
-  ox-plugin-mcp = mkPackage {
-    pname = "ox-plugin-mcp";
-    description = "MCP bridge plugin for oxide-code";
-    buildInputs = [ pkgs.aws-lc ];
-  };
-
-  ox-plugin-stats = mkPackage {
-    pname = "ox-plugin-stats";
-    description = "Usage statistics (/stats) plugin for oxide-code";
-    buildInputs = [ pkgs.sqlite ];
-  };
-
-  ox-plugin-statusline = mkPackage {
-    pname = "ox-plugin-statusline";
-    description = "Bundled statusline renderer plugin for oxide-code";
-  };
+  pluginPackages = pkgs.lib.mapAttrs (
+    pname: plugin:
+    mkPackage {
+      inherit pname;
+      inherit (plugin) description;
+      buildInputs = extraBuildInputs.${pname} or [ ];
+    }
+  ) plugins;
 
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";
-    paths = [
-      ox
-      ox-plugin-compaction
-      ox-plugin-mcp
-      ox-plugin-stats
-      ox-plugin-statusline
-    ];
+    paths = [ ox ] ++ builtins.attrValues pluginPackages;
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     postBuild = ''
       wrapProgram $out/bin/ox --prefix PATH : $out/bin
@@ -89,11 +77,6 @@ let
 in
 {
   default = oxWithPlugins;
-  inherit
-    ox
-    ox-plugin-compaction
-    ox-plugin-mcp
-    ox-plugin-stats
-    ox-plugin-statusline
-    ;
+  inherit ox;
 }
+// pluginPackages

@@ -90,11 +90,21 @@ jobs:
             --target "${{ matrix.target }}" \
             -o THIRD-PARTY-NOTICES
 
+      - name: Discover release binaries
+        id: bins
+        run: |
+          bins=(ox)
+          while IFS= read -r dir; do
+            [[ -d "$dir" ]] && bins+=("$(basename "$dir")")
+          done < <(printf '%s\n' plugins/ox-plugin-* | LC_ALL=C sort)
+          IFS=,
+          printf 'list=%s\n' "${bins[*]}" >> "$GITHUB_OUTPUT"
+
       - name: Build archive
         id: binary
         uses: taiki-e/upload-rust-binary-action@v1
         with:
-          bin: ox,ox-plugin-compaction,ox-plugin-mcp,ox-plugin-stats,ox-plugin-statusline
+          bin: ${{ steps.bins.outputs.list }}
           include: LICENSE,THIRD-PARTY-NOTICES
           archive: oxide-code-$target
           target: ${{ matrix.target }}

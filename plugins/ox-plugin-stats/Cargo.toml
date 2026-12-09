@@ -1,5 +1,6 @@
 [package]
 name = "ox-plugin-stats"
+description = "Usage statistics (/stats) plugin for oxide-code"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
