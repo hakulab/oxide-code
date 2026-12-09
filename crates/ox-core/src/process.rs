@@ -151,7 +151,7 @@ impl ProcessGroupChild {
         _ = tokio::time::timeout(TERM_GRACE_PERIOD, self.child.wait()).await;
     }
 
-    /// Drives optional stdin writing and stdout/stderr draining to completion, bounded by an
+    /// Drives optional stdin writing and stdout / stderr draining to completion, bounded by an
     /// optional `timeout` and `cancel` token.
     ///
     /// On timeout or cancellation, terminates the entire process group via [`Self::terminate`]

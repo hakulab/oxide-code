@@ -98,7 +98,7 @@ impl KeyChord {
         self.with_modifier(KeyModifiers::SHIFT)
     }
 
-    /// Returns a copy of this chord with `Super` (`Cmd`/`Win`) added.
+    /// Returns a copy of this chord with `Super` (`Cmd` / `Win`) added.
     #[must_use]
     pub const fn with_super(self) -> Self {
         self.with_modifier(KeyModifiers::SUPER)
