@@ -227,7 +227,7 @@ Related references:
 
 - [Plugin Protocol](../extensions/plugin-protocol.md#configuration): full field schema and wire protocol.
 - [Official Plugins](../plugins/index.md): shipped plugins and auto-enable rules.
-- [MCP Plugin](../plugins/mcp.md): MCP server configuration.
+- [MCP Plugin](../../../plugins/ox-plugin-mcp/README.md): MCP server configuration.
 
 ## TUI
 

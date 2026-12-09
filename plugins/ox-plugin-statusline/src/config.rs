@@ -119,9 +119,8 @@ pub enum StatusSegmentRef<'a> {
 
 /// Built-in or command-backed segment rendered in segment mode.
 ///
-/// Accepts bare string names (`"model"`, `"context"`, `"expanded"`, `"status"`), command objects
-/// (`{ "command": ["..."] }`), or configured objects (`{ "segment": "model", "fg": "...", "bg": "...", "priority": 100 }`
-/// and `{ "command": ["..."], "fg": "...", "bg": "...", "priority": 80 }`).
+/// Deserializes from a built-in segment name string or an object specifying `segment` or `command`
+/// with optional [`SegmentStyle`] fields and a `priority` override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusSegment {
     /// Active model identifier.

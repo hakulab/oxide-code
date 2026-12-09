@@ -7,6 +7,12 @@ export interface RemarkRepoLinksOptions {
   /** Directory containing repository Markdown docs (relative to websiteDir or absolute). */
   docsDir: string;
 
+  /** Directory containing official plugin crates (relative to websiteDir or absolute). */
+  pluginsDir?: string;
+
+  /** Route prefix for official plugin docs. Defaults to 'reference/plugins'. */
+  pluginsRoutePrefix?: string;
+
   /** Repository root directory (relative to websiteDir or absolute). Defaults to parent of docsDir. */
   repoRoot?: string;
 
@@ -34,6 +40,11 @@ interface VFileLike {
 export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
   const websiteDir = options.websiteDir ?? process.cwd();
   const docsRoot = path.resolve(websiteDir, options.docsDir);
+  const pluginsRoot = options.pluginsDir ? path.resolve(websiteDir, options.pluginsDir) : undefined;
+  const pluginsRoutePrefix = (options.pluginsRoutePrefix ?? 'reference/plugins').replace(
+    /^\/+|\/+$/g,
+    '',
+  );
   const repoRoot = options.repoRoot
     ? path.resolve(websiteDir, options.repoRoot)
     : path.dirname(docsRoot);
@@ -51,7 +62,12 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
     }
 
     const absFilePath = path.isAbsolute(filePath) ? filePath : path.resolve(websiteDir, filePath);
-    if (!isSubPath(docsRoot, absFilePath)) {
+    const isInDocs = isSubPath(docsRoot, absFilePath);
+    const sourcePluginShort = pluginsRoot
+      ? resolvePluginShortName(pluginsRoot, absFilePath)
+      : undefined;
+
+    if (!isInDocs && !sourcePluginShort) {
       return;
     }
 
@@ -76,6 +92,13 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
       }
 
       const absTarget = path.resolve(fileDir, targetPath);
+
+      if (pluginsRoot) {
+        const targetPluginShort = resolvePluginShortName(pluginsRoot, absTarget);
+        if (targetPluginShort) {
+          return `/${pluginsRoutePrefix}/${targetPluginShort}/${suffix}`;
+        }
+      }
 
       if (absTarget === docsRoot) {
         return `/${suffix}`;
@@ -139,11 +162,22 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
 
     // Normalize file.path and file.history into contentDocsRoot so downstream Starlight
     // plugins (such as starlight-links-validator) resolve the same route slug.
-    const relFromDocs = path.relative(docsRoot, absFilePath);
-    const normalizedPath = path.join(contentDocsRoot, relFromDocs);
+    const normalizedPath = sourcePluginShort
+      ? path.join(contentDocsRoot, pluginsRoutePrefix, `${sourcePluginShort}.md`)
+      : path.join(contentDocsRoot, path.relative(docsRoot, absFilePath));
     file.path = normalizedPath;
     file.history = [normalizedPath];
   };
+}
+
+function resolvePluginShortName(pluginsRoot: string, absPath: string): string | undefined {
+  if (!isSubPath(pluginsRoot, absPath)) {
+    return undefined;
+  }
+
+  const rel = toPosixPath(path.relative(pluginsRoot, absPath));
+  const match = /^ox-plugin-([^/]+)\/README\.md$/.exec(rel);
+  return match?.[1];
 }
 
 function toPosixPath(p: string): string {

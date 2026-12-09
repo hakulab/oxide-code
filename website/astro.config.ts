@@ -13,6 +13,7 @@ import { remarkRepoLinks } from './src/lib/remark-repo-links';
 const REPO_URL = 'https://github.com/hakulab/oxide-code';
 const BRANCH = 'main';
 const DOCS_DIR = '../docs';
+const PLUGINS_DIR = '../plugins';
 const REPO_ROOT = '..';
 
 export default defineConfig({
@@ -107,13 +108,7 @@ export default defineConfig({
 
         {
           label: 'Official Plugins',
-          items: [
-            { slug: 'reference/plugins' },
-            { slug: 'reference/plugins/compaction' },
-            { slug: 'reference/plugins/mcp' },
-            { slug: 'reference/plugins/stats' },
-            { slug: 'reference/plugins/statusline' },
-          ],
+          items: [{ autogenerate: { directory: 'reference/plugins' } }],
         },
 
         {
@@ -136,6 +131,8 @@ export default defineConfig({
           remarkRepoLinks,
           {
             docsDir: DOCS_DIR,
+            pluginsDir: PLUGINS_DIR,
+            pluginsRoutePrefix: 'reference/plugins',
             repoRoot: REPO_ROOT,
             repoUrl: REPO_URL,
             branch: BRANCH,
