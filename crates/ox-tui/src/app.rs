@@ -5,16 +5,16 @@ mod events;
 mod mouse;
 mod resume;
 mod rewind;
+mod state;
 mod types;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ox_core::client::Usage;
-use ox_core::config::AttachmentsConfig;
 use ox_core::message::Message;
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
 use ox_core::session::SessionStore;
@@ -23,8 +23,10 @@ use ox_core::state::StateStore;
 use ratatui::text::Line;
 use tokio::sync::mpsc;
 
-pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
+use self::state::{
+    ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
+};
 use self::types::{ActiveOverlay, LastClick, OverlayKind, PendingChord};
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment, ResumeState,
@@ -34,81 +36,12 @@ use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
-use crate::input::paste::PasteStore;
-use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusLineConfig, StatusLineInput};
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
-
-/// Session identity, persistence, and extension handles.
-#[derive(Debug)]
-struct SessionMeta {
-    model: String,
-    model_display_name: Option<String>,
-    provider: Option<String>,
-    session_id: Option<String>,
-    cwd: Option<String>,
-    session_store: Option<Arc<Mutex<SessionStore>>>,
-    state_store: Option<Arc<Mutex<StateStore>>>,
-    plugins: Vec<Arc<PluginClient>>,
-    skills: Option<Arc<SkillRegistry>>,
-}
-
-/// Default number of lines scrolled by `PageUp` and `PageDown` before a frame is rendered.
-const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
-
-/// Conversation transcript, message history, scroll, and Markdown render cache.
-#[derive(Debug)]
-struct TranscriptState {
-    entries: Vec<TranscriptEntry>,
-    visible_start: usize,
-    hidden_turns: usize,
-    clear_keep_turns: usize,
-    messages: Vec<Message>,
-    scroll: u16,
-    viewport_height: Cell<u16>,
-    expanded: bool,
-    markdown_caches: RefCell<Vec<MarkdownCache>>,
-}
-
-/// Input composer buffer, paste folding, staged attachments, prompt history, and triggers.
-#[derive(Debug)]
-struct ComposerState {
-    input: TextInput,
-    paste_store: PasteStore,
-    pending_attachments: Vec<PendingAttachment>,
-    attachment_max_bytes: usize,
-    history: Vec<String>,
-    history_index: Option<usize>,
-    history_draft: Option<String>,
-    active_trigger: Option<ActiveTrigger>,
-    cached_trigger_files: Option<Vec<String>>,
-}
-
-impl ComposerState {
-    fn clear_trigger(&mut self) {
-        self.active_trigger = None;
-        self.cached_trigger_files = None;
-    }
-}
-
-/// Statusline configuration and cached pre-parsed ANSI lines.
-#[derive(Debug, Default)]
-struct StatuslineState {
-    config: StatusLineConfig,
-    cached_lines: Vec<Line<'static>>,
-}
-
-/// Cumulative token usage and context window fill tracking.
-#[derive(Debug, Default)]
-struct UsageState {
-    usage: Usage,
-    latest_context_tokens: u64,
-    context_window: Option<u64>,
-}
 
 /// State of the interactive terminal UI.
 #[derive(Debug)]
@@ -118,10 +51,7 @@ pub struct App {
     composer: ComposerState,
     statusline: StatuslineState,
     usage: UsageState,
-    status: AppStatus,
-    turn_started_at: Option<Instant>,
-    elapsed_turn_secs_override: Option<u64>,
-    spinner_tick: usize,
+    activity: ActivityState,
     theme: Theme,
     tui_config: TuiConfig,
     keymap: Keymap,
@@ -144,45 +74,12 @@ impl App {
         let tui_config = TuiConfig::default();
         let hint_engine = HintEngine::new(tui_config.hints);
         Self {
-            session: SessionMeta {
-                model: model.into(),
-                model_display_name: None,
-                provider: None,
-                session_id: None,
-                cwd: None,
-                session_store: None,
-                state_store: None,
-                plugins: Vec::new(),
-                skills: None,
-            },
-            transcript: TranscriptState {
-                entries: Vec::new(),
-                visible_start: 0,
-                hidden_turns: 0,
-                clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
-                messages: Vec::new(),
-                scroll: 0,
-                viewport_height: Cell::new(0),
-                expanded: false,
-                markdown_caches: RefCell::new(Vec::new()),
-            },
-            composer: ComposerState {
-                input: TextInput::default(),
-                paste_store: PasteStore::default(),
-                pending_attachments: Vec::new(),
-                attachment_max_bytes: AttachmentsConfig::default().max_bytes,
-                history: Vec::new(),
-                history_index: None,
-                history_draft: None,
-                active_trigger: None,
-                cached_trigger_files: None,
-            },
+            session: SessionMeta::new(model.into()),
+            transcript: TranscriptState::default(),
+            composer: ComposerState::default(),
             statusline: StatuslineState::default(),
             usage: UsageState::default(),
-            status: AppStatus::Idle,
-            turn_started_at: None,
-            elapsed_turn_secs_override: None,
-            spinner_tick: 0,
+            activity: ActivityState::default(),
             theme: Theme::default(),
             tui_config,
             keymap: Keymap::default(),
@@ -444,15 +341,12 @@ impl App {
 
     /// Returns the currently visible slice of transcript entries.
     pub fn visible_entries(&self) -> &[TranscriptEntry] {
-        &self.transcript.entries[self
-            .transcript
-            .visible_start
-            .min(self.transcript.entries.len())..]
+        self.transcript.visible_entries()
     }
 
     /// Returns the number of earlier turns hidden above the visible transcript window.
     pub const fn hidden_turns(&self) -> usize {
-        self.transcript.hidden_turns
+        self.transcript.hidden_turns()
     }
 
     /// Returns the configured default number of recent turns kept visible on clear-screen.
@@ -481,12 +375,7 @@ impl App {
     }
 
     pub(crate) fn page_scroll_step(&self) -> u16 {
-        let height = self.transcript.viewport_height.get();
-        if height == 0 {
-            DEFAULT_PAGE_SCROLL_STEP
-        } else {
-            height.saturating_sub(2).max(1)
-        }
+        self.transcript.page_scroll_step()
     }
 
     /// Returns `true` when collapsible thinking blocks and tool outputs are expanded.
@@ -550,19 +439,13 @@ impl App {
     /// Returns the current input buffer contents with any folded paste chips expanded.
     #[must_use]
     pub fn expanded_input(&self) -> String {
-        self.composer
-            .paste_store
-            .expand_all(self.composer.input.as_str())
+        self.composer.expanded_input()
     }
 
     /// Replaces the input buffer contents, places the cursor at the end, and clears active history
     /// browsing, completion popup, and folded paste state.
     pub fn set_input(&mut self, text: String) {
-        self.composer.input.set_text(text);
-        self.composer.paste_store.clear();
-        self.composer.history_index = None;
-        self.composer.history_draft = None;
-        self.composer.clear_trigger();
+        self.composer.set_input(text);
     }
 
     /// Returns the currently staged file attachments awaiting submission.
@@ -601,7 +484,7 @@ impl App {
 
     /// Returns the current activity status.
     pub const fn status(&self) -> &AppStatus {
-        &self.status
+        self.activity.status()
     }
 
     /// Returns `true` once the user has requested to quit.
@@ -611,7 +494,7 @@ impl App {
 
     /// Returns `true` while an agent turn is in progress.
     pub const fn is_busy(&self) -> bool {
-        !matches!(self.status, AppStatus::Idle)
+        self.activity.is_busy()
     }
 
     /// Returns `true` while a visible spinner animation should tick.
@@ -635,37 +518,33 @@ impl App {
 
     /// Returns the timestamp when the active agent turn started, if any.
     pub const fn turn_started_at(&self) -> Option<Instant> {
-        self.turn_started_at
+        self.activity.turn_started_at()
     }
 
     /// Returns whole seconds elapsed since the active turn started, if a turn is running.
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
-        if let Some(secs) = self.elapsed_turn_secs_override {
-            return Some(secs);
-        }
-        self.turn_started_at
-            .map(|started| started.elapsed().as_secs())
+        self.activity.elapsed_turn_secs()
     }
 
     #[doc(hidden)]
     pub const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
-        self.elapsed_turn_secs_override = secs;
+        self.activity.set_elapsed_turn_secs_override(secs);
     }
 
     /// Returns the current activity spinner animation tick.
     pub const fn spinner_tick(&self) -> usize {
-        self.spinner_tick
+        self.activity.spinner_tick()
     }
 
     /// Advances the activity spinner animation by one frame.
     pub const fn tick_spinner(&mut self) {
-        self.spinner_tick = self.spinner_tick.wrapping_add(1);
+        self.activity.tick_spinner();
     }
 
     #[cfg(test)]
     pub(crate) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
-        self.turn_started_at = started_at;
+        self.activity.set_turn_started_at(started_at);
     }
 
     /// Returns the currently active fullscreen mode, if any.

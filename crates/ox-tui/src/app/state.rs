@@ -1,0 +1,485 @@
+//! Private cohesive sub-state structs backing [`super::App`].
+
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use ox_core::client::Usage;
+use ox_core::config::AttachmentsConfig;
+use ox_core::message::{ContentBlock, Message};
+use ox_core::plugin::PluginClient;
+use ox_core::session::{SessionStore, is_user_turn};
+use ox_core::skills::SkillRegistry;
+use ox_core::state::StateStore;
+use ratatui::text::Line;
+
+use super::events::{format_attachment_label, message_text, messages_to_transcript_entries};
+use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, TranscriptEntry};
+use crate::input::paste::PasteStore;
+use crate::input::text_input::TextInput;
+use crate::input::trigger::ActiveTrigger;
+use crate::render::markdown::MarkdownCache;
+use crate::render::statusline::StatusLineConfig;
+
+/// Default number of lines scrolled by `PageUp` and `PageDown` before a frame is rendered.
+const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
+
+/// Session identity, persistence, and extension handles.
+#[derive(Debug)]
+pub(super) struct SessionMeta {
+    pub(super) model: String,
+    pub(super) model_display_name: Option<String>,
+    pub(super) provider: Option<String>,
+    pub(super) session_id: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
+    pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
+    pub(super) plugins: Vec<Arc<PluginClient>>,
+    pub(super) skills: Option<Arc<SkillRegistry>>,
+}
+
+impl SessionMeta {
+    pub(super) fn new(model: String) -> Self {
+        Self {
+            model,
+            model_display_name: None,
+            provider: None,
+            session_id: None,
+            cwd: None,
+            session_store: None,
+            state_store: None,
+            plugins: Vec::new(),
+            skills: None,
+        }
+    }
+}
+
+/// Conversation transcript, message history, scroll, and Markdown render cache.
+#[derive(Debug)]
+pub(super) struct TranscriptState {
+    pub(super) entries: Vec<TranscriptEntry>,
+    visible_start: usize,
+    hidden_turns: usize,
+    pub(super) clear_keep_turns: usize,
+    pub(super) messages: Vec<Message>,
+    pub(super) scroll: u16,
+    pub(super) viewport_height: Cell<u16>,
+    pub(super) expanded: bool,
+    pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
+}
+
+impl Default for TranscriptState {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            visible_start: 0,
+            hidden_turns: 0,
+            clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
+            messages: Vec::new(),
+            scroll: 0,
+            viewport_height: Cell::new(0),
+            expanded: false,
+            markdown_caches: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl TranscriptState {
+    pub(super) fn visible_entries(&self) -> &[TranscriptEntry] {
+        &self.entries[self.visible_start.min(self.entries.len())..]
+    }
+
+    pub(super) const fn hidden_turns(&self) -> usize {
+        self.hidden_turns
+    }
+
+    pub(super) fn page_scroll_step(&self) -> u16 {
+        let height = self.viewport_height.get();
+        if height == 0 {
+            DEFAULT_PAGE_SCROLL_STEP
+        } else {
+            height.saturating_sub(2).max(1)
+        }
+    }
+
+    pub(super) const fn scroll_by(&mut self, lines: u16, up: bool) {
+        self.scroll = if up {
+            self.scroll.saturating_add(lines)
+        } else {
+            self.scroll.saturating_sub(lines)
+        };
+    }
+
+    pub(super) fn replace_messages(&mut self, messages: Vec<Message>) {
+        self.entries = messages_to_transcript_entries(&messages);
+        self.visible_start = 0;
+        self.hidden_turns = 0;
+        self.scroll = 0;
+        self.messages = messages;
+    }
+
+    pub(super) fn push_system_message(&mut self, msg: impl Into<String>) {
+        self.entries.push(TranscriptEntry::System(msg.into()));
+        self.scroll = 0;
+    }
+
+    pub(super) fn push_markdown_message(&mut self, msg: impl Into<String>) {
+        self.entries.push(TranscriptEntry::Markdown(msg.into()));
+        self.scroll = 0;
+    }
+
+    pub(super) fn record_shell_result(
+        &mut self,
+        command: String,
+        output: String,
+        exit_code: Option<i32>,
+        injected: bool,
+    ) {
+        if injected {
+            let status = exit_code.map_or_else(|| "error".to_owned(), |code| code.to_string());
+            let body = if output.is_empty() {
+                format!("$ {command}\n(exit {status})")
+            } else {
+                format!("$ {command}\n(exit {status})\n{output}")
+            };
+            self.messages.push(Message::user(body));
+        }
+        self.entries.push(TranscriptEntry::Shell {
+            command,
+            output,
+            exit_code,
+            injected,
+        });
+        self.scroll = 0;
+    }
+
+    pub(super) fn clear_screen(&mut self, keep_turns: Option<usize>) {
+        let keep = keep_turns.unwrap_or(self.clear_keep_turns);
+        let turn_starts: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| entry.is_user_turn_entry().then_some(idx))
+            .collect();
+        let total_turns = turn_starts.len();
+
+        if keep == 0 {
+            self.visible_start = self.entries.len();
+            self.hidden_turns = total_turns;
+        } else if total_turns > keep {
+            let hidden = total_turns - keep;
+            self.visible_start = turn_starts[hidden];
+            self.hidden_turns = hidden;
+        } else {
+            self.visible_start = 0;
+            self.hidden_turns = 0;
+        }
+
+        self.scroll = 0;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.visible_start = 0;
+        self.hidden_turns = 0;
+        self.messages.clear();
+        self.scroll = 0;
+    }
+
+    pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {
+        let (msg_idx, msg) = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| is_user_turn(message))
+            .nth(turn_index)?;
+        let prompt = message_text(msg);
+
+        self.messages.truncate(msg_idx);
+        if let Some((entry_idx, _)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_user_turn_entry())
+            .nth(turn_index)
+        {
+            self.entries.truncate(entry_idx);
+        }
+        self.visible_start = self.visible_start.min(self.entries.len());
+        self.hidden_turns = self
+            .entries
+            .iter()
+            .take(self.visible_start)
+            .filter(|entry| entry.is_user_turn_entry())
+            .count();
+        self.scroll = 0;
+
+        Some(prompt)
+    }
+}
+
+/// Input composer buffer, paste folding, staged attachments, prompt history, and triggers.
+#[derive(Debug)]
+pub(super) struct ComposerState {
+    pub(super) input: TextInput,
+    pub(super) paste_store: PasteStore,
+    pub(super) pending_attachments: Vec<PendingAttachment>,
+    pub(super) attachment_max_bytes: usize,
+    pub(super) history: Vec<String>,
+    history_index: Option<usize>,
+    history_draft: Option<String>,
+    pub(super) active_trigger: Option<ActiveTrigger>,
+    pub(super) cached_trigger_files: Option<Vec<String>>,
+}
+
+impl Default for ComposerState {
+    fn default() -> Self {
+        Self {
+            input: TextInput::default(),
+            paste_store: PasteStore::default(),
+            pending_attachments: Vec::new(),
+            attachment_max_bytes: AttachmentsConfig::default().max_bytes,
+            history: Vec::new(),
+            history_index: None,
+            history_draft: None,
+            active_trigger: None,
+            cached_trigger_files: None,
+        }
+    }
+}
+
+impl ComposerState {
+    pub(super) fn clear_trigger(&mut self) {
+        self.active_trigger = None;
+        self.cached_trigger_files = None;
+    }
+
+    pub(super) fn expanded_input(&self) -> String {
+        self.paste_store.expand_all(self.input.as_str())
+    }
+
+    pub(super) fn set_input(&mut self, text: String) {
+        self.input.set_text(text);
+        self.paste_store.clear();
+        self.reset_history_browsing();
+        self.clear_trigger();
+    }
+
+    pub(super) fn take_expanded_input(&mut self) -> String {
+        let raw = self.input.take_text();
+        let expanded = self.paste_store.expand_all(&raw);
+        self.paste_store.clear();
+        expanded
+    }
+
+    pub(super) fn push_attachment(
+        &mut self,
+        block: ContentBlock,
+        fallback_label: impl FnOnce() -> String,
+    ) {
+        let label = match &block {
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            } => format_attachment_label(media_type, filename.as_deref()),
+            _ => fallback_label(),
+        };
+        self.pending_attachments
+            .push(PendingAttachment { label, block });
+    }
+
+    pub(super) fn backspace_at_cursor(&mut self) {
+        if self.input.cursor() == 0 && !self.pending_attachments.is_empty() {
+            self.pending_attachments.pop();
+            return;
+        }
+        if let Some((start, end)) = self
+            .paste_store
+            .span_ending_at(self.input.as_str(), self.input.cursor())
+        {
+            self.input.replace_range(start, end, "");
+        } else {
+            self.input.backspace();
+        }
+    }
+
+    pub(super) fn delete_at_cursor(&mut self) {
+        if let Some((start, end)) = self
+            .paste_store
+            .span_starting_at(self.input.as_str(), self.input.cursor())
+        {
+            self.input.replace_range(start, end, "");
+        } else {
+            self.input.delete();
+        }
+    }
+
+    pub(super) fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        match self.history_index {
+            None => {
+                self.history_draft = Some(self.input.as_str().to_owned());
+                let idx = self.history.len() - 1;
+                self.history_index = Some(idx);
+                self.input.set_text(self.history[idx].clone());
+            }
+
+            Some(0) => {}
+
+            Some(idx) => {
+                let prev = idx - 1;
+                self.history_index = Some(prev);
+                self.input.set_text(self.history[prev].clone());
+            }
+        }
+    }
+
+    pub(super) fn history_next(&mut self) {
+        let Some(idx) = self.history_index else {
+            return;
+        };
+        if idx + 1 < self.history.len() {
+            let next = idx + 1;
+            self.history_index = Some(next);
+            self.input.set_text(self.history[next].clone());
+        } else {
+            self.history_index = None;
+            let draft = self.history_draft.take().unwrap_or_default();
+            self.input.set_text(draft);
+        }
+    }
+
+    pub(super) fn record_history(&mut self, text: &str) {
+        if self.history.last().map(String::as_str) != Some(text) {
+            self.history.push(text.to_owned());
+        }
+        self.reset_history_browsing();
+    }
+
+    pub(super) fn reset_history_browsing(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
+    }
+}
+
+/// Statusline configuration and cached pre-parsed ANSI lines.
+#[derive(Debug, Default)]
+pub(super) struct StatuslineState {
+    pub(super) config: StatusLineConfig,
+    pub(super) cached_lines: Vec<Line<'static>>,
+}
+
+/// Cumulative token usage and context window fill tracking.
+#[derive(Debug, Default)]
+pub(super) struct UsageState {
+    pub(super) usage: Usage,
+    pub(super) latest_context_tokens: u64,
+    pub(super) context_window: Option<u64>,
+}
+
+impl UsageState {
+    pub(super) fn record_turn(&mut self, turn: Usage) {
+        self.usage.input_tokens = self.usage.input_tokens.saturating_add(turn.input_tokens);
+        self.usage.output_tokens = self.usage.output_tokens.saturating_add(turn.output_tokens);
+        self.usage.reasoning_tokens = self
+            .usage
+            .reasoning_tokens
+            .saturating_add(turn.reasoning_tokens);
+        self.usage.cache_read_tokens = self
+            .usage
+            .cache_read_tokens
+            .saturating_add(turn.cache_read_tokens);
+        self.usage.cache_write_tokens = self
+            .usage
+            .cache_write_tokens
+            .saturating_add(turn.cache_write_tokens);
+        self.latest_context_tokens = turn.context_fill();
+    }
+
+    pub(super) const fn reset_context(&mut self) {
+        self.latest_context_tokens = 0;
+    }
+}
+
+/// Active turn status, elapsed-time tracking, and spinner animation state.
+#[derive(Debug)]
+pub(super) struct ActivityState {
+    status: AppStatus,
+    turn_started_at: Option<Instant>,
+    elapsed_turn_secs_override: Option<u64>,
+    spinner_tick: usize,
+}
+
+impl Default for ActivityState {
+    fn default() -> Self {
+        Self {
+            status: AppStatus::Idle,
+            turn_started_at: None,
+            elapsed_turn_secs_override: None,
+            spinner_tick: 0,
+        }
+    }
+}
+
+impl ActivityState {
+    pub(super) fn start_turn(&mut self) {
+        self.status = AppStatus::Thinking;
+        self.turn_started_at = Some(Instant::now());
+        self.spinner_tick = 0;
+    }
+
+    pub(super) fn set_busy(&mut self, status: AppStatus) {
+        debug_assert!(!matches!(status, AppStatus::Idle));
+        if self.turn_started_at.is_none() {
+            self.turn_started_at = Some(Instant::now());
+            self.spinner_tick = 0;
+        }
+        self.status = status;
+    }
+
+    pub(super) fn clear_busy(&mut self) {
+        self.status = AppStatus::Idle;
+        self.turn_started_at = None;
+        self.spinner_tick = 0;
+    }
+
+    pub(super) const fn is_busy(&self) -> bool {
+        !matches!(self.status, AppStatus::Idle)
+    }
+
+    pub(super) const fn status(&self) -> &AppStatus {
+        &self.status
+    }
+
+    pub(super) const fn turn_started_at(&self) -> Option<Instant> {
+        self.turn_started_at
+    }
+
+    pub(super) fn elapsed_turn_secs(&self) -> Option<u64> {
+        if let Some(secs) = self.elapsed_turn_secs_override {
+            return Some(secs);
+        }
+        self.turn_started_at
+            .map(|started| started.elapsed().as_secs())
+    }
+
+    pub(super) const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
+        self.elapsed_turn_secs_override = secs;
+    }
+
+    pub(super) const fn spinner_tick(&self) -> usize {
+        self.spinner_tick
+    }
+
+    pub(super) const fn tick_spinner(&mut self) {
+        self.spinner_tick = self.spinner_tick.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(super) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
+        self.turn_started_at = started_at;
+    }
+}
