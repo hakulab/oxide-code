@@ -2,6 +2,8 @@
 
 Out-of-process `/stats` plugin for `oxide-code` (`ox`). It provides the `/stats` slash command over stdio NDJSON-RPC 2.0 by querying the host SQLite state database in read-only mode and advertises a static `stats_command` contextual TUI hint. `ox` auto-enables it under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`.
 
+![/stats usage summary table rendered in the TUI](../../docs/assets/tui/stats-command.webp)
+
 ## Usage
 
 Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`). The plugin opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`, returning an empty summary when the database file does not exist), aggregates rows from `usage_events`, and renders a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost (ordered by turns descending, then model name ascending, followed by a total row).

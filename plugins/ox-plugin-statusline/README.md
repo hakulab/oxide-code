@@ -2,6 +2,8 @@
 
 Out-of-process statusline renderer for `oxide-code` (`ox-tui`). Discovered and launched directly by `ox-tui` under `[statusline]`, it renders ANSI SGR-styled status bars in `pill`, `plain`, or `powerline` layouts via a shared Unix-socket daemon, private stdio RPC, or one-shot `--once` mode.
 
+![Comparison of pill, plain, and powerline statusline styles](../../docs/assets/tui/statusline-styles.webp)
+
 ## Building
 
 ```bash

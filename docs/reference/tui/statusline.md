@@ -25,7 +25,7 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 
 ### Layout Styles (`statusline.style`)
 
-![Comparison of pill, plain, and powerline statusline styles](../../assets/tui/statusline-styles.webp)
+See the [`ox-plugin-statusline` README](../../../plugins/ox-plugin-statusline/README.md) for visual previews of the `pill`, `plain`, and `powerline` styles.
 
 | Style       | Description                                                                                                                                                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
