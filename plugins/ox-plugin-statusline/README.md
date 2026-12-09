@@ -29,7 +29,7 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 
 ### Layout Styles (`statusline.style`)
 
-![Comparison of pill, plain, and powerline statusline styles](../../docs/assets/tui/statusline-styles.webp)
+![Comparison of pill, plain, and powerline statusline styles](../../docs/assets/plugins/statusline-styles.webp)
 
 | Style       | Description                                                                                                                                                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

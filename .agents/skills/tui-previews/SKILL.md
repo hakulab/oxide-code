@@ -11,7 +11,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
 
 1. **Design the scene** in `crates/ox-tui/tests/common/preview_scenes.rs` (static theme and feature previews) or `crates/ox-tui/tests/common/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while exercising headings, lists, inline code, links, fenced code blocks, tables, tool calls, input, and the statusline, and keep feature previews focused on a single interaction surface.
 
-2. **Regenerate all WebP previews and SHA-256 checksums** (`docs/assets/themes/*.webp`, `docs/assets/tui/*.webp`, `docs/assets/demo/ox-demo.webp`, `docs/assets/previews.sha256`, and `docs/assets/demo/ox-demo.sha256`):
+2. **Regenerate all WebP previews and SHA-256 checksums** (`docs/assets/plugins/*.webp`, `docs/assets/themes/*.webp`, `docs/assets/tui/*.webp`, `docs/assets/demo/ox-demo.webp`, `crates/ox-tui/tests/previews.sha256`, and `crates/ox-tui/tests/ox-demo.sha256`):
 
    ```bash
    ./scripts/render-previews.nu
@@ -19,7 +19,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
 
    This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and writes the matching SHA-256 manifests only after every `.webp` succeeds. Always regenerate the `.webp` previews, `ox-demo.webp`, and both `.sha256` files together via `./scripts/render-previews.nu`, and never update `.sha256` manifests alone.
 
-3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/tui/statusline-styles.webp`) and check:
+3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/plugins/statusline-styles.webp`) and check:
 
    - Table borders and vertical gutters are straight, continuous, and pixel-aligned.
    - Code block gutters align cleanly with the language label and highlighted code lines.

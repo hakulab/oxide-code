@@ -152,9 +152,11 @@ def main []: nothing -> nothing {
     let font_dir = ($maple_out | path join "share/fonts/truetype")
 
     for dir in [
+      ($static_png_dir | path join "plugins")
       ($static_png_dir | path join "themes")
       ($static_png_dir | path join "tui")
       $demo_png_dir
+      "docs/assets/plugins"
       "docs/assets/themes"
       "docs/assets/tui"
       "docs/assets/demo"
@@ -173,8 +175,8 @@ def main []: nothing -> nothing {
       }
     }
 
-    ^cp ($tmp_root | path join "previews.sha256") "docs/assets/previews.sha256"
-    ^cp ($tmp_root | path join "ox-demo.sha256") "docs/assets/demo/ox-demo.sha256"
+    ^cp ($tmp_root | path join "previews.sha256") "crates/ox-tui/tests/previews.sha256"
+    ^cp ($tmp_root | path join "ox-demo.sha256") "crates/ox-tui/tests/ox-demo.sha256"
   } finally {
     rm -rf $tmp_root
   }

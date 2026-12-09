@@ -15,6 +15,10 @@ mod statusline_helper;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn tests_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
 fn workspace_root() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -45,7 +49,7 @@ fn static_webp_previews_are_up_to_date() {
     let previews = preview_scenes::render_static_previews();
 
     assert_checksum(
-        &assets_dir.join("previews.sha256"),
+        &tests_dir().join("previews.sha256"),
         &previews.sha256_manifest(),
     );
 
@@ -69,7 +73,7 @@ fn demo_webp_frames_are_up_to_date() {
     let demo = demo_frames::render_demo_frames();
     let actual = demo.sha256();
 
-    assert_checksum(&demo_dir.join("ox-demo.sha256"), &actual);
+    assert_checksum(&tests_dir().join("ox-demo.sha256"), &actual);
 
     let nerd_frames = [
         "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}",
