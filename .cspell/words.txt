@@ -18,6 +18,7 @@ FEFF
 flac
 ftyp
 geteuid
+getpid
 getuid
 Ghostty
 hakula
@@ -70,6 +71,7 @@ shfmt
 SIGABRT
 SIGALRM
 SIGSEGV
+SIGTSTP
 smawk
 SRCH
 ssize
@@ -82,6 +84,7 @@ taplo
 TIOCSWINSZ
 tomllib
 tspan
+TSTP
 unanalyzable
 unpoisoned
 usize

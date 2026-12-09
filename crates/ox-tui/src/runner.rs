@@ -8,6 +8,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -24,6 +25,7 @@ use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::state::{UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -37,7 +39,7 @@ use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
 };
 use self::statusline::StatuslineRefresher;
-use self::terminal::{TerminalGuard, suspend_and_edit};
+use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::App;
 use crate::render::ui::render;
 use crate::style::theme::Theme;
@@ -115,12 +117,14 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
+    let mut signals = unix_signal_stream()?;
     let agent = tokio::sync::Mutex::new(agent);
     let agent_ref = &agent;
     run_loop_with_fork(
         guard.terminal_mut(),
         &mut app,
         &mut events,
+        &mut signals,
         LoopHandlers {
             start_turn: |messages, steering, cancel| {
                 agent_ref
@@ -163,9 +167,48 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
                     Ok((agent.history().to_vec(), outcome))
                 })
             },
+            on_suspend: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| {
+                suspend_and_resume(terminal, mouse_capture, keyboard_enhancement)
+            },
+            on_resume: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| {
+                resume_terminal(terminal, mouse_capture, keyboard_enhancement)
+            },
         },
     )
     .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SignalEvent {
+    Terminate,
+    Continue,
+}
+
+fn unix_signal_stream() -> Result<impl Stream<Item = SignalEvent> + Unpin> {
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sighup = signal(SignalKind::hangup())?;
+    let mut sigcont = signal(SignalKind::from_raw(rustix::process::Signal::CONT.as_raw()))?;
+    Ok(futures_util::stream::poll_fn(move |cx| {
+        poll_unix_signals(
+            sigterm.poll_recv(cx),
+            sighup.poll_recv(cx),
+            sigcont.poll_recv(cx),
+        )
+    }))
+}
+
+const fn poll_unix_signals(
+    sigterm: Poll<Option<()>>,
+    sighup: Poll<Option<()>>,
+    sigcont: Poll<Option<()>>,
+) -> Poll<Option<SignalEvent>> {
+    if matches!(sigterm, Poll::Ready(Some(()))) || matches!(sighup, Poll::Ready(Some(()))) {
+        return Poll::Ready(Some(SignalEvent::Terminate));
+    }
+    if matches!(sigcont, Poll::Ready(Some(()))) {
+        return Poll::Ready(Some(SignalEvent::Continue));
+    }
+    Poll::Pending
 }
 
 enum EditorOutcome {
@@ -207,13 +250,15 @@ impl Drop for ActiveTurn {
     }
 }
 
-struct LoopHandlers<F, R, E, K, W, C> {
+struct LoopHandlers<F, R, E, K, W, C, U, M> {
     start_turn: F,
     on_rewind: R,
     open_editor: E,
     fork_session: K,
     switch_session: W,
     on_compact: C,
+    on_suspend: U,
+    on_resume: M,
 }
 
 struct ShellCommandOutcome {
@@ -257,12 +302,12 @@ impl BackgroundSenders {
     }
 }
 
-struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C> {
+struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     terminal: &'ctx mut Terminal<B>,
     terminal_width: &'ctx mut u16,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
-    handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C>,
+    handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C, U, M>,
     background_tx: &'ctx BackgroundSenders,
 }
 
@@ -283,10 +328,12 @@ where
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
+    let mut signals = futures_util::stream::pending();
     run_loop_with_fork(
         terminal,
         app,
         events,
+        &mut signals,
         LoopHandlers {
             start_turn,
             on_rewind,
@@ -296,27 +343,33 @@ where
             on_compact: |_, _| -> CompactFuture<'_> {
                 Box::pin(async { Err(CompactionError::NothingToCompact) })
             },
+            on_suspend: |_: &mut Terminal<B>| Ok(()),
+            on_resume: |_: &mut Terminal<B>| Ok(()),
         },
     )
     .await
 }
 
-async fn run_loop_with_fork<'a, B, S, F, R, E, K, W, C>(
+async fn run_loop_with_fork<'a, B, S, Sig, F, R, E, K, W, C, U, M>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
-    mut handlers: LoopHandlers<F, R, E, K, W, C>,
+    signals: &mut Sig,
+    mut handlers: LoopHandlers<F, R, E, K, W, C, U, M>,
 ) -> Result<()>
 where
     B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
+    Sig: Stream<Item = SignalEvent> + Unpin,
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
+    U: FnMut(&mut Terminal<B>) -> Result<()>,
+    M: FnMut(&mut Terminal<B>) -> Result<()>,
 {
     let mut terminal_width = terminal.size()?.width;
     let mut active_turn = ActiveTurn::default();
@@ -324,26 +377,21 @@ where
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut spinner_tick: Option<tokio::time::Interval> = None;
+    let mut signals_closed = false;
 
-    let mut needs_redraw = true;
-    let mut last_draw: Option<Instant> = None;
-    let mut redraw_pending = false;
+    let mut redraw = RedrawState::default();
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
 
     loop {
-        if app.expire_pending_quit(std::time::Instant::now()) {
-            needs_redraw = true;
-        }
-        sync_spinner_interval(app.needs_spinner(), &mut spinner_tick);
-
-        if needs_redraw {
-            refresher.poll_refresh(app, terminal_width);
-            draw_synchronized(terminal, app)?;
-            needs_redraw = false;
-            redraw_pending = false;
-            last_draw = Some(Instant::now());
-        }
+        prepare_and_render(
+            terminal,
+            app,
+            &mut refresher,
+            terminal_width,
+            &mut spinner_tick,
+            &mut redraw,
+        )?;
         if app.should_quit() {
             break;
         }
@@ -351,6 +399,19 @@ where
         let statusline_debounce = refresher.debounce_deadline();
         let quit_confirm_deadline = quit_confirm_deadline(app);
         tokio::select! {
+            maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
+                Some(SignalEvent::Terminate) => {
+                    active_turn.cancel_and_clear();
+                    break;
+                }
+                Some(SignalEvent::Continue) => {
+                    (handlers.on_resume)(terminal)?;
+                    terminal_width = terminal.size()?.width;
+                    redraw.needs_redraw = true;
+                }
+                None => signals_closed = true,
+            },
+
             maybe_event = events.next() => {
                 let mut ctx = LoopContext {
                     terminal,
@@ -361,57 +422,51 @@ where
                     background_tx: &background_tx,
                 };
                 if matches!(handle_terminal_event(maybe_event, &mut ctx).await?, LoopControl::Break) {
-                    if redraw_pending {
+                    if redraw.redraw_pending {
                         draw_synchronized(terminal, app)?;
                     }
                     break;
                 }
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
                 let immediate = drain_agent_events(maybe_agent, app, &mut active_turn);
-                schedule_agent_redraw(
-                    immediate,
-                    last_draw,
-                    &mut needs_redraw,
-                    &mut redraw_pending,
-                    redraw_timer.as_mut(),
-                );
+                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
-            () = &mut redraw_timer, if redraw_pending => {
-                redraw_pending = false;
-                needs_redraw = true;
+            () = &mut redraw_timer, if redraw.redraw_pending => {
+                redraw.redraw_pending = false;
+                redraw.needs_redraw = true;
             }
 
             () = next_spinner_tick(&mut spinner_tick), if spinner_tick.is_some() => {
                 app.tick_spinner();
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             Some(outcome) = background_rx.plugin_cmd.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             Some(outcome) = background_rx.shell_cmd.recv() => {
                 apply_shell_command_outcome(app, outcome);
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             Some(outcome) = background_rx.clipboard_paste.recv() => {
                 apply_clipboard_paste_outcome(app, outcome);
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             maybe_hint = next_plugin_hint(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
                 handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
 
             Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
-                needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
+                redraw.needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
             }
 
             () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {
@@ -420,11 +475,52 @@ where
 
             () = sleep_until_optional(quit_confirm_deadline), if quit_confirm_deadline.is_some() => {
                 app.clear_pending_quit();
-                needs_redraw = true;
+                redraw.needs_redraw = true;
             }
         }
     }
 
+    Ok(())
+}
+
+struct RedrawState {
+    needs_redraw: bool,
+    redraw_pending: bool,
+    last_draw: Option<Instant>,
+}
+
+impl Default for RedrawState {
+    fn default() -> Self {
+        Self {
+            needs_redraw: true,
+            redraw_pending: false,
+            last_draw: None,
+        }
+    }
+}
+
+fn prepare_and_render<B: SyncOutputBackend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    refresher: &mut StatuslineRefresher,
+    terminal_width: u16,
+    spinner_tick: &mut Option<tokio::time::Interval>,
+    redraw: &mut RedrawState,
+) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
+    if app.expire_pending_quit(std::time::Instant::now()) {
+        redraw.needs_redraw = true;
+    }
+    sync_spinner_interval(app.needs_spinner(), spinner_tick);
+    if redraw.needs_redraw {
+        refresher.poll_refresh(app, terminal_width);
+        draw_synchronized(terminal, app)?;
+        redraw.needs_redraw = false;
+        redraw.redraw_pending = false;
+        redraw.last_draw = Some(Instant::now());
+    }
     Ok(())
 }
 
@@ -461,9 +557,9 @@ async fn sleep_until_optional(deadline: Option<Instant>) {
     }
 }
 
-async fn handle_terminal_event<'a, B, F, R, E, K, W, C>(
+async fn handle_terminal_event<'a, B, F, R, E, K, W, C, U, M>(
     maybe_event: Option<io::Result<Event>>,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
+    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C, U, M>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -474,6 +570,7 @@ where
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
+    U: FnMut(&mut Terminal<B>) -> Result<()>,
 {
     let Some(event_result) = maybe_event else {
         return Ok(LoopControl::Break);
@@ -553,24 +650,22 @@ fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::In
 
 fn schedule_agent_redraw(
     immediate: bool,
-    last_draw: Option<Instant>,
-    needs_redraw: &mut bool,
-    redraw_pending: &mut bool,
+    redraw: &mut RedrawState,
     redraw_timer: Pin<&mut tokio::time::Sleep>,
 ) {
     if immediate {
-        *needs_redraw = true;
+        redraw.needs_redraw = true;
         return;
     }
-    match last_draw {
+    match redraw.last_draw {
         Some(prev) if prev.elapsed() < FRAME_INTERVAL => {
-            if !*redraw_pending {
+            if !redraw.redraw_pending {
                 redraw_timer.reset(prev + FRAME_INTERVAL);
-                *redraw_pending = true;
+                redraw.redraw_pending = true;
             }
         }
         _ => {
-            *needs_redraw = true;
+            redraw.needs_redraw = true;
         }
     }
 }

@@ -90,6 +90,28 @@ fn enter_screen(
     Ok(())
 }
 
+fn reenter_screen(
+    writer: &mut impl io::Write,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> io::Result<()> {
+    execute!(writer, EnterAlternateScreen, EnableBracketedPaste)?;
+    if mouse_capture {
+        execute!(writer, EnableMouseCapture)?;
+    }
+    if keyboard_enhancement {
+        // Pop before pushing so repeated resumes (such as `Ctrl+Z` followed by
+        // `SIGCONT`, or external `SIGSTOP` -> `SIGCONT`) keep the Kitty keyboard
+        // stack depth at 1. Popping an empty stack is a protocol no-op.
+        execute!(
+            writer,
+            PopKeyboardEnhancementFlags,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    Ok(())
+}
+
 fn leave_screen(
     writer: &mut impl io::Write,
     mouse_capture: bool,
@@ -105,29 +127,102 @@ fn leave_screen(
     execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
 }
 
+pub(super) fn suspend_terminal(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<()> {
+    suspend_terminal_with(
+        terminal,
+        |_| disable_raw_mode(),
+        |t| leave_screen(t.backend_mut(), mouse_capture, keyboard_enhancement),
+        |_| enable_raw_mode(),
+        Terminal::show_cursor,
+    )
+}
+
+fn suspend_terminal_with<T>(
+    state: &mut T,
+    disable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    leave: impl FnOnce(&mut T) -> io::Result<()>,
+    enable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    show_cursor: impl FnOnce(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    disable_raw(state)?;
+    if let Err(err) = leave(state) {
+        _ = enable_raw(state);
+        return Err(err.into());
+    }
+    _ = show_cursor(state);
+    Ok(())
+}
+
+pub(super) fn resume_terminal(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<()> {
+    resume_terminal_with(
+        terminal,
+        |t| reenter_screen(t.backend_mut(), mouse_capture, keyboard_enhancement),
+        |_| enable_raw_mode(),
+        Terminal::clear,
+    )
+}
+
+fn resume_terminal_with<T>(
+    state: &mut T,
+    reenter: impl FnOnce(&mut T) -> io::Result<()>,
+    enable_raw: impl FnOnce(&mut T) -> io::Result<()>,
+    clear: impl FnOnce(&mut T) -> io::Result<()>,
+) -> Result<()> {
+    let enter_err = reenter(state).err();
+    let raw_err = enable_raw(state).err();
+    let clear_err = clear(state).err();
+
+    if let Some(err) = enter_err.or(raw_err).or(clear_err) {
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+pub(super) fn suspend_and_resume(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<()> {
+    suspend_and_resume_with(
+        terminal,
+        |t| suspend_terminal(t, mouse_capture, keyboard_enhancement),
+        |_| rustix::process::kill_current_process_group(rustix::process::Signal::TSTP),
+        |t| resume_terminal(t, mouse_capture, keyboard_enhancement),
+    )
+}
+
+fn suspend_and_resume_with<T>(
+    state: &mut T,
+    suspend: impl FnOnce(&mut T) -> Result<()>,
+    stop: impl FnOnce(&mut T) -> rustix::io::Result<()>,
+    resume: impl FnOnce(&mut T) -> Result<()>,
+) -> Result<()> {
+    suspend(state)?;
+    let stop_res = stop(state);
+    let resume_res = resume(state);
+    resume_res.and_then(|()| stop_res.map_err(Into::into))
+}
+
 pub(super) fn suspend_and_edit(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     initial: &str,
     mouse_capture: bool,
     keyboard_enhancement: bool,
 ) -> Result<EditorOutcome> {
-    disable_raw_mode()?;
-    if let Err(err) = leave_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement) {
-        _ = enable_raw_mode();
-        return Err(err.into());
-    }
-    _ = terminal.show_cursor();
+    suspend_terminal(terminal, mouse_capture, keyboard_enhancement)?;
 
     let editor_cmd = resolve_editor_command();
     let edit_result = open_in_external_editor_with(&editor_cmd, initial);
 
-    let enter_err = enter_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement).err();
-    let raw_err = enable_raw_mode().err();
-    let clear_err = terminal.clear().err();
-
-    if let Some(err) = enter_err.or(raw_err).or(clear_err) {
-        return Err(err.into());
-    }
+    resume_terminal(terminal, mouse_capture, keyboard_enhancement)?;
     Ok(match edit_result {
         Ok(edited) => EditorOutcome::Updated(edited),
         Err(err) => EditorOutcome::Failed(err),
@@ -179,13 +274,17 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
 
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
     use crossterm::execute;
     use crossterm::terminal::{EndSynchronizedUpdate, LeaveAlternateScreen};
     use indoc::indoc;
 
-    use super::{enter_screen, leave_screen, open_in_external_editor_with};
+    use super::{
+        enter_screen, leave_screen, open_in_external_editor_with, reenter_screen,
+        resume_terminal_with, suspend_and_resume_with, suspend_terminal_with,
+    };
 
     #[test]
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
@@ -256,6 +355,189 @@ mod tests {
         let disabled_seq = String::from_utf8(disabled).expect("valid utf-8");
         assert!(!disabled_seq.contains("\x1b[>1u"));
         assert!(!disabled_seq.contains("\x1b[<1u"));
+    }
+
+    #[test]
+    fn reenter_screen_pops_before_pushing_keyboard_enhancement() {
+        let mut enable_mouse_seq = Vec::new();
+        execute!(&mut enable_mouse_seq, EnableMouseCapture).expect("encode EnableMouseCapture");
+
+        for (mouse_capture, keyboard_enhancement) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut out = Vec::new();
+            reenter_screen(&mut out, mouse_capture, keyboard_enhancement)
+                .expect("reenter_screen should succeed");
+            let has_mouse = out
+                .windows(enable_mouse_seq.len())
+                .any(|w| w == enable_mouse_seq.as_slice());
+            assert_eq!(has_mouse, mouse_capture);
+
+            let seq = String::from_utf8(out).expect("valid utf-8");
+            if keyboard_enhancement {
+                let pop_pos = seq
+                    .find("\x1b[<1u")
+                    .expect("reenter_screen must pop keyboard enhancement flags");
+                let push_pos = seq
+                    .find("\x1b[>1u")
+                    .expect("reenter_screen must push keyboard enhancement flags");
+                assert!(
+                    pop_pos < push_pos,
+                    "PopKeyboardEnhancementFlags must precede PushKeyboardEnhancementFlags, got: {seq:?}"
+                );
+            } else {
+                assert!(!seq.contains("\x1b[<1u"));
+                assert!(!seq.contains("\x1b[>1u"));
+            }
+        }
+    }
+
+    fn record_io_ok(tag: &'static str) -> impl FnOnce(&mut Vec<&'static str>) -> io::Result<()> {
+        move |steps| {
+            steps.push(tag);
+            Ok(())
+        }
+    }
+
+    fn record_io_err(
+        tag: &'static str,
+        msg: &'static str,
+    ) -> impl FnOnce(&mut Vec<&'static str>) -> io::Result<()> {
+        move |steps| {
+            steps.push(tag);
+            Err(io::Error::other(msg))
+        }
+    }
+
+    #[test]
+    fn suspend_and_resume_helpers_preserve_ordering_and_rollback_on_errors() {
+        let mut steps = Vec::new();
+        suspend_terminal_with(
+            &mut steps,
+            record_io_ok("disable_raw"),
+            record_io_ok("leave"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
+        )
+        .expect("suspend_terminal_with happy path");
+        assert_eq!(steps, ["disable_raw", "leave", "show_cursor"]);
+
+        let mut raw_err_steps = Vec::new();
+        let err = suspend_terminal_with(
+            &mut raw_err_steps,
+            record_io_err("disable_raw", "disable failed"),
+            record_io_ok("leave"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
+        )
+        .expect_err("disable_raw error should propagate");
+        assert!(err.to_string().contains("disable failed"));
+        assert_eq!(raw_err_steps, ["disable_raw"]);
+
+        let mut rollback_steps = Vec::new();
+        let err = suspend_terminal_with(
+            &mut rollback_steps,
+            record_io_ok("disable_raw"),
+            record_io_err("leave", "leave failed"),
+            record_io_ok("enable_raw"),
+            record_io_ok("show_cursor"),
+        )
+        .expect_err("leave error should propagate");
+        assert!(err.to_string().contains("leave failed"));
+        assert_eq!(rollback_steps, ["disable_raw", "leave", "enable_raw"]);
+
+        let mut resume_steps = Vec::new();
+        resume_terminal_with(
+            &mut resume_steps,
+            record_io_ok("reenter"),
+            record_io_ok("enable_raw"),
+            record_io_ok("clear"),
+        )
+        .expect("resume_terminal_with happy path");
+        assert_eq!(resume_steps, ["reenter", "enable_raw", "clear"]);
+
+        let mut err_steps = Vec::new();
+        let err = resume_terminal_with(
+            &mut err_steps,
+            record_io_err("reenter", "reenter failed"),
+            record_io_err("enable_raw", "raw failed"),
+            record_io_ok("clear"),
+        )
+        .expect_err("reenter error should surface");
+        assert!(err.to_string().contains("reenter failed"));
+        assert_eq!(err_steps, ["reenter", "enable_raw", "clear"]);
+
+        let mut clear_err_steps = Vec::new();
+        let err = resume_terminal_with(
+            &mut clear_err_steps,
+            record_io_ok("reenter"),
+            record_io_ok("enable_raw"),
+            record_io_err("clear", "clear failed"),
+        )
+        .expect_err("clear error should surface");
+        assert!(err.to_string().contains("clear failed"));
+        assert_eq!(clear_err_steps, ["reenter", "enable_raw", "clear"]);
+    }
+
+    #[test]
+    fn suspend_and_resume_with_always_resumes_and_prioritizes_resume_error() {
+        let mut order = Vec::new();
+        suspend_and_resume_with(
+            &mut order,
+            |s| {
+                s.push("suspend");
+                Ok(())
+            },
+            |s| {
+                s.push("stop");
+                Ok(())
+            },
+            |s| {
+                s.push("resume");
+                Ok(())
+            },
+        )
+        .expect("suspend_and_resume_with happy path");
+        assert_eq!(order, ["suspend", "stop", "resume"]);
+
+        let mut stop_err_order = Vec::new();
+        let err = suspend_and_resume_with(
+            &mut stop_err_order,
+            |s| {
+                s.push("suspend");
+                Ok(())
+            },
+            |s| {
+                s.push("stop");
+                Err(rustix::io::Errno::PERM)
+            },
+            |s| {
+                s.push("resume");
+                Ok(())
+            },
+        )
+        .expect_err("stop error should surface after resume");
+        assert_eq!(stop_err_order, ["suspend", "stop", "resume"]);
+        assert_ne!(err.to_string(), "");
+
+        let mut unit = ();
+        let err = suspend_and_resume_with(
+            &mut unit,
+            |()| Ok(()),
+            |()| Err(rustix::io::Errno::PERM),
+            |()| anyhow::bail!("resume failed"),
+        )
+        .expect_err("resume error should take precedence");
+        assert!(err.to_string().contains("resume failed"));
+
+        let err = suspend_and_resume_with(
+            &mut unit,
+            |()| anyhow::bail!("suspend failed"),
+            |()| Ok(()),
+            |()| Ok(()),
+        )
+        .expect_err("suspend error should short-circuit");
+        assert!(err.to_string().contains("suspend failed"));
     }
 
     #[test]

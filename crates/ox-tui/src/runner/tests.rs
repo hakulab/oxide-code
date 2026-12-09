@@ -85,15 +85,19 @@ type BoxedFork<'a> =
     Box<dyn FnMut(Option<usize>) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> + 'a>;
 type NoopSwitch = fn(&str) -> anyhow::Result<Vec<Message>>;
 type NoopCompact = fn(Option<String>, Vec<Message>) -> CompactFuture<'static>;
-
-fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> LoopHandlers<
+type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
+type NoopLoopHandlers<'a, B> = LoopHandlers<
     BoxedStartTurn<'a>,
     NoopRewind,
     NoopEditor<B>,
     BoxedFork<'a>,
     NoopSwitch,
     NoopCompact,
-> {
+    BoxedTerminalHook<'a, B>,
+    BoxedTerminalHook<'a, B>,
+>;
+
+fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> NoopLoopHandlers<'a, B> {
     LoopHandlers {
         start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
         on_rewind: |_, _| Ok(()),
@@ -101,6 +105,8 @@ fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> LoopHandlers<
         fork_session: Box::new(|_| Ok(None)),
         switch_session: |_| anyhow::bail!("no session store configured"),
         on_compact: |_, _| Box::pin(async { Err(CompactionError::NothingToCompact) }),
+        on_suspend: Box::new(|_| Ok(())),
+        on_resume: Box::new(|_| Ok(())),
     }
 }
 
@@ -114,7 +120,15 @@ where
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
 {
-    super::run_loop_with_fork(terminal, app, events, noop_loop_handlers::<B>()).await
+    let mut signals = stream::pending();
+    super::run_loop_with_fork(
+        terminal,
+        app,
+        events,
+        &mut signals,
+        noop_loop_handlers::<B>(),
+    )
+    .await
 }
 
 /// [`TestBackend`] wrapper that sends two `Ctrl+C` presses (or closes the event stream) once the

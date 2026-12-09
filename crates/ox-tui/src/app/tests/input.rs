@@ -1024,3 +1024,53 @@ fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
     );
     assert!(app.should_quit());
 }
+
+#[test]
+fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
+    let mut app = App::new("gemini-4-hydrogen");
+
+    // Idle state: clears any armed quit confirmation and suspends.
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert!(app.quit_confirm_hint().is_some());
+    assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+
+    // Active inline overlay: suspends without dismissing the overlay.
+    app.open_palette();
+    assert!(app.overlay().is_some());
+    assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
+    assert!(app.overlay().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+
+    // Active fullscreen rewind mode: suspends without leaving fullscreen mode.
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn 1"), Message::assistant("reply 1")],
+    });
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.fullscreen().is_some());
+    assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
+    assert!(app.fullscreen().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.fullscreen().is_none());
+
+    // Busy state: suspends without interrupting the turn.
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
+    assert!(app.is_busy());
+
+    // Command palette execution dispatches CommandId::Suspend -> AppAction::Suspend.
+    app.open_palette();
+    type_text(&mut app, "suspend");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Suspend)
+    );
+    assert!(app.overlay().is_none());
+}

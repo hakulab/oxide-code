@@ -417,6 +417,8 @@ pub enum CommandId {
     ToggleExpand,
     /// Dismiss an active overlay.
     DismissOverlay,
+    /// Suspend the TUI to the background (`SIGTSTP`).
+    Suspend,
     /// Exit the TUI unconditionally.
     Quit,
     /// Exit the TUI when the input buffer is empty.
@@ -460,6 +462,7 @@ impl CommandId {
         Self::ClearScreen,
         Self::ToggleExpand,
         Self::DismissOverlay,
+        Self::Suspend,
         Self::Quit,
         Self::QuitIfEmpty,
     ];
@@ -502,6 +505,7 @@ impl CommandId {
             Self::ClearScreen => "clear-screen",
             Self::ToggleExpand => "toggle-expand",
             Self::DismissOverlay => "dismiss-overlay",
+            Self::Suspend => "suspend",
             Self::Quit => "quit",
             Self::QuitIfEmpty => "quit-if-empty",
         }
@@ -551,6 +555,7 @@ impl CommandId {
             Self::ClearScreen => "Clear screen (keep recent turns)",
             Self::ToggleExpand => "Toggle expanded thinking and tool output",
             Self::DismissOverlay => "Dismiss overlay",
+            Self::Suspend => "Suspend TUI to background",
             Self::Quit => "Quit",
             Self::QuitIfEmpty => "Delete char or quit when empty",
         }
@@ -815,6 +820,7 @@ fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
         KeyChord::plain(KeyCode::Esc),
         CommandId::DismissOverlay,
     );
+    insert_chord(bindings, KeyChord::ctrl('z'), CommandId::Suspend);
     insert_chord(bindings, KeyChord::ctrl('c'), CommandId::Quit);
     insert_chord(bindings, KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
 }
