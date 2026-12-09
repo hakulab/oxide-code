@@ -6,33 +6,6 @@ use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use crate::message::ToolSpec;
 use crate::test_support::ScriptedWire;
 
-struct StubTool(&'static str);
-
-#[async_trait]
-impl Tool for StubTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.0.to_owned(),
-            description: "stub tool".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok("ok"))
-    }
-}
-
-fn stub_registry(names: &[&'static str]) -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
-    for name in names {
-        registry.register(Arc::new(StubTool(name)));
-    }
-    registry
-}
-
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
     let dir = tempdir().unwrap();
@@ -287,6 +260,33 @@ async fn invoke_subagent_tool_rejects_invalid_args_and_returns_depth_error() {
         .unwrap();
     assert!(depth_out.is_error);
     assert!(depth_out.content.contains("depth limit reached"));
+}
+
+fn stub_registry(names: &[&'static str]) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    for name in names {
+        registry.register(Arc::new(StubTool(name)));
+    }
+    registry
+}
+
+struct StubTool(&'static str);
+
+#[async_trait]
+impl Tool for StubTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.0.to_owned(),
+            description: "stub tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok("ok"))
+    }
 }
 
 fn text_turn(

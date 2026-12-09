@@ -60,6 +60,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [`ox-plugin-mcp`](../plugins/ox-plugin-mcp/README.md)               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
 | [`ox-plugin-stats`](../plugins/ox-plugin-stats/README.md)           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
 | [`ox-plugin-statusline`](../plugins/ox-plugin-statusline/README.md) | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
+| [`ox-plugin-tools`](../plugins/ox-plugin-tools/README.md)           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools       |
 
 ## Architecture
 
