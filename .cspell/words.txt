@@ -13,6 +13,7 @@ envrc
 esac
 esbuild
 fcntl
+FEFF
 flac
 ftyp
 getuid
@@ -54,6 +55,7 @@ resvg
 rfind
 rposition
 RRGGBB
+rsplit
 rusqlite
 rustc
 rustix
