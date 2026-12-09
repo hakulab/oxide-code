@@ -1,19 +1,42 @@
 ---
-source: crates/ox-tui-svg/src/lib.rs
+source: crates/ox-tui-svg/src/tests.rs
 expression: svg
 ---
-<svg xmlns="http://www.w3.org/2000/svg" width="192.0" height="76" viewBox="0 0 192.0 76" role="img" aria-label="tspan-spacing">
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="192.0"
+  height="76"
+  viewBox="0 0 192.0 76"
+  role="img"
+  aria-label="tspan-spacing"
+>
   <defs>
-    <clipPath id="window-clip"><rect x="0" y="0" width="192.0" height="76" rx="10" ry="10"/></clipPath>
+    <clipPath id="window-clip">
+      <rect x="0" y="0" width="192.0" height="76" rx="10" ry="10"/>
+    </clipPath>
   </defs>
   <g clip-path="url(#window-clip)">
     <rect x="0" y="0" width="192.0" height="76" fill="#141218"/>
     <rect x="0" y="0" width="192.0" height="34" fill="#1d1b20"/>
-    <line x1="0" y1="34" x2="192.0" y2="34" stroke="#49454f" stroke-width="1"/>
+    <line
+      x1="0"
+      y1="34"
+      x2="192.0"
+      y2="34"
+      stroke="#49454f"
+      stroke-width="1"
+    />
     <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
     <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
     <circle cx="50" cy="17" r="5" fill="#27c93f"/>
-    <text x="96.0" y="21" fill="#cac4d0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="12" text-anchor="middle">tspan-spacing</text>
+    <text
+      x="96.0"
+      y="21"
+      fill="#cac4d0"
+      font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace"
+      font-size="12"
+      text-anchor="middle"
+    >tspan-spacing</text>
     <g>
     </g>
     <g>
@@ -23,5 +46,15 @@ expression: svg
       <text y="59" xml:space="preserve"><tspan x="16.0" textLength="32.0" lengthAdjust="spacing" fill="#e6e0e9">see </tspan><tspan x="48.0" textLength="32.0" lengthAdjust="spacing" fill="#88aaff">code</tspan><tspan x="80.0" fill="#e6e0e9" font-weight="bold">.</tspan><tspan x="104.0" textLength="24.0" lengthAdjust="spacing" fill="#ff8844">gap</tspan><tspan x="136.0" textLength="40.0" lengthAdjust="spacing" fill="#e6e0e9">end  </tspan></text>
     </g>
   </g>
-  <rect x="0.5" y="0.5" width="191.0" height="75" rx="9.5" ry="9.5" fill="none" stroke="#49454f" stroke-width="1"/>
+  <rect
+    x="0.5"
+    y="0.5"
+    width="191.0"
+    height="75"
+    rx="9.5"
+    ry="9.5"
+    fill="none"
+    stroke="#49454f"
+    stroke-width="1"
+  />
 </svg>
