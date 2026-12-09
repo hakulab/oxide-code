@@ -297,9 +297,24 @@ impl PluginClient {
         Ok(serde_json::from_value(result)?)
     }
 
-    /// Sends a graceful `shutdown` request to the plugin.
+    /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
+    /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        _ = self.request("shutdown", json!({})).await?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut transport = self.transport.lock().await;
+        let result = transport
+            .send_request_locked(
+                self.callback.as_ref(),
+                RpcCall {
+                    id,
+                    method: "shutdown",
+                    params: json!({}),
+                    timeout: self.timeout,
+                },
+            )
+            .await;
+        transport.shutdown_child().await;
+        _ = result?;
         Ok(())
     }
 

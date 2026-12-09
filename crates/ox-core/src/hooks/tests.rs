@@ -1,6 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -257,6 +260,47 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
         timeout_runner.run(&input).await,
         HookOutcome::Error { message } if message.contains("timed out")
     ));
+}
+
+#[tokio::test]
+async fn runner_hook_timeout_kills_grandchild() {
+    let dir = tempdir().expect("create tempdir");
+    let pid_file = dir.path().join("hook-grandchild.pid");
+    let script = formatdoc! {"
+        sleep 30 &
+        echo $! > '{}'
+        wait",
+        pid_file.display(),
+    };
+    let mut hook = sh_hook(HookEvent::Stop, None, &script);
+    hook.timeout_ms = Some(250);
+    let runner = HookRunner::new(vec![hook]);
+
+    let outcome = runner.run(&HookInput::stop(dir.path())).await;
+    assert!(matches!(
+        outcome,
+        HookOutcome::Error { message } if message.contains("timed out")
+    ));
+
+    let raw_pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("grandchild pid file written")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+
+    let mut exited = false;
+    for _ in 0..40 {
+        if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
+            exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        exited,
+        "timed-out hook should kill grandchild process {raw_pid}"
+    );
 }
 
 #[tokio::test]

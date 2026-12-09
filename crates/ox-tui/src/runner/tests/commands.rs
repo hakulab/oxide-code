@@ -2,7 +2,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
@@ -13,13 +13,16 @@ use ox_core::plugin::{
 };
 use ox_core::state::StateStore;
 use ratatui::backend::TestBackend;
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::{
     ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
     copy_and_report_to, format_shell_output, record_turn_usage, run_local_shell_command,
-    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
+    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
+    write_file_and_report,
 };
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
@@ -96,6 +99,115 @@ async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
         run_local_shell_command("printf 'out'; printf 'err' >&2; exit 7", None).await;
     assert_eq!(code, Some(7));
     assert_eq!(output, "out\nerr");
+}
+
+#[tokio::test]
+async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+
+    // 1. Cancellation kills grandchild.
+    let cancel_pid_file = dir.path().join("shell-cancel.pid");
+    let cancel_cmd = formatdoc! {"
+        sleep 30 &
+        echo $! > '{}'
+        wait",
+        cancel_pid_file.display(),
+    };
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let pid_file_for_trigger = cancel_pid_file.clone();
+    let trigger = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&pid_file_for_trigger)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some()
+            {
+                cancel_trigger.cancel();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        cancel_trigger.cancel();
+    });
+
+    let (output, code) = run_local_shell_command_with_cancel(&cancel_cmd, None, cancel).await;
+    trigger.await.expect("trigger task");
+    assert_eq!(output, "[cancelled]");
+    assert_eq!(code, None);
+
+    let cancel_raw: i32 = std::fs::read_to_string(&cancel_pid_file)
+        .expect("cancel pid file written")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    let cancel_grandchild = Pid::from_raw(cancel_raw).expect("non-zero pid");
+    let mut exited = false;
+    for _ in 0..40 {
+        if matches!(test_kill_process(cancel_grandchild), Err(Errno::SRCH)) {
+            exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        exited,
+        "cancelling local shell command should kill grandchild {cancel_raw}"
+    );
+
+    // 2. Dropping the future mid-flight kills grandchild.
+    let drop_pid_file = dir.path().join("shell-drop.pid");
+    let drop_cmd = formatdoc! {"
+        sleep 30 &
+        echo $! > '{}'
+        wait",
+        drop_pid_file.display(),
+    };
+    let mut fut = Box::pin(run_local_shell_command_with_cancel(
+        &drop_cmd,
+        None,
+        CancellationToken::new(),
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if std::fs::read_to_string(&drop_pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for drop pid file"
+        );
+        tokio::select! {
+            _ = &mut fut => panic!("command finished before drop"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+    let drop_raw: i32 = std::fs::read_to_string(&drop_pid_file)
+        .expect("drop pid file written")
+        .trim()
+        .parse()
+        .expect("valid pid");
+    let drop_grandchild = Pid::from_raw(drop_raw).expect("non-zero pid");
+
+    drop(fut);
+
+    let mut drop_exited = false;
+    for _ in 0..40 {
+        if matches!(test_kill_process(drop_grandchild), Err(Errno::SRCH)) {
+            drop_exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        drop_exited,
+        "dropping local shell command future should kill grandchild {drop_raw}"
+    );
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use tokio::process::Command;
 
 use super::ConfigError;
 use crate::client::ReasoningEffort;
+use crate::process::{ProcessGroupChild, ProcessOutput};
 
 const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
 
@@ -85,19 +87,35 @@ impl ProviderConfig {
         if let Some(cmd) = &self.auth_command {
             let (program, args) = cmd.split_first().ok_or(ConfigError::EmptyAuthCommand)?;
             let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_AUTH_COMMAND_TIMEOUT_MS);
-            let output = tokio::time::timeout(
-                Duration::from_millis(timeout_ms),
-                Command::new(program).args(args).kill_on_drop(true).output(),
-            )
-            .await
-            .map_err(|_| ConfigError::AuthCommandTimeout {
-                program: program.clone(),
-                timeout_ms,
-            })?
-            .map_err(|source| ConfigError::AuthCommandSpawn {
-                program: program.clone(),
-                source,
+            let mut command = Command::new(program);
+            command
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            let mut child = ProcessGroupChild::spawn(&mut command).map_err(|source| {
+                ConfigError::AuthCommandSpawn {
+                    program: program.clone(),
+                    source,
+                }
             })?;
+
+            let output = match child
+                .wait_with_output(None, Some(Duration::from_millis(timeout_ms)), None)
+                .await
+                .map_err(|source| ConfigError::AuthCommandSpawn {
+                    program: program.clone(),
+                    source,
+                })? {
+                ProcessOutput::Completed(output) => output,
+                ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+                    return Err(ConfigError::AuthCommandTimeout {
+                        program: program.clone(),
+                        timeout_ms,
+                    });
+                }
+            };
 
             if !output.status.success() {
                 return Err(ConfigError::AuthCommandFailed {
@@ -172,7 +190,10 @@ pub struct ModelConfig {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::NamedTempFile;
+    use indoc::formatdoc;
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+    use tempfile::{NamedTempFile, tempdir};
 
     use super::*;
     use crate::test_support::test_provider_config;
@@ -282,6 +303,51 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn resolve_api_key_auth_command_timeout_kills_grandchild() {
+        let dir = tempdir().expect("tempdir");
+        let pid_file = dir.path().join("auth-grandchild.pid");
+        let script = formatdoc! {"
+            sleep 30 &
+            echo $! > '{}'
+            wait",
+            pid_file.display(),
+        };
+
+        let cfg = ProviderConfig {
+            auth_command: Some(vec!["sh".into(), "-c".into(), script]),
+            timeout_ms: Some(250),
+            ..test_provider_config(ProviderWire::Google)
+        };
+        assert!(matches!(
+            cfg.resolve_api_key().await.unwrap_err(),
+            ConfigError::AuthCommandTimeout {
+                timeout_ms: 250,
+                ..
+            }
+        ));
+
+        let raw_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("grandchild pid file written")
+            .trim()
+            .parse()
+            .expect("valid pid");
+        let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+
+        let mut exited = false;
+        for _ in 0..40 {
+            if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            exited,
+            "timed-out auth_command should kill grandchild process {raw_pid}"
+        );
     }
 
     #[test]

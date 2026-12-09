@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod memory;
 pub mod message;
 pub mod plugin;
+pub mod process;
 pub mod prompt;
 pub mod session;
 pub mod skills;
