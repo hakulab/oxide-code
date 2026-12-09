@@ -136,15 +136,23 @@ impl App {
         self.expire_pending_chord(now);
         self.expire_pending_quit(now);
 
-        if self.keymap.resolve(&key) == Some(CommandId::Quit) {
-            self.pending_chord = None;
-            return self.handle_quit_key(now);
-        }
-
-        if self.keymap.resolve(&key) == Some(CommandId::Suspend) {
-            self.pending_chord = None;
-            self.pending_quit = None;
-            return Some(AppAction::Suspend);
+        match self.keymap.resolve(&key) {
+            Some(CommandId::Quit) => {
+                self.pending_chord = None;
+                self.pending_quit = None;
+                self.should_quit = true;
+                return Some(AppAction::Quit);
+            }
+            Some(CommandId::Interrupt) => {
+                self.pending_chord = None;
+                return self.handle_interrupt_key(now);
+            }
+            Some(CommandId::Suspend) => {
+                self.pending_chord = None;
+                self.pending_quit = None;
+                return Some(AppAction::Suspend);
+            }
+            _ => {}
         }
 
         if self.fullscreen.is_some() {
@@ -176,7 +184,7 @@ impl App {
         None
     }
 
-    fn handle_quit_key(&mut self, now: Instant) -> Option<AppAction> {
+    fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
         if let Some(mode) = &self.fullscreen {
             self.pending_quit = None;
             match mode {
@@ -207,26 +215,23 @@ impl App {
         }
 
         if !self.composer.is_empty() {
+            self.pending_quit = None;
             self.composer.clear_all();
-            self.pending_quit = Some(PendingQuit {
-                key: QuitConfirmKey::CtrlC,
-                armed_at: now,
-            });
             return None;
         }
 
         self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, now)
     }
 
-    fn handle_quit_if_empty_key(&mut self, now: Instant) -> Option<AppAction> {
-        if !self.composer.is_empty() {
+    fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
+        if !self.composer.input.is_empty() {
             self.pending_quit = None;
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
             return None;
         }
 
-        if self.is_busy() {
+        if self.is_busy() || !self.composer.pending_attachments.is_empty() {
             self.pending_quit = None;
             return None;
         }
@@ -439,8 +444,11 @@ impl App {
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(CommandId::QuitIfEmpty) => {
-                let action = self.handle_quit_if_empty_key(now);
+            KeyMatch::Exact(CommandId::Interrupt) => {
+                ChordDispatch::Handled(self.handle_interrupt_key(now))
+            }
+            KeyMatch::Exact(CommandId::DeleteOrEof) => {
+                let action = self.handle_delete_or_eof_key(now);
                 self.refresh_trigger();
                 ChordDispatch::Handled(action)
             }
@@ -488,23 +496,11 @@ impl App {
     fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
         match command {
             CommandId::Suspend => Some(AppAction::Suspend),
+            CommandId::Interrupt => self.handle_interrupt_key(Instant::now()),
+            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(Instant::now()),
             CommandId::Quit => {
                 self.should_quit = true;
                 Some(AppAction::Quit)
-            }
-            CommandId::QuitIfEmpty => {
-                if self.composer.is_empty() {
-                    if self.is_busy() {
-                        None
-                    } else {
-                        self.should_quit = true;
-                        Some(AppAction::Quit)
-                    }
-                } else {
-                    self.composer.delete_at_cursor();
-                    self.composer.reset_history_browsing();
-                    None
-                }
             }
             CommandId::DismissOverlay => {
                 if !self.is_busy() && self.active_hint().is_some() {

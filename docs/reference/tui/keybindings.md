@@ -20,8 +20,9 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+O`                      | `toggle-expand`   | Toggle expanded thinking blocks and tool call details                                                        |
 | `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                 |
 | `Ctrl+Z`                      | `suspend`         | Suspend the TUI to the background (`SIGTSTP`)                                                                |
-| `Ctrl+C`                      | `quit`            | Dismiss active mode, overlay, or popup, interrupt active turn, clear input, or press twice within 2s to exit |
-| `Ctrl+D`                      | `quit-if-empty`   | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                |
+| `Ctrl+C`                      | `interrupt`       | Dismiss active mode, overlay, or popup, interrupt active turn, clear input, or press twice within 2s to exit |
+| `Ctrl+D`                      | `delete-or-eof`   | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                |
+| _(unbound)_                   | `quit`            | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)            |
 
 ## Composer
 

@@ -419,10 +419,12 @@ pub enum CommandId {
     DismissOverlay,
     /// Suspend the TUI to the background (`SIGTSTP`).
     Suspend,
-    /// Exit the TUI unconditionally.
+    /// Dismiss active UI, interrupt an active turn, clear input, or quit on double press.
+    Interrupt,
+    /// Delete character at cursor, or quit on double press when idle and empty.
+    DeleteOrEof,
+    /// Exit the TUI immediately.
     Quit,
-    /// Exit the TUI when the input buffer is empty.
-    QuitIfEmpty,
 }
 
 impl CommandId {
@@ -463,8 +465,9 @@ impl CommandId {
         Self::ToggleExpand,
         Self::DismissOverlay,
         Self::Suspend,
+        Self::Interrupt,
+        Self::DeleteOrEof,
         Self::Quit,
-        Self::QuitIfEmpty,
     ];
 
     /// Returns the kebab-case configuration name for this action.
@@ -506,8 +509,9 @@ impl CommandId {
             Self::ToggleExpand => "toggle-expand",
             Self::DismissOverlay => "dismiss-overlay",
             Self::Suspend => "suspend",
+            Self::Interrupt => "interrupt",
+            Self::DeleteOrEof => "delete-or-eof",
             Self::Quit => "quit",
-            Self::QuitIfEmpty => "quit-if-empty",
         }
     }
 
@@ -556,8 +560,11 @@ impl CommandId {
             Self::ToggleExpand => "Toggle expanded thinking and tool output",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Suspend => "Suspend TUI to background",
+            Self::Interrupt => {
+                "Dismiss overlay, interrupt turn, clear input, or quit on double press"
+            }
+            Self::DeleteOrEof => "Delete character forward, or quit when empty on double press",
             Self::Quit => "Quit",
-            Self::QuitIfEmpty => "Delete char or quit when empty",
         }
     }
 }
@@ -821,8 +828,8 @@ fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
         CommandId::DismissOverlay,
     );
     insert_chord(bindings, KeyChord::ctrl('z'), CommandId::Suspend);
-    insert_chord(bindings, KeyChord::ctrl('c'), CommandId::Quit);
-    insert_chord(bindings, KeyChord::ctrl('d'), CommandId::QuitIfEmpty);
+    insert_chord(bindings, KeyChord::ctrl('c'), CommandId::Interrupt);
+    insert_chord(bindings, KeyChord::ctrl('d'), CommandId::DeleteOrEof);
 }
 
 impl Keymap {
