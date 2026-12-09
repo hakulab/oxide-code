@@ -1,0 +1,25 @@
+[package]
+name = "ox-tui-previews"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crossterm.workspace = true
+indoc.workspace = true
+ox-core.workspace = true
+ox-jsonrpc.workspace = true
+ox-tui.workspace = true
+ox-tui-svg.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

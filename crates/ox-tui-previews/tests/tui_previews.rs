@@ -1,19 +1,9 @@
 //! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews and hero demo.
 
-#[path = "common/cursor_backend.rs"]
-mod cursor_backend;
-
-#[path = "common/demo_frames.rs"]
-mod demo_frames;
-
-#[path = "common/preview_scenes.rs"]
-mod preview_scenes;
-
-#[path = "common/statusline_helper.rs"]
-mod statusline_helper;
-
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use ox_tui_previews::{demo_frames, preview_scenes};
 
 fn tests_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
@@ -24,7 +14,7 @@ fn workspace_root() -> PathBuf {
     manifest_dir
         .parent()
         .and_then(Path::parent)
-        .expect("crates/ox-tui must live two levels below workspace root")
+        .expect("crates/ox-tui-previews must live two levels below workspace root")
         .to_path_buf()
 }
 

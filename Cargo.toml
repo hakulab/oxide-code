@@ -5,6 +5,7 @@ members = [
   "crates/ox-acp",
   "crates/ox-tui-svg",
   "crates/ox-tui",
+  "crates/ox-tui-previews",
   "crates/ox",
   "plugins/ox-plugin-compaction",
   "plugins/ox-plugin-mcp",

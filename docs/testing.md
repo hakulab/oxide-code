@@ -32,6 +32,7 @@ Integration tests under `tests/*.rs` run with zero external network access and e
 - `crates/ox/tests/cli_run.rs`: invokes `ox run` and `ox sessions` against a local `wiremock` server, covering tool round-trips, `-a` / `--attach` multimodal payloads, session lifecycle (`--continue`, `--fork`, `list`, `delete`), and `--trust` command hooks.
 - `crates/ox/tests/cli_acp.rs`: drives `ox acp` over real child process stdin / stdout NDJSON against `wiremock`, covering `initialize`, `session/new`, `session/prompt`, `session/cancel`, and `shutdown`.
 - `crates/ox-core/tests/plugin_subprocess.rs`: exercises `PluginClient::spawn` against real POSIX shell subprocesses, covering `env` forwarding, `tool/call`, `shutdown`, unexpected exit, and timeout cleanup.
+- `crates/ox-tui-previews/tests/tui_previews.rs`: verifies deterministic intermediate-SVG SHA-256 parity and asset presence for `ox-tui` static WebP previews and the animated hero demo.
 - `plugins/ox-plugin-mcp/tests/mcp_bridge.rs`: launches `ox-plugin-mcp` via `PluginClient::spawn` against a local Streamable HTTP MCP `wiremock` server.
 
 Run Layers 1 and 2 together across all workspace crates:
@@ -57,6 +58,12 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignor
 
 - `OX_LIVE_CONFIG` (required): path to the TOML configuration file defining providers and models.
 - `OX_LIVE_MODEL` (optional): model alias to test, overriding `default_model` in the config file.
+
+## Shared Test and Tooling Code
+
+- **Unit-test helpers within a crate**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` (for example `crates/ox-tui/src/test_support.rs`).
+- **Integration-test helpers within a crate**: place helpers shared across `tests/*.rs` under `tests/common/mod.rs` (for example `crates/ox/tests/common/mod.rs`).
+- **Code shared across Cargo target kinds**: when a generator binary and integration tests share implementation code, extract an internal workspace crate (`publish = false`) such as `crates/ox-tui-previews`, avoiding `#[path = ...]` imports across `examples/` and `tests/`.
 
 ## Benchmarks
 
