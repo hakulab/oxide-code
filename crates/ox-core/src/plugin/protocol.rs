@@ -56,7 +56,8 @@ pub struct PluginConfig {
     /// Whether this plugin is enabled (defaults to `true` when omitted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`]).
+    /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],
+    /// or `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).
     pub timeout_ms: Option<u64>,
     /// Additional environment variables passed to the plugin process.
     #[serde(default)]
@@ -74,9 +75,15 @@ impl PluginConfig {
         self.enabled.unwrap_or(true)
     }
 
-    /// Returns the effective RPC timeout duration for this plugin.
-    pub fn timeout(&self) -> Duration {
-        Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_PLUGIN_TIMEOUT_MS))
+    /// Returns the effective per-RPC timeout duration for this plugin, or `None` when
+    /// [`Self::timeout_ms`] is `Some(0)` (unbounded per-RPC timeout).
+    #[must_use]
+    pub fn timeout(&self) -> Option<Duration> {
+        match self.timeout_ms {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+            None => Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+        }
     }
 }
 
@@ -510,7 +517,7 @@ mod tests {
         assert!(default_cfg.is_enabled());
         assert_eq!(
             default_cfg.timeout(),
-            Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
+            Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
         );
 
         let custom_cfg = PluginConfig {
@@ -522,7 +529,18 @@ mod tests {
             config: Value::Null,
         };
         assert!(!custom_cfg.is_enabled());
-        assert_eq!(custom_cfg.timeout(), Duration::from_millis(250));
+        assert_eq!(custom_cfg.timeout(), Some(Duration::from_millis(250)));
+
+        let unbounded_cfg = PluginConfig {
+            name: "unbounded".into(),
+            command: vec!["sh".into()],
+            enabled: None,
+            timeout_ms: Some(0),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        assert!(unbounded_cfg.is_enabled());
+        assert_eq!(unbounded_cfg.timeout(), None);
     }
 
     #[test]

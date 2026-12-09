@@ -222,6 +222,7 @@ Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 pl
 - Entries with the same `name` fold in precedence order.
 - `enabled = false` disables a plugin, including auto-enabled official plugins.
 - `command` may be omitted for official plugin overrides or disabled entries.
+- `timeout_ms = 0` disables the per-RPC timeout for long-running calls while keeping `initialize` and `shutdown` bounded.
 
 Related references:
 

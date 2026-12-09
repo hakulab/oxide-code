@@ -109,6 +109,153 @@ async fn plugin_tool_registers_and_executes_via_tool_registry() {
 }
 
 #[tokio::test]
+async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
+    let seen_params = Arc::new(StdMutex::new(Vec::new()));
+    let seen_params_ref = Arc::clone(&seen_params);
+
+    let mut manifest = test_manifest("cwd-tools");
+    manifest.tools.push(ToolDefinition {
+        name: "where".into(),
+        description: "Report working directory".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", move |params| {
+                seen_params_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok" }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+
+    let dir = tempdir().unwrap();
+    let ctx = ToolContext::new(dir.path());
+    let out = registry
+        .execute(&ctx, "where", json!({ "flag": true }))
+        .await
+        .unwrap();
+    assert_eq!(out, ToolOutput::ok("ok"));
+
+    let direct = client
+        .call_tool("where", json!({ "flag": false }))
+        .await
+        .unwrap();
+    assert_eq!(direct, ToolOutput::ok("ok"));
+
+    let recorded = seen_params.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[0].get("cwd").and_then(Value::as_str),
+        Some(dir.path().to_string_lossy().as_ref())
+    );
+    assert!(recorded[1].get("cwd").is_none());
+}
+
+#[tokio::test]
+async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
+    let call_started = Arc::new(Notify::new());
+    let call_started_peer = Arc::clone(&call_started);
+    let cancel_seen = Arc::new(Notify::new());
+    let cancel_seen_peer = Arc::clone(&cancel_seen);
+
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        None,
+        Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("unbounded")).unwrap(),
+            )
+            .await;
+
+            // Slow tool call with unbounded per-RPC timeout completes without timing out.
+            let slow = peer.read_message().await.unwrap();
+            assert_eq!(slow["method"], "tool/call");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            peer.respond_ok(&slow["id"], json!({ "content": "slow-done" }))
+                .await;
+
+            // Unbounded tool call must still honor CancellationToken via $/cancelRequest.
+            let cancellable = peer.read_message().await.unwrap();
+            let cancel_id = cancellable["id"].clone();
+            call_started_peer.notify_one();
+
+            let cancel = peer.read_message().await.unwrap();
+            assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+            assert_eq!(cancel["params"]["id"], cancel_id);
+            cancel_seen_peer.notify_one();
+        },
+    )
+    .await
+    .unwrap();
+
+    let out = client.call_tool("slow_op", json!({})).await.unwrap();
+    assert_eq!(out, ToolOutput::ok("slow-done"));
+
+    let token = CancellationToken::new();
+    let cancel_trigger = token.clone();
+    tokio::spawn(async move {
+        call_started.notified().await;
+        cancel_trigger.cancel();
+    });
+
+    let err = client
+        .call_tool_with_cancel("cancellable_op", json!({}), None, Some(&token))
+        .await
+        .expect_err("unbounded tool call should still honor cancellation");
+    assert!(matches!(err, PluginError::Cancelled));
+
+    tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+        .await
+        .expect("peer should receive $/cancelRequest");
+}
+
+#[tokio::test]
+async fn unbounded_rpc_timeout_keeps_initialize_and_shutdown_bounded() {
+    let unbounded_cfg = PluginConfig {
+        name: "unbounded".into(),
+        command: vec!["sh".into()],
+        enabled: None,
+        timeout_ms: Some(0),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+    assert_eq!(unbounded_cfg.timeout(), None);
+    assert_eq!(
+        lifecycle_timeout(unbounded_cfg.timeout()),
+        Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
+    );
+    assert_eq!(
+        lifecycle_timeout(Some(Duration::from_millis(250))),
+        Duration::from_millis(250)
+    );
+
+    let client = ScriptedPlugin::new(test_manifest("hang-shutdown"))
+        .with_timeout(Duration::from_millis(100))
+        .on_request("shutdown", |_| ScriptedReply::Hang)
+        .connect()
+        .await
+        .unwrap();
+    let shutdown_err = client
+        .shutdown()
+        .await
+        .expect_err("hanging shutdown must time out");
+    assert!(
+        matches!(shutdown_err, PluginError::Timeout(100)),
+        "unexpected shutdown error: {shutdown_err:?}"
+    );
+}
+
+#[tokio::test]
 async fn plugin_call_tool_decodes_and_clamps_display_payload() {
     let mut manifest = test_manifest("display-tools");
     manifest.tools.push(ToolDefinition {
@@ -792,7 +939,7 @@ async fn cancel_token_sends_cancel_request_ignores_late_response_and_keeps_trans
     });
 
     let err = client
-        .call_tool_with_cancel("slow", json!({}), Some(&token))
+        .call_tool_with_cancel("slow", json!({}), None, Some(&token))
         .await
         .expect_err("expected Cancelled error");
     assert!(matches!(err, PluginError::Cancelled));
@@ -881,7 +1028,7 @@ async fn pre_cancelled_token_returns_immediately_without_writing() {
     token.cancel();
 
     let err = client
-        .call_tool_with_cancel("skipped", json!({}), Some(&token))
+        .call_tool_with_cancel("skipped", json!({}), None, Some(&token))
         .await
         .expect_err("pre-cancelled token should fail immediately");
     assert!(matches!(err, PluginError::Cancelled));

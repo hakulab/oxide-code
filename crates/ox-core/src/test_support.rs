@@ -191,7 +191,7 @@ type RequestHandler = Box<dyn Fn(Value) -> ScriptedReply + Send + Sync>;
 /// In-memory scripted plugin server backed by [`tokio::io::duplex`] for deterministic tests.
 pub struct ScriptedPlugin {
     manifest: PluginManifest,
-    timeout: Duration,
+    timeout: Option<Duration>,
     config: Value,
     callback: Arc<dyn HostCallback>,
     handlers: BTreeMap<String, RequestHandler>,
@@ -202,7 +202,7 @@ impl ScriptedPlugin {
     pub fn new(manifest: PluginManifest) -> Self {
         Self {
             manifest,
-            timeout: DEFAULT_SCRIPTED_TIMEOUT,
+            timeout: Some(DEFAULT_SCRIPTED_TIMEOUT),
             config: Value::Null,
             callback: Arc::new(NoopHostCallback),
             handlers: BTreeMap::new(),
@@ -211,8 +211,8 @@ impl ScriptedPlugin {
 
     /// Overrides the per-request RPC timeout used by the connected [`PluginClient`].
     #[must_use]
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+    pub fn with_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.timeout = timeout.into();
         self
     }
 
@@ -290,7 +290,7 @@ impl ScriptedPlugin {
     /// Connects a [`PluginClient`] to a custom async peer driver over an in-memory duplex stream.
     pub async fn from_peer<F, Fut>(
         config: Value,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
         callback: Arc<dyn HostCallback>,
         driver: F,
     ) -> Result<PluginClient, PluginError>

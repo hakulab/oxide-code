@@ -18,14 +18,14 @@ env = { EXAMPLE_MODE = "strict" }
 config = { mode = "strict", retries = 3 }
 ```
 
-| Field        | Type                  | Default  | Description                                                                                           |
-| ------------ | --------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| `name`       | `string`              | Required | Human-readable plugin name                                                                            |
-| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins, optional for overrides) |
-| `enabled`    | `boolean`             | `true`   | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)   |
-| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds                                                                   |
-| `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                     |
-| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize`                                                 |
+| Field        | Type                  | Default  | Description                                                                                                                                  |
+| ------------ | --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`       | `string`              | Required | Human-readable plugin name                                                                                                                   |
+| `command`    | `string[]`            | `[]`     | Executable and arguments to spawn (required for enabled non-official plugins, optional for overrides)                                        |
+| `enabled`    | `boolean`             | `true`   | Whether the plugin is active (`false` disables the plugin, including auto-enabled official plugins)                                          |
+| `timeout_ms` | `integer`             | `30000`  | Per-request timeout in milliseconds (`0` disables per-RPC timeouts for long-running calls while keeping `initialize` and `shutdown` bounded) |
+| `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                                                            |
+| `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize`                                                                                        |
 
 ## Host-to-Plugin Requests
 
@@ -106,7 +106,7 @@ Each entry in `tools` accepts two optional fields:
 
 ### `tool/call`
 
-Invokes a tool declared in the plugin manifest.
+Invokes a tool declared in the plugin manifest. `cwd` is optional (omitted when unset) and carries the active session working directory when the tool is executed through the host tool registry.
 
 Request:
 
@@ -117,7 +117,8 @@ Request:
   "method": "tool/call",
   "params": {
     "name": "example_tool",
-    "arguments": { "key": "value" }
+    "arguments": { "key": "value" },
+    "cwd": "/workspace"
   }
 }
 ```

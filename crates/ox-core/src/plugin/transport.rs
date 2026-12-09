@@ -26,7 +26,7 @@ pub(super) struct RpcCall<'a> {
     pub(super) id: u64,
     pub(super) method: &'a str,
     pub(super) params: Value,
-    pub(super) timeout: Duration,
+    pub(super) timeout: Option<Duration>,
     pub(super) cancel: Option<&'a CancellationToken>,
 }
 
@@ -170,7 +170,6 @@ impl PluginTransport {
 
         let request = ox_jsonrpc::Request::new(call.id, call.method, call.params);
         let bytes = frame_message(&request)?;
-        let timeout_ms = u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX);
 
         let (tx, rx) = oneshot::channel();
         {
@@ -196,20 +195,17 @@ impl PluginTransport {
                 guard.cancel_now();
                 Err(PluginError::Cancelled)
             }
-            timed = tokio::time::timeout(call.timeout, rx) => match timed {
-                Ok(Ok(res)) => {
-                    guard.disarm();
-                    res
+            res = rx => {
+                guard.disarm();
+                match res {
+                    Ok(outcome) => outcome,
+                    Err(_) => Err(PluginError::Closed),
                 }
-                Ok(Err(_)) => {
-                    guard.disarm();
-                    Err(PluginError::Closed)
-                }
-                Err(_) => {
-                    guard.cancel_now();
-                    Err(PluginError::Timeout(timeout_ms))
-                }
-            },
+            }
+            timeout_ms = sleep_or_pending(call.timeout) => {
+                guard.cancel_now();
+                Err(PluginError::Timeout(timeout_ms))
+            }
         }
     }
 
@@ -470,6 +466,16 @@ async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
     }
 }
 
+async fn sleep_or_pending(timeout: Option<Duration>) -> u64 {
+    match timeout {
+        Some(duration) => {
+            tokio::time::sleep(duration).await;
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        }
+        None => std::future::pending().await,
+    }
+}
+
 async fn forward_stderr_lines<R>(stderr: R, name: String)
 where
     R: AsyncRead + Unpin,
@@ -669,7 +675,7 @@ mod tests {
                     id: 1,
                     method: "initialize",
                     params: serde_json::json!({}),
-                    timeout: Duration::from_secs(2),
+                    timeout: Some(Duration::from_secs(2)),
                     cancel: None,
                 })
                 .await
@@ -691,7 +697,7 @@ mod tests {
                 id: 1,
                 method: "ping",
                 params: serde_json::json!({}),
-                timeout: Duration::from_secs(1),
+                timeout: Some(Duration::from_secs(1)),
                 cancel: None,
             })
             .await
@@ -709,7 +715,7 @@ mod tests {
                 id: 1,
                 method: "ping",
                 params: serde_json::json!({}),
-                timeout: Duration::from_secs(1),
+                timeout: Some(Duration::from_secs(1)),
                 cancel: None,
             })
             .await

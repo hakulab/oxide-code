@@ -64,13 +64,13 @@ impl HostCallback for NoopHostCallback {
 struct PluginInitOptions<'a> {
     plugin_config: Value,
     state_db_path: Option<&'a Path>,
-    timeout: Duration,
+    timeout: Option<Duration>,
 }
 
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
     manifest: PluginManifest,
-    timeout: Duration,
+    timeout: Option<Duration>,
     next_id: AtomicU64,
     transport: PluginTransport,
 }
@@ -117,7 +117,7 @@ impl PluginClient {
         reader: R,
         writer: W,
         plugin_config: Value,
-        timeout: Duration,
+        timeout: impl Into<Option<Duration>>,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError>
     where
@@ -130,7 +130,7 @@ impl PluginClient {
             PluginInitOptions {
                 plugin_config,
                 state_db_path: None,
-                timeout,
+                timeout: timeout.into(),
             },
         )
         .await
@@ -161,7 +161,7 @@ impl PluginClient {
                 id: 1,
                 method: "initialize",
                 params: init_params,
-                timeout: options.timeout,
+                timeout: Some(lifecycle_timeout(options.timeout)),
                 cancel: None,
             })
             .await?;
@@ -182,26 +182,32 @@ impl PluginClient {
 
     /// Invokes a plugin tool via `tool/call`.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolOutput, PluginError> {
-        self.call_tool_with_cancel(name, arguments, None).await
+        self.call_tool_with_cancel(name, arguments, None, None)
+            .await
     }
 
-    /// Invokes a plugin tool via `tool/call`, cancelling the in-flight request with
-    /// `$/cancelRequest` if `cancel` is triggered before the plugin responds.
+    /// Invokes a plugin tool via `tool/call`, optionally forwarding the active working directory
+    /// `cwd` and cancelling the in-flight request with `$/cancelRequest` if `cancel` is triggered
+    /// before the plugin responds.
     pub async fn call_tool_with_cancel(
         &self,
         name: &str,
         arguments: Value,
+        cwd: Option<&Path>,
         cancel: Option<&CancellationToken>,
     ) -> Result<ToolOutput, PluginError> {
+        let mut params = json!({
+            "name": name,
+            "arguments": arguments,
+        });
+        if let Some(cwd) = cwd
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("cwd".into(), json!(cwd.to_string_lossy()));
+        }
+
         let result = self
-            .request_with_cancel(
-                "tool/call",
-                json!({
-                    "name": name,
-                    "arguments": arguments,
-                }),
-                cancel,
-            )
+            .request_with_cancel("tool/call", params, cancel)
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
@@ -306,7 +312,17 @@ impl PluginClient {
     /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
     /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        let result = self.request("shutdown", json!({})).await;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let result = self
+            .transport
+            .send_request(RpcCall {
+                id,
+                method: "shutdown",
+                params: json!({}),
+                timeout: Some(lifecycle_timeout(self.timeout)),
+                cancel: None,
+            })
+            .await;
         self.transport.shutdown_child().await;
         _ = result?;
         Ok(())
@@ -357,7 +373,12 @@ impl Tool for PluginTool {
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         match self
             .client
-            .call_tool_with_cancel(&self.spec.name, args, Some(&ctx.cancel))
+            .call_tool_with_cancel(
+                &self.spec.name,
+                args,
+                Some(ctx.cwd.as_path()),
+                Some(&ctx.cancel),
+            )
             .await
         {
             Ok(output) => Ok(output),
@@ -526,6 +547,10 @@ pub fn is_executable_file(path: &Path) -> bool {
         return false;
     };
     meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
+fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
+    timeout.unwrap_or(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
 }
 
 #[derive(Debug, Deserialize)]
