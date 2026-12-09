@@ -94,6 +94,10 @@ pub fn render_static_previews() -> StaticPreviews {
             build_rewind_picker_svg(&mut statusline),
         ),
         (
+            "tui/stats-command.svg",
+            build_stats_command_svg(&mut statusline),
+        ),
+        (
             "tui/statusline-styles.svg",
             build_statusline_styles_svg(&mut statusline),
         ),
@@ -482,6 +486,29 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
         "ox - rewind picker",
         mocha_canvas(),
     )
+}
+
+fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: CONTEXT_TOKENS_26_PCT,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+    }));
+    app.push_markdown_message(indoc! {"
+        ## Usage Summary (All Time)
+
+        | Model | Turns | Input | Output | Cache Read | Cache Write | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `claude-sonnet-5-5` | 18 | 284500 | 14280 | 192400 | 31600 | $1.1842 |
+        | `gpt-6.2-sol` | 9 | 112400 | 6840 | 64800 | 0 | $0.4215 |
+        | `gemini-4-neon` | 5 | 48200 | 2960 | 18500 | 0 | $0.0938 |
+        | **Total** | **32** | **445100** | **24080** | **275700** | **31600** | **$1.6995** |
+    "});
+
+    render_app_svg(&mut app, statusline, 16, "ox - /stats", mocha_canvas())
 }
 
 fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
