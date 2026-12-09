@@ -11,12 +11,12 @@ nix build '.#ox-plugin-tools'
 
 ## Provided Tools
 
-| Tool    | `display_arg` | Behavior                                                                                                                           |
-| ------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `read`  | `path`        | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks |
-| `write` | `path`        | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates  |
-| `edit`  | `path`        | Applies unique, `replace_all`, or atomic `edits` batches with BOM / CRLF preservation, fuzzy fallback, and unified diff display    |
-| `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files        |
+| Tool    | `display_arg` | Behavior                                                                                                                             |
+| ------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `read`  | `path`        | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks   |
+| `write` | `path`        | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates    |
+| `edit`  | `path`        | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation, fuzzy fallback, and unified diff display |
+| `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files          |
 
 Shared behavior across all four tools:
 
