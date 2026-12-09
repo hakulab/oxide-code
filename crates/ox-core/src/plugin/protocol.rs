@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ox_jsonrpc::RpcError;
+pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -477,6 +478,9 @@ pub enum PluginError {
     /// Plugin did not respond before the configured timeout elapsed.
     #[error("plugin request timed out after {0} ms")]
     Timeout(u64),
+    /// Request was cancelled by the caller before the plugin responded.
+    #[error("plugin request cancelled")]
+    Cancelled,
     /// Plugin closed stdout before replying to an in-flight request.
     #[error("plugin process closed connection unexpectedly")]
     Closed,

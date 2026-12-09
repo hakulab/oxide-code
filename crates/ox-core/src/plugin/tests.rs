@@ -1,12 +1,16 @@
 use std::path::PathBuf;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Mutex as StdMutex, OnceLock};
 
+use futures_util::StreamExt as _;
 use tempfile::tempdir;
+use tokio::sync::Notify;
 
 use super::*;
+use crate::agent::{Agent, AgentConfig, AgentEvent};
+use crate::client::{ResponseEvent, StopReason};
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
 
 #[test]
 fn plugin_config_omits_null_config_when_serialized() {
@@ -584,22 +588,400 @@ async fn connect_reports_initialize_errors() {
 }
 
 #[tokio::test]
-async fn timeout_poisons_transport_for_subsequent_requests() {
-    let client = ScriptedPlugin::new(test_manifest("slow"))
-        .with_timeout(Duration::from_millis(100))
-        .on_request("tool/call", |_| ScriptedReply::Hang)
-        .connect()
-        .await
-        .unwrap();
+async fn timeout_sends_cancel_and_keeps_transport_usable() {
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_millis(100),
+        Arc::new(NoopHostCallback),
+        |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("slow")).unwrap(),
+            )
+            .await;
+
+            let slow = peer.read_message().await.unwrap();
+            assert_eq!(slow["method"], "tool/call");
+            let slow_id = slow["id"].clone();
+
+            let cancel = peer.read_message().await.unwrap();
+            assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+            assert_eq!(cancel["params"]["id"], slow_id);
+            assert!(cancel.get("id").is_none());
+
+            // Send a late cancellation error response; host should ignore it.
+            peer.respond_err(&slow_id, &RpcError::request_cancelled("timed out"))
+                .await;
+
+            // Subsequent request must still succeed on the same transport.
+            let next = peer.read_message().await.unwrap();
+            assert_eq!(next["method"], "tool/call");
+            peer.respond_ok(&next["id"], json!({ "content": "recovered" }))
+                .await;
+        },
+    )
+    .await
+    .unwrap();
 
     assert!(matches!(
         client.call_tool("hang", json!({})).await,
         Err(PluginError::Timeout(100))
     ));
-    assert!(matches!(
-        client.call_tool("after_timeout", json!({})).await,
-        Err(PluginError::Closed)
-    ));
+    let out = client
+        .call_tool("after_timeout", json!({}))
+        .await
+        .expect("transport should remain usable after timeout");
+    assert_eq!(out, ToolOutput::ok("recovered"));
+}
+
+#[tokio::test]
+async fn concurrent_tool_calls_correlate_out_of_order_responses() {
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_secs(5),
+        Arc::new(NoopHostCallback),
+        |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("concurrent")).unwrap(),
+            )
+            .await;
+
+            let first = peer.read_message().await.unwrap();
+            let second = peer.read_message().await.unwrap();
+            assert_eq!(first["method"], "tool/call");
+            assert_eq!(second["method"], "tool/call");
+
+            // Reply out of order: second request first, then first request.
+            let second_name = second["params"]["name"].as_str().unwrap().to_owned();
+            let first_name = first["params"]["name"].as_str().unwrap().to_owned();
+            peer.respond_ok(
+                &second["id"],
+                json!({ "content": format!("reply:{second_name}") }),
+            )
+            .await;
+            peer.respond_ok(
+                &first["id"],
+                json!({ "content": format!("reply:{first_name}") }),
+            )
+            .await;
+        },
+    )
+    .await
+    .unwrap();
+
+    let (res_a, res_b) = tokio::join!(
+        client.call_tool("tool_a", json!({})),
+        client.call_tool("tool_b", json!({})),
+    );
+    assert_eq!(res_a.unwrap(), ToolOutput::ok("reply:tool_a"));
+    assert_eq!(res_b.unwrap(), ToolOutput::ok("reply:tool_b"));
+}
+
+#[tokio::test]
+async fn reentrant_host_callback_invokes_second_tool_call_without_deadlock() {
+    let callback = Arc::new(ReentrantCallback::new());
+    let client = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            Duration::from_secs(5),
+            callback.clone(),
+            |mut peer| async move {
+                let init = peer.read_message().await.unwrap();
+                peer.respond_ok(
+                    &init["id"],
+                    serde_json::to_value(test_manifest("reentrant")).unwrap(),
+                )
+                .await;
+
+                // Receive tool/call A.
+                let call_a = peer.read_message().await.unwrap();
+                assert_eq!(call_a["params"]["name"], "outer");
+
+                // Plugin invokes host/invoke_tool which re-enters tool/call B on the same client.
+                peer.write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "cb-reenter",
+                    "method": HOST_METHOD_INVOKE_TOOL,
+                    "params": { "name": "inner", "arguments": {} },
+                }))
+                .await;
+
+                // Read messages until we have seen both tool/call B and the callback reply.
+                let mut call_b_replied = false;
+                let mut cb_reply: Option<Value> = None;
+                while !(call_b_replied && cb_reply.is_some()) {
+                    let msg = peer.read_message().await.unwrap();
+                    if msg.get("method").and_then(Value::as_str) == Some("tool/call") {
+                        assert_eq!(msg["params"]["name"], "inner");
+                        peer.respond_ok(&msg["id"], json!({ "content": "from-inner" }))
+                            .await;
+                        call_b_replied = true;
+                    } else if msg.get("id") == Some(&json!("cb-reenter")) {
+                        cb_reply = Some(msg);
+                    }
+                }
+
+                let inner_content = cb_reply.unwrap()["result"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                peer.respond_ok(
+                    &call_a["id"],
+                    json!({ "content": format!("outer({inner_content})") }),
+                )
+                .await;
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    callback.set_client(Arc::clone(&client));
+
+    let out = client.call_tool("outer", json!({})).await.unwrap();
+    assert_eq!(out, ToolOutput::ok("outer(from-inner)"));
+}
+
+#[tokio::test]
+async fn cancel_token_sends_cancel_request_ignores_late_response_and_keeps_transport_usable() {
+    let call_started = Arc::new(Notify::new());
+    let call_started_peer = Arc::clone(&call_started);
+
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_secs(5),
+        Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("cancellable")).unwrap(),
+            )
+            .await;
+
+            let call = peer.read_message().await.unwrap();
+            let call_id = call["id"].clone();
+            call_started_peer.notify_one();
+
+            let cancel = peer.read_message().await.unwrap();
+            assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+            assert_eq!(cancel["params"]["id"], call_id);
+            assert!(cancel.get("id").is_none());
+
+            // Late response for the cancelled request must be ignored.
+            peer.respond_ok(&call_id, json!({ "content": "stale" }))
+                .await;
+
+            // Next request should succeed normally.
+            let next = peer.read_message().await.unwrap();
+            assert_eq!(next["params"]["name"], "follow_up");
+            peer.respond_ok(&next["id"], json!({ "content": "fresh" }))
+                .await;
+        },
+    )
+    .await
+    .unwrap();
+
+    let token = CancellationToken::new();
+    let cancel_trigger = token.clone();
+    tokio::spawn(async move {
+        call_started.notified().await;
+        cancel_trigger.cancel();
+    });
+
+    let err = client
+        .call_tool_with_cancel("slow", json!({}), Some(&token))
+        .await
+        .expect_err("expected Cancelled error");
+    assert!(matches!(err, PluginError::Cancelled));
+
+    let out = client
+        .call_tool("follow_up", json!({}))
+        .await
+        .expect("follow-up request should succeed");
+    assert_eq!(out, ToolOutput::ok("fresh"));
+}
+
+#[tokio::test]
+async fn dropped_request_future_sends_cancel_request_and_keeps_transport_usable() {
+    let call_started = Arc::new(Notify::new());
+    let call_started_peer = Arc::clone(&call_started);
+
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_secs(5),
+        Arc::new(NoopHostCallback),
+        move |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("drop-cancel")).unwrap(),
+            )
+            .await;
+
+            let call = peer.read_message().await.unwrap();
+            let call_id = call["id"].clone();
+            call_started_peer.notify_one();
+
+            let cancel = peer.read_message().await.unwrap();
+            assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+            assert_eq!(cancel["params"]["id"], call_id);
+
+            let next = peer.read_message().await.unwrap();
+            assert_eq!(next["params"]["name"], "after_drop");
+            peer.respond_ok(&next["id"], json!({ "content": "ok-after-drop" }))
+                .await;
+        },
+    )
+    .await
+    .unwrap();
+
+    let dropped = tokio::select! {
+        biased;
+        () = call_started.notified() => true,
+        _ = client.call_tool("slow", json!({})) => false,
+    };
+    assert!(dropped, "select! should drop in-flight call_tool future");
+
+    let out = client
+        .call_tool("after_drop", json!({}))
+        .await
+        .expect("subsequent request should succeed");
+    assert_eq!(out, ToolOutput::ok("ok-after-drop"));
+}
+
+#[tokio::test]
+async fn pre_cancelled_token_returns_immediately_without_writing() {
+    let client = ScriptedPlugin::from_peer(
+        Value::Null,
+        Duration::from_secs(5),
+        Arc::new(NoopHostCallback),
+        |mut peer| async move {
+            let init = peer.read_message().await.unwrap();
+            peer.respond_ok(
+                &init["id"],
+                serde_json::to_value(test_manifest("pre-cancel")).unwrap(),
+            )
+            .await;
+
+            // The only tool/call written to the peer must be "real_call", never "skipped".
+            let call = peer.read_message().await.unwrap();
+            assert_eq!(call["method"], "tool/call");
+            assert_eq!(call["params"]["name"], "real_call");
+            peer.respond_ok(&call["id"], json!({ "content": "ran" }))
+                .await;
+        },
+    )
+    .await
+    .unwrap();
+
+    let token = CancellationToken::new();
+    token.cancel();
+
+    let err = client
+        .call_tool_with_cancel("skipped", json!({}), Some(&token))
+        .await
+        .expect_err("pre-cancelled token should fail immediately");
+    assert!(matches!(err, PluginError::Cancelled));
+
+    let out = client.call_tool("real_call", json!({})).await.unwrap();
+    assert_eq!(out, ToolOutput::ok("ran"));
+}
+
+#[tokio::test]
+async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_result() {
+    let call_started = Arc::new(Notify::new());
+    let call_started_peer = Arc::clone(&call_started);
+    let cancel_seen = Arc::new(Notify::new());
+    let cancel_seen_peer = Arc::clone(&cancel_seen);
+
+    let mut manifest = test_manifest("agent-cancel");
+    manifest.tools.push(ToolDefinition {
+        name: "slow_plugin_tool".into(),
+        description: "Slow plugin tool".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        display_arg: None,
+    });
+    let manifest_for_peer = manifest.clone();
+
+    let client = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            Duration::from_secs(5),
+            Arc::new(NoopHostCallback),
+            move |mut peer| async move {
+                let init = peer.read_message().await.unwrap();
+                peer.respond_ok(
+                    &init["id"],
+                    serde_json::to_value(&manifest_for_peer).unwrap(),
+                )
+                .await;
+
+                let call = peer.read_message().await.unwrap();
+                assert_eq!(call["method"], "tool/call");
+                assert_eq!(call["params"]["name"], "slow_plugin_tool");
+                let call_id = call["id"].clone();
+                call_started_peer.notify_one();
+
+                let cancel = peer.read_message().await.unwrap();
+                assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
+                assert_eq!(cancel["params"]["id"], call_id);
+                cancel_seen_peer.notify_one();
+            },
+        )
+        .await
+        .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+
+    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
+        Ok(ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "slow_plugin_tool".into(),
+            arguments: json!({}),
+            thought_signature: None,
+        }),
+        Ok(ResponseEvent::Done(StopReason::ToolUse)),
+    ])]));
+
+    let dir = tempdir().unwrap();
+    let agent = Agent::new(
+        wire,
+        Arc::new(registry),
+        ToolContext::new(dir.path()),
+        AgentConfig::new("mock-model"),
+    );
+
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        call_started.notified().await;
+        cancel_trigger.cancel();
+    });
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_cancel(vec![Message::user("run slow tool")], cancel)
+        .collect()
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+        .await
+        .expect("peer should receive $/cancelRequest");
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            name,
+            content,
+            is_error: true,
+            ..
+        } if name == "slow_plugin_tool" && content == "Cancelled by user interrupt"
+    )));
 }
 
 #[test]
@@ -716,6 +1098,47 @@ impl HostCallback for StandardizedCallback {
     async fn handle_notification(&self, method: &str, params: Value) {
         if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
             self.notifications.lock().unwrap().push(log);
+        }
+    }
+}
+
+struct ReentrantCallback {
+    client: OnceLock<Arc<PluginClient>>,
+}
+
+impl ReentrantCallback {
+    fn new() -> Self {
+        Self {
+            client: OnceLock::new(),
+        }
+    }
+
+    fn set_client(&self, client: Arc<PluginClient>) {
+        assert!(self.client.set(client).is_ok(), "client already set");
+    }
+}
+
+#[async_trait]
+impl HostCallback for ReentrantCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::InvokeTool(req)) => {
+                let client = self
+                    .client
+                    .get()
+                    .ok_or_else(|| RpcError::internal_error("client not initialized"))?;
+                let out = client
+                    .call_tool(&req.name, req.arguments)
+                    .await
+                    .map_err(|err| RpcError::internal_error(err.to_string()))?;
+                Ok(serde_json::to_value(HostInvokeToolResult {
+                    content: out.content,
+                    is_error: out.is_error,
+                })
+                .unwrap())
+            }
+
+            _ => Err(RpcError::method_not_found(method)),
         }
     }
 }

@@ -415,3 +415,21 @@ Standardized `host/*` callback methods:
 | `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted, reason? }`          |
 
 Plugin hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `host/emit_hint` returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+
+## Concurrency and Cancellation (`$/cancelRequest`)
+
+The host transport is full-duplex and correlates every response by JSON-RPC `id`. Multiple host-to-plugin requests may be in flight simultaneously, and responses may arrive in any order. The host dispatches plugin-initiated requests concurrently so callbacks such as `host/invoke_tool` can re-enter the same plugin without deadlocking, while plugin-initiated notifications are processed in stream order before subsequent responses.
+
+When a caller cancels an in-flight request (such as on user interrupt, dropped future, or per-request timeout), the host sends an LSP-style `$/cancelRequest` notification naming the cancelled request `id`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "$/cancelRequest",
+  "params": {
+    "id": 2
+  }
+}
+```
+
+Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`.
