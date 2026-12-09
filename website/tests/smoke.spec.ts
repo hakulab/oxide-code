@@ -143,4 +143,49 @@ test.describe('oxide-code docs smoke tests', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('official plugin README pages render natively with single h1, WebP previews, and editUrl', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        errors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/reference/plugins/');
+    await expect(page.locator('h1')).toHaveCount(1);
+    await expect(page.locator('h1')).toHaveText('Official Plugins');
+
+    const plugins = [
+      { short: 'compaction' },
+      { short: 'mcp' },
+      { short: 'stats', preview: '/assets/tui/stats-command.webp' },
+      { short: 'statusline', preview: '/assets/tui/statusline-styles.webp' },
+    ] as const;
+
+    for (const plugin of plugins) {
+      await page.goto(`/reference/plugins/${plugin.short}/`);
+      await expect(page.locator('h1')).toHaveCount(1);
+      await expect(page.locator('h1')).toHaveText(`ox-plugin-${plugin.short}`);
+
+      if ('preview' in plugin) {
+        const img = page.locator(`img[src="${plugin.preview}"]`);
+        await expect(img).toBeVisible();
+        await expect
+          .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+          .toBe(true);
+      }
+
+      await expect(
+        page.locator(
+          `a[href="https://github.com/hakulab/oxide-code/edit/main/plugins/ox-plugin-${plugin.short}/README.md"]`,
+        ),
+      ).toBeVisible();
+    }
+
+    expect(errors).toEqual([]);
+  });
 });

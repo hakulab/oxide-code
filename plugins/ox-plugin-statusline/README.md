@@ -1,6 +1,6 @@
-# `ox-plugin-statusline`
+# ox-plugin-statusline
 
-Out-of-process statusline renderer for `oxide-code` (`ox-tui`). Discovered and launched directly by `ox-tui` under `[statusline]`, it renders ANSI SGR-styled status bars in `pill`, `plain`, or `powerline` layouts via a shared Unix-socket daemon, private stdio RPC, or one-shot `--once` mode.
+`ox-plugin-statusline` is the official out-of-process statusline renderer for `ox-tui`. Discovered and launched directly by `ox-tui` under `[statusline]`, it renders ANSI SGR-styled status bars in `pill`, `plain`, or `powerline` layouts via a shared Unix-socket daemon, private stdio RPC, or one-shot `--once` mode. See [Statusline](../../docs/reference/tui/statusline.md) for `ox-tui`'s host configuration, one-shot command protocol, and `StatusLineInput` schema.
 
 ## Building
 
@@ -9,8 +9,94 @@ cargo build --release -p ox-plugin-statusline
 nix build '.#ox-plugin-statusline'
 ```
 
-## Documentation
+## Shared Daemon Architecture
 
-- [Statusline Plugin Reference](../../docs/reference/plugins/statusline.md)
-- [Official Plugins](../../docs/reference/plugins/index.md)
-- [Statusline Reference](../../docs/reference/tui/statusline.md)
+`ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket across all terminals:
+
+- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments such as `git branch`.
+- **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients, unlinking the socket file on exit.
+- **Socket path and permissions**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`. Missing parent directories are created with `0o700` permissions and the socket is bound with `0o600`. If a live daemon already owns the socket, a newly launched daemon exits cleanly. Stale socket files are removed before binding, while non-socket paths fail with an error.
+- **Automatic fallback**: If the Unix socket is unavailable, `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
+
+## Configuration
+
+By default, `ox-plugin-statusline` renders pill badges split into left and right groups:
+
+- **Left**: Active model display name (falling back to the wire model ID) and context usage formatted as `<pct>%` (or `Ctx: <pct>%` in `plain` and `powerline` styles) when the context window size is known, or `<used>k` otherwise. Context usage changes color across three configurable thresholds (`context_thresholds.warn_pct` and `context_thresholds.error_pct`, defaulting to `50` and `80`).
+- **Right**: `expanded` when tool details are expanded (`Ctrl+O`).
+
+All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim by `ox-tui` inside `StatusLineInput.config`.
+
+### Layout Styles (`statusline.style`)
+
+![Comparison of pill, plain, and powerline statusline styles](../../docs/assets/tui/statusline-styles.webp)
+
+| Style       | Description                                                                                                                                                           |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pill`      | Default. Badge chips with theme-derived backgrounds and 1-cell Unicode icons (rounded caps with the `nerd` preset, padded chips on plain Unicode, `[` / `]` in ASCII) |
+| `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels                                                       |
+| `powerline` | Alternating pill backgrounds joined by chevron transitions with the `nerd` preset (falling back to `>` / `<` on plain Unicode and ASCII)                              |
+
+### Segments
+
+| Segment    | Default priority | Description                                                |
+| ---------- | ---------------- | ---------------------------------------------------------- |
+| `model`    | `100`            | Active model display name (or wire model identifier)       |
+| `status`   | `60`             | Active agent state (`thinking`, `streaming`, or tool name) |
+| `context`  | `50`             | Context token usage with 3-tier color thresholds           |
+| `command`  | `40`             | First stdout line from an external command as one segment  |
+| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded    |
+
+Each entry in `left` or `right` is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]`. Inline tables accept optional style overrides (`fg`, `bg`, `bold`, `dim`, `italic`, `underlined`) and a signed integer `priority` override.
+
+```toml
+[statusline]
+enabled = true
+style = "pill"
+left = [
+  { segment = "model", fg = "#1e1e2e", bg = "#cba6f7" },
+  "context",
+  { command = ["git", "branch", "--show-current"], bg = "#a6e3a1", priority = 80 },
+]
+right = ["expanded", "status"]
+
+[statusline.context_thresholds]
+warn_pct = 50
+error_pct = 80
+```
+
+To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`](../../docs/reference/tui/tui.md#tuichrome).
+
+### Segment Colors and Styling
+
+Segment styles resolve in three layers, from highest to lowest priority:
+
+1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes](../../docs/reference/tui/themes.md#color-values).
+2. **Theme `[statusline]` defaults**: optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
+3. **Layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
+
+In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
+
+### Narrow-Terminal Priority
+
+When a row overflows the terminal width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, it is truncated with an ellipsis, or hidden if its chrome does not fit.
+
+## CLI and RPC
+
+Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-RPC 2.0 server loop.
+
+| Flag              | Value  | Description                                                                        |
+| ----------------- | ------ | ---------------------------------------------------------------------------------- |
+| `--once`          | None   | Read one `StatusLineInput` JSON object from stdin, write rendered lines, and exit. |
+| `--socket`        | `PATH` | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`.                       |
+| `--idle-timeout`  | `SECS` | Idle exit timeout in seconds for `--socket` mode (default `30`).                   |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit.                                      |
+
+`--once` and `--socket` are mutually exclusive, and `--idle-timeout` requires `--socket`.
+
+`ox-plugin-statusline` does not use an `initialize` handshake and handles two JSON-RPC methods:
+
+| Method     | Description                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------------------------- |
+| `render`   | Accepts a `StatusLineInput` payload and returns `{ lines }` containing ANSI SGR-styled status bar lines. |
+| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`.     |
