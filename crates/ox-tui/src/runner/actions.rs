@@ -45,15 +45,20 @@ where
     match action {
         AppAction::Submit { text, attachments } => {
             let messages = ctx.app.submit_user_message(text, attachments);
-            start_agent_turn(messages, ctx.active_turn, &mut ctx.handlers.start_turn);
+            start_agent_turn(
+                ctx.app,
+                messages,
+                ctx.active_turn,
+                &mut ctx.handlers.start_turn,
+            );
         }
 
-        AppAction::Steer { text, mode } => {
+        AppAction::Steer { message, mode } => {
             if let Some(ref tx) = ctx.active_turn.steering
-                && let Err(err) = tx.send(text, mode)
+                && tx.send(message, mode).is_err()
             {
                 ctx.app
-                    .push_system_message(format!("failed to send steering message: {err}"));
+                    .push_system_message("failed to send steering message: agent turn ended");
             }
         }
 
@@ -142,12 +147,17 @@ where
     Ok(LoopControl::Continue)
 }
 
-fn start_agent_turn<F>(messages: Vec<Message>, active_turn: &mut ActiveTurn, start_turn: &mut F)
-where
+fn start_agent_turn<F>(
+    app: &mut App,
+    messages: Vec<Message>,
+    active_turn: &mut ActiveTurn,
+    start_turn: &mut F,
+) where
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {
     let (tx, rx) = steering_channel();
     let cancel = CancellationToken::new();
+    app.set_active_steering(Some(tx.clone()));
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
     active_turn.stream = Some(start_turn(messages, rx, cancel));
@@ -449,7 +459,7 @@ pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
                     );
                 } else {
                     let messages = app.submit_user_message(output.content, Vec::new());
-                    start_agent_turn(messages, active_turn, &mut handlers.start_turn);
+                    start_agent_turn(app, messages, active_turn, &mut handlers.start_turn);
                 }
             }
         },

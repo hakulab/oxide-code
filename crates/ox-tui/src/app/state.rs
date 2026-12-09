@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::client::Usage;
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message};
@@ -416,13 +417,14 @@ impl UsageState {
     }
 }
 
-/// Active turn status, elapsed-time tracking, and spinner animation state.
+/// Active turn status, elapsed-time tracking, spinner animation, and steering queue handle.
 #[derive(Debug)]
 pub(super) struct ActivityState {
     status: AppStatus,
     turn_started_at: Option<Instant>,
     elapsed_turn_secs_override: Option<u64>,
     spinner_tick: usize,
+    active_steering: Option<SteeringSender>,
 }
 
 impl Default for ActivityState {
@@ -432,6 +434,7 @@ impl Default for ActivityState {
             turn_started_at: None,
             elapsed_turn_secs_override: None,
             spinner_tick: 0,
+            active_steering: None,
         }
     }
 }
@@ -441,6 +444,7 @@ impl ActivityState {
         self.status = AppStatus::Thinking;
         self.turn_started_at = Some(Instant::now());
         self.spinner_tick = 0;
+        self.active_steering = None;
     }
 
     pub(super) fn set_busy(&mut self, status: AppStatus) {
@@ -456,6 +460,22 @@ impl ActivityState {
         self.status = AppStatus::Idle;
         self.turn_started_at = None;
         self.spinner_tick = 0;
+        self.active_steering = None;
+    }
+
+    pub(super) fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
+        self.active_steering = steering;
+    }
+
+    pub(super) const fn active_steering(&self) -> Option<&SteeringSender> {
+        self.active_steering.as_ref()
+    }
+
+    pub(super) fn pending_steering(&self) -> Vec<SteeringMessage> {
+        self.active_steering
+            .as_ref()
+            .map(SteeringSender::snapshot)
+            .unwrap_or_default()
     }
 
     pub(super) const fn is_busy(&self) -> bool {

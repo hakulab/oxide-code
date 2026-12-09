@@ -18,20 +18,9 @@ impl App {
         text: String,
         attachments: Vec<ContentBlock>,
     ) -> Vec<Message> {
-        let mut content = Vec::with_capacity(usize::from(!text.is_empty()) + attachments.len());
-        if !text.is_empty() {
-            content.push(ContentBlock::Text { text });
-        }
-        content.extend(attachments);
-        let msg = Message {
-            role: Role::User,
-            content,
-        };
-        let display = message_text(&msg);
-        self.transcript.entries.push(TranscriptEntry::User(display));
-        self.transcript.messages.push(msg);
+        let msg = Message::user_with_attachments(text, attachments);
+        self.push_user_message(msg);
         self.activity.start_turn();
-        self.transcript.scroll = 0;
         self.transcript.messages.clone()
     }
 
@@ -59,7 +48,7 @@ impl App {
                 turns,
                 messages,
             } => self.apply_done(&reason, turns, messages),
-            AgentEvent::SteeringInjected { content, .. } => self.apply_steering_injected(content),
+            AgentEvent::SteeringInjected { message, .. } => self.apply_steering_injected(message),
             AgentEvent::Compacted {
                 before_messages,
                 after_messages,
@@ -134,8 +123,14 @@ impl App {
         self.evaluate_hints();
     }
 
-    fn apply_steering_injected(&mut self, content: String) {
-        self.transcript.entries.push(TranscriptEntry::User(content));
+    fn apply_steering_injected(&mut self, message: Message) {
+        self.push_user_message(message);
+    }
+
+    fn push_user_message(&mut self, message: Message) {
+        let display = message_text(&message);
+        self.transcript.entries.push(TranscriptEntry::User(display));
+        self.transcript.messages.push(message);
         self.transcript.scroll = 0;
     }
 
@@ -328,7 +323,7 @@ impl App {
     }
 }
 
-pub(super) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
+pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
     match filename {
         Some(name) => format!("[{media_type}: {name}]"),
         None => format!("[{media_type}]"),

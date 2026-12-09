@@ -23,7 +23,9 @@ use self::hooks::{
     finish_run_hooks, run_session_end_hook, run_session_start_hooks, run_turn_end_hook,
 };
 use self::steering::inject_steering;
-pub use self::steering::{SteeringMode, SteeringReceiver, SteeringSender, steering_channel};
+pub use self::steering::{
+    SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
+};
 use self::tools::{execute_tools, inject_always_active_skills};
 use self::turn::run_turn;
 use crate::attachments::AttachmentResolver;
@@ -118,8 +120,8 @@ pub enum AgentEvent {
     TurnUsage(Usage),
     /// A mid-stream steering message was injected into the conversation.
     SteeringInjected {
-        /// Text content of the injected steering message.
-        content: String,
+        /// Injected user message (text and/or attachments).
+        message: Message,
         /// Delivery mode used to inject the steering message.
         mode: SteeringMode,
     },

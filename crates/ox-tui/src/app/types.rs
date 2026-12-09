@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ox_core::agent::SteeringMode;
+use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
 use ox_core::session::SessionSummary;
 use ox_core::tools::ToolDisplay;
@@ -134,8 +134,8 @@ pub enum AppAction {
     },
     /// Inject a mid-stream steering message into the active agent run.
     Steer {
-        /// Steering text submitted by the user.
-        text: String,
+        /// Steering payload (text and/or attachments) submitted by the user.
+        message: SteeringMessage,
         /// Delivery mode (`Queue` or `Interrupt`).
         mode: SteeringMode,
     },

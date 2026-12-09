@@ -6,7 +6,9 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
+use ox_core::agent::{
+    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+};
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::session::SessionStore;
@@ -426,7 +428,7 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Steer {
-            text: "follow up".into(),
+            message: SteeringMessage::text("follow up"),
             mode: SteeringMode::Queue,
         })
     );
@@ -437,21 +439,132 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     assert_eq!(
         app.handle_key(ctrl(KeyCode::Enter)),
         Some(AppAction::Steer {
-            text: "stop and switch".into(),
+            message: SteeringMessage::text("stop and switch"),
             mode: SteeringMode::Interrupt,
         })
     );
     assert_eq!(app.input(), "");
 
-    // SteeringInjected appends the user entry to the transcript.
+    // SteeringInjected appends the user entry to the transcript and messages.
     app.apply_agent_event(AgentEvent::SteeringInjected {
-        content: "stop and switch".into(),
+        message: Message::user("stop and switch"),
         mode: SteeringMode::Interrupt,
     });
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::User("stop and switch".into()))
     );
+    assert_eq!(
+        app.messages().last(),
+        Some(&Message::user("stop and switch"))
+    );
+}
+
+#[test]
+fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let png = dir.path().join("shot.png");
+    let pdf = dir.path().join("notes.pdf");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+    std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
+
+    let mut app = App::new("test-model").with_attachment_max_bytes(1024);
+
+    // Seed prompt history so fallback behavior is observable.
+    type_text(&mut app, "earlier prompt");
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit { .. })
+    ));
+    app.submit_user_message("earlier prompt".into(), Vec::new());
+
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    // Busy submit with text + attachment produces SteeringMessage and clears composer.
+    type_text(&mut app, "check image");
+    app.handle_paste(png.display().to_string());
+    assert_eq!(app.pending_attachments().len(), 1);
+    let Some(AppAction::Steer {
+        message: msg1,
+        mode,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected queued Steer action with attachment");
+    };
+    assert_eq!(mode, SteeringMode::Queue);
+    assert_eq!(msg1.text, "check image");
+    assert_eq!(msg1.attachments.len(), 1);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments(), []);
+    tx.send(msg1.clone(), mode).expect("enqueue msg1");
+
+    // Busy attachment-only submit is allowed (both Queue and Interrupt).
+    app.handle_paste(pdf.display().to_string());
+    let Some(AppAction::Steer {
+        message: msg2,
+        mode,
+    }) = app.handle_key(ctrl(KeyCode::Enter))
+    else {
+        panic!("expected interrupt Steer action for attachment-only");
+    };
+    assert_eq!(mode, SteeringMode::Interrupt);
+    assert_eq!(msg2.text, "");
+    assert_eq!(msg2.attachments.len(), 1);
+    assert_eq!(app.pending_attachments(), []);
+    tx.send(msg2, mode).expect("enqueue msg2");
+
+    assert_eq!(app.pending_steering().len(), 2);
+
+    type_text(&mut app, "draft");
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.pending_steering().len(), 2);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.input(), "draft");
+    assert_eq!(app.pending_steering().len(), 2);
+
+    app.set_input("line1\nline2".into());
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "line1\nline2");
+    assert_eq!(app.pending_steering().len(), 2);
+
+    // Clear composer; Up atomically recalls the last queued message (attachment-only).
+    app.set_input(String::new());
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(
+        app.pending_attachments()[0].label,
+        "[application/pdf: notes.pdf]"
+    );
+    assert_eq!(app.pending_steering().len(), 1);
+
+    // Up does not clobber staged pending attachments either.
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(app.pending_steering().len(), 1);
+
+    // Remove the staged attachment, then Up recalls msg1 (text + attachment) with cursor at end.
+    app.set_input(String::new());
+    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "check image");
+    assert_eq!(app.cursor(), "check image".len());
+    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(app.pending_attachments()[0].label, "[image/png: shot.png]");
+    assert_eq!(app.pending_steering(), Vec::new());
+
+    // Re-queue msg1, simulate agent draining the queue, then Up falls back to prompt history.
+    tx.send(msg1, SteeringMode::Queue).expect("re-queue msg1");
+    drop(rx.recv());
+    // Drain via pop_last to simulate agent draining before Up is pressed.
+    assert!(tx.pop_last().is_some());
+    app.set_input(String::new());
+    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "check image");
 }
 
 #[test]
@@ -565,17 +678,16 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
         &[TranscriptEntry::User("[image/png: diagram.png]".into())]
     );
 
-    // Submitting while busy with pending attachments warns and keeps them.
+    // Submitting while busy with pending attachments emits a queued Steer action and clears chips.
     app.handle_paste(pdf.display().to_string());
     assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Cannot attach files while the agent is busy.".into()
-        ))
-    );
+    let Some(AppAction::Steer { message, mode }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected attachment-only Steer action while busy");
+    };
+    assert_eq!(mode, SteeringMode::Queue);
+    assert_eq!(message.text, "");
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(app.pending_attachments(), []);
 
     // Resumed sessions format attachment labels in transcript entries.
     app.replace_messages(messages);

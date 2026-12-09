@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ox_core::agent::SteeringMode;
+use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
+use ox_core::message::ContentBlock;
 
 use super::{
     App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
@@ -558,7 +559,7 @@ impl App {
         }
 
         if self.is_busy() {
-            return self.handle_busy_submit();
+            return Some(self.handle_busy_submit());
         }
 
         Some(self.handle_prompt_submit())
@@ -597,21 +598,7 @@ impl App {
             .and_then(|effect| self.apply_command_effect(effect))
     }
 
-    fn handle_busy_submit(&mut self) -> Option<AppAction> {
-        if !self.composer.pending_attachments.is_empty() {
-            self.push_system_message("Cannot attach files while the agent is busy.");
-            return None;
-        }
-        let text = self.composer.take_expanded_input();
-        self.composer.record_history(&text);
-        let expanded = self.expand_skills_if_present(text);
-        Some(AppAction::Steer {
-            text: expanded,
-            mode: SteeringMode::Queue,
-        })
-    }
-
-    fn handle_prompt_submit(&mut self) -> AppAction {
+    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>) {
         let text = self.composer.take_expanded_input();
         if !text.trim().is_empty() {
             self.composer.record_history(&text);
@@ -623,23 +610,49 @@ impl App {
             .drain(..)
             .map(|att| att.block)
             .collect();
-        AppAction::Submit {
-            text: expanded,
-            attachments,
+        (expanded, attachments)
+    }
+
+    fn handle_busy_submit(&mut self) -> AppAction {
+        let (text, attachments) = self.take_composer_submission();
+        AppAction::Steer {
+            message: SteeringMessage::new(text, attachments),
+            mode: SteeringMode::Queue,
         }
     }
 
+    fn handle_prompt_submit(&mut self) -> AppAction {
+        let (text, attachments) = self.take_composer_submission();
+        AppAction::Submit { text, attachments }
+    }
+
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
-        if !self.is_busy() || self.composer.input.as_str().trim().is_empty() {
+        if !self.is_busy()
+            || (self.composer.input.as_str().trim().is_empty()
+                && self.composer.pending_attachments.is_empty())
+        {
             return None;
         }
-        let text = self.composer.take_expanded_input();
-        self.composer.record_history(&text);
-        let expanded = self.expand_skills_if_present(text);
+        let (text, attachments) = self.take_composer_submission();
         Some(AppAction::Steer {
-            text: expanded,
+            message: SteeringMessage::new(text, attachments),
             mode: SteeringMode::Interrupt,
         })
+    }
+
+    fn recall_pending_steering(&mut self) -> bool {
+        let Some(sender) = self.activity.active_steering() else {
+            return false;
+        };
+        let Some((msg, _mode)) = sender.pop_last() else {
+            return false;
+        };
+        self.composer.set_input(msg.text);
+        for block in msg.attachments {
+            self.composer
+                .push_attachment(block, || "[attachment]".to_owned());
+        }
+        true
     }
 
     pub(super) fn execute_input_command(&mut self, command: CommandId) {
@@ -695,6 +708,9 @@ impl App {
                 }
             }
             CommandId::HistoryPrev => {
+                if self.composer.is_empty() && self.recall_pending_steering() {
+                    return;
+                }
                 if !self.composer.input.move_up() {
                     self.composer.history_prev();
                 }

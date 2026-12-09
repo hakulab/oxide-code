@@ -6,11 +6,12 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{
-    AgentEvent, AgentStopReason, CancellationToken, SteeringMode, steering_channel,
+    AgentEvent, AgentStopReason, CancellationToken, SteeringMessage, SteeringMode, steering_channel,
 };
 use super::{AgentTestBuilder, GatedStreamWire, scripted_wire, text_turn, tool_turn};
+use crate::attachments::attachment_from_bytes;
 use crate::client::{ResponseEvent, StopReason, Wire};
-use crate::message::Message;
+use crate::message::{AttachmentSource, ContentBlock, Message};
 use crate::session::SessionStore;
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -57,9 +58,9 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {
-            content,
+            message,
             mode: SteeringMode::Queue,
-        } if content == "Also check formatting."
+        } if message == &Message::user("Also check formatting.")
     )));
 
     let requests = wire.recorded_requests();
@@ -139,9 +140,9 @@ async fn steering_pre_completion_cases() {
                 events.iter().any(|event| matches!(
                     event,
                     AgentEvent::SteeringInjected {
-                        content,
+                        message,
                         mode: SteeringMode::Queue,
-                    } if content == expected
+                    } if message == &Message::user(expected)
                 )),
                 "case `{label}` expected SteeringInjected(`{expected}`)"
             ),
@@ -349,9 +350,9 @@ async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_ne
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {
-            content,
+            message,
             mode: SteeringMode::Interrupt,
-        } if content == "Switch direction."
+        } if message == &Message::user("Switch direction.")
     )));
     assert!(matches!(
         events.last(),
@@ -509,9 +510,9 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {
-            content,
+            message,
             mode: SteeringMode::Interrupt,
-        } if content == "Abort tools and summarize."
+        } if message == &Message::user("Abort tools and summarize.")
     )));
     assert!(matches!(
         events.last(),
@@ -579,9 +580,9 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {
-            content,
+            message,
             mode: SteeringMode::Interrupt,
-        } if content == "Redirect to tool."
+        } if message == &Message::user("Redirect to tool.")
     )));
     assert!(events.iter().any(|event| matches!(
         event,
@@ -618,6 +619,207 @@ async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
     assert_eq!(wire.recorded_requests().len(), 0);
 }
 
+#[tokio::test]
+async fn steering_sender_pop_last_is_atomic_with_drain_and_prevents_duplicate_injection() {
+    let (tx, mut rx) = steering_channel();
+    assert!(tx.is_empty());
+    assert_eq!(tx.len(), 0);
+    assert_eq!(tx.snapshot(), Vec::new());
+
+    tx.send("first", SteeringMode::Queue)
+        .expect("queue first steering");
+    tx.send("second", SteeringMode::Queue)
+        .expect("queue second steering");
+    assert!(!tx.is_empty());
+    assert_eq!(tx.len(), 2);
+    assert_eq!(
+        tx.snapshot(),
+        vec![
+            SteeringMessage::text("first"),
+            SteeringMessage::text("second"),
+        ]
+    );
+
+    // LIFO recall removes only the last queued item.
+    assert_eq!(
+        tx.pop_last(),
+        Some((SteeringMessage::text("second"), SteeringMode::Queue))
+    );
+    assert_eq!(tx.len(), 1);
+    assert_eq!(tx.snapshot(), vec![SteeringMessage::text("first")]);
+
+    // Draining atomically empties the queue so a subsequent pop_last sees None.
+    let drained = rx.drain_and_reset();
+    assert_eq!(
+        drained,
+        vec![(SteeringMessage::text("first"), SteeringMode::Queue)]
+    );
+    assert!(tx.is_empty());
+    assert_eq!(tx.pop_last(), None);
+
+    // Async recv wakes when a message arrives and returns None once all senders drop.
+    let tx_clone = tx.clone();
+    let recv_task = tokio::spawn(async move {
+        let first = rx.recv().await;
+        let second = rx.recv().await;
+        (first, second)
+    });
+    tx_clone
+        .send("async msg", SteeringMode::Queue)
+        .expect("send async msg");
+    drop(tx_clone);
+    drop(tx);
+    let (first, second) = recv_task.await.expect("join recv task");
+    assert_eq!(
+        first,
+        Some((SteeringMessage::text("async msg"), SteeringMode::Queue))
+    );
+    assert_eq!(second, None);
+
+    // Dropping receiver marks sender closed and returns Err with the payload.
+    let (tx2, rx2) = steering_channel();
+    drop(rx2);
+    assert!(tx2.is_closed());
+    assert_eq!(
+        tx2.send("after drop", SteeringMode::Queue),
+        Err(SteeringMessage::text("after drop"))
+    );
+}
+
+#[tokio::test]
+async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
+    let dir = tempdir().expect("create tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("session-att", "Attachments", "test-model", "/work")
+        .expect("create session");
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png";
+    let attachment = attachment_from_bytes(png_bytes, "image/png", Some("shot.png".into()), 1024)
+        .expect("encode png attachment");
+
+    let wire = scripted_wire(vec![text_turn("First answer."), text_turn("Saw image.")]);
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("test-model")
+        .build()
+        .with_session(Arc::clone(&store), "session-att");
+
+    let (tx, rx) = steering_channel();
+    let steering_msg = SteeringMessage::new("Check this screenshot", vec![attachment.clone()]);
+    assert!(!steering_msg.is_empty());
+    tx.send(steering_msg.clone(), SteeringMode::Queue)
+        .expect("queue attachment steering");
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering(vec![Message::user("Start")], rx)
+        .collect()
+        .await;
+
+    let expected_msg = steering_msg.to_message();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            message,
+            mode: SteeringMode::Queue,
+        } if message == &expected_msg
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].messages.last(), Some(&expected_msg));
+
+    let guard = store.lock().expect("lock store");
+    let persisted = guard
+        .load_messages("session-att")
+        .expect("load persisted messages");
+    assert_eq!(persisted.len(), 1);
+    assert!(matches!(
+        &persisted[0].message.content[1],
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            source: AttachmentSource::BlobRef { size_bytes, .. },
+        } if media_type == "image/png"
+            && filename.as_deref() == Some("shot.png")
+            && *size_bytes == png_bytes.len() as u64
+    ));
+    let hydrated = guard
+        .hydrate_message(&persisted[0].message)
+        .expect("hydrate persisted steering message");
+    assert_eq!(hydrated, expected_msg);
+}
+
+#[tokio::test]
+async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
+    let dir = tempdir().expect("create tempdir");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(GatedTool {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+    }));
+
+    let wire = scripted_wire(vec![
+        tool_turn("call_1", "gated_tool", json!({})),
+        text_turn("Completed after queued steering."),
+    ]);
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .model("test-model")
+        .build();
+
+    let (tx, rx) = steering_channel();
+    let tx_clone = tx.clone();
+    let started_clone = Arc::clone(&started);
+    let release_clone = Arc::clone(&release);
+    tokio::spawn(async move {
+        started_clone.notified().await;
+        tx_clone
+            .send("Queue after tool finishes.", SteeringMode::Queue)
+            .expect("queue steering while tool runs");
+        tokio::task::yield_now().await;
+        release_clone.notify_one();
+    });
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering(vec![Message::user("Run gated tool")], rx)
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolResult {
+            call_id,
+            content,
+            is_error: false,
+            ..
+        } if call_id == "call_1" && content == "gated ok"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SteeringInjected {
+            message,
+            mode: SteeringMode::Queue,
+        } if message == &Message::user("Queue after tool finishes.")
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 2,
+            ..
+        })
+    ));
+}
+
 struct PreCompletionCase {
     label: &'static str,
     max_turns: Option<usize>,
@@ -651,5 +853,33 @@ impl crate::tools::Tool for BlockingTool {
         self.started.notify_one();
         std::future::pending::<()>().await;
         unreachable!()
+    }
+}
+
+struct GatedTool {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl crate::tools::Tool for GatedTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: "gated_tool".into(),
+            description: "Signals start and completes once released.".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+            deferred: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _args: Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        self.started.notify_one();
+        self.release.notified().await;
+        Ok(crate::tools::ToolOutput::ok("gated ok"))
     }
 }

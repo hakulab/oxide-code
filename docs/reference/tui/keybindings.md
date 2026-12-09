@@ -56,14 +56,14 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ### History and Submission
 
-| Key                                  | Action Name       | Description                                                                              |
-| ------------------------------------ | ----------------- | ---------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`                       | `history-prev`    | Move up a line in multi-line input or navigate to the previous prompt in session history |
-| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input or navigate to the next prompt in session history   |
-| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over session prompt history                              |
-| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                       |
-| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                             |
+| Key                                  | Action Name       | Description                                                                                                                                                     |
+| ------------------------------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`                       | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in session history |
+| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input or navigate to the next prompt in session history                                                                          |
+| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over session prompt history                                                                                                     |
+| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                       |
+| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                              |
+| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                    |
 
 ## Overlays and Completion
 

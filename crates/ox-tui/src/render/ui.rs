@@ -10,6 +10,8 @@ mod transcript;
 
 use std::ops::Range;
 
+use ox_core::agent::SteeringMessage;
+use ox_core::message::ContentBlock;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -20,7 +22,9 @@ use unicode_width::UnicodeWidthStr;
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
-use crate::app::{App, AppStatus, FullscreenMode, RewindState, SubagentState};
+use crate::app::{
+    App, AppStatus, FullscreenMode, RewindState, SubagentState, format_attachment_label,
+};
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
@@ -91,8 +95,11 @@ const HINT_ITEMS: &[HintItem<'static>] = &[
 /// Maximum visual rows allocated to a wrapped contextual `Tip:` hint.
 const MAX_HINT_ROWS: u16 = 2;
 
+/// Maximum visual rows allocated to the queued steering strip above the input box.
+const MAX_PENDING_STEERING_ROWS: usize = 3;
+
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
-/// strip, transient contextual hint, and live activity indicator.
+/// strip, transient contextual hint, live activity indicator, and queued steering strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -101,6 +108,7 @@ enum ResolvedSlot {
     SubagentStrip,
     ContextualHint,
     ActivityIndicator,
+    PendingSteering,
 }
 
 struct LayoutPlanInputs<'a> {
@@ -111,6 +119,7 @@ struct LayoutPlanInputs<'a> {
     has_active_hint: bool,
     hint_height: u16,
     has_activity: bool,
+    pending_steering_rows: u16,
     input_height: u16,
     statusline_height: u16,
 }
@@ -150,6 +159,8 @@ pub fn render(app: &App, frame: &mut Frame) {
     let overlay_height = app
         .overlay()
         .map(|overlay| overlay::overlay_height(overlay, ctx, ascii));
+    let pending_steering = app.pending_steering();
+    let pending_steering_rows = pending_steering_height(&pending_steering);
 
     let (slots, constraints) = build_layout_plan(&LayoutPlanInputs {
         config,
@@ -159,6 +170,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         has_active_hint: app.quit_confirm_hint().is_some() || app.active_hint().is_some(),
         hint_height,
         has_activity: app.is_busy(),
+        pending_steering_rows,
         input_height,
         statusline_height,
     });
@@ -212,6 +224,10 @@ pub fn render(app: &App, frame: &mut Frame) {
 
             ResolvedSlot::ActivityIndicator => {
                 render_activity_indicator(app, ctx, config, ascii, frame, area);
+            }
+
+            ResolvedSlot::PendingSteering => {
+                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
             }
         }
     }
@@ -313,6 +329,10 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         (inputs.has_subagents, ResolvedSlot::SubagentStrip),
         (needs_transient_hint, ResolvedSlot::ContextualHint),
         (show_activity, ResolvedSlot::ActivityIndicator),
+        (
+            inputs.pending_steering_rows > 0,
+            ResolvedSlot::PendingSteering,
+        ),
     ];
     let extra = transient.iter().filter(|&&(active, _)| active).count();
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
@@ -360,6 +380,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             }
             ResolvedSlot::Overlay => Constraint::Length(overlay_h),
             ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
+            ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
         })
         .collect();
 
@@ -613,6 +634,74 @@ fn render_activity_indicator(
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
+    u16::try_from(queued.len().min(MAX_PENDING_STEERING_ROWS)).unwrap_or(u16::MAX)
+}
+
+fn render_pending_steering(
+    queued: &[SteeringMessage],
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if queued.is_empty() || width == 0 {
+        return;
+    }
+
+    let style = ctx.theme.chrome.muted;
+    let visible_items = if queued.len() > MAX_PENDING_STEERING_ROWS {
+        MAX_PENDING_STEERING_ROWS - 1
+    } else {
+        queued.len()
+    };
+
+    let mut lines = Vec::with_capacity(queued.len().min(MAX_PENDING_STEERING_ROWS));
+    for item in &queued[..visible_items] {
+        let row = format_pending_steering_row(item, ascii);
+        let fitted = truncate_to_width(&row, width, ascii);
+        lines.push(Line::from(Span::styled(fitted, style)));
+    }
+
+    if queued.len() > MAX_PENDING_STEERING_ROWS {
+        let extra = queued.len() - visible_items;
+        let overflow = if ascii {
+            format!("  ... +{extra} more queued")
+        } else {
+            format!("  … +{extra} more queued")
+        };
+        let fitted = truncate_to_width(&overflow, width, ascii);
+        lines.push(Line::from(Span::styled(fitted, style)));
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
+    let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
+    let collapsed: String = msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let attachment_tag = match msg.attachments.as_slice() {
+        [] => None,
+        [
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            },
+        ] => Some(format_attachment_label(media_type, filename.as_deref())),
+        [_] => Some("[1 attachment]".to_owned()),
+        many => Some(format!("[{} attachments]", many.len())),
+    };
+
+    match (collapsed.is_empty(), attachment_tag) {
+        (false, Some(tag)) => format!("{prefix}{collapsed} {tag}"),
+        (false, None) => format!("{prefix}{collapsed}"),
+        (true, Some(tag)) => format!("{prefix}{tag}"),
+        (true, None) => prefix.trim_end().to_owned(),
+    }
 }
 
 #[cfg(test)]
