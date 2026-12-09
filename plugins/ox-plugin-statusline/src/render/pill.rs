@@ -112,10 +112,17 @@ fn build_pill_spans(
             out.extend(body_spans);
             out.push(StyledSpan::styled("]", cap_style));
         } else if let Some(bg) = payload.pill_bg {
-            let cap_style = bar_style.fg(bg);
-            out.push(StyledSpan::styled("\u{e0b6}", cap_style));
-            out.extend(body_spans);
-            out.push(StyledSpan::styled("\u{e0b4}", cap_style));
+            if ctx.nerd {
+                let cap_style = bar_style.fg(bg);
+                out.push(StyledSpan::styled("\u{e0b6}", cap_style));
+                out.extend(body_spans);
+                out.push(StyledSpan::styled("\u{e0b4}", cap_style));
+            } else {
+                let pad_style = Style::default().bg(bg);
+                out.push(StyledSpan::styled(" ", pad_style));
+                out.extend(body_spans);
+                out.push(StyledSpan::styled(" ", pad_style));
+            }
         } else {
             out.extend(body_spans);
         }

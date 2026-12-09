@@ -439,33 +439,55 @@ mod tests {
             .collect()
     }
 
+    fn assert_no_pua_chrome(text: &str) {
+        for glyph in ['\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}'] {
+            assert!(
+                !text.contains(glyph),
+                "unexpected Nerd Font PUA glyph U+{:04X} in {text:?}",
+                u32::from(glyph)
+            );
+        }
+    }
+
     #[test]
     fn pill_mode_snapshots_unicode_nerd_and_ascii() {
         let cfg = StatusLineConfig::default();
         let outputs = BTreeMap::new();
 
         let unicode_line = render_statusline_line(&cfg, &sample_input(), &outputs);
+        let unicode_plain = strip_ansi(&unicode_line);
+        assert_eq!(unicode_plain.width(), 50);
+        assert_no_pua_chrome(&unicode_plain);
         assert_snapshot!(
-            strip_ansi(&unicode_line),
-            @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}◔ 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
+            unicode_plain,
+            @" Sonnet 5.5   ◔ 21%                      expanded "
         );
         let unicode_spans = parse_ansi_spans(&unicode_line);
-        assert_eq!(unicode_spans[0].text, "\u{e0b6}");
-        assert_eq!(unicode_spans[0].style.bg, None);
+        assert_eq!(unicode_spans[0].text, " ");
+        assert!(unicode_spans[0].style.bg.is_some());
+        assert_eq!(unicode_spans[0].style.bg, unicode_spans[1].style.bg);
 
         let mut nerd_input = sample_input();
         nerd_input.glyphs.nerd = true;
         let nerd_line = render_statusline_line(&cfg, &nerd_input, &outputs);
+        let nerd_plain = strip_ansi(&nerd_line);
+        assert_eq!(nerd_plain.width(), 50);
         assert_snapshot!(
-            strip_ansi(&nerd_line),
+            nerd_plain,
             @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
         );
+        let nerd_spans = parse_ansi_spans(&nerd_line);
+        assert_eq!(nerd_spans[0].text, "\u{e0b6}");
+        assert_eq!(nerd_spans[0].style.bg, None);
 
         let mut ascii_input = sample_input();
         ascii_input.glyphs.ascii = true;
         let ascii_line = render_statusline_line(&cfg, &ascii_input, &outputs);
+        let ascii_plain = strip_ansi(&ascii_line);
+        assert_eq!(ascii_plain.width(), 50);
+        assert_no_pua_chrome(&ascii_plain);
         assert_snapshot!(
-            strip_ansi(&ascii_line),
+            ascii_plain,
             @"[Sonnet 5.5] [21%]                      [expanded]"
         );
     }
@@ -502,15 +524,26 @@ mod tests {
     }
 
     #[test]
-    fn powerline_mode_snapshots_unicode_and_ascii_with_full_row_padding() {
+    fn powerline_mode_snapshots_unicode_nerd_and_ascii_with_full_row_padding() {
         let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Powerline);
         let input = sample_input();
 
         let unicode_line = render_statusline_line(&cfg, &input, &BTreeMap::new());
         let unicode_plain = strip_ansi(&unicode_line);
         assert_eq!(unicode_plain.width(), 50);
+        assert_no_pua_chrome(&unicode_plain);
         assert_snapshot!(
             unicode_plain,
+            @" Sonnet 5.5 > Ctx: 21% >               < expanded "
+        );
+
+        let mut nerd_input = sample_input();
+        nerd_input.glyphs.nerd = true;
+        let nerd_line = render_statusline_line(&cfg, &nerd_input, &BTreeMap::new());
+        let nerd_plain = strip_ansi(&nerd_line);
+        assert_eq!(nerd_plain.width(), 50);
+        assert_snapshot!(
+            nerd_plain,
             @" Sonnet 5.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
         );
 
@@ -520,6 +553,7 @@ mod tests {
         let ascii_line = render_statusline_line(&cfg, &ascii_input, &BTreeMap::new());
         let ascii_plain = strip_ansi(&ascii_line);
         assert_eq!(ascii_plain.width(), 50);
+        assert_no_pua_chrome(&ascii_plain);
         assert_snapshot!(
             ascii_plain,
             @" Sonnet 5.5 > Ctx: 21% >                          "
@@ -752,22 +786,26 @@ mod tests {
             StatusLineStyle::Powerline,
         ] {
             let cfg = StatusLineConfig::default().with_style(style);
-            for ascii in [false, true] {
-                for width in 0..=4_u16 {
+            for (ascii, nerd) in [(false, false), (false, true), (true, false), (true, true)] {
+                for width in [0_u16, 1, 2, 3, 4, 15, 25, 40] {
                     let mut input = sample_input();
                     input.width = width;
                     input.glyphs.ascii = ascii;
+                    input.glyphs.nerd = nerd;
                     let plain = strip_ansi(&render_statusline_line(&cfg, &input, &outputs));
+                    if ascii || !nerd {
+                        assert_no_pua_chrome(&plain);
+                    }
                     assert!(
                         plain.width() <= usize::from(width),
-                        "style={style:?} ascii={ascii} width={width} produced {plain:?} (w={})",
+                        "style={style:?} ascii={ascii} nerd={nerd} width={width} produced {plain:?} (w={})",
                         plain.width()
                     );
                     if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline) {
                         assert_eq!(
                             plain.width(),
                             usize::from(width),
-                            "style={style:?} ascii={ascii} width={width} should pad to full row: {plain:?}"
+                            "style={style:?} ascii={ascii} nerd={nerd} width={width} should pad to full row: {plain:?}"
                         );
                     }
                 }
