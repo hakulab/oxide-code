@@ -1,4 +1,4 @@
-//! Standalone ANSI statusline rendering engine supporting `pill`, `plain`, and `powerline` modes.
+//! Standalone ANSI statusline rendering engine for [`StatusLineStyle`] layouts.
 
 mod pill;
 mod plain;
@@ -401,7 +401,6 @@ fn format_tokens_k(tokens: u64) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use insta::assert_snapshot;
     use serde_json::Value;
     use unicode_width::UnicodeWidthStr as _;
 
@@ -412,7 +411,7 @@ mod tests {
         ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle,
     };
 
-    fn sample_input() -> StatusLineInput {
+    pub(super) fn sample_input() -> StatusLineInput {
         StatusLineInput {
             cwd: String::new(),
             model: ModelInput {
@@ -432,14 +431,14 @@ mod tests {
         }
     }
 
-    fn strip_ansi(s: &str) -> String {
+    pub(super) fn strip_ansi(s: &str) -> String {
         parse_ansi_spans(s)
             .into_iter()
             .map(|span| span.text)
             .collect()
     }
 
-    fn assert_no_pua_chrome(text: &str) {
+    pub(super) fn assert_no_pua_chrome(text: &str) {
         for glyph in ['\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}'] {
             assert!(
                 !text.contains(glyph),
@@ -447,117 +446,6 @@ mod tests {
                 u32::from(glyph)
             );
         }
-    }
-
-    #[test]
-    fn pill_mode_snapshots_unicode_nerd_and_ascii() {
-        let cfg = StatusLineConfig::default();
-        let outputs = BTreeMap::new();
-
-        let unicode_line = render_statusline_line(&cfg, &sample_input(), &outputs);
-        let unicode_plain = strip_ansi(&unicode_line);
-        assert_eq!(unicode_plain.width(), 50);
-        assert_no_pua_chrome(&unicode_plain);
-        assert_snapshot!(
-            unicode_plain,
-            @" Sonnet 5.5   ◔ 21%                      expanded "
-        );
-        let unicode_spans = parse_ansi_spans(&unicode_line);
-        assert_eq!(unicode_spans[0].text, " ");
-        assert!(unicode_spans[0].style.bg.is_some());
-        assert_eq!(unicode_spans[0].style.bg, unicode_spans[1].style.bg);
-
-        let mut nerd_input = sample_input();
-        nerd_input.glyphs.nerd = true;
-        let nerd_line = render_statusline_line(&cfg, &nerd_input, &outputs);
-        let nerd_plain = strip_ansi(&nerd_line);
-        assert_eq!(nerd_plain.width(), 50);
-        assert_snapshot!(
-            nerd_plain,
-            @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
-        );
-        let nerd_spans = parse_ansi_spans(&nerd_line);
-        assert_eq!(nerd_spans[0].text, "\u{e0b6}");
-        assert_eq!(nerd_spans[0].style.bg, None);
-
-        let mut ascii_input = sample_input();
-        ascii_input.glyphs.ascii = true;
-        let ascii_line = render_statusline_line(&cfg, &ascii_input, &outputs);
-        let ascii_plain = strip_ansi(&ascii_line);
-        assert_eq!(ascii_plain.width(), 50);
-        assert_no_pua_chrome(&ascii_plain);
-        assert_snapshot!(
-            ascii_plain,
-            @"[Sonnet 5.5] [21%]                      [expanded]"
-        );
-    }
-
-    #[test]
-    fn plain_mode_snapshot_and_full_row_background_padding() {
-        let cfg = StatusLineConfig::with_segments(
-            vec![
-                StatusSegment::Model,
-                StatusSegment::Context,
-                StatusSegment::Status,
-            ],
-            vec![StatusSegment::Expanded],
-        )
-        .with_style(StatusLineStyle::Plain);
-        let mut input = sample_input();
-        input.status = "tool:bash".to_owned();
-        input.width = 50;
-
-        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
-        let plain = strip_ansi(&line);
-        assert_eq!(plain.width(), 50);
-        assert_snapshot!(
-            plain,
-            @" Sonnet 5.5 · Ctx: 21% · bash            expanded "
-        );
-
-        let spans = parse_ansi_spans(&line);
-        let status_bar_bg = Some(Color::Rgb(0x31, 0x32, 0x44));
-        assert!(
-            spans.iter().all(|s| s.style.bg == status_bar_bg),
-            "every plain-mode span should carry status_bar.bg: {spans:?}"
-        );
-    }
-
-    #[test]
-    fn powerline_mode_snapshots_unicode_nerd_and_ascii_with_full_row_padding() {
-        let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Powerline);
-        let input = sample_input();
-
-        let unicode_line = render_statusline_line(&cfg, &input, &BTreeMap::new());
-        let unicode_plain = strip_ansi(&unicode_line);
-        assert_eq!(unicode_plain.width(), 50);
-        assert_no_pua_chrome(&unicode_plain);
-        assert_snapshot!(
-            unicode_plain,
-            @" Sonnet 5.5 > Ctx: 21% >               < expanded "
-        );
-
-        let mut nerd_input = sample_input();
-        nerd_input.glyphs.nerd = true;
-        let nerd_line = render_statusline_line(&cfg, &nerd_input, &BTreeMap::new());
-        let nerd_plain = strip_ansi(&nerd_line);
-        assert_eq!(nerd_plain.width(), 50);
-        assert_snapshot!(
-            nerd_plain,
-            @" Sonnet 5.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
-        );
-
-        let mut ascii_input = sample_input();
-        ascii_input.glyphs.ascii = true;
-        ascii_input.expanded = false;
-        let ascii_line = render_statusline_line(&cfg, &ascii_input, &BTreeMap::new());
-        let ascii_plain = strip_ansi(&ascii_line);
-        assert_eq!(ascii_plain.width(), 50);
-        assert_no_pua_chrome(&ascii_plain);
-        assert_snapshot!(
-            ascii_plain,
-            @" Sonnet 5.5 > Ctx: 21% >                          "
-        );
     }
 
     #[test]

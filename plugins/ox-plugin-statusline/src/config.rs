@@ -434,7 +434,7 @@ pub struct StatusLineConfig {
     /// Optional external command replacement field accepted for compatibility with host configs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
-    /// Visual layout style (`pill`, `plain`, or `powerline`).
+    /// Visual layout style (see [`StatusLineStyle`]).
     #[serde(default)]
     pub style: StatusLineStyle,
     /// Left-aligned segments.

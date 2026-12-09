@@ -185,3 +185,52 @@ const fn chevron_style(from_style: Style, to_style: Style) -> Style {
     }
     style
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use insta::assert_snapshot;
+    use unicode_width::UnicodeWidthStr as _;
+
+    use super::super::render_statusline_line;
+    use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
+    use crate::config::{StatusLineConfig, StatusLineStyle};
+
+    #[test]
+    fn powerline_mode_snapshots_unicode_nerd_and_ascii_with_full_row_padding() {
+        let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Powerline);
+        let input = sample_input();
+
+        let unicode_line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let unicode_plain = strip_ansi(&unicode_line);
+        assert_eq!(unicode_plain.width(), 50);
+        assert_no_pua_chrome(&unicode_plain);
+        assert_snapshot!(
+            unicode_plain,
+            @" Sonnet 5.5 > Ctx: 21% >               < expanded "
+        );
+
+        let mut nerd_input = sample_input();
+        nerd_input.glyphs.nerd = true;
+        let nerd_line = render_statusline_line(&cfg, &nerd_input, &BTreeMap::new());
+        let nerd_plain = strip_ansi(&nerd_line);
+        assert_eq!(nerd_plain.width(), 50);
+        assert_snapshot!(
+            nerd_plain,
+            @" Sonnet 5.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
+        );
+
+        let mut ascii_input = sample_input();
+        ascii_input.glyphs.ascii = true;
+        ascii_input.expanded = false;
+        let ascii_line = render_statusline_line(&cfg, &ascii_input, &BTreeMap::new());
+        let ascii_plain = strip_ansi(&ascii_line);
+        assert_eq!(ascii_plain.width(), 50);
+        assert_no_pua_chrome(&ascii_plain);
+        assert_snapshot!(
+            ascii_plain,
+            @" Sonnet 5.5 > Ctx: 21% >                          "
+        );
+    }
+}

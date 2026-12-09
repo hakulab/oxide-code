@@ -198,3 +198,47 @@ fn render_context_segment(seg_ctx: &SegmentRenderCtx<'_>) -> StyledSpan {
         StyledSpan::styled(format!("Ctx: {used_label}"), theme.status_bar)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use insta::assert_snapshot;
+    use unicode_width::UnicodeWidthStr as _;
+
+    use super::super::render_statusline_line;
+    use super::super::tests::{sample_input, strip_ansi};
+    use crate::color::{Color, parse_ansi_spans};
+    use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
+
+    #[test]
+    fn plain_mode_snapshot_and_full_row_background_padding() {
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::Model,
+                StatusSegment::Context,
+                StatusSegment::Status,
+            ],
+            vec![StatusSegment::Expanded],
+        )
+        .with_style(StatusLineStyle::Plain);
+        let mut input = sample_input();
+        input.status = "tool:bash".to_owned();
+        input.width = 50;
+
+        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let plain = strip_ansi(&line);
+        assert_eq!(plain.width(), 50);
+        assert_snapshot!(
+            plain,
+            @" Sonnet 5.5 · Ctx: 21% · bash            expanded "
+        );
+
+        let spans = parse_ansi_spans(&line);
+        let status_bar_bg = Some(Color::Rgb(0x31, 0x32, 0x44));
+        assert!(
+            spans.iter().all(|s| s.style.bg == status_bar_bg),
+            "every plain-mode span should carry status_bar.bg: {spans:?}"
+        );
+    }
+}
