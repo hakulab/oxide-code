@@ -132,7 +132,7 @@
     <g transform="translate(32, 199.5)">
       <rect y="2" width="4" height="46" rx="2" fill="#fab387" />
       <text class="sans item-title" x="20" y="21">Declarative, Reproducible Config</text>
-      <text class="body item-desc" x="20" y="46">Layered read-only TOML, themes &amp; shareable bundles for Git and Nix.</text>
+      <text class="body item-desc" x="20" y="46">Layered read-only TOML &amp; shareable bundles for Git and Nix.</text>
     </g>
 
     <line class="card-rule" x1="32" y1="277" x2="556" y2="277" />
