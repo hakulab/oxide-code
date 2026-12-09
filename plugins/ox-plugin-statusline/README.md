@@ -14,8 +14,15 @@ nix build '.#ox-plugin-statusline'
 `ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket across all terminals:
 
 - **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments such as `git branch`.
+
 - **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients, unlinking the socket file on exit.
-- **Socket path and permissions**: Uses `$OX_STATUSLINE_SOCK` when set, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`. Missing parent directories are created with `0o700` permissions and the socket is bound with `0o600`. If a live daemon already owns the socket, a newly launched daemon exits cleanly. Stale socket files are removed before binding, while non-socket paths fail with an error.
+
+- **Socket path and permissions**: Resolves the socket path from `$OX_STATUSLINE_SOCK`, then `$XDG_RUNTIME_DIR/ox/statusline.sock`, falling back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`:
+
+  - Creates missing parent directories with `0o700` permissions and binds the socket with `0o600`.
+  - Exits cleanly if a live daemon already owns the socket.
+  - Removes stale socket files before binding, and fails with an error on non-socket paths.
+
 - **Automatic fallback**: If the Unix socket is unavailable, `ox-tui` falls back to a private stdio `ox-plugin-statusline` child process.
 
 ## Configuration

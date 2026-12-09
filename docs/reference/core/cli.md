@@ -77,7 +77,13 @@ Sends a single prompt directly to the configured provider without tools and stre
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
 
 - `ox sessions list`: List persisted sessions ordered by last update time.
-- `ox sessions show <id> [--full | --epoch <n>] [--grep <pattern>]`: Print messages for a persisted session. By default, displays the active post-compaction history. Pass `--full` to print all raw messages across every compaction epoch, `--epoch <n>` to print raw messages for a 1-based epoch, and `--grep <pattern>` to filter displayed messages with a case-insensitive substring match.
+
+- `ox sessions show <id> [--full | --epoch <n>] [--grep <pattern>]`: Print messages for a persisted session (displays the active post-compaction history by default):
+
+  - `--full`: Print all raw messages across every compaction epoch.
+  - `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
+  - `--grep <pattern>`: Filter displayed messages with a case-insensitive substring match.
+
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
 
 ### `ox mcp`

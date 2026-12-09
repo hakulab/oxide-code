@@ -49,7 +49,14 @@ The [Release workflow](.github/workflows/release.yml) runs these stages in order
 
 ## Verify and Recover
 
-After the workflow finishes, check that all four release assets (two archives and two `.sha256` sidecars) are attached, run `gh attestation verify <archive> --repo hakulab/oxide-code` on one archive, confirm `nix run github:hakulab/oxide-code/vX.Y.Z -- --version` prints the released version, and review the formula update PR on `hakulab/homebrew-tap`.
+After the workflow finishes, verify the release:
+
+- Check that all four release assets (two archives and two `.sha256` sidecars) are attached.
+- Run `gh attestation verify <archive> --repo hakulab/oxide-code` on one archive.
+- Confirm `nix run github:hakulab/oxide-code/vX.Y.Z -- --version` prints the released version.
+- Review the formula update PR on `hakulab/homebrew-tap`.
+
+If recovery or note updates are needed:
 
 - **Republish release notes**: update `CHANGELOG.md` on `main` and dispatch `.github/workflows/release.yml` with the `notes` input set to the tag (`vX.Y.Z`).
 - **Recover a failed tag run**: if `tagged-ci` failed because CI had not passed on the tagged commit, rerun `ci.yml` on that commit and then rerun the failed release jobs. Any source change requires a new version tag.

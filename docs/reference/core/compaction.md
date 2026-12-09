@@ -29,11 +29,25 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 Critical session state is reconstructed deterministically alongside the model-generated summary:
 
 - **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, project memory index, and `always` skills current.
-- **Active on-demand skills (`<active-skills>`)**: `ox` collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, reloads their bodies from disk (skipping `always` skills), formats them within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation, and passes the block to the compaction plugin via `active_skills`. Small skills stay intact while oversized skills are truncated with `\n[truncated]`, and skills whose allocated budget falls below `64` characters are recorded as `load_skill("<name>")` pointers. After compaction, `loaded_skills` is reset so `on_files` and `on_tools` skills re-fire when matching activity recurs.
+
+- **Active on-demand skills (`<active-skills>`)**: Rebuilt and passed to the compaction plugin via `active_skills`:
+
+  1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills).
+  2. Formats the reloaded bodies within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation.
+  3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills whose allocated budget falls below `64` characters as `load_skill("<name>")` pointers.
+  4. Resets `loaded_skills` after compaction so `on_files` and `on_tools` skills re-fire when matching activity recurs.
 
 ## Plugin Dispatch and Customization
 
-`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding the compacted prefix, any prior summary, workspace `cwd`, configured prompt overrides (`[compaction].prompt_file` and `[compaction].prompt`), optional focus and `PreCompact` hook guidance, and the formatted `<active-skills>` block. `ox-core` ensures the `<compaction-summary>` framing is present before persisting or inserting the summary into active history.
+`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
+
+- The compacted message prefix and any prior summary.
+- The workspace `cwd`.
+- Configured prompt overrides (`[compaction].prompt_file` and `[compaction].prompt`).
+- Optional user focus and `PreCompact` hook guidance.
+- The formatted `<active-skills>` block.
+
+Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

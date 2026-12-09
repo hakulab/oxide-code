@@ -11,20 +11,30 @@ nix build '.#ox-plugin-tools'
 
 ## Provided Tools
 
-| Tool    | `display_arg` | Behavior                                                                                                                         |
-| ------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `read`  | `path`        | Reads files with 1-indexed line numbers, `offset`/`limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks |
-| `write` | `path`        | Creates parent directories and writes atomically via same-directory rename while preserving permissions; checks drift on updates |
-| `edit`  | `path`        | Applies unique, `replace_all`, or atomic `edits` batches with BOM/CRLF preservation, fuzzy fallback, and unified diff display    |
-| `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files      |
+| Tool    | `display_arg` | Behavior                                                                                                                           |
+| ------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `read`  | `path`        | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks |
+| `write` | `path`        | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates  |
+| `edit`  | `path`        | Applies unique, `replace_all`, or atomic `edits` batches with BOM / CRLF preservation, fuzzy fallback, and unified diff display    |
+| `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files        |
 
-All four tools share a single `FileTracker` (`dev`, `ino`, `mtime`, `len`) across the plugin process lifetime. Existing files must be read before `write` or `edit` modifies them, and external edits or atomic renames trigger a precondition error until the file is read again. Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
+Shared behavior across all four tools:
+
+- **File drift tracking**: All four tools share a single `FileTracker` (`dev`, `ino`, `mtime`, `len`) across the plugin process lifetime.
+- **Read-before-modify precondition**: Existing files must be read before `write` or `edit` modifies them, and external edits or atomic renames trigger a precondition error until the file is read again.
+- **Working directory resolution**: Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
 
 ## Concurrency and Cancellation
 
 `ox-plugin-tools` dispatches each `tool/call` concurrently on its own task while serializing JSON-RPC response frames through a dedicated writer task, so fast `read`, `write`, or `edit` calls complete without blocking behind a long-running `bash` command.
 
-When the host sends a `$/cancelRequest` notification for an in-flight request ID, the plugin cancels that request's token, terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls. On `shutdown` or stdin EOF, all remaining in-flight tasks are cancelled and drained before exiting.
+When the host sends a `$/cancelRequest` notification for an in-flight request ID, the plugin:
+
+1. Cancels that request's token.
+2. Terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation).
+3. Replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
+
+On `shutdown` or stdin EOF, all remaining in-flight tasks are cancelled and drained before exiting.
 
 ## Configuration
 

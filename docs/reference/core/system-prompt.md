@@ -42,7 +42,9 @@ Use `SystemPromptBuilder::apply_overrides_from_dir(dir)` to load `<section-name>
 └── tools.md         # empty file removes the `tools` section
 ```
 
-Directory loading follows four rules (project-local `.ox/` overrides require workspace trust via `--trust` or `trusted.toml`, see [Project Trust](trust.md), and `<package_root>/prompts/` directories from configured `package_roots` are also loaded, see [Package Roots](configuration.md#package-roots)):
+Project-local `.ox/` overrides require workspace trust via `--trust` or `trusted.toml` (see [Project Trust](trust.md)), and `<package_root>/prompts/` directories from configured `package_roots` are also loaded (see [Package Roots](configuration.md#package-roots)).
+
+Directory loading follows four rules:
 
 - Missing directories are ignored and return `Ok(0)`.
 - Only regular `.md` files in `dir` are read, sorted by file name.
