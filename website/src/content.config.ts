@@ -141,9 +141,15 @@ function extractCargoDescription(cargoToml: string): string | undefined {
     }
 
     if (inPackage) {
-      const match = /^description\s*=\s*"([^"]*)"/.exec(trimmed);
-      if (match?.[1]) {
-        return match[1];
+      const doubleQuoted = /^description\s*=\s*"((?:\\.|[^"\\])*)"/.exec(trimmed);
+      if (doubleQuoted?.[1] !== undefined) {
+        const parsed: unknown = JSON.parse(`"${doubleQuoted[1]}"`);
+        return typeof parsed === 'string' && parsed.length > 0 ? parsed : undefined;
+      }
+
+      const singleQuoted = /^description\s*=\s*'([^']*)'/.exec(trimmed);
+      if (singleQuoted?.[1]) {
+        return singleQuoted[1];
       }
     }
   }
