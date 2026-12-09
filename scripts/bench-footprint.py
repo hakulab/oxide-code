@@ -36,7 +36,7 @@ PERFORMANCE_DOC = REPO_ROOT / 'docs' / 'reference' / 'performance.md'
 BYTES_PER_MIB = 1_048_576.0
 KIB_PER_MIB = 1_024.0
 COMPARE_TARGETS = ('claude', 'codex', 'omp')
-OX_IDLE_ARGS = ('--no-session', '--model', 'claude-sonnet-4-5', '--trust')
+OX_IDLE_ARGS = ('--no-session', '--model', 'claude-sonnet-5-5', '--trust')
 
 PTY_ROWS = 40
 PTY_COLS = 120

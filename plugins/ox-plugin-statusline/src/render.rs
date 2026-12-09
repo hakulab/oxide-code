@@ -416,8 +416,8 @@ mod tests {
         StatusLineInput {
             cwd: String::new(),
             model: ModelInput {
-                id: "claude-sonnet-4-5".to_owned(),
-                display_name: Some("Sonnet 4.5".to_owned()),
+                id: "claude-sonnet-5-5".to_owned(),
+                display_name: Some("Sonnet 5.5".to_owned()),
             },
             context: ContextInput {
                 used_tokens: 42_000,
@@ -447,7 +447,7 @@ mod tests {
         let unicode_line = render_statusline_line(&cfg, &sample_input(), &outputs);
         assert_snapshot!(
             strip_ansi(&unicode_line),
-            @"\u{e0b6}Sonnet 4.5\u{e0b4} \u{e0b6}◔ 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
+            @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}◔ 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
         );
         let unicode_spans = parse_ansi_spans(&unicode_line);
         assert_eq!(unicode_spans[0].text, "\u{e0b6}");
@@ -458,7 +458,7 @@ mod tests {
         let nerd_line = render_statusline_line(&cfg, &nerd_input, &outputs);
         assert_snapshot!(
             strip_ansi(&nerd_line),
-            @"\u{e0b6}Sonnet 4.5\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
+            @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
         );
 
         let mut ascii_input = sample_input();
@@ -466,7 +466,7 @@ mod tests {
         let ascii_line = render_statusline_line(&cfg, &ascii_input, &outputs);
         assert_snapshot!(
             strip_ansi(&ascii_line),
-            @"[Sonnet 4.5] [21%]                      [expanded]"
+            @"[Sonnet 5.5] [21%]                      [expanded]"
         );
     }
 
@@ -490,7 +490,7 @@ mod tests {
         assert_eq!(plain.width(), 50);
         assert_snapshot!(
             plain,
-            @" Sonnet 4.5 · Ctx: 21% · bash            expanded "
+            @" Sonnet 5.5 · Ctx: 21% · bash            expanded "
         );
 
         let spans = parse_ansi_spans(&line);
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(unicode_plain.width(), 50);
         assert_snapshot!(
             unicode_plain,
-            @" Sonnet 4.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
+            @" Sonnet 5.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
         );
 
         let mut ascii_input = sample_input();
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(ascii_plain.width(), 50);
         assert_snapshot!(
             ascii_plain,
-            @" Sonnet 4.5 > Ctx: 21% >                          "
+            @" Sonnet 5.5 > Ctx: 21% >                          "
         );
     }
 
@@ -541,7 +541,7 @@ mod tests {
         let spans_layer2 = parse_ansi_spans(&line_layer2);
         let model_span = spans_layer2
             .iter()
-            .find(|s| s.text == "Sonnet 4.5")
+            .find(|s| s.text == "Sonnet 5.5")
             .expect("model span");
         assert_eq!(model_span.style.bg, Some(Color::Rgb(0x11, 0x11, 0x1b)));
         assert_eq!(model_span.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
@@ -559,7 +559,7 @@ mod tests {
         let spans_layer3 = parse_ansi_spans(&line_layer3);
         let model_span3 = spans_layer3
             .iter()
-            .find(|s| s.text == "Sonnet 4.5")
+            .find(|s| s.text == "Sonnet 5.5")
             .expect("model span");
         assert_eq!(model_span3.style.bg, Some(Color::Rgb(0xf9, 0xe2, 0xaf)));
         assert_eq!(model_span3.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
@@ -585,7 +585,7 @@ mod tests {
         .with_style(StatusLineStyle::Plain);
 
         let mut input = sample_input();
-        input.model.display_name = Some("Sonnet 4.5".to_owned());
+        input.model.display_name = Some("Sonnet 5.5".to_owned());
         input.status = "tool:bash".to_owned();
 
         let render_at = |width: u16| -> String {
@@ -596,9 +596,9 @@ mod tests {
             plain
         };
 
-        // All 5 segments fit: " Sonnet 4.5 · bash · Ctx: 21% · main  expanded " = 47 cols.
+        // All 5 segments fit: " Sonnet 5.5 · bash · Ctx: 21% · main  expanded " = 47 cols.
         let full = render_at(47);
-        assert!(full.contains("Sonnet 4.5"));
+        assert!(full.contains("Sonnet 5.5"));
         assert!(full.contains("bash"));
         assert!(full.contains("Ctx: 21%"));
         assert!(full.contains("main"));
@@ -610,28 +610,28 @@ mod tests {
         assert!(no_expanded.contains("main"));
         assert!(no_expanded.contains("Ctx: 21%"));
         assert!(no_expanded.contains("bash"));
-        assert!(no_expanded.contains("Sonnet 4.5"));
+        assert!(no_expanded.contains("Sonnet 5.5"));
 
-        // 2. Command (40) hides next (" Sonnet 4.5 · bash · Ctx: 21% · main " = 37 cols).
+        // 2. Command (40) hides next (" Sonnet 5.5 · bash · Ctx: 21% · main " = 37 cols).
         let no_command = render_at(36);
         assert!(!no_command.contains("main"));
         assert!(no_command.contains("Ctx: 21%"));
         assert!(no_command.contains("bash"));
-        assert!(no_command.contains("Sonnet 4.5"));
+        assert!(no_command.contains("Sonnet 5.5"));
 
-        // 3. Context (50) hides next (" Sonnet 4.5 · bash · Ctx: 21% " = 30 cols).
+        // 3. Context (50) hides next (" Sonnet 5.5 · bash · Ctx: 21% " = 30 cols).
         let no_context = render_at(29);
         assert!(!no_context.contains("Ctx: 21%"));
         assert!(no_context.contains("bash"));
-        assert!(no_context.contains("Sonnet 4.5"));
+        assert!(no_context.contains("Sonnet 5.5"));
 
-        // 4. Status (60) hides next (" Sonnet 4.5 · bash " = 19 cols).
+        // 4. Status (60) hides next (" Sonnet 5.5 · bash " = 19 cols).
         let model_only = render_at(18);
         assert!(!model_only.contains("bash"));
-        assert!(model_only.contains("Sonnet 4.5"));
+        assert!(model_only.contains("Sonnet 5.5"));
         assert!(!model_only.contains('…'));
 
-        // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Sonnet 4.5 " = 12 cols).
+        // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Sonnet 5.5 " = 12 cols).
         let truncated = render_at(10);
         assert!(truncated.contains('…'));
         assert!(truncated.trim().starts_with("Sonnet"));

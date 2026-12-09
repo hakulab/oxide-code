@@ -136,7 +136,12 @@ fn make_resume_store() -> Arc<Mutex<SessionStore>> {
             .expect("append s-third");
 
         guard
-            .create_session("s-other", "Other Project", "gemini-flash", "/work/proj-b")
+            .create_session(
+                "s-other",
+                "Other Project",
+                "gemini-4-hydrogen",
+                "/work/proj-b",
+            )
             .expect("create s-other");
         guard
             .append_message("s-other", &Message::user("other project prompt"))

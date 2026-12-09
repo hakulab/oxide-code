@@ -230,7 +230,7 @@ mod tests {
     fn sample_render_params(cwd: &str, config: &Value) -> Value {
         json!({
             "cwd": cwd,
-            "model": { "id": "claude-sonnet-4-5", "display_name": "Sonnet 4.5" },
+            "model": { "id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5" },
             "context": { "used_tokens": 42_000, "window_size": 200_000 },
             "status": "idle",
             "width": 80,
@@ -274,7 +274,7 @@ mod tests {
             .and_then(Value::as_array)
             .expect("lines array");
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].as_str().expect("line str").contains("Sonnet 4.5"));
+        assert!(lines[0].as_str().expect("line str").contains("Sonnet 5.5"));
         assert_eq!(
             responses[1].error.as_ref().map(|e| e.code),
             Some(METHOD_NOT_FOUND)

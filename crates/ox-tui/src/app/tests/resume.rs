@@ -6,7 +6,7 @@ use crate::test_support::seeded_resume_app;
 
 const SAMPLE_SESSIONS: &[(&str, &str, &str, &str)] = &[
     ("s-cur", "Current Auth Fix", "claude-sonnet", "/repo/ox"),
-    ("s-other", "Other Repo", "gemini-flash", "/repo/other"),
+    ("s-other", "Other Repo", "gemini-4-hydrogen", "/repo/other"),
     ("s-peer", "TUI Polish", "claude-sonnet", "/repo/ox"),
 ];
 
