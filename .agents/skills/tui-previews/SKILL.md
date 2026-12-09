@@ -1,6 +1,9 @@
 ---
 name: tui-previews
-description: Design, regenerate, and visually inspect deterministic lossless WebP previews and animated hero demo for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview scenes.
+description: >-
+  Design, regenerate, and visually inspect deterministic lossless WebP previews and animated hero
+  demo for ox-tui themes and feature UIs. Use when changing TUI rendering, themes, or preview
+  scenes.
 ---
 
 # TUI Previews
@@ -17,7 +20,7 @@ Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` thro
    ./scripts/render-previews.nu
    ```
 
-   This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and writes the matching SHA-256 manifests only after every `.webp` succeeds. Always regenerate the `.webp` previews, `ox-demo.webp`, and both `.sha256` files together via `./scripts/render-previews.nu`, and never update `.sha256` manifests alone.
+   This exports intermediate SVGs with `cargo run -p ox-tui --example render_previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and writes the matching SHA-256 manifests only after every `.webp` succeeds. Always regenerate the `.webp` previews, `ox-demo.webp`, and both `.sha256` files together via this script, and never update `.sha256` manifests alone.
 
 3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/plugins/statusline-styles.webp`) and check:
 

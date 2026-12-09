@@ -10,7 +10,7 @@ use indoc::formatdoc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::frontmatter::{self, FrontmatterError};
+use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
 use crate::tools::{
@@ -442,15 +442,8 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
-    let on_files = parsed
-        .get("on_files")
-        .map(parse_csv_list)
-        .unwrap_or_default();
-
-    let on_tools = parsed
-        .get("on_tools")
-        .map(parse_csv_list)
-        .unwrap_or_default();
+    let on_files = parse_list_field(&parsed, "on_files");
+    let on_tools = parse_list_field(&parsed, "on_tools");
 
     let model = parsed
         .get("model")
@@ -458,10 +451,10 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
 
-    let tools = parsed
-        .get("tools")
-        .map(parse_csv_list)
-        .filter(|list| !list.is_empty());
+    let tools = {
+        let list = parse_list_field(&parsed, "tools");
+        (!list.is_empty()).then_some(list)
+    };
 
     let user_invocable = match parsed.get("user_invocable") {
         None => activation == SkillActivation::OnDemand,
@@ -488,6 +481,19 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         user_invocable,
     };
     Ok((skill, body))
+}
+
+fn parse_list_field(parsed: &Frontmatter<'_>, key: &str) -> Vec<String> {
+    if let Some(items) = parsed.get_list(key) {
+        return items
+            .iter()
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+
+    parsed.get(key).map(parse_csv_list).unwrap_or_default()
 }
 
 fn parse_csv_list(raw: &str) -> Vec<String> {
