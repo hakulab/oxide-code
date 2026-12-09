@@ -69,6 +69,7 @@ pub(super) async fn execute_tools(
                 current_turn,
                 &name,
                 &mut arguments,
+                cancel,
             ) => output,
         };
 
@@ -116,6 +117,7 @@ async fn run_single_tool(
     current_turn: usize,
     name: &str,
     arguments: &mut Value,
+    cancel: Option<&CancellationToken>,
 ) -> ToolOutput {
     let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
     if let Some(out) = blocked {
@@ -143,10 +145,14 @@ async fn run_single_tool(
         {
             active_deferred_tools.insert(name.to_owned(), current_turn);
         }
+        let tool_ctx = match cancel {
+            Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
+            None => ctx.runtime.tool_ctx.clone(),
+        };
         match ctx
             .runtime
             .tools
-            .execute(&ctx.runtime.tool_ctx, name, arguments.clone())
+            .execute(&tool_ctx, name, arguments.clone())
             .await
         {
             Ok(out) => out,

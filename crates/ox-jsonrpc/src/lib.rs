@@ -29,6 +29,12 @@ pub const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC 2.0 standard error code for an internal server error.
 pub const INTERNAL_ERROR: i64 = -32603;
 
+/// LSP-convention JSON-RPC notification method for cancelling an in-flight request.
+pub const CANCEL_REQUEST_METHOD: &str = "$/cancelRequest";
+
+/// LSP-convention JSON-RPC error code indicating a request was cancelled before completion.
+pub const REQUEST_CANCELLED: i64 = -32800;
+
 /// JSON-RPC 2.0 error object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpcError {
@@ -82,6 +88,18 @@ impl RpcError {
     pub fn internal_error(message: impl Into<String>) -> Self {
         Self::new(INTERNAL_ERROR, message)
     }
+
+    /// Constructs a `-32800` request-cancelled error.
+    pub fn request_cancelled(message: impl Into<String>) -> Self {
+        Self::new(REQUEST_CANCELLED, message)
+    }
+}
+
+/// Parameters for a `$/cancelRequest` notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequestParams {
+    /// Identifier of the in-flight request to cancel.
+    pub id: Value,
 }
 
 /// JSON-RPC 2.0 request or notification message.
@@ -350,6 +368,39 @@ mod tests {
         let internal = RpcError::internal_error("boom").with_data(json!({ "detail": 42 }));
         assert_eq!(internal.code, INTERNAL_ERROR);
         assert_eq!(internal.data, Some(json!({ "detail": 42 })));
+
+        let cancelled = RpcError::request_cancelled("cancelled by host");
+        assert_eq!(cancelled.code, REQUEST_CANCELLED);
+        assert_eq!(cancelled.message, "cancelled by host");
+        assert_eq!(cancelled.data, None);
+    }
+
+    #[test]
+    fn cancel_request_constants_and_params_roundtrip() {
+        assert_eq!(CANCEL_REQUEST_METHOD, "$/cancelRequest");
+        assert_eq!(REQUEST_CANCELLED, -32800);
+
+        let params = CancelRequestParams { id: json!(42) };
+        let encoded = serde_json::to_string(&params).expect("serialize cancel params");
+        assert_eq!(encoded, r#"{"id":42}"#);
+        let decoded: CancelRequestParams =
+            serde_json::from_str(&encoded).expect("deserialize cancel params");
+        assert_eq!(decoded, params);
+
+        let notification = Notification::new(
+            CANCEL_REQUEST_METHOD,
+            serde_json::to_value(&params).expect("cancel params to value"),
+        );
+        let encoded_notification =
+            serde_json::to_value(&notification).expect("serialize cancel notification");
+        assert_eq!(
+            encoded_notification,
+            json!({
+                "jsonrpc": "2.0",
+                "method": "$/cancelRequest",
+                "params": { "id": 42 },
+            })
+        );
     }
 
     #[test]

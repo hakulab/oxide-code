@@ -92,44 +92,62 @@ async fn spawn_crash_and_timeout_cleanup() {
 }
 
 #[tokio::test]
-async fn hung_plugin_timeout_and_drop_kill_grandchildren() {
+async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
     let dir = tempdir().expect("tempdir");
 
-    // 1. RPC timeout terminates the plugin process group, including grandchildren.
-    let timeout_pid_file = dir.path().join("plugin-timeout.pid");
+    // 1. RPC timeout sends $/cancelRequest and keeps the subprocess transport usable.
+    let cancel_log = dir.path().join("cancel.log");
     let timeout_script = formatdoc! {r#"
-        IFS= read -r _
-        sleep 30 &
-        echo $! > '{}'
-        printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-hang-gc","version":"0.1.0","tools":[{{"name":"hang","description":"Hangs","input_schema":{{"type":"object"}}}}]}}}}'
-        wait"#,
-        timeout_pid_file.display(),
+        while IFS= read -r line; do
+            case "$line" in
+                *'"method":"initialize"'*)
+                    printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-cancel","version":"0.1.0","tools":[{{"name":"hang","description":"Hangs","input_schema":{{"type":"object"}}}},{{"name":"ping","description":"Pings","input_schema":{{"type":"object"}}}}]}}}}'
+                    ;;
+                *'"method":"$/cancelRequest"'*)
+                    printf '%s\n' "$line" >> '{}'
+                    ;;
+                *'"name":"ping"'*)
+                    printf '%s\n' '{{"jsonrpc":"2.0","id":3,"result":{{"content":"pong-after-timeout","is_error":false}}}}'
+                    ;;
+                *'"method":"shutdown"'*)
+                    printf '%s\n' '{{"jsonrpc":"2.0","id":4,"result":{{}}}}'
+                    exit 0
+                    ;;
+            esac
+        done"#,
+        cancel_log.display(),
     };
     let timeout_config = PluginConfig {
-        name: "sh-hang-gc".to_owned(),
+        name: "sh-cancel".to_owned(),
         command: vec!["sh".to_owned(), "-c".to_owned(), timeout_script],
         enabled: None,
-        timeout_ms: Some(150),
+        timeout_ms: Some(300),
         env: BTreeMap::new(),
         config: Value::Null,
     };
 
     let timeout_client = PluginClient::spawn(&timeout_config, Arc::new(NoopHostCallback))
         .await
-        .expect("spawn sh-hang-gc plugin");
-    let timeout_grandchild = read_pid_file(&timeout_pid_file).await;
+        .expect("spawn sh-cancel plugin");
 
     let err = timeout_client
         .call_tool("hang", json!({}))
         .await
         .expect_err("expected Timeout error");
-    assert!(matches!(err, PluginError::Timeout(150)));
-    assert_process_exits(
-        timeout_grandchild,
-        "plugin RPC timeout should kill grandchild",
-    )
-    .await;
-    drop(timeout_client);
+    assert!(matches!(err, PluginError::Timeout(300)));
+
+    let pong = timeout_client
+        .call_tool("ping", json!({}))
+        .await
+        .expect("transport should remain usable after timeout");
+    assert_eq!(pong.content, "pong-after-timeout");
+
+    let recorded = std::fs::read_to_string(&cancel_log).expect("read cancel log");
+    assert!(
+        recorded.contains(r#""method":"$/cancelRequest""#) && recorded.contains(r#""id":2"#),
+        "expected $/cancelRequest for id 2, got: {recorded:?}"
+    );
+    timeout_client.shutdown().await.expect("shutdown sh-cancel");
 
     // 2. Dropping a live PluginClient kills its process group, including grandchildren.
     let drop_pid_file = dir.path().join("plugin-drop.pid");

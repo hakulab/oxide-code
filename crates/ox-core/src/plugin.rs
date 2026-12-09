@@ -19,17 +19,18 @@ pub use ox_jsonrpc::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 pub use self::protocol::{
-    AttachmentConvertParams, CompactionRpcParams, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    DisplayBlock, DisplayField, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams,
-    HostAskPermissionResult, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV,
-    PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginError, PluginHint, PluginHookResult,
-    PluginHookSubscription, PluginManifest, PromptSectionsParams, ToolDefinition, ToolDisplay,
+    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcParams,
+    CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, DisplayBlock, DisplayField,
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult,
+    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
+    HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand,
+    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
+    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ToolDefinition, ToolDisplay,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -64,16 +65,14 @@ struct PluginInitOptions<'a> {
     plugin_config: Value,
     state_db_path: Option<&'a Path>,
     timeout: Duration,
-    callback: Arc<dyn HostCallback>,
 }
 
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
     manifest: PluginManifest,
     timeout: Duration,
-    callback: Arc<dyn HostCallback>,
     next_id: AtomicU64,
-    transport: Mutex<PluginTransport>,
+    transport: PluginTransport,
 }
 
 impl fmt::Debug for PluginClient {
@@ -101,14 +100,13 @@ impl PluginClient {
         callback: Arc<dyn HostCallback>,
         state_db_path: Option<&Path>,
     ) -> Result<Self, PluginError> {
-        let transport = PluginTransport::spawn(config, state_db_path)?;
+        let transport = PluginTransport::spawn(config, state_db_path, callback)?;
         Self::from_transport(
             transport,
             PluginInitOptions {
                 plugin_config: config.config.clone(),
                 state_db_path,
                 timeout: config.timeout(),
-                callback,
             },
         )
         .await
@@ -126,21 +124,20 @@ impl PluginClient {
         R: AsyncRead + Send + 'static,
         W: AsyncWrite + Send + 'static,
     {
-        let transport = PluginTransport::from_io(reader, writer);
+        let transport = PluginTransport::from_io(reader, writer, callback);
         Self::from_transport(
             transport,
             PluginInitOptions {
                 plugin_config,
                 state_db_path: None,
                 timeout,
-                callback,
             },
         )
         .await
     }
 
     async fn from_transport(
-        mut transport: PluginTransport,
+        transport: PluginTransport,
         options: PluginInitOptions<'_>,
     ) -> Result<Self, PluginError> {
         let plugin_config = if options.plugin_config.is_null() {
@@ -160,24 +157,21 @@ impl PluginClient {
         }
 
         let init_result = transport
-            .send_request_locked(
-                options.callback.as_ref(),
-                RpcCall {
-                    id: 1,
-                    method: "initialize",
-                    params: init_params,
-                    timeout: options.timeout,
-                },
-            )
+            .send_request(RpcCall {
+                id: 1,
+                method: "initialize",
+                params: init_params,
+                timeout: options.timeout,
+                cancel: None,
+            })
             .await?;
         let manifest: PluginManifest = serde_json::from_value(init_result)?;
 
         Ok(Self {
             manifest,
             timeout: options.timeout,
-            callback: options.callback,
             next_id: AtomicU64::new(2),
-            transport: Mutex::new(transport),
+            transport,
         })
     }
 
@@ -188,13 +182,25 @@ impl PluginClient {
 
     /// Invokes a plugin tool via `tool/call`.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolOutput, PluginError> {
+        self.call_tool_with_cancel(name, arguments, None).await
+    }
+
+    /// Invokes a plugin tool via `tool/call`, cancelling the in-flight request with
+    /// `$/cancelRequest` if `cancel` is triggered before the plugin responds.
+    pub async fn call_tool_with_cancel(
+        &self,
+        name: &str,
+        arguments: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<ToolOutput, PluginError> {
         let result = self
-            .request(
+            .request_with_cancel(
                 "tool/call",
                 json!({
                     "name": name,
                     "arguments": arguments,
                 }),
+                cancel,
             )
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
@@ -300,37 +306,31 @@ impl PluginClient {
     /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
     /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut transport = self.transport.lock().await;
-        let result = transport
-            .send_request_locked(
-                self.callback.as_ref(),
-                RpcCall {
-                    id,
-                    method: "shutdown",
-                    params: json!({}),
-                    timeout: self.timeout,
-                },
-            )
-            .await;
-        transport.shutdown_child().await;
+        let result = self.request("shutdown", json!({})).await;
+        self.transport.shutdown_child().await;
         _ = result?;
         Ok(())
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, PluginError> {
+        self.request_with_cancel(method, params, None).await
+    }
+
+    async fn request_with_cancel(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, PluginError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut transport = self.transport.lock().await;
-        transport
-            .send_request_locked(
-                self.callback.as_ref(),
-                RpcCall {
-                    id,
-                    method,
-                    params,
-                    timeout: self.timeout,
-                },
-            )
+        self.transport
+            .send_request(RpcCall {
+                id,
+                method,
+                params,
+                timeout: self.timeout,
+                cancel,
+            })
             .await
     }
 }
@@ -354,17 +354,22 @@ impl Tool for PluginTool {
         self.spec.clone()
     }
 
-    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        self.client
-            .call_tool(&self.spec.name, args)
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        match self
+            .client
+            .call_tool_with_cancel(&self.spec.name, args, Some(&ctx.cancel))
             .await
-            .map_err(|err| match err {
-                PluginError::Timeout(ms) => ToolError::Timeout(ms.div_ceil(1000)),
+        {
+            Ok(output) => Ok(output),
 
-                PluginError::Io(io_err) => ToolError::Io(io_err),
+            Err(PluginError::Cancelled) => Ok(ToolOutput::error("Cancelled by user interrupt")),
 
-                other => ToolError::PreconditionFailed(other.to_string()),
-            })
+            Err(PluginError::Timeout(ms)) => Err(ToolError::Timeout(ms.div_ceil(1000))),
+
+            Err(PluginError::Io(io_err)) => Err(ToolError::Io(io_err)),
+
+            Err(other) => Err(ToolError::PreconditionFailed(other.to_string())),
+        }
     }
 }
 
