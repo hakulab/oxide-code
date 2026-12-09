@@ -8,6 +8,7 @@ use ox_core::session::{SessionStore, SessionSummary};
 
 use super::events::messages_to_transcript_entries;
 use super::{App, AppAction, FullscreenMode, ResumeState};
+use crate::input::plain_char;
 
 /// Number of recent active messages loaded for the `/resume` preview pane.
 const RESUME_PREVIEW_LIMIT: usize = 12;
@@ -186,18 +187,14 @@ impl ResumeState {
                 ResumeOutcome::Continue
             }
 
-            (KeyCode::Char(ch), modifiers)
-                if !modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
-                self.query.push(ch);
-                self.selected = 0;
-                self.refresh_preview(cwd, store);
+            _ => {
+                if let Some(ch) = plain_char(key) {
+                    self.query.push(ch);
+                    self.selected = 0;
+                    self.refresh_preview(cwd, store);
+                }
                 ResumeOutcome::Continue
             }
-
-            _ => ResumeOutcome::Continue,
         }
     }
 
@@ -406,17 +403,13 @@ impl ResumeState {
                 }
             }
 
-            (KeyCode::Char(ch), modifiers)
-                if !modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
-                if let Some((_, draft)) = self.renaming.as_mut() {
+            _ => {
+                if let Some(ch) = plain_char(key)
+                    && let Some((_, draft)) = self.renaming.as_mut()
+                {
                     draft.push(ch);
                 }
             }
-
-            _ => {}
         }
     }
 

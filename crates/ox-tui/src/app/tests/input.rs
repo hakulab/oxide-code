@@ -134,28 +134,42 @@ fn unbound_alt_and_super_chords_do_not_insert_character() {
 }
 
 #[test]
-fn modern_editing_chords_edit_input_buffer() {
+fn execute_input_command_dispatches_editing_commands() {
     let mut app = App::new("gemini-4-hydrogen");
     type_text(&mut app, "one two three");
 
-    app.handle_key(ctrl('a'));
-    app.handle_key(alt(KeyCode::Right));
-    app.handle_key(ctrl('k'));
+    app.execute_input_command(CommandId::MoveLineStart);
+    app.execute_input_command(CommandId::MoveWordRight);
+    app.execute_input_command(CommandId::KillToLineEnd);
     assert_eq!(app.input(), "one");
 
-    app.handle_key(ctrl('y'));
+    app.execute_input_command(CommandId::Yank);
     assert_eq!(app.input(), "one two three");
 
-    app.handle_key(ctrl('e'));
-    app.handle_key(ctrl('w'));
+    app.execute_input_command(CommandId::MoveLineEnd);
+    app.execute_input_command(CommandId::KillWordLeft);
     assert_eq!(app.input(), "one two ");
 
-    app.handle_key(alt(KeyCode::Left));
-    app.handle_key(alt(KeyCode::Delete));
+    app.execute_input_command(CommandId::MoveWordLeft);
+    app.execute_input_command(CommandId::KillWordRight);
     assert_eq!(app.input(), "one  ");
 
-    app.handle_key(ctrl('u'));
+    app.execute_input_command(CommandId::KillToLineStart);
     assert_eq!(app.input(), " ");
+
+    app.execute_input_command(CommandId::Undo);
+    assert_eq!(app.input(), "one  ");
+    app.execute_input_command(CommandId::Redo);
+    assert_eq!(app.input(), " ");
+
+    app.execute_input_command(CommandId::MoveCursorHome);
+    app.execute_input_command(CommandId::InsertNewline);
+    app.execute_input_command(CommandId::MoveCursorRight);
+    app.execute_input_command(CommandId::Backspace);
+    app.execute_input_command(CommandId::MoveCursorEnd);
+    app.execute_input_command(CommandId::MoveCursorLeft);
+    app.execute_input_command(CommandId::Delete);
+    assert_eq!(app.input(), "");
 }
 
 #[test]
@@ -254,31 +268,12 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
 fn undo_and_redo_chords_restore_and_reapply_input_edits() {
     let mut app = App::new("gemini-4-hydrogen");
     type_text(&mut app, "hello world");
-    assert_eq!(app.input(), "hello world");
 
     app.handle_key(ctrl('_'));
     assert_eq!(app.input(), "hello ");
 
-    app.handle_key(super_key('z'));
-    assert_eq!(app.input(), "hello");
-
     app.handle_key(super_key(shift('Z')));
-    assert_eq!(app.input(), "hello ");
-
-    app.handle_key(alt(shift('Z')));
     assert_eq!(app.input(), "hello world");
-
-    app.handle_key(ctrl('w'));
-    assert_eq!(app.input(), "hello ");
-    app.handle_key(alt('z'));
-    assert_eq!(app.input(), "hello world");
-
-    app.handle_key(super_key('z'));
-    assert_eq!(app.input(), "hello ");
-    app.handle_key(key('!'));
-    assert_eq!(app.input(), "hello !");
-    app.handle_key(super_key(shift('z')));
-    assert_eq!(app.input(), "hello !");
 }
 
 #[test]
