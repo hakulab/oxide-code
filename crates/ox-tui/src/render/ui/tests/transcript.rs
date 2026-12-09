@@ -213,7 +213,6 @@ fn render_density_and_dividers_control_entry_spacing() {
     let cases = [
         ("compact", Density::Compact, false),
         ("normal", Density::Normal, false),
-        ("relaxed", Density::Relaxed, false),
         ("normal_dividers", Density::Normal, true),
     ];
 

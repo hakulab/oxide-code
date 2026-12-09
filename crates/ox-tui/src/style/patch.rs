@@ -68,8 +68,6 @@ pub enum Density {
     /// One blank line between entries.
     #[default]
     Normal,
-    /// Two blank lines between entries.
-    Relaxed,
 }
 
 /// Single static glyph or ordered list of animation frames.
@@ -516,7 +514,7 @@ mod tests {
             transcript_border = true
             message_style = "prompt"
             tool_style = "card"
-            density = "relaxed"
+            density = "normal"
             show_dividers = true
             activity_indicator = true
         "#};

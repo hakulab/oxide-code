@@ -324,7 +324,7 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
         [tui.chrome]
         message_style = "box"
         tool_style = "card"
-        density = "relaxed"
+        density = "normal"
         show_dividers = true
     "#};
     let user_toml = indoc! {r#"
@@ -401,7 +401,7 @@ fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
             inherits = "catppuccin-mocha"
 
             [tui.chrome]
-            density = "relaxed"
+            density = "compact"
         "#},
     )
     .expect("write parent theme");
@@ -422,7 +422,7 @@ fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
         None,
         child.tui_overrides().expect("child should inherit [tui]"),
     );
-    assert_eq!(child_tui.chrome.density, Density::Relaxed);
+    assert_eq!(child_tui.chrome.density, Density::Compact);
     assert_eq!(child_tui.input.border, InputBorderStyle::None);
 
     let cycle_a = dir.path().join("a.toml");
