@@ -7,20 +7,20 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name       | Description                                                                                                 |
-| ----------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Shift+Up`                    | `scroll-up`       | Scroll transcript up by 1 line                                                                              |
-| `Shift+Down`                  | `scroll-down`     | Scroll transcript down by 1 line                                                                            |
-| `PageUp`                      | `page-up`         | Scroll transcript up by one page                                                                            |
-| `PageDown`                    | `page-down`       | Scroll transcript down by one page                                                                          |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`    | Open searchable command palette (same as `/palette`)                                                        |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`     | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                       |
-| `Esc Esc`                     | `open-rewind`     | Open fullscreen transcript rewind mode (same as `/rewind`)                                                  |
-| `Ctrl+L`                      | `clear-screen`    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`) |
-| `Ctrl+O`                      | `toggle-expand`   | Toggle expanded thinking blocks and tool call details                                                       |
-| `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                |
-| `Ctrl+C`                      | `quit`            | Quit                                                                                                        |
-| `Ctrl+D`                      | `quit-if-empty`   | Delete character at cursor, or quit when the input buffer is empty                                          |
+| Key                           | Action Name       | Description                                                                                                  |
+| ----------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| `Shift+Up`                    | `scroll-up`       | Scroll transcript up by 1 line                                                                               |
+| `Shift+Down`                  | `scroll-down`     | Scroll transcript down by 1 line                                                                             |
+| `PageUp`                      | `page-up`         | Scroll transcript up by one page                                                                             |
+| `PageDown`                    | `page-down`       | Scroll transcript down by one page                                                                           |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`    | Open searchable command palette (same as `/palette`)                                                         |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`     | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                        |
+| `Esc Esc`                     | `open-rewind`     | Open fullscreen transcript rewind mode (same as `/rewind`)                                                   |
+| `Ctrl+L`                      | `clear-screen`    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)  |
+| `Ctrl+O`                      | `toggle-expand`   | Toggle expanded thinking blocks and tool call details                                                        |
+| `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                 |
+| `Ctrl+C`                      | `quit`            | Dismiss active mode, overlay, or popup, interrupt active turn, clear input, or press twice within 1s to exit |
+| `Ctrl+D`                      | `quit-if-empty`   | Delete character at cursor, or press twice within 1s to exit when idle with an empty composer                |
 
 ## Composer
 

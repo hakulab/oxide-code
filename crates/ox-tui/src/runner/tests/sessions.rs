@@ -12,7 +12,7 @@ use ratatui::backend::TestBackend;
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
-use crate::test_support::{ctrl, key};
+use crate::test_support::key;
 
 #[tokio::test]
 async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
@@ -45,7 +45,6 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
     key_events.push(Ok(Event::Key(key(KeyCode::Enter))));
     key_events.push(Ok(Event::Key(key(KeyCode::Down))));
     key_events.push(Ok(Event::Key(key(KeyCode::Enter))));
-    key_events.push(Ok(Event::Key(ctrl('c'))));
 
     let mut events = Box::pin(stream::iter(key_events));
     let mut observed: Option<(usize, usize)> = None;
@@ -54,7 +53,7 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
         &mut terminal,
         &mut app,
         &mut events,
-        |_, _| Box::pin(stream::empty()),
+        |_, _, _| Box::pin(stream::empty()),
         |turn_index, messages| {
             observed = Some((turn_index, messages.len()));
             Err("sqlite locked".into())

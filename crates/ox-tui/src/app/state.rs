@@ -249,6 +249,18 @@ impl Default for ComposerState {
 }
 
 impl ComposerState {
+    pub(super) fn is_empty(&self) -> bool {
+        self.input.is_empty() && self.pending_attachments.is_empty()
+    }
+
+    pub(super) fn clear_all(&mut self) {
+        self.input.clear();
+        self.paste_store.clear();
+        self.pending_attachments.clear();
+        self.reset_history_browsing();
+        self.clear_trigger();
+    }
+
     pub(super) fn clear_trigger(&mut self) {
         self.active_trigger = None;
         self.cached_trigger_files = None;

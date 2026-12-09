@@ -178,6 +178,23 @@ impl App {
         self.activity.set_busy(AppStatus::Thinking);
     }
 
+    /// Cancels the active agent turn in UI state without exiting the TUI.
+    ///
+    /// Transitions activity back to idle, marks any in-flight tool calls as cancelled so spinners
+    /// stop cleanly, appends an `"Interrupted."` system notice, and re-evaluates contextual hints.
+    pub fn interrupt_active_turn(&mut self) {
+        self.activity.clear_busy();
+        for entry in &mut self.transcript.entries {
+            if let TranscriptEntry::ToolCall { status, .. } = entry
+                && matches!(status, ToolCallStatus::Running)
+            {
+                *status = ToolCallStatus::Error("Cancelled by user interrupt".to_owned());
+            }
+        }
+        self.transcript.push_system_message("Interrupted.");
+        self.evaluate_hints();
+    }
+
     /// Replaces conversation history and rebuilds transcript entries from `messages`.
     pub fn replace_messages(&mut self, messages: Vec<Message>) {
         self.transcript.replace_messages(messages);

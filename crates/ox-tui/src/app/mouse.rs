@@ -33,6 +33,7 @@ impl App {
         ) {
             return None;
         }
+        self.pending_quit = None;
         if matches!(
             mouse.kind,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown

@@ -14,7 +14,9 @@ use anyhow::Result;
 use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
-use ox_core::agent::{Agent, AgentEvent, AgentEventStream, SteeringReceiver, SteeringSender};
+use ox_core::agent::{
+    Agent, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, SteeringSender,
+};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
@@ -120,11 +122,11 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
         &mut app,
         &mut events,
         LoopHandlers {
-            start_turn: |messages, steering| {
+            start_turn: |messages, steering, cancel| {
                 agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked")
-                    .run_with_steering(messages, steering)
+                    .run_with_steering_and_cancel(messages, steering, cancel)
             },
             on_rewind: |turn_index, messages: &[Message]| {
                 let mut agent = agent_ref
@@ -182,9 +184,21 @@ enum LoopControl {
     Break,
 }
 
+#[derive(Default)]
 struct ActiveTurn {
     stream: Option<AgentEventStream>,
     steering: Option<SteeringSender>,
+    cancel: Option<CancellationToken>,
+}
+
+impl ActiveTurn {
+    fn cancel_and_clear(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.stream = None;
+        self.steering = None;
+    }
 }
 
 struct LoopHandlers<F, R, E, K, W, C> {
@@ -259,7 +273,7 @@ where
     B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
 {
@@ -291,7 +305,7 @@ where
     B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
@@ -299,10 +313,7 @@ where
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
 {
     let mut terminal_width = terminal.size()?.width;
-    let mut active_turn = ActiveTurn {
-        stream: None,
-        steering: None,
-    };
+    let mut active_turn = ActiveTurn::default();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
@@ -315,6 +326,9 @@ where
     tokio::pin!(redraw_timer);
 
     loop {
+        if app.expire_pending_quit(std::time::Instant::now()) {
+            needs_redraw = true;
+        }
         sync_spinner_interval(app.needs_spinner(), &mut spinner_tick);
 
         if needs_redraw {
@@ -329,6 +343,7 @@ where
         }
 
         let statusline_debounce = refresher.debounce_deadline();
+        let quit_confirm_deadline = quit_confirm_deadline(app);
         tokio::select! {
             maybe_event = events.next() => {
                 let mut ctx = LoopContext {
@@ -339,8 +354,7 @@ where
                     handlers: &mut handlers,
                     background_tx: &background_tx,
                 };
-                let control = handle_terminal_event(maybe_event, &mut ctx).await?;
-                if matches!(control, LoopControl::Break) {
+                if matches!(handle_terminal_event(maybe_event, &mut ctx).await?, LoopControl::Break) {
                     if redraw_pending {
                         draw_synchronized(terminal, app)?;
                     }
@@ -376,12 +390,7 @@ where
             }
 
             Some(outcome) = background_rx.shell_cmd.recv() => {
-                app.record_shell_result(
-                    outcome.command,
-                    outcome.output,
-                    outcome.exit_code,
-                    outcome.inject,
-                );
+                apply_shell_command_outcome(app, outcome);
                 needs_redraw = true;
             }
 
@@ -396,20 +405,49 @@ where
             }
 
             Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
-                if app.statusline_lines() != lines.as_slice() {
-                    app.set_statusline_lines(lines);
-                    needs_redraw = true;
-                }
-                refresher.complete_in_flight();
+                needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
             }
 
             () = sleep_until_optional(statusline_debounce), if statusline_debounce.is_some() => {
                 refresher.flush_resize_debounce();
             }
+
+            () = sleep_until_optional(quit_confirm_deadline), if quit_confirm_deadline.is_some() => {
+                app.clear_pending_quit();
+                needs_redraw = true;
+            }
         }
     }
 
+    active_turn.cancel_and_clear();
     Ok(())
+}
+
+fn quit_confirm_deadline(app: &App) -> Option<Instant> {
+    app.quit_confirm_remaining(std::time::Instant::now())
+        .map(|remaining| Instant::now() + remaining)
+}
+
+fn apply_shell_command_outcome(app: &mut App, outcome: ShellCommandOutcome) {
+    app.record_shell_result(
+        outcome.command,
+        outcome.output,
+        outcome.exit_code,
+        outcome.inject,
+    );
+}
+
+fn apply_statusline_result(
+    app: &mut App,
+    refresher: &mut StatuslineRefresher,
+    lines: Vec<ratatui::text::Line<'static>>,
+) -> bool {
+    let changed = app.statusline_lines() != lines.as_slice();
+    if changed {
+        app.set_statusline_lines(lines);
+    }
+    refresher.complete_in_flight();
+    changed
 }
 
 async fn sleep_until_optional(deadline: Option<Instant>) {
@@ -425,7 +463,7 @@ async fn handle_terminal_event<'a, B, F, R, E, K, W, C>(
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
-    F: FnMut(Vec<Message>, SteeringReceiver) -> AgentEventStream,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
     R: FnMut(usize, &[Message]) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
@@ -546,6 +584,7 @@ fn handle_agent_event(
     let Some(event) = maybe_agent else {
         active_turn.stream = None;
         active_turn.steering = None;
+        active_turn.cancel = None;
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }

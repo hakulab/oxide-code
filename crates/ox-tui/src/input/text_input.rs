@@ -56,7 +56,6 @@ impl TextInput {
     }
 
     /// Clears the buffer, resets the cursor to `0`, and records an undo snapshot if non-empty.
-    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         if self.text.is_empty() {
             return;

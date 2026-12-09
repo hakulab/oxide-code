@@ -46,17 +46,29 @@ impl SteeringSender {
 }
 
 /// Receiver half of a mid-stream steering queue consumed by
-/// [`Agent::run_with_steering`](super::Agent::run_with_steering).
+/// [`Agent::run_with_steering`](super::Agent::run_with_steering) and
+/// [`Agent::run_with_steering_and_cancel`](super::Agent::run_with_steering_and_cancel).
 #[derive(Debug)]
 pub struct SteeringReceiver {
     rx: mpsc::UnboundedReceiver<(String, SteeringMode)>,
     cancel: Arc<Mutex<CancellationToken>>,
+    parent_cancel: Option<CancellationToken>,
 }
 
 impl SteeringReceiver {
     /// Receives the next queued steering message, waiting until one arrives or the sender drops.
     pub async fn recv(&mut self) -> Option<(String, SteeringMode)> {
         self.rx.recv().await
+    }
+
+    pub(super) fn attach_parent_cancel(&mut self, parent: CancellationToken) {
+        let mut guard = crate::lock_unpoisoned(&self.cancel);
+        let child = parent.child_token();
+        if guard.is_cancelled() {
+            child.cancel();
+        }
+        *guard = child;
+        self.parent_cancel = Some(parent);
     }
 
     pub(super) fn active_token(&self) -> CancellationToken {
@@ -71,7 +83,10 @@ impl SteeringReceiver {
                 drained.push((message, mode));
             }
         }
-        *guard = CancellationToken::new();
+        *guard = self
+            .parent_cancel
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child_token);
         drained
     }
 }
@@ -85,7 +100,11 @@ pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
             tx,
             cancel: Arc::clone(&cancel),
         },
-        SteeringReceiver { rx, cancel },
+        SteeringReceiver {
+            rx,
+            cancel,
+            parent_cancel: None,
+        },
     )
 }
 

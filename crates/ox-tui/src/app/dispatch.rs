@@ -7,7 +7,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::SteeringMode;
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 
-use super::{App, AppAction, FullscreenMode, OverlayKind, PendingChord};
+use super::{
+    App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
+};
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -41,6 +43,7 @@ impl App {
 
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
+        self.pending_quit = None;
         if self.fullscreen.is_some() || self.overlay.is_some() {
             return;
         }
@@ -131,25 +134,28 @@ impl App {
         self.last_click = None;
 
         self.expire_pending_chord(now);
+        self.expire_pending_quit(now);
 
         if self.keymap.resolve(&key) == Some(CommandId::Quit) {
             self.pending_chord = None;
-            self.should_quit = true;
-            return Some(AppAction::Quit);
+            return self.handle_quit_key(now);
         }
 
         if self.fullscreen.is_some() {
             self.pending_chord = None;
+            self.pending_quit = None;
             return self.handle_fullscreen_key(key);
         }
 
         if self.overlay.is_some() {
             self.pending_chord = None;
+            self.pending_quit = None;
             return self.handle_overlay_key(key);
         }
 
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
+            self.pending_quit = None;
             if self.handle_trigger_key(key) {
                 return None;
             }
@@ -159,7 +165,78 @@ impl App {
             return action;
         }
 
+        self.pending_quit = None;
         self.insert_plain_char(key);
+        None
+    }
+
+    fn handle_quit_key(&mut self, now: Instant) -> Option<AppAction> {
+        if let Some(mode) = &self.fullscreen {
+            self.pending_quit = None;
+            match mode {
+                FullscreenMode::Rewind(_) => self.cancel_rewind(),
+                FullscreenMode::Resume(_) => {
+                    self.fullscreen = None;
+                    self.last_click = None;
+                }
+            }
+            return None;
+        }
+
+        if self.overlay.is_some() {
+            self.pending_quit = None;
+            return self.complete_overlay(OverlayOutcome::Dismissed);
+        }
+
+        if self.composer.active_trigger.is_some() {
+            self.pending_quit = None;
+            self.composer.clear_trigger();
+            return None;
+        }
+
+        if self.is_busy() {
+            self.pending_quit = None;
+            self.interrupt_active_turn();
+            return Some(AppAction::InterruptTurn);
+        }
+
+        if !self.composer.is_empty() {
+            self.composer.clear_all();
+            self.pending_quit = Some(PendingQuit {
+                key: QuitConfirmKey::CtrlC,
+                armed_at: now,
+            });
+            return None;
+        }
+
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, now)
+    }
+
+    fn handle_quit_if_empty_key(&mut self, now: Instant) -> Option<AppAction> {
+        if !self.composer.is_empty() {
+            self.pending_quit = None;
+            self.composer.delete_at_cursor();
+            self.composer.reset_history_browsing();
+            return None;
+        }
+
+        if self.is_busy() {
+            self.pending_quit = None;
+            return None;
+        }
+
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, now)
+    }
+
+    fn confirm_or_arm_quit(&mut self, key: QuitConfirmKey, now: Instant) -> Option<AppAction> {
+        if let Some(pending) = self.pending_quit
+            && pending.key == key
+        {
+            self.pending_quit = None;
+            self.should_quit = true;
+            return Some(AppAction::Quit);
+        }
+        self.pending_quit = Some(PendingQuit { key, armed_at: now });
         None
     }
 
@@ -356,12 +433,19 @@ impl App {
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
+            KeyMatch::Exact(CommandId::QuitIfEmpty) => {
+                let action = self.handle_quit_if_empty_key(now);
+                self.refresh_trigger();
+                ChordDispatch::Handled(action)
+            }
             KeyMatch::Exact(command) => {
+                self.pending_quit = None;
                 let action = self.execute_command_id(command);
                 self.refresh_trigger();
                 ChordDispatch::Handled(action)
             }
             KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
+                self.pending_quit = None;
                 if !self.is_busy() && self.active_hint().is_some() {
                     self.dismiss_active_hint();
                 }
@@ -372,13 +456,17 @@ impl App {
                 ChordDispatch::Handled(None)
             }
             KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
+                self.pending_quit = None;
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
                 });
                 ChordDispatch::Handled(None)
             }
-            KeyMatch::None if had_pending => ChordDispatch::Handled(self.handle_key_at(key, now)),
+            KeyMatch::None if had_pending => {
+                self.pending_quit = None;
+                ChordDispatch::Handled(self.handle_key_at(key, now))
+            }
             KeyMatch::None => ChordDispatch::Unmatched,
         }
     }
@@ -398,9 +486,13 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::QuitIfEmpty => {
-                if self.composer.input.is_empty() && self.composer.pending_attachments.is_empty() {
-                    self.should_quit = true;
-                    Some(AppAction::Quit)
+                if self.composer.is_empty() {
+                    if self.is_busy() {
+                        None
+                    } else {
+                        self.should_quit = true;
+                        Some(AppAction::Quit)
+                    }
                 } else {
                     self.composer.delete_at_cursor();
                     self.composer.reset_history_browsing();

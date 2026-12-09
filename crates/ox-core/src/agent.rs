@@ -314,12 +314,27 @@ impl Agent {
         self.run_internal(messages, None, Some(cancel))
     }
 
+    /// Starts the multi-turn agent loop with `messages`, a mid-stream [`SteeringReceiver`], and an
+    /// external [`CancellationToken`], returning a stream of [`AgentEvent`]s.
+    pub fn run_with_steering_and_cancel(
+        &self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream {
+        self.run_internal(messages, Some(steering), Some(cancel))
+    }
+
     fn run_internal(
         &self,
         messages: Vec<Message>,
-        steering: Option<SteeringReceiver>,
+        mut steering: Option<SteeringReceiver>,
         external_cancel: Option<CancellationToken>,
     ) -> AgentEventStream {
+        if let (Some(receiver), Some(parent)) = (steering.as_mut(), external_cancel.as_ref()) {
+            receiver.attach_parent_cancel(parent.clone());
+        }
+
         let (tx, rx) = mpsc::unbounded_channel();
         let ctx = RunContext {
             runtime: self.runtime.clone(),
@@ -439,9 +454,10 @@ impl LoopState {
 
         let req = build_turn_request(&self.config, wire_messages, specs);
         let cancel = self
-            .external_cancel
-            .clone()
-            .or_else(|| self.steering.as_ref().map(SteeringReceiver::active_token));
+            .steering
+            .as_ref()
+            .map(SteeringReceiver::active_token)
+            .or_else(|| self.external_cancel.clone());
 
         let Some(turn) =
             run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
