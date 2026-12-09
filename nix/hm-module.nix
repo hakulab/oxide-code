@@ -18,24 +18,8 @@ self: {
         selfPkgs = self.packages.${pkgs.stdenv.hostPlatform.system};
         toml = pkgs.formats.toml { };
 
-        officialPlugins = {
-          compaction = {
-            package = "ox-plugin-compaction";
-            label = "compaction";
-          };
-          mcp = {
-            package = "ox-plugin-mcp";
-            label = "MCP bridge";
-          };
-          stats = {
-            package = "ox-plugin-stats";
-            label = "usage statistics";
-          };
-          statusline = {
-            package = "ox-plugin-statusline";
-            label = "statusline";
-          };
-        };
+        plugins = import ./plugins.nix lib;
+        officialPlugins = lib.mapAttrs' (_: plugin: lib.nameValuePair plugin.shortName plugin) plugins;
 
         defaultPluginPackages = lib.concatLists (
           lib.mapAttrsToList (
@@ -62,7 +46,7 @@ self: {
             lib.mkOption {
               type = lib.types.bool;
               default = true;
-              description = "Whether to install the official ${plugin.label} plugin (`${plugin.package}`).";
+              description = "Whether to install `${plugin.package}`: ${plugin.description}.";
             }
           ) officialPlugins;
 

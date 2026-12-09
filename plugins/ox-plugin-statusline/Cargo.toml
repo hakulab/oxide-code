@@ -1,5 +1,6 @@
 [package]
 name = "ox-plugin-statusline"
+description = "Bundled statusline renderer plugin for oxide-code"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
