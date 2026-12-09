@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::input::keymap::CommandId;
+use crate::input::plain_char;
 use crate::input::text_input::TextCursor;
 
 /// Action executed when a command palette entry is selected.
@@ -322,17 +323,13 @@ fn handle_select_key(
             None
         }
 
-        KeyCode::Char(ch)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
-        {
-            filter.push(ch);
-            *selected = 0;
+        _ => {
+            if let Some(ch) = plain_char(key) {
+                filter.push(ch);
+                *selected = 0;
+            }
             None
         }
-
-        _ => None,
     }
 }
 
@@ -490,14 +487,11 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
             editor.kill_word_right();
         }
 
-        (KeyCode::Char(ch), mods)
-            if !mods
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
-        {
-            editor.insert_char(ch);
+        _ => {
+            if let Some(ch) = plain_char(key) {
+                editor.insert_char(ch);
+            }
         }
-
-        _ => {}
     }
     value.len() != before_len
 }

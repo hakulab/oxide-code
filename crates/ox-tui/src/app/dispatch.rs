@@ -15,6 +15,7 @@ use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
     PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
 };
+use crate::input::plain_char;
 use crate::input::trigger::{
     TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
     expand_inline_skills,
@@ -383,11 +384,7 @@ impl App {
     }
 
     fn insert_plain_char(&mut self, key: KeyEvent) {
-        if let KeyCode::Char(ch) = key.code
-            && !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-        {
+        if let Some(ch) = plain_char(key) {
             self.composer.input.insert_char(ch);
             self.composer.reset_history_browsing();
             self.refresh_trigger();
@@ -550,7 +547,7 @@ impl App {
         })
     }
 
-    fn execute_input_command(&mut self, command: CommandId) {
+    pub(super) fn execute_input_command(&mut self, command: CommandId) {
         match command {
             CommandId::InsertNewline => {
                 self.composer.input.insert_char('\n');
