@@ -21,7 +21,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Minimal Rust core and language-agnostic extensions**
 
   - Small, TUI-free Rust core (`ox-core`) with 4 built-in tools, SQLite session persistence, zero telemetry, and a workspace trust gate.
-  - Lightweight native footprint: ~12 MiB stripped binary, <10 ms median startup, ~12 MiB idle TUI RSS, and sub-millisecond frame draws (see [Performance](docs/reference/core/performance.md)).
+  - Lightweight native footprint: ~12 MiB stripped binary, <10 ms median startup, ~12 MiB idle TUI RAM, and ~0.15 ms frame draws (<1% of a 60 FPS frame budget) (see [Performance](docs/reference/core/performance.md)).
   - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, commands, compaction, hooks, prompt sections, hints, and attachment converters (see [Building Plugins](docs/guides/building-plugins.md)).
   - Out-of-process MCP (`ox-plugin-mcp`), keeping `ox-core` MCP-agnostic.
 

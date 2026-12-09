@@ -13,7 +13,6 @@ doas
 envrc
 esac
 esbuild
-fcntl
 FEFF
 flac
 ftyp
@@ -27,9 +26,7 @@ idna
 indoc
 insta
 isom
-isort
 kbytes
-killpg
 libiconv
 libwebp
 magick
@@ -44,16 +41,13 @@ nocapture
 nohup
 noindex
 NTFS
-NumPy
-openpty
 osascript
 oxalica
 pgid
 pkexec
 pkgs
 pname
-Popen
-pydocstyle
+ppid
 rasterizes
 RDONLY
 rects
@@ -81,8 +75,6 @@ Swatinem
 syntect
 taiki
 taplo
-TIOCSWINSZ
-tomllib
 tspan
 TSTP
 unanalyzable
