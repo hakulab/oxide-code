@@ -90,18 +90,41 @@ pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
     _ = writedoc!(
         svg,
         r##"
-        <svg xmlns="http://www.w3.org/2000/svg" width="{width:.1}" height="{height}" viewBox="0 0 {width:.1} {height}" role="img" aria-label="{title}">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="{width:.1}"
+          height="{height}"
+          viewBox="0 0 {width:.1} {height}"
+          role="img"
+          aria-label="{title}"
+        >
           <defs>
-            <clipPath id="window-clip"><rect x="0" y="0" width="{width:.1}" height="{height}" rx="10" ry="10"/></clipPath>
+            <clipPath id="window-clip">
+              <rect x="0" y="0" width="{width:.1}" height="{height}" rx="10" ry="10"/>
+            </clipPath>
           </defs>
           <g clip-path="url(#window-clip)">
             <rect x="0" y="0" width="{width:.1}" height="{height}" fill="{bg_color}"/>
             <rect x="0" y="0" width="{width:.1}" height="{TITLE_BAR_H}" fill="{chrome_bg}"/>
-            <line x1="0" y1="{TITLE_BAR_H}" x2="{width:.1}" y2="{TITLE_BAR_H}" stroke="{border}" stroke-width="1"/>
+            <line
+              x1="0"
+              y1="{TITLE_BAR_H}"
+              x2="{width:.1}"
+              y2="{TITLE_BAR_H}"
+              stroke="{border}"
+              stroke-width="1"
+            />
             <circle cx="18" cy="17" r="5" fill="#ff5f56"/>
             <circle cx="34" cy="17" r="5" fill="#ffbd2e"/>
             <circle cx="50" cy="17" r="5" fill="#27c93f"/>
-            <text x="{title_x:.1}" y="21" fill="{title_fg}" font-family="{FONT_FAMILY}" font-size="12" text-anchor="middle">{title}</text>
+            <text
+              x="{title_x:.1}"
+              y="21"
+              fill="{title_fg}"
+              font-family="{FONT_FAMILY}"
+              font-size="12"
+              text-anchor="middle"
+            >{title}</text>
         "##
     );
 
@@ -116,7 +139,17 @@ pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
         svg,
         r#"
           </g>
-          <rect x="0.5" y="0.5" width="{border_w:.1}" height="{border_h}" rx="9.5" ry="9.5" fill="none" stroke="{border}" stroke-width="1"/>
+          <rect
+            x="0.5"
+            y="0.5"
+            width="{border_w:.1}"
+            height="{border_h}"
+            rx="9.5"
+            ry="9.5"
+            fill="none"
+            stroke="{border}"
+            stroke-width="1"
+          />
         </svg>
         "#
     );
