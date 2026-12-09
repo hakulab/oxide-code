@@ -29,6 +29,7 @@ export default defineConfig({
     starlight({
       title: 'oxide-code',
       description: 'Minimal Rust core AI coding agent harness with external extension protocols.',
+      favicon: '/assets/icon.svg',
 
       editLink: {
         baseUrl: `${REPO_URL}/edit/${BRANCH}/website/`,

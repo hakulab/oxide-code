@@ -74,6 +74,14 @@ pub fn render_static_previews() -> StaticPreviews {
 
     let feature_scenes = [
         (
+            "plugins/stats-command.svg",
+            build_stats_command_svg(&mut statusline),
+        ),
+        (
+            "plugins/statusline-styles.svg",
+            build_statusline_styles_svg(&mut statusline),
+        ),
+        (
             "tui/command-palette.svg",
             build_command_palette_svg(&mut statusline),
         ),
@@ -92,14 +100,6 @@ pub fn render_static_previews() -> StaticPreviews {
         (
             "tui/rewind-picker.svg",
             build_rewind_picker_svg(&mut statusline),
-        ),
-        (
-            "tui/stats-command.svg",
-            build_stats_command_svg(&mut statusline),
-        ),
-        (
-            "tui/statusline-styles.svg",
-            build_statusline_styles_svg(&mut statusline),
         ),
         (
             "tui/trigger-completion.svg",

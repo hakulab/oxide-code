@@ -162,8 +162,8 @@ test.describe('oxide-code docs smoke tests', () => {
     const plugins = [
       { short: 'compaction' },
       { short: 'mcp' },
-      { short: 'stats', preview: '/assets/tui/stats-command.webp' },
-      { short: 'statusline', preview: '/assets/tui/statusline-styles.webp' },
+      { short: 'stats', preview: '/assets/plugins/stats-command.webp' },
+      { short: 'statusline', preview: '/assets/plugins/statusline-styles.webp' },
     ] as const;
 
     for (const plugin of plugins) {
