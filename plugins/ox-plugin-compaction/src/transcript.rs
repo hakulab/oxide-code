@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::{WireContentBlock, WireMessage, WireRole};
+use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
 const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
 const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
@@ -267,7 +267,7 @@ mod tests {
         ExtractedFiles, MAX_COMPACTION_TOOL_OUTPUTS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
         extract_files, format_transcript, wrap_summary,
     };
-    use crate::{WireContentBlock, WireMessage, WireRole};
+    use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
     #[test]
     fn format_transcript_renders_all_content_block_variants_and_fairly_budgets_tool_outputs() {
