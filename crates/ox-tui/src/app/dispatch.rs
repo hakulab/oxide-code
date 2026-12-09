@@ -445,9 +445,7 @@ impl App {
 
         match self.keymap.resolve_sequence(&candidate) {
             KeyMatch::Exact(CommandId::Interrupt) => {
-                let action = self.handle_interrupt_key(now);
-                self.refresh_trigger();
-                ChordDispatch::Handled(action)
+                ChordDispatch::Handled(self.handle_interrupt_key(now))
             }
             KeyMatch::Exact(CommandId::DeleteOrEof) => {
                 let action = self.handle_delete_or_eof_key(now);

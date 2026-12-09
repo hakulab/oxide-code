@@ -28,6 +28,8 @@ fn default_keymap_maps_core_bindings_and_reserves_esc() {
             "expected {event:?} -> {command:?}"
         );
     }
+
+    assert_eq!(keymap.sequences_for(CommandId::Quit), []);
 }
 
 #[test]
