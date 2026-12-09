@@ -19,7 +19,11 @@ use tokio::process::{Child, Command};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::message::ToolSpec;
-use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{
+    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
+    TRUNCATION_NOTICE, Tool, ToolContext, ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
+    truncate_display_text,
+};
 
 /// Default command timeout in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -69,6 +73,7 @@ impl Tool for BashTool {
                 "required": ["command"]
             }),
             deferred: false,
+            display_arg: Some("command".into()),
         }
     }
 
@@ -84,7 +89,11 @@ impl Tool for BashTool {
         }
 
         if ctx.cancel.is_cancelled() {
-            return Ok(ToolOutput::error("[cancelled]"));
+            let mut display = ToolDisplay::default().with_preview("cancelled");
+            if let Some(summary) = sanitize_single_line(&args.command) {
+                display = display.with_summary(summary);
+            }
+            return Ok(ToolOutput::error("[cancelled]").with_display(display));
         }
 
         let mut cmd = Command::new("sh");
@@ -137,6 +146,7 @@ impl Tool for BashTool {
             } => {
                 let (status, stdout_capture, stderr_capture) = res?;
                 return Ok(build_tool_output(
+                    &args.command,
                     stdout_capture,
                     stderr_capture,
                     Termination::from_exit_status(status),
@@ -153,6 +163,7 @@ impl Tool for BashTool {
         );
 
         Ok(build_tool_output(
+            &args.command,
             stdout_capture,
             stderr_capture,
             termination,
@@ -466,6 +477,7 @@ impl Termination {
 }
 
 fn build_tool_output(
+    command: &str,
     stdout_capture: StreamCapture,
     stderr_capture: StreamCapture,
     termination: Termination,
@@ -503,10 +515,122 @@ fn build_tool_output(
         MAX_OUTPUT_BYTES,
     );
 
+    let display = build_bash_display(&BashDisplayInput {
+        command,
+        stdout: &stdout,
+        stdout_truncated: stdout_capture.truncated,
+        stderr: &stderr,
+        stderr_truncated: stderr_capture.truncated,
+        termination,
+        stdout_spill: stdout_spill.as_ref(),
+        stderr_spill: stderr_spill.as_ref(),
+        combined_spill: combined_spill.as_ref(),
+    });
+
     ToolOutput {
         content,
         is_error: !termination.is_success(),
+        display: Some(display),
     }
+}
+
+struct BashDisplayInput<'a> {
+    command: &'a str,
+    stdout: &'a str,
+    stdout_truncated: bool,
+    stderr: &'a str,
+    stderr_truncated: bool,
+    termination: Termination,
+    stdout_spill: Option<&'a SpillResult>,
+    stderr_spill: Option<&'a SpillResult>,
+    combined_spill: Option<&'a SpillResult>,
+}
+
+fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
+    let &BashDisplayInput {
+        command,
+        stdout,
+        stdout_truncated,
+        stderr,
+        stderr_truncated,
+        termination,
+        stdout_spill,
+        stderr_spill,
+        combined_spill,
+    } = input;
+    let preview = match termination {
+        Termination::Exited(0) => {
+            let line_count = stdout.lines().count() + stderr.lines().count();
+            match line_count {
+                0 => "exit 0".to_owned(),
+                1 => "1 line".to_owned(),
+                n => format!("{n} lines"),
+            }
+        }
+        Termination::Exited(code) => format!("exit {code}"),
+        Termination::Signaled(sig) => match signal_name(sig) {
+            Some(name) => name.to_owned(),
+            None if sig > 0 => format!("signal {sig}"),
+            None => "signaled".to_owned(),
+        },
+        Termination::TimedOut(secs) => format!("timed out after {secs}s"),
+        Termination::Cancelled => "cancelled".to_owned(),
+    };
+
+    let mut display = ToolDisplay::default().with_preview(preview);
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+
+    if !stdout.is_empty() {
+        let (snippet, display_truncated) =
+            truncate_display_text(stdout, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        display = display.with_block(DisplayBlock::Text {
+            title: (!stderr.is_empty()).then(|| "stdout".to_owned()),
+            content: snippet,
+            is_error: false,
+            truncated: stdout_truncated || display_truncated,
+        });
+    }
+
+    if !stderr.is_empty() {
+        let (snippet, display_truncated) =
+            truncate_display_text(stderr, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        display = display.with_block(DisplayBlock::Text {
+            title: Some("stderr".to_owned()),
+            content: snippet,
+            is_error: true,
+            truncated: stderr_truncated || display_truncated,
+        });
+    }
+
+    let mut spill_fields = Vec::new();
+    if let Some(out) = stdout_spill {
+        spill_fields.push(DisplayField {
+            key: "stdout log".to_owned(),
+            value: out.path.display().to_string(),
+        });
+    }
+    if let Some(err) = stderr_spill {
+        spill_fields.push(DisplayField {
+            key: "stderr log".to_owned(),
+            value: err.path.display().to_string(),
+        });
+    }
+    if let Some(all) = combined_spill {
+        spill_fields.push(DisplayField {
+            key: "output log".to_owned(),
+            value: all.path.display().to_string(),
+        });
+    }
+    if !spill_fields.is_empty() {
+        display = display.with_block(DisplayBlock::Fields {
+            title: None,
+            fields: spill_fields,
+        });
+    }
+
+    display
 }
 
 fn format_spill_notice(
@@ -719,6 +843,19 @@ mod tests {
             .unwrap();
         assert!(!ok.is_error);
         assert_eq!(ok.content, "hello\n");
+        assert_eq!(tool.spec().display_arg.as_deref(), Some("command"));
+        let ok_display = ok.display.expect("bash ok should set display");
+        assert_eq!(ok_display.summary.as_deref(), Some("printf 'hello\\n'"));
+        assert_eq!(ok_display.preview.as_deref(), Some("1 line"));
+        assert_eq!(
+            ok_display.blocks,
+            vec![DisplayBlock::Text {
+                title: None,
+                content: "hello".into(),
+                is_error: false,
+                truncated: false,
+            }]
+        );
 
         let fail = tool
             .execute(
@@ -731,6 +868,40 @@ mod tests {
         assert!(fail.content.contains("stdout:\nout\n"));
         assert!(fail.content.contains("stderr:\nerr\n"));
         assert!(fail.content.contains("[exit status: 7]"));
+        let fail_display = fail.display.expect("bash fail should set display");
+        assert_eq!(fail_display.preview.as_deref(), Some("exit 7"));
+        assert_eq!(
+            fail_display.blocks,
+            vec![
+                DisplayBlock::Text {
+                    title: Some("stdout".into()),
+                    content: "out".into(),
+                    is_error: false,
+                    truncated: false,
+                },
+                DisplayBlock::Text {
+                    title: Some("stderr".into()),
+                    content: "err".into(),
+                    is_error: true,
+                    truncated: false,
+                },
+            ]
+        );
+
+        // Pre-cancelled execution still produces a display summary and preview.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let cancelled = tool
+            .execute(
+                &ctx.clone().with_cancel(cancel),
+                json!({ "command": "echo hi" }),
+            )
+            .await
+            .unwrap();
+        assert!(cancelled.is_error);
+        let cancel_display = cancelled.display.expect("early cancel should set display");
+        assert_eq!(cancel_display.summary.as_deref(), Some("echo hi"));
+        assert_eq!(cancel_display.preview.as_deref(), Some("cancelled"));
     }
 
     #[tokio::test]
@@ -971,6 +1142,27 @@ mod tests {
 
         assert!(full.len() > MAX_OUTPUT_BYTES);
         assert!(full.ends_with(&format!("{sentinel}\n")));
+
+        let display = out.display.expect("spilled stdout should set display");
+        assert!(matches!(
+            &display.blocks[0],
+            DisplayBlock::Text {
+                title: None,
+                is_error: false,
+                truncated: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            display.blocks[1],
+            DisplayBlock::Fields {
+                title: None,
+                fields: vec![DisplayField {
+                    key: "stdout log".into(),
+                    value: spill_path.display().to_string(),
+                }],
+            }
+        );
     }
 
     #[tokio::test]
@@ -1013,17 +1205,36 @@ mod tests {
             .await
             .unwrap();
 
-        if let Some(spill_path) = extract_spill_path(&out.content) {
-            assert!(spill_path.exists());
-            _ = fs::remove_file(spill_path);
-        } else {
-            panic!("expected spill path in truncated stderr output");
-        }
+        let spill_path = extract_spill_path(&out.content)
+            .expect("expected spill path in truncated stderr output");
+        assert!(spill_path.exists());
+        _ = fs::remove_file(&spill_path);
 
         assert!(out.is_error);
         assert!(out.content.contains("... [stderr truncated]\n"));
         assert!(out.content.contains(sentinel));
         assert!(out.content.ends_with("[exit status: 1]"));
+
+        let display = out.display.expect("spilled stderr should set display");
+        assert!(matches!(
+            &display.blocks[0],
+            DisplayBlock::Text {
+                title: Some(title),
+                is_error: true,
+                truncated: true,
+                ..
+            } if title == "stderr"
+        ));
+        assert_eq!(
+            display.blocks[1],
+            DisplayBlock::Fields {
+                title: None,
+                fields: vec![DisplayField {
+                    key: "stderr log".into(),
+                    value: spill_path.display().to_string(),
+                }],
+            }
+        );
     }
 
     #[tokio::test]

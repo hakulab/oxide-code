@@ -21,6 +21,7 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         id: "c1".into(),
         name: "read".into(),
         arguments: serde_json::json!({"path": "Cargo.toml"}),
+        summary: None,
     });
     app.set_turn_started_at(None);
 
@@ -31,12 +32,14 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
         name: "read".into(),
         content: "first line\nsecond line".into(),
         is_error: false,
+        display: None,
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c2".into(),
         name: "bash".into(),
         content: "permission denied".into(),
         is_error: true,
+        display: None,
     });
     app.apply_agent_event(AgentEvent::TextDelta("# Done\n- item `ok`".into()));
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
@@ -178,28 +181,33 @@ fn render_tool_calls_cover_collapsed_and_expanded_states() {
             id: "c1".into(),
             name: "scan".into(),
             arguments: serde_json::json!({"k": 1}),
+            summary: None,
         });
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c2".into(),
             name: "read".into(),
             arguments: serde_json::json!({"p": "a"}),
+            summary: None,
         });
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c2".into(),
             name: "read".into(),
             content: "out1\nout2".into(),
             is_error: false,
+            display: None,
         });
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c3".into(),
             name: "bash".into(),
             arguments: serde_json::json!({"cmd": "ls"}),
+            summary: None,
         });
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "c3".into(),
             name: "bash".into(),
             content: "err1\nerr2".into(),
             is_error: true,
+            display: None,
         });
 
         if expanded {
@@ -373,6 +381,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
             id: format!("call_{name}"),
             name: "bash".into(),
             arguments: serde_json::json!({ "command": "cargo test" }),
+            summary: None,
         });
 
         for expected_frame in expected_frames {
@@ -396,6 +405,7 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
         id: "call_1".into(),
         name: "bash".into(),
         arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
     });
     app.upsert_subagent(SubagentStatus {
         id: "sub-1".into(),
@@ -429,6 +439,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
         id: "call_1".into(),
         name: "bash".into(),
         arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
     });
     app.upsert_subagent(SubagentStatus {
         id: "sub-1".into(),
@@ -464,12 +475,14 @@ fn render_tool_header_styles_marker_muted_and_status_semantic() {
         id: "c1".into(),
         name: "read".into(),
         arguments: serde_json::json!({}),
+        summary: None,
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
         name: "read".into(),
         content: "ok".into(),
         is_error: false,
+        display: None,
     });
     app.set_turn_started_at(None);
 

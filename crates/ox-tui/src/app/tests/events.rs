@@ -57,6 +57,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
         id: "c1".into(),
         name: "read".into(),
         arguments: serde_json::json!({"path": "a.txt"}),
+        summary: None,
     });
     assert_eq!(app.status(), &AppStatus::RunningTool("read".into()));
     assert_eq!(app.turn_started_at(), Some(started_at));
@@ -66,6 +67,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
         name: "read".into(),
         content: "contents".into(),
         is_error: false,
+        display: None,
     });
     assert_eq!(app.status(), &AppStatus::Thinking);
     assert_eq!(app.turn_started_at(), Some(started_at));
@@ -75,6 +77,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
         name: "bash".into(),
         content: "boom".into(),
         is_error: true,
+        display: None,
     });
 
     app.apply_agent_event(AgentEvent::TextDelta(String::new()));

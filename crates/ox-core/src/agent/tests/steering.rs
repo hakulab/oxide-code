@@ -639,6 +639,7 @@ impl crate::tools::Tool for BlockingTool {
             description: "Blocks until cancelled.".into(),
             input_schema: json!({ "type": "object", "properties": {} }),
             deferred: false,
+            display_arg: None,
         }
     }
 

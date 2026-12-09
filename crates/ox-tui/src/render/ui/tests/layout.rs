@@ -98,6 +98,7 @@ fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
         name: "read".into(),
         content: "ok".into(),
         is_error: false,
+        display: None,
     });
     app.set_turn_started_at(None);
 
@@ -262,12 +263,14 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
         id: "call_1".into(),
         name: "read".into(),
         arguments: r#"{"path":"a.rs"}"#.into(),
+        summary: None,
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_1".into(),
         name: "read".into(),
         content: "ok".into(),
         is_error: false,
+        display: None,
     });
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -477,6 +480,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         id: "call_1".into(),
         name: "bash".into(),
         arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
     });
     let tool_screen = render_to_string(&app, 80, 14);
     assert!(tool_screen.contains("⣽ Running bash... (4s)"));
@@ -521,6 +525,7 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
         id: "call_1".into(),
         name: "bash".into(),
         arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
     });
     assert!(app.needs_spinner());
     let tool_screen = render_to_string(&app, 80, 14);
@@ -532,6 +537,7 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
         name: "bash".into(),
         content: "ok".into(),
         is_error: false,
+        display: None,
     });
     assert!(!app.needs_spinner());
 

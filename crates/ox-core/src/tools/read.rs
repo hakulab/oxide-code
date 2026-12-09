@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
 use crate::message::ToolSpec;
-use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool,
+    ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path,
+};
 
 /// Default maximum number of lines returned when `limit` is omitted.
 pub const DEFAULT_MAX_LINES: usize = 2000;
@@ -56,6 +59,7 @@ impl Tool for ReadTool {
                 "required": ["path"]
             }),
             deferred: false,
+            display_arg: Some("path".into()),
         }
     }
 
@@ -82,90 +86,190 @@ impl Tool for ReadTool {
         // Record the metadata stamp before reading the body so concurrent writes trigger drift.
         ctx.file_tracker.record_read(&resolved)?;
 
-        let mut reader = BufReader::new(Cursor::new(prefix).chain(file));
+        let reader = BufReader::new(Cursor::new(prefix).chain(file));
         let start_idx = args.offset.unwrap_or(1).saturating_sub(1);
         let max_lines = args.limit.unwrap_or(DEFAULT_MAX_LINES);
-        let mut raw_line = String::new();
-        let mut output = String::new();
-        let mut line_idx = 0usize;
-        let mut collected = 0usize;
-        let mut total_lines = 0usize;
-        let mut stopped_early = false;
-        let mut single_line_truncated = false;
+        let read = read_lines_bounded(reader, start_idx, max_lines).await?;
 
-        loop {
-            raw_line.clear();
-            let bytes_read = reader.read_line(&mut raw_line).await?;
-            if bytes_read == 0 {
-                break;
-            }
+        let display = build_read_display(&args.path, start_idx, &read);
+        Ok(ToolOutput::ok(read.output).with_display(display))
+    }
+}
 
-            if line_idx < start_idx {
-                line_idx += 1;
-                continue;
-            }
+struct ReadSlice {
+    output: String,
+    collected: usize,
+    total_lines: usize,
+    stopped_early: bool,
+    display_content: String,
+    display_truncated: bool,
+}
 
-            if collected >= max_lines {
-                total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
-                stopped_early = true;
-                break;
-            }
+async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
+    mut reader: R,
+    start_idx: usize,
+    max_lines: usize,
+) -> Result<ReadSlice, std::io::Error> {
+    let mut raw_line = String::new();
+    let mut output = String::new();
+    let mut display_content = String::new();
+    let mut display_lines = 0usize;
+    let mut display_truncated = false;
+    let mut line_idx = 0usize;
+    let mut collected = 0usize;
+    let mut total_lines = 0usize;
+    let mut stopped_early = false;
+    let mut single_line_truncated = false;
 
-            let line = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let line = if line_idx == 0 {
-                line.strip_prefix('\u{FEFF}').unwrap_or(line)
-            } else {
-                line
-            };
+    loop {
+        raw_line.clear();
+        let bytes_read = reader.read_line(&mut raw_line).await?;
+        if bytes_read == 0 {
+            break;
+        }
 
-            let line_no = line_idx + 1;
-            let formatted = format!("{line_no}\t{line}");
-            let separator_len = usize::from(!output.is_empty());
+        if line_idx < start_idx {
+            line_idx += 1;
+            continue;
+        }
 
-            if !output.is_empty()
-                && output.len() + separator_len + formatted.len() > MAX_OUTPUT_BYTES
-            {
-                total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
-                stopped_early = true;
-                break;
-            }
-            if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
-                let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
-                output.push_str(&formatted[..end]);
-                line_idx += 1;
-                collected += 1;
-                total_lines = line_idx + count_remaining_lines(&mut reader).await?;
-                single_line_truncated = true;
-                stopped_early = true;
-                break;
-            }
+        if collected >= max_lines {
+            total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
+            stopped_early = true;
+            break;
+        }
 
-            if !output.is_empty() {
-                output.push('\n');
-            }
-            output.push_str(&formatted);
+        let line = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line = if line_idx == 0 {
+            line.strip_prefix('\u{FEFF}').unwrap_or(line)
+        } else {
+            line
+        };
+
+        let line_no = line_idx + 1;
+        let formatted = format!("{line_no}\t{line}");
+        let separator_len = usize::from(!output.is_empty());
+
+        if !output.is_empty() && output.len() + separator_len + formatted.len() > MAX_OUTPUT_BYTES {
+            total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
+            stopped_early = true;
+            break;
+        }
+        if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
+            let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
+            output.push_str(&formatted[..end]);
+            append_display_line(
+                &mut display_content,
+                &mut display_lines,
+                &mut display_truncated,
+                line,
+            );
+            display_truncated = true;
             line_idx += 1;
             collected += 1;
+            total_lines = line_idx + count_remaining_lines(&mut reader).await?;
+            single_line_truncated = true;
+            stopped_early = true;
+            break;
         }
 
-        if stopped_early {
-            let start_line = start_idx + 1;
-            let end_line = start_idx + collected;
-            let next_offset = end_line + 1;
-            if single_line_truncated {
-                output.push_str(TRUNCATION_NOTICE);
-            }
-            if end_line < total_lines {
-                _ = write!(
-                    output,
-                    "\n[Showing lines {start_line}-{end_line} of {total_lines}. Use offset={next_offset} to continue.]"
-                );
-            }
+        if !output.is_empty() {
+            output.push('\n');
         }
-
-        Ok(ToolOutput::ok(output))
+        output.push_str(&formatted);
+        append_display_line(
+            &mut display_content,
+            &mut display_lines,
+            &mut display_truncated,
+            line,
+        );
+        line_idx += 1;
+        collected += 1;
     }
+
+    if stopped_early {
+        let start_line = start_idx + 1;
+        let end_line = start_idx + collected;
+        let next_offset = end_line + 1;
+        if single_line_truncated {
+            output.push_str(TRUNCATION_NOTICE);
+        }
+        if end_line < total_lines {
+            _ = write!(
+                output,
+                "\n[Showing lines {start_line}-{end_line} of {total_lines}. Use offset={next_offset} to continue.]"
+            );
+        }
+    }
+
+    Ok(ReadSlice {
+        output,
+        collected,
+        total_lines,
+        stopped_early,
+        display_content,
+        display_truncated,
+    })
+}
+
+fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDisplay {
+    let start_line = start_idx + 1;
+    let end_line = start_idx + read.collected;
+    let preview = if read.collected == 0 {
+        "0 lines".to_owned()
+    } else if read.stopped_early {
+        format!("lines {start_line}-{end_line} of {}", read.total_lines)
+    } else if start_idx > 0 {
+        format!("lines {start_line}-{end_line}")
+    } else if read.collected == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{} lines", read.collected)
+    };
+
+    let mut display = ToolDisplay::default()
+        .with_summary(path.to_owned())
+        .with_preview(preview);
+    if read.collected > 0 {
+        display = display.with_block(DisplayBlock::Code {
+            lang: lang_from_path(path),
+            title: None,
+            start_line: Some(start_line),
+            content: read.display_content.clone(),
+            truncated: read.display_truncated,
+        });
+    }
+    display
+}
+
+fn append_display_line(buf: &mut String, line_count: &mut usize, truncated: &mut bool, line: &str) {
+    if *truncated {
+        return;
+    }
+    if *line_count >= MAX_DISPLAY_LINES {
+        *truncated = true;
+        return;
+    }
+    if *line_count == 0 {
+        if line.len() > MAX_DISPLAY_BYTES {
+            let end = line.floor_char_boundary(MAX_DISPLAY_BYTES);
+            buf.push_str(&line[..end]);
+            *line_count = 1;
+            *truncated = true;
+            return;
+        }
+        buf.push_str(line);
+        *line_count = 1;
+        return;
+    }
+    if buf.len() + 1 + line.len() > MAX_DISPLAY_BYTES {
+        *truncated = true;
+        return;
+    }
+    buf.push('\n');
+    buf.push_str(line);
+    *line_count += 1;
 }
 
 async fn sniff_binary_prefix(
@@ -270,6 +374,19 @@ mod tests {
             sliced.content,
             "2\tbeta\n3\tgamma\n[Showing lines 2-3 of 4. Use offset=4 to continue.]"
         );
+        let sliced_display = sliced.display.expect("sliced read should set display");
+        assert_eq!(sliced_display.summary.as_deref(), Some("notes.txt"));
+        assert_eq!(sliced_display.preview.as_deref(), Some("lines 2-3 of 4"));
+        assert_eq!(
+            sliced_display.blocks,
+            vec![DisplayBlock::Code {
+                lang: Some("txt".into()),
+                title: None,
+                start_line: Some(2),
+                content: "beta\ngamma".into(),
+                truncated: false,
+            }]
+        );
 
         let tail = tool
             .execute(
@@ -279,6 +396,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tail.content, "4\tdelta");
+        let tail_display = tail.display.expect("tail read should set display");
+        assert_eq!(tail_display.preview.as_deref(), Some("lines 4-4"));
+
+        assert_eq!(tool.spec().display_arg.as_deref(), Some("path"));
+        let full_display = full.display.expect("full read should set display");
+        assert_eq!(full_display.summary.as_deref(), Some("notes.txt"));
+        assert_eq!(full_display.preview.as_deref(), Some("4 lines"));
+        assert_eq!(
+            full_display.blocks,
+            vec![DisplayBlock::Code {
+                lang: Some("txt".into()),
+                title: None,
+                start_line: Some(1),
+                content: "alpha\nbeta\ngamma\ndelta".into(),
+                truncated: false,
+            }]
+        );
     }
 
     #[tokio::test]
@@ -329,12 +463,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(empty_out.content, "");
+        let empty_display = empty_out.display.expect("empty read should set display");
+        assert_eq!(empty_display.preview.as_deref(), Some("0 lines"));
+        assert_eq!(empty_display.blocks, []);
 
         let past_eof = tool
             .execute(&ctx, json!({ "path": "short.txt", "offset": 10 }))
             .await
             .unwrap();
         assert_eq!(past_eof.content, "");
+
+        let leading_blanks = dir.path().join("blanks.rs");
+        fs::write(&leading_blanks, "\n\nfn main() {}\n").unwrap();
+        let blanks_out = tool
+            .execute(&ctx, json!({ "path": "blanks.rs" }))
+            .await
+            .unwrap();
+        assert_eq!(blanks_out.content, "1\t\n2\t\n3\tfn main() {}");
+        let blanks_display = blanks_out.display.expect("blanks read should set display");
+        assert_eq!(
+            blanks_display.blocks,
+            vec![DisplayBlock::Code {
+                lang: Some("rs".into()),
+                title: None,
+                start_line: Some(1),
+                content: "\n\nfn main() {}".into(),
+                truncated: false,
+            }]
+        );
     }
 
     #[tokio::test]
@@ -367,6 +523,21 @@ mod tests {
                 "[Showing lines 1-{shown_lines} of 1000. Use offset={next_offset} to continue.]"
             )
         );
+        let display = out.display.expect("large read should set display");
+        match &display.blocks[0] {
+            DisplayBlock::Code {
+                content,
+                truncated,
+                start_line,
+                ..
+            } => {
+                assert_eq!(*start_line, Some(1));
+                assert!(*truncated);
+                assert!(content.lines().count() <= MAX_DISPLAY_LINES);
+                assert!(content.len() <= MAX_DISPLAY_BYTES);
+            }
+            other => panic!("expected Code block, got {other:?}"),
+        }
     }
 
     #[tokio::test]

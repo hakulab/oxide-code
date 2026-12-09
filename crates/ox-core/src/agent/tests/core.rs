@@ -110,12 +110,16 @@ async fn multi_turn_tool_call_roundtrip() {
 
     assert!(matches!(
         &events[0],
-        AgentEvent::ToolCallStart { id, name, .. } if id == "call_1" && name == "write"
+        AgentEvent::ToolCallStart { id, name, summary, .. }
+            if id == "call_1" && name == "write" && summary.as_deref() == Some("note.txt")
     ));
     assert!(matches!(
         &events[1],
-        AgentEvent::ToolResult { call_id, name, is_error, .. }
-            if call_id == "call_1" && name == "write" && !is_error
+        AgentEvent::ToolResult { call_id, name, is_error, display, .. }
+            if call_id == "call_1"
+                && name == "write"
+                && !is_error
+                && display.as_ref().and_then(|d| d.summary.as_deref()) == Some("note.txt")
     ));
     assert_eq!(events[2], AgentEvent::TextDelta("Wrote note.txt.".into()));
 
@@ -534,6 +538,7 @@ impl crate::tools::Tool for DeferredEchoTool {
                 "required": ["msg"]
             }),
             deferred: true,
+            display_arg: None,
         }
     }
 

@@ -372,6 +372,7 @@ where
                 id: call_id,
                 name,
                 arguments,
+                ..
             } => {
                 self.write_tool_call_start(session_id, &call_id, &name, arguments)
                     .await?;
@@ -383,6 +384,7 @@ where
                 name,
                 content,
                 is_error,
+                ..
             } => {
                 self.write_tool_call_result(session_id, &call_id, &name, &content, is_error)
                     .await?;

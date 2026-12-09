@@ -250,6 +250,7 @@ fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
                 description: self.description.clone(),
                 input_schema: json!({ "type": "object" }),
                 deferred: true,
+                display_arg: None,
             }
         }
 

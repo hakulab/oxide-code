@@ -35,7 +35,7 @@ use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
+use crate::tools::{ToolContext, ToolDisplay, ToolRegistry, load_tool_schemas_spec};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
@@ -98,6 +98,8 @@ pub enum AgentEvent {
         name: String,
         /// JSON arguments passed to the tool.
         arguments: Value,
+        /// Optional concise single-line summary extracted from the tool arguments.
+        summary: Option<String>,
     },
     /// A tool call finished executing.
     ToolResult {
@@ -109,6 +111,8 @@ pub enum AgentEvent {
         content: String,
         /// Whether the tool execution failed.
         is_error: bool,
+        /// Optional structured presentation payload produced by the tool.
+        display: Option<ToolDisplay>,
     },
     /// Token usage reported for a turn.
     TurnUsage(Usage),

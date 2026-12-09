@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use crate::frontmatter::{self, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
+    ToolOutput, truncate_display_text,
+};
 use crate::xdg;
 
 /// Filename searched inside each skill directory.
@@ -326,6 +329,7 @@ impl Tool for LoadSkillTool {
                 "required": ["name"]
             }),
             deferred: false,
+            display_arg: Some("name".into()),
         }
     }
 
@@ -338,7 +342,23 @@ impl Tool for LoadSkillTool {
         }
 
         match self.registry.load_body(name) {
-            Ok(body) => Ok(ToolOutput::ok(body)),
+            Ok(body) => {
+                let line_count = body.lines().count();
+                let line_word = if line_count == 1 { "line" } else { "lines" };
+                let (snippet, truncated) =
+                    truncate_display_text(&body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+                let mut display = ToolDisplay::default()
+                    .with_summary(name)
+                    .with_preview(format!("{line_count} {line_word}"));
+                if !snippet.is_empty() {
+                    display = display.with_block(DisplayBlock::Markdown {
+                        title: None,
+                        content: snippet,
+                        truncated,
+                    });
+                }
+                Ok(ToolOutput::ok(body).with_display(display))
+            }
 
             Err(SkillError::NotFound(missing)) => Err(ToolError::PreconditionFailed(format!(
                 "unknown skill: {missing}"

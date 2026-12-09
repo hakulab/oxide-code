@@ -804,6 +804,7 @@ mod tests {
                 description: "stub tool".into(),
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
+                display_arg: None,
             }
         }
 

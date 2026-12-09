@@ -23,13 +23,13 @@ use tokio::sync::Mutex;
 
 pub use self::protocol::{
     AttachmentConvertParams, CompactionRpcParams, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, ToolDefinition,
+    DisplayBlock, DisplayField, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
+    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams,
+    HostAskPermissionResult, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
+    HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV,
+    PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginError, PluginHint, PluginHookResult,
+    PluginHookSubscription, PluginManifest, PromptSectionsParams, ToolDefinition, ToolDisplay,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -201,6 +201,7 @@ impl PluginClient {
         Ok(ToolOutput {
             content: parsed.content,
             is_error: parsed.is_error,
+            display: parsed.display.map(ToolDisplay::clamp),
         })
     }
 
@@ -512,6 +513,7 @@ struct ToolCallResult {
     content: String,
     #[serde(default)]
     is_error: bool,
+    display: Option<ToolDisplay>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -10,7 +10,10 @@ use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
-use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas};
+use crate::tools::{
+    LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, extract_display_summary,
+    load_tool_schemas_spec,
+};
 
 pub(super) async fn execute_tools(
     ctx: &RunContext,
@@ -33,12 +36,23 @@ pub(super) async fn execute_tools(
             continue;
         }
 
+        let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
+            load_tool_schemas_spec().display_arg
+        } else {
+            ctx.runtime
+                .tools
+                .get(&name)
+                .and_then(|tool| tool.spec().display_arg)
+        };
+        let summary = extract_display_summary(display_arg.as_deref(), &arguments);
+
         if ctx
             .tx
             .send(AgentEvent::ToolCallStart {
                 id: id.clone(),
                 name: name.clone(),
                 arguments: arguments.clone(),
+                summary,
             })
             .is_err()
         {
@@ -80,6 +94,7 @@ fn emit_tool_result(
             name,
             content: output.content.clone(),
             is_error: output.is_error,
+            display: output.display,
         })
         .is_err()
     {

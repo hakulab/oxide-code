@@ -364,6 +364,7 @@ impl Tool for InvokeSubagentTool {
                 "additionalProperties": false
             }),
             deferred: false,
+            display_arg: Some("prompt".to_owned()),
         }
     }
 
