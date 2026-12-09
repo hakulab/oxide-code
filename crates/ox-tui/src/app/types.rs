@@ -18,7 +18,7 @@ use crate::render::markdown::CodeBlockSnippet;
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
 /// Confirmation window for double-pressing `Ctrl+C` or `Ctrl+D` to exit.
-pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(1000);
+pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(2000);
 
 /// Execution status of a tool call displayed in the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]

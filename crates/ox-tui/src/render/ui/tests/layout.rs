@@ -650,3 +650,73 @@ fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() 
         "expected transient Ctrl+D quit hint in:\n{armed_d}"
     );
 }
+
+#[test]
+fn quit_confirm_hint_renders_when_hints_disabled() {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = false;
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let screen = render_to_string(&app, 80, 12);
+    assert!(
+        screen.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint when hints are disabled in:\n{screen}"
+    );
+}
+
+#[test]
+fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+        LayoutSlot::Hints,
+    ];
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("Enter send"));
+    let before_input_y = find_row(&before, "Ask anything...");
+    let before_hints_y = find_row(&before, "Enter send");
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let after = render_to_string(&app, 80, 12);
+    assert_eq!(
+        after.matches("Press Ctrl+C again to exit").count(),
+        1,
+        "expected single Ctrl+C quit hint in:\n{after}"
+    );
+    assert!(
+        !after.contains("Enter send"),
+        "quit confirmation hint should replace default hint items in:\n{after}"
+    );
+    assert_eq!(find_row(&after, "Ask anything..."), before_input_y);
+    assert_eq!(
+        find_row(&after, "Press Ctrl+C again to exit"),
+        before_hints_y
+    );
+}
+
+#[test]
+fn ctrl_c_with_non_empty_input_clears_composer_and_renders_quit_hint() {
+    let mut app = App::new("gemini-4-hydrogen");
+    type_text(&mut app, "draft prompt");
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("draft prompt"));
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    assert_eq!(app.input(), "");
+    let after = render_to_string(&app, 80, 12);
+    assert!(
+        !after.contains("draft prompt"),
+        "expected Ctrl+C to clear input text in:\n{after}"
+    );
+    assert!(
+        after.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint after clearing input in:\n{after}"
+    );
+}

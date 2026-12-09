@@ -1091,7 +1091,7 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
             }
         }
 
-        // Without any further keystroke, paused time auto-advances past the 1000ms window and
+        // Without any further keystroke, paused time auto-advances past QUIT_CONFIRM_WINDOW and
         // redraws without the hint.
         loop {
             let frame = frames_rx.recv().await.expect("cleared frame");
