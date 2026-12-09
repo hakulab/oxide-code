@@ -27,6 +27,16 @@ command = [
 ]
 ```
 
+Inline `[[plugins]].config` tables follow the same schema as the configuration file and are merged on top of `--config` during `initialize`:
+
+```toml
+[[plugins]]
+name = "mcp"
+
+[plugins.config.servers.local]
+command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+```
+
 ## CLI Flags
 
 | Flag             | Value          | Description                                                                                               |
