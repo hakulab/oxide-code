@@ -277,7 +277,7 @@ pub(crate) struct PastedImageData {
 }
 
 /// Parses a pasted `data:image/(png|jpeg|webp|gif);base64,<payload>` URI, checking `max_bytes`
-/// before allocating/decoding base64 and validating magic bytes against the declared image type.
+/// before allocating / decoding base64 and validating magic bytes against the declared image type.
 ///
 /// Returns `None` when `text` is not a recognized image data URI (so ordinary text or snippet
 /// examples fall through to normal text paste), `Some(Err(reason))` when the payload exceeds

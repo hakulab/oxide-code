@@ -22,7 +22,7 @@ const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
 
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
 
-/// Total horizontal columns occupied by overlay borders (2) plus left/right padding.
+/// Total horizontal columns occupied by overlay borders (2) plus left / right padding.
 const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
 
 /// Placeholder displayed inside empty overlay search bars.
