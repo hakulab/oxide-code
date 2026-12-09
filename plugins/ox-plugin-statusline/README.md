@@ -6,7 +6,7 @@ Out-of-process statusline renderer for `oxide-code` (`ox-tui`). Discovered and l
 
 ```bash
 cargo build --release -p ox-plugin-statusline
-nix build .#ox-plugin-statusline
+nix build '.#ox-plugin-statusline'
 ```
 
 ## Documentation

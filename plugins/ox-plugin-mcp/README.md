@@ -6,7 +6,7 @@ Out-of-process Model Context Protocol (MCP) bridge plugin for `oxide-code` (`ox`
 
 ```bash
 cargo build --release -p ox-plugin-mcp
-nix build .#ox-plugin-mcp
+nix build '.#ox-plugin-mcp'
 ```
 
 ## Documentation
