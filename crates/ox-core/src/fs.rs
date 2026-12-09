@@ -34,7 +34,7 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
                 ));
             }
             let mode = meta.mode();
-            if meta.uid() == rustix::process::getuid().as_raw()
+            if meta.uid() == rustix::process::geteuid().as_raw()
                 && (mode & 0o1000) == 0
                 && (mode & 0o077) != 0
             {
@@ -71,12 +71,12 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(contents.as_ref())?;
     temp.flush()?;
-    temp.as_file().sync_all()?;
     match fs::metadata(path) {
         Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
+    temp.as_file().sync_all()?;
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
@@ -101,9 +101,9 @@ pub fn atomic_write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Resu
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(contents.as_ref())?;
     temp.flush()?;
-    temp.as_file().sync_all()?;
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))?;
+    temp.as_file().sync_all()?;
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }

@@ -17,6 +17,7 @@ fcntl
 FEFF
 flac
 ftyp
+geteuid
 getuid
 Ghostty
 hakula
