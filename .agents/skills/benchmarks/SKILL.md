@@ -37,4 +37,4 @@ Measure `ox` binary size, startup latency, memory footprint, and Criterion hot p
    nix run nixpkgs#resvg -- docs/assets/social-preview.svg /tmp/social-preview.png
    ```
 
-5. **Verify**: Run `nix develop -c run-hooks` (which formats generated Markdown tables via `prettier`), plus `pnpm --dir website build` if `docs/` or `website/` changed.
+5. **Verify**: Run `nix develop -c run-hooks` (which formats generated Markdown tables), plus `pnpm --dir website build` if `docs/` or `website/` changed.
