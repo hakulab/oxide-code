@@ -12,6 +12,7 @@ fn default_keymap_maps_core_bindings_and_reserves_esc() {
     let expected = [
         (ctrl('c'), CommandId::Quit),
         (ctrl('d'), CommandId::QuitIfEmpty),
+        (ctrl('z'), CommandId::Suspend),
         (ctrl('l'), CommandId::ClearScreen),
         (ctrl('o'), CommandId::ToggleExpand),
         (key(KeyCode::Esc), CommandId::DismissOverlay),

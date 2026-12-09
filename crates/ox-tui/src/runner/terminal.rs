@@ -105,22 +105,25 @@ fn leave_screen(
     execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
 }
 
-pub(super) fn suspend_and_edit(
+pub(super) fn suspend_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    initial: &str,
     mouse_capture: bool,
     keyboard_enhancement: bool,
-) -> Result<EditorOutcome> {
+) -> Result<()> {
     disable_raw_mode()?;
     if let Err(err) = leave_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement) {
         _ = enable_raw_mode();
         return Err(err.into());
     }
     _ = terminal.show_cursor();
+    Ok(())
+}
 
-    let editor_cmd = resolve_editor_command();
-    let edit_result = open_in_external_editor_with(&editor_cmd, initial);
-
+pub(super) fn resume_terminal(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<()> {
     let enter_err = enter_screen(terminal.backend_mut(), mouse_capture, keyboard_enhancement).err();
     let raw_err = enable_raw_mode().err();
     let clear_err = terminal.clear().err();
@@ -128,6 +131,32 @@ pub(super) fn suspend_and_edit(
     if let Some(err) = enter_err.or(raw_err).or(clear_err) {
         return Err(err.into());
     }
+    Ok(())
+}
+
+pub(super) fn suspend_and_resume(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<()> {
+    suspend_terminal(terminal, mouse_capture, keyboard_enhancement)?;
+    let stop_res = rustix::process::kill_current_process_group(rustix::process::Signal::TSTP);
+    let resume_res = resume_terminal(terminal, mouse_capture, keyboard_enhancement);
+    resume_res.and_then(|()| stop_res.map_err(Into::into))
+}
+
+pub(super) fn suspend_and_edit(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    initial: &str,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+) -> Result<EditorOutcome> {
+    suspend_terminal(terminal, mouse_capture, keyboard_enhancement)?;
+
+    let editor_cmd = resolve_editor_command();
+    let edit_result = open_in_external_editor_with(&editor_cmd, initial);
+
+    resume_terminal(terminal, mouse_capture, keyboard_enhancement)?;
     Ok(match edit_result {
         Ok(edited) => EditorOutcome::Updated(edited),
         Err(err) => EditorOutcome::Failed(err),

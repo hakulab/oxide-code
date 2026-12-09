@@ -141,6 +141,12 @@ impl App {
             return self.handle_quit_key(now);
         }
 
+        if self.keymap.resolve(&key) == Some(CommandId::Suspend) {
+            self.pending_chord = None;
+            self.pending_quit = None;
+            return Some(AppAction::Suspend);
+        }
+
         if self.fullscreen.is_some() {
             self.pending_chord = None;
             self.pending_quit = None;
@@ -481,6 +487,7 @@ impl App {
 
     fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
         match command {
+            CommandId::Suspend => Some(AppAction::Suspend),
             CommandId::Quit => {
                 self.should_quit = true;
                 Some(AppAction::Quit)

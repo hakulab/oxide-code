@@ -25,9 +25,9 @@ use crate::transcript::text_line_and_byte_counts;
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
-pub(super) async fn handle_app_action<'a, B, F, R, E, K, W, C>(
+pub(super) async fn handle_app_action<'a, B, F, R, E, K, W, C, U, M>(
     action: AppAction,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C>,
+    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C, U, M>,
 ) -> Result<LoopControl>
 where
     B: Backend,
@@ -38,6 +38,7 @@ where
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,
     C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
+    U: FnMut(&mut Terminal<B>) -> Result<()>,
 {
     match action {
         AppAction::Submit { text, attachments } => {
@@ -117,6 +118,11 @@ where
 
         AppAction::InterruptTurn => {
             ctx.active_turn.cancel_and_clear();
+        }
+
+        AppAction::Suspend => {
+            (ctx.handlers.on_suspend)(ctx.terminal)?;
+            *ctx.terminal_width = ctx.terminal.size()?.width;
         }
 
         AppAction::Quit => return Ok(LoopControl::Break),
@@ -390,11 +396,11 @@ pub(super) fn spawn_plugin_command(
     });
 }
 
-pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C>(
+pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
     outcome: PluginCommandOutcome,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K, W, C>,
+    handlers: &mut LoopHandlers<F, R, E, K, W, C, U, M>,
 ) where
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {

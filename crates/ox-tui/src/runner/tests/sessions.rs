@@ -92,11 +92,13 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
     }
     let mut events = futures_util::stream::iter(raw_events);
 
+    let mut signals = futures_util::stream::pending();
     let mut call_idx = 0usize;
     super::super::run_loop_with_fork(
         &mut terminal,
         &mut app,
         &mut events,
+        &mut signals,
         LoopHandlers {
             fork_session: Box::new(|turn: Option<usize>| {
                 let current = call_idx;

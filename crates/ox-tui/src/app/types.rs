@@ -182,6 +182,8 @@ pub enum AppAction {
     },
     /// Interrupt the currently running agent turn without exiting the TUI.
     InterruptTurn,
+    /// Suspend the TUI to the background (`SIGTSTP`).
+    Suspend,
     /// Exit the TUI cleanly.
     Quit,
 }

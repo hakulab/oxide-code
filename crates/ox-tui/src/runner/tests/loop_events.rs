@@ -16,9 +16,12 @@ use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
-use super::super::{EditorOutcome, FRAME_INTERVAL, SyncOutputBackend, draw_synchronized, run_loop};
+use super::super::{
+    EditorOutcome, FRAME_INTERVAL, LoopHandlers, SignalEvent, SyncOutputBackend, draw_synchronized,
+    run_loop, run_loop_with_fork,
+};
 use super::{
-    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire,
+    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire, noop_loop_handlers,
     run_loop_with_noop_handlers,
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
@@ -1107,4 +1110,159 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
     loop_res.expect("run_loop should exit cleanly on EOF");
     assert!(!app.should_quit());
     assert_eq!(app.quit_confirm_hint(), None);
+}
+
+#[tokio::test]
+async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (cancel_tx, cancel_rx) =
+        tokio::sync::oneshot::channel::<ox_core::agent::CancellationToken>();
+    let mut cancel_tx_opt = Some(cancel_tx);
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut signals = Box::pin(stream::poll_fn(move |cx| sig_rx.poll_recv(cx)));
+
+    let driver = async move {
+        _ = frames_rx.recv().await.expect("initial frame");
+
+        event_tx.send(Ok(Event::Key(key('h')))).expect("send key");
+        event_tx
+            .send(Ok(Event::Key(key(KeyCode::Enter))))
+            .expect("send enter");
+
+        let cancel = cancel_rx.await.expect("turn started with cancel token");
+        assert!(!cancel.is_cancelled());
+
+        sig_tx.send(SignalEvent::Terminate).expect("send terminate");
+        cancel
+    };
+
+    let (loop_res, cancel) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        tokio::join!(
+            run_loop_with_fork(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                &mut signals,
+                LoopHandlers {
+                    start_turn: Box::new(|_, _, cancel| {
+                        if let Some(tx) = cancel_tx_opt.take() {
+                            _ = tx.send(cancel);
+                        }
+                        Box::pin(stream::pending()) as ox_core::agent::AgentEventStream
+                    }) as _,
+                    ..noop_loop_handlers::<SnapshotBackend>()
+                },
+            ),
+            driver,
+        )
+    })
+    .await
+    .expect("run_loop_with_fork should exit on SignalEvent::Terminate");
+
+    loop_res.expect("SignalEvent::Terminate should exit cleanly");
+    assert!(cancel.is_cancelled());
+}
+
+#[tokio::test]
+async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut signals = Box::pin(stream::poll_fn(move |cx| sig_rx.poll_recv(cx)));
+    let mut resume_calls = 0usize;
+
+    let driver = async move {
+        _ = frames_rx.recv().await.expect("initial frame");
+        sig_tx.send(SignalEvent::Continue).expect("send continue");
+        _ = frames_rx
+            .recv()
+            .await
+            .expect("continue signal should trigger redraw");
+        drop(event_tx);
+    };
+
+    let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        tokio::join!(
+            run_loop_with_fork(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                &mut signals,
+                LoopHandlers {
+                    on_resume: Box::new(|_: &mut Terminal<SnapshotBackend>| {
+                        resume_calls += 1;
+                        Ok(())
+                    }) as _,
+                    ..noop_loop_handlers::<SnapshotBackend>()
+                },
+            ),
+            driver,
+        )
+    })
+    .await
+    .expect("run_loop_with_fork should handle SignalEvent::Continue");
+
+    loop_res.expect("run_loop_with_fork should exit cleanly");
+    assert_eq!(resume_calls, 1);
+}
+
+#[tokio::test]
+async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
+    let mut app = App::new("gemini-4-hydrogen");
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| event_rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+    let mut suspend_calls = 0usize;
+
+    let driver = async move {
+        _ = frames_rx.recv().await.expect("initial frame");
+        event_tx
+            .send(Ok(Event::Key(ctrl('z'))))
+            .expect("send ctrl+z");
+        _ = frames_rx
+            .recv()
+            .await
+            .expect("ctrl+z suspend should trigger redraw");
+        drop(event_tx);
+    };
+
+    let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        tokio::join!(
+            run_loop_with_fork(
+                &mut terminal,
+                &mut app,
+                &mut events,
+                &mut signals,
+                LoopHandlers {
+                    on_suspend: Box::new(|_: &mut Terminal<SnapshotBackend>| {
+                        suspend_calls += 1;
+                        Ok(())
+                    }) as _,
+                    ..noop_loop_handlers::<SnapshotBackend>()
+                },
+            ),
+            driver,
+        )
+    })
+    .await
+    .expect("run_loop_with_fork should handle Ctrl+Z");
+
+    loop_res.expect("run_loop_with_fork should exit cleanly");
+    assert_eq!(suspend_calls, 1);
 }
