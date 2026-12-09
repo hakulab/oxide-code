@@ -15,6 +15,7 @@ use crate::hooks::{
 };
 use crate::message::{Message, ToolSpec};
 use crate::prompt::PromptSection;
+pub use crate::tools::display::{DisplayBlock, DisplayField, ToolDisplay};
 
 /// Plugin protocol version negotiated during `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;

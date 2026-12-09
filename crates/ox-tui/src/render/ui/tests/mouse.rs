@@ -79,12 +79,14 @@ fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output
         id: format!("call-{tool_name}"),
         name: tool_name.into(),
         arguments: json!({"path": "src/main.rs"}),
+        summary: None,
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: format!("call-{tool_name}"),
         name: tool_name.into(),
         content: output.into(),
         is_error: false,
+        display: None,
     });
     app.apply_agent_event(AgentEvent::TextDelta("done".into()));
     let mut messages = app.messages().to_vec();
@@ -668,12 +670,14 @@ fn make_rewind_app() -> App {
         id: "t-rewind".into(),
         name: "search_code".into(),
         arguments: json!({"query": "hit_map"}),
+        summary: None,
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "t-rewind".into(),
         name: "search_code".into(),
         content: "match 1\nmatch 2".into(),
         is_error: false,
+        display: None,
     });
     app.apply_agent_event(AgentEvent::TextDelta("final reply".into()));
     let mut msgs = app.messages().to_vec();
@@ -779,12 +783,14 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
             id: "t-1".into(),
             name: "read_file".into(),
             arguments: json!({"path": "lib.rs"}),
+            summary: None,
         });
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: "t-1".into(),
             name: "read_file".into(),
             content: "first out\nsecond out".into(),
             is_error: false,
+            display: None,
         });
         app.apply_agent_event(AgentEvent::ThinkingDelta(
             "multi thought alpha\nmulti thought beta".into(),

@@ -1,6 +1,7 @@
 //! Core built-in tools, execution context, file drift tracking, and tool registry.
 
 pub mod bash;
+pub mod display;
 pub mod edit;
 pub mod file_tracker;
 pub mod read;
@@ -16,6 +17,11 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub use self::bash::BashTool;
+pub use self::display::{
+    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
+    ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
+    truncate_display_text,
+};
 pub use self::edit::EditTool;
 pub use self::file_tracker::{FileStamp, FileTracker};
 pub use self::read::ReadTool;
@@ -62,6 +68,8 @@ pub struct ToolOutput {
     pub content: String,
     /// Whether the tool invocation resulted in an error.
     pub is_error: bool,
+    /// Optional structured presentation payload for UI hosts.
+    pub display: Option<ToolDisplay>,
 }
 
 impl ToolOutput {
@@ -70,6 +78,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            display: None,
         }
     }
 
@@ -78,7 +87,15 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            display: None,
         }
+    }
+
+    /// Attaches a structured [`ToolDisplay`] payload to this tool output.
+    #[must_use]
+    pub fn with_display(mut self, display: ToolDisplay) -> Self {
+        self.display = Some(display);
+        self
     }
 }
 
@@ -219,6 +236,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
             "required": ["names"]
         }),
         deferred: false,
+        display_arg: Some("names".to_owned()),
     }
 }
 
@@ -278,15 +296,32 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
         );
     }
 
+    let loaded_summary = loaded.join(", ");
     let mut message = format!(
-        "Loaded tool schemas for: {}. They are now available to call in subsequent turns.",
-        loaded.join(", ")
+        "Loaded tool schemas for: {loaded_summary}. They are now available to call in subsequent turns."
     );
+    let mut fields = vec![DisplayField {
+        key: "loaded".to_owned(),
+        value: loaded_summary.clone(),
+    }];
     if !missing.is_empty() {
-        _ = write!(message, "\nUnknown tools: {}", missing.join(", "));
+        let unknown = missing.join(", ");
+        _ = write!(message, "\nUnknown tools: {unknown}");
+        fields.push(DisplayField {
+            key: "unknown".to_owned(),
+            value: unknown,
+        });
     }
 
-    (ToolOutput::ok(message), activated)
+    let display = ToolDisplay::default()
+        .with_summary(loaded_summary)
+        .with_preview(format!("{} loaded", loaded.len()))
+        .with_block(DisplayBlock::Fields {
+            title: None,
+            fields,
+        });
+
+    (ToolOutput::ok(message).with_display(display), activated)
 }
 
 #[cfg(test)]
@@ -407,6 +442,29 @@ mod tests {
         assert_eq!(activated, vec!["mcp__alpha"]);
         assert!(out.content.contains("mcp__alpha"));
         assert!(out.content.contains("Unknown tools: missing"));
+        let display = out.display.expect("load_tool_schemas should set display");
+        assert_eq!(display.summary.as_deref(), Some("mcp__alpha, eager"));
+        assert_eq!(display.preview.as_deref(), Some("2 loaded"));
+        assert_eq!(
+            display.blocks,
+            vec![DisplayBlock::Fields {
+                title: None,
+                fields: vec![
+                    DisplayField {
+                        key: "loaded".into(),
+                        value: "mcp__alpha, eager".into(),
+                    },
+                    DisplayField {
+                        key: "unknown".into(),
+                        value: "missing".into(),
+                    },
+                ],
+            }]
+        );
+        assert_eq!(
+            load_tool_schemas_spec().display_arg.as_deref(),
+            Some("names")
+        );
     }
 
     struct StubDeferredTool {
@@ -422,6 +480,7 @@ mod tests {
                 description: "stub".to_owned(),
                 input_schema: json!({ "type": "object" }),
                 deferred: self.deferred,
+                display_arg: None,
             }
         }
 

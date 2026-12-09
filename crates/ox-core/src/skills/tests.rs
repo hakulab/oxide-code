@@ -505,6 +505,7 @@ async fn load_skill_tool_returns_body_and_handles_errors() {
     let registry = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
     let tool = LoadSkillTool::new(registry);
     assert_eq!(tool.spec().name, LOAD_SKILL_TOOL_NAME);
+    assert_eq!(tool.spec().display_arg.as_deref(), Some("name"));
 
     let ctx = ToolContext::new(temp.path());
     let output = tool
@@ -513,6 +514,17 @@ async fn load_skill_tool_returns_body_and_handles_errors() {
         .expect("load skill");
     assert!(!output.is_error);
     assert_eq!(output.content, "Run cargo test.\n");
+    let display = output.display.expect("load_skill should set display");
+    assert_eq!(display.summary.as_deref(), Some("testing"));
+    assert_eq!(display.preview.as_deref(), Some("1 line"));
+    assert_eq!(
+        display.blocks,
+        vec![crate::tools::DisplayBlock::Markdown {
+            title: None,
+            content: "Run cargo test.".into(),
+            truncated: false,
+        }]
+    );
 
     let unknown = tool
         .execute(&ctx, json!({ "name": "nope" }))

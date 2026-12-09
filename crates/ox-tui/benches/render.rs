@@ -134,12 +134,14 @@ fn populated_app() -> App {
             id: format!("call_{turn}"),
             name: "read".to_owned(),
             arguments: json!({ "path": "crates/ox-tui/src/render/ui.rs" }),
+            summary: None,
         });
         app.apply_agent_event(AgentEvent::ToolResult {
             call_id: format!("call_{turn}"),
             name: "read".to_owned(),
             content: "pub fn render(app: &App, frame: &mut Frame) { ... }\n".repeat(6),
             is_error: false,
+            display: None,
         });
         app.apply_agent_event(AgentEvent::TextDelta(SAMPLE_MARKDOWN.to_owned()));
         app.apply_agent_event(AgentEvent::TurnUsage(Usage {

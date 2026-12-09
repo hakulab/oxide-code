@@ -230,6 +230,7 @@ fn record_scene_3_skill_and_tools(
         id: "call_1".to_owned(),
         name: "load_skill".to_owned(),
         arguments: json!({ "name": "rust" }),
+        summary: None,
     });
     recorder.capture_animated(app, 960, elapsed_ms);
 
@@ -240,6 +241,7 @@ fn record_scene_3_skill_and_tools(
             r#"<skill name="rust">Rust style, error handling, and cargo test rules loaded.</skill>"#
                 .to_owned(),
         is_error: false,
+        display: None,
     });
     recorder.capture_animated(app, 360, elapsed_ms);
 
@@ -248,6 +250,7 @@ fn record_scene_3_skill_and_tools(
         id: "call_2".to_owned(),
         name: "read".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+        summary: None,
     });
     recorder.capture_animated(app, 960, elapsed_ms);
 
@@ -256,6 +259,7 @@ fn record_scene_3_skill_and_tools(
         name: "read".to_owned(),
         content: "84: let resp = transport.request(req).await?;".to_owned(),
         is_error: false,
+        display: None,
     });
     recorder.capture_animated(app, 480, elapsed_ms);
 
@@ -264,6 +268,7 @@ fn record_scene_3_skill_and_tools(
         id: "call_3".to_owned(),
         name: "edit".to_owned(),
         arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+        summary: None,
     });
     recorder.capture_animated(app, 1080, elapsed_ms);
 
@@ -272,6 +277,7 @@ fn record_scene_3_skill_and_tools(
         name: "edit".to_owned(),
         content: "Updated crates/ox-core/src/plugin.rs (+12 -3)".to_owned(),
         is_error: false,
+        display: None,
     });
     recorder.capture_animated(app, 480, elapsed_ms);
 
@@ -280,6 +286,7 @@ fn record_scene_3_skill_and_tools(
         id: "call_4".to_owned(),
         name: "bash".to_owned(),
         arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
+        summary: None,
     });
     recorder.capture_animated(app, 1440, elapsed_ms);
 
@@ -291,6 +298,7 @@ fn record_scene_3_skill_and_tools(
             "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
                 .to_owned(),
         is_error: false,
+        display: None,
     });
     recorder.capture_animated(app, 1200, elapsed_ms);
 }

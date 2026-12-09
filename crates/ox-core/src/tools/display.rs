@@ -1,0 +1,608 @@
+//! Wire-neutral presentation payloads for tool invocations and results.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Maximum number of lines retained in a single [`DisplayBlock`] after clamping.
+pub const MAX_DISPLAY_LINES: usize = 200;
+
+/// Maximum UTF-8 byte length retained in a single [`DisplayBlock`] after clamping.
+pub const MAX_DISPLAY_BYTES: usize = 16 * 1024;
+
+/// Maximum Unicode scalar values retained in single-line display summaries and previews.
+pub const MAX_SUMMARY_CHARS: usize = 120;
+
+/// Structured presentation metadata returned alongside a tool's model-facing text output.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDisplay {
+    /// Optional single-line header summary identifying the target of the tool call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Optional compact single-line status or result preview (for example `"+4 -2"` or `"42 lines"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Ordered semantic content blocks rendered when expanding the tool output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<DisplayBlock>,
+}
+
+impl ToolDisplay {
+    /// Returns `true` when `summary`, `preview`, and `blocks` are all empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.summary.is_none() && self.preview.is_none() && self.blocks.is_empty()
+    }
+
+    /// Sets [`Self::summary`] and returns the updated display payload.
+    #[must_use]
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// Sets [`Self::preview`] and returns the updated display payload.
+    #[must_use]
+    pub fn with_preview(mut self, preview: impl Into<String>) -> Self {
+        self.preview = Some(preview.into());
+        self
+    }
+
+    /// Appends a [`DisplayBlock`] to [`Self::blocks`] and returns the updated display payload.
+    #[must_use]
+    pub fn with_block(mut self, block: DisplayBlock) -> Self {
+        self.blocks.push(block);
+        self
+    }
+
+    /// Sanitizes single-line fields and clamps every block body to
+    /// ([`MAX_DISPLAY_LINES`], [`MAX_DISPLAY_BYTES`]).
+    #[must_use]
+    pub fn clamp(self) -> Self {
+        let summary = self.summary.as_deref().and_then(sanitize_single_line);
+        let preview = self.preview.as_deref().and_then(sanitize_single_line);
+        let blocks = self.blocks.into_iter().map(clamp_block).collect();
+        Self {
+            summary,
+            preview,
+            blocks,
+        }
+    }
+}
+
+/// Key-value pair rendered inside [`DisplayBlock::Fields`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayField {
+    /// Field label.
+    pub key: String,
+    /// Single-line field value.
+    pub value: String,
+}
+
+/// Semantic content block inside [`ToolDisplay`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DisplayBlock {
+    /// Syntax-highlighted source or structured text snippet.
+    Code {
+        /// Optional language identifier (typically a lowercase file extension).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lang: Option<String>,
+        /// Optional heading for the block.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Optional 1-indexed starting line number.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_line: Option<usize>,
+        /// Raw code body.
+        content: String,
+        /// Whether `content` was truncated for display.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// Unified diff showing file edits.
+    Diff {
+        /// Optional file path associated with the diff.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Optional language identifier for the edited file.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lang: Option<String>,
+        /// Optional count of added lines.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        additions: Option<usize>,
+        /// Optional count of deleted lines.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deletions: Option<usize>,
+        /// Unified diff body.
+        content: String,
+        /// Whether `content` was truncated for display.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// Markdown document or formatted notes.
+    Markdown {
+        /// Optional heading for the block.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Markdown body.
+        content: String,
+        /// Whether `content` was truncated for display.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// Structured key-value metadata table.
+    Fields {
+        /// Optional heading for the block.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Ordered key-value entries.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<DisplayField>,
+    },
+    /// Plain preformatted text output (for example stdout or stderr).
+    Text {
+        /// Optional heading for the block.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Plain text body.
+        content: String,
+        /// Whether the text represents an error stream (such as stderr).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+        /// Whether `content` was truncated for display.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+}
+
+/// Normalizes `input` to a single trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar
+/// values.
+///
+/// Collapses `\r`, `\n`, `\t`, ASCII control characters, and runs of whitespace into single spaces,
+/// appending `"..."` when shortened. Returns `None` if no non-whitespace characters remain.
+#[must_use]
+pub fn sanitize_single_line(input: &str) -> Option<String> {
+    let mut normalized = String::with_capacity(input.len().min(MAX_SUMMARY_CHARS + 3));
+    let mut prev_space = true;
+
+    for ch in input.chars() {
+        if ch.is_ascii_control() || ch.is_whitespace() {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            prev_space = false;
+        }
+    }
+
+    if normalized.ends_with(' ') {
+        normalized.pop();
+    }
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if let Some((cut_idx, _)) = normalized.char_indices().nth(MAX_SUMMARY_CHARS) {
+        let keep = MAX_SUMMARY_CHARS.saturating_sub(3);
+        let prefix_end = normalized
+            .char_indices()
+            .nth(keep)
+            .map_or(cut_idx, |(idx, _)| idx);
+        normalized.truncate(prefix_end);
+        normalized.push_str("...");
+    }
+
+    Some(normalized)
+}
+
+/// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
+///
+/// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
+/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated)`.
+#[must_use]
+pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut lines = 0usize;
+    let mut truncated = false;
+
+    for line in input.lines() {
+        if lines >= max_lines {
+            truncated = true;
+            break;
+        }
+
+        if out.is_empty() {
+            if line.len() > max_bytes {
+                let end = line.floor_char_boundary(max_bytes);
+                out.push_str(&line[..end]);
+                truncated = true;
+                break;
+            }
+            out.push_str(line);
+            lines += 1;
+            continue;
+        }
+
+        if out.len() + 1 + line.len() > max_bytes {
+            truncated = true;
+            break;
+        }
+
+        out.push('\n');
+        out.push_str(line);
+        lines += 1;
+    }
+
+    (out, truncated)
+}
+
+/// Extracts a concise single-line summary from `arguments` using the optional `display_arg` key.
+///
+/// Supports JSON strings, arrays of strings (joined with `", "`), numbers, and booleans. Returns
+/// `None` when `display_arg` is unset, missing, `null`, an object, or empty after sanitization.
+#[must_use]
+pub fn extract_display_summary(display_arg: Option<&str>, arguments: &Value) -> Option<String> {
+    let key = display_arg?;
+    let value = arguments.get(key)?;
+
+    match value {
+        Value::String(s) => sanitize_single_line(s),
+
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(sanitize_single_line)
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                sanitize_single_line(&parts.join(", "))
+            }
+        }
+
+        Value::Number(n) => sanitize_single_line(&n.to_string()),
+
+        Value::Bool(b) => Some(b.to_string()),
+
+        Value::Null | Value::Object(_) => None,
+    }
+}
+
+/// Returns the lowercase file extension for `path`, if present and valid UTF-8.
+#[must_use]
+pub fn lang_from_path(path: &str) -> Option<String> {
+    let ext = Path::new(path).extension()?.to_str()?;
+    if ext.is_empty() {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
+}
+
+fn clamp_block(block: DisplayBlock) -> DisplayBlock {
+    match block {
+        DisplayBlock::Code {
+            lang,
+            title,
+            start_line,
+            content,
+            truncated,
+        } => {
+            let (content, was_truncated) =
+                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            DisplayBlock::Code {
+                lang: lang.as_deref().and_then(sanitize_single_line),
+                title: title.as_deref().and_then(sanitize_single_line),
+                start_line,
+                content,
+                truncated: truncated || was_truncated,
+            }
+        }
+
+        DisplayBlock::Diff {
+            path,
+            lang,
+            additions,
+            deletions,
+            content,
+            truncated,
+        } => {
+            let (content, was_truncated) =
+                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            DisplayBlock::Diff {
+                path: path.as_deref().and_then(sanitize_single_line),
+                lang: lang.as_deref().and_then(sanitize_single_line),
+                additions,
+                deletions,
+                content,
+                truncated: truncated || was_truncated,
+            }
+        }
+
+        DisplayBlock::Markdown {
+            title,
+            content,
+            truncated,
+        } => {
+            let (content, was_truncated) =
+                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            DisplayBlock::Markdown {
+                title: title.as_deref().and_then(sanitize_single_line),
+                content,
+                truncated: truncated || was_truncated,
+            }
+        }
+
+        DisplayBlock::Fields { title, fields } => {
+            let fields = fields
+                .into_iter()
+                .filter_map(|field| {
+                    let key = sanitize_single_line(&field.key)?;
+                    let value = sanitize_single_line(&field.value).unwrap_or_default();
+                    Some(DisplayField { key, value })
+                })
+                .collect();
+            DisplayBlock::Fields {
+                title: title.as_deref().and_then(sanitize_single_line),
+                fields,
+            }
+        }
+
+        DisplayBlock::Text {
+            title,
+            content,
+            is_error,
+            truncated,
+        } => {
+            let (content, was_truncated) =
+                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            DisplayBlock::Text {
+                title: title.as_deref().and_then(sanitize_single_line),
+                content,
+                is_error,
+                truncated: truncated || was_truncated,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn tool_display_round_trips_all_block_variants_and_omits_defaults() {
+        let empty = ToolDisplay::default();
+        assert!(empty.is_empty());
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+
+        let display = ToolDisplay::default()
+            .with_summary("src/lib.rs")
+            .with_preview("+2 -1")
+            .with_block(DisplayBlock::Code {
+                lang: Some("rs".into()),
+                title: None,
+                start_line: Some(10),
+                content: "fn main() {}".into(),
+                truncated: false,
+            })
+            .with_block(DisplayBlock::Diff {
+                path: Some("src/lib.rs".into()),
+                lang: Some("rs".into()),
+                additions: Some(2),
+                deletions: Some(1),
+                content: "@@ -1,1 +1,2 @@\n-a\n+b\n+c".into(),
+                truncated: true,
+            })
+            .with_block(DisplayBlock::Markdown {
+                title: Some("Notes".into()),
+                content: "# Heading".into(),
+                truncated: false,
+            })
+            .with_block(DisplayBlock::Fields {
+                title: Some("Metadata".into()),
+                fields: vec![DisplayField {
+                    key: "status".into(),
+                    value: "ok".into(),
+                }],
+            })
+            .with_block(DisplayBlock::Text {
+                title: Some("stderr".into()),
+                content: "warning".into(),
+                is_error: true,
+                truncated: false,
+            });
+
+        assert!(!display.is_empty());
+
+        let encoded = serde_json::to_value(&display).unwrap();
+        assert_eq!(encoded["blocks"][0]["type"], "code");
+        assert!(encoded["blocks"][0].get("title").is_none());
+        assert!(encoded["blocks"][0].get("truncated").is_none());
+        assert_eq!(encoded["blocks"][1]["type"], "diff");
+        assert_eq!(encoded["blocks"][1]["truncated"], true);
+        assert_eq!(encoded["blocks"][2]["type"], "markdown");
+        assert_eq!(encoded["blocks"][3]["type"], "fields");
+        assert_eq!(encoded["blocks"][4]["type"], "text");
+        assert_eq!(encoded["blocks"][4]["is_error"], true);
+
+        let decoded: ToolDisplay = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, display);
+    }
+
+    #[test]
+    fn sanitize_single_line_collapses_controls_whitespace_and_clamps_unicode() {
+        assert_eq!(sanitize_single_line(""), None);
+        assert_eq!(sanitize_single_line("   \t\r\n\x1b\x00  "), None);
+        assert_eq!(
+            sanitize_single_line("  cargo\ttest\r\n--all\x07targets  "),
+            Some("cargo test --all targets".into())
+        );
+
+        let exact = "a".repeat(MAX_SUMMARY_CHARS);
+        assert_eq!(sanitize_single_line(&exact), Some(exact));
+
+        let multibyte = "🦀".repeat(MAX_SUMMARY_CHARS + 5);
+        let clamped = sanitize_single_line(&multibyte).unwrap();
+        assert_eq!(clamped.chars().count(), MAX_SUMMARY_CHARS);
+        assert!(clamped.ends_with("..."));
+        assert!(clamped.starts_with(&"🦀".repeat(MAX_SUMMARY_CHARS - 3)));
+    }
+
+    #[test]
+    fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
+        assert_eq!(truncate_display_text("", 10, 100), (String::new(), false));
+        assert_eq!(
+            truncate_display_text("a\r\nb\r\n", 10, 100),
+            ("a\nb".into(), false)
+        );
+        assert_eq!(
+            truncate_display_text("one\r\ntwo\r\nthree", 2, 100),
+            ("one\ntwo".into(), true)
+        );
+        assert_eq!(
+            truncate_display_text("first\nsecond\nthird", 10, 10),
+            ("first".into(), true)
+        );
+
+        // Oversized single multibyte line slices cleanly at a UTF-8 char boundary.
+        let emojis = "🦀🦀🦀"; // 12 bytes
+        let (sliced, truncated) = truncate_display_text(emojis, 10, 10);
+        assert!(truncated);
+        assert_eq!(sliced, "🦀🦀");
+        assert!(sliced.len() <= 10);
+    }
+
+    #[test]
+    fn extract_display_summary_handles_supported_and_ignored_json_types() {
+        let args = json!({
+            "path": "  src/main.rs\n",
+            "names": ["alpha", "  ", "beta\tgamma", 42],
+            "empty_arr": ["", "   "],
+            "count": 42,
+            "flag": true,
+            "nothing": null,
+            "nested": { "a": 1 },
+        });
+
+        assert_eq!(
+            extract_display_summary(Some("path"), &args),
+            Some("src/main.rs".into())
+        );
+        assert_eq!(
+            extract_display_summary(Some("names"), &args),
+            Some("alpha, beta gamma".into())
+        );
+        assert_eq!(extract_display_summary(Some("empty_arr"), &args), None);
+        assert_eq!(
+            extract_display_summary(Some("count"), &args),
+            Some("42".into())
+        );
+        assert_eq!(
+            extract_display_summary(Some("flag"), &args),
+            Some("true".into())
+        );
+        assert_eq!(extract_display_summary(Some("nothing"), &args), None);
+        assert_eq!(extract_display_summary(Some("nested"), &args), None);
+        assert_eq!(extract_display_summary(Some("missing"), &args), None);
+        assert_eq!(extract_display_summary(None, &args), None);
+    }
+
+    #[test]
+    fn lang_from_path_extracts_lowercase_extension() {
+        assert_eq!(lang_from_path("src/main.rs"), Some("rs".into()));
+        assert_eq!(lang_from_path("README.MD"), Some("md".into()));
+        assert_eq!(lang_from_path("archive.tar.GZ"), Some("gz".into()));
+        assert_eq!(lang_from_path("Makefile"), None);
+        assert_eq!(lang_from_path(".gitignore"), None);
+    }
+
+    #[test]
+    fn tool_display_clamp_sanitizes_headers_fields_and_bounds_blocks() {
+        let huge_lines = (0..MAX_DISPLAY_LINES + 10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let huge_bytes = "x".repeat(MAX_DISPLAY_BYTES + 64);
+
+        let display = ToolDisplay::default()
+            .with_summary("  hello\nworld  ")
+            .with_preview("\t\r\n")
+            .with_block(DisplayBlock::Code {
+                lang: Some(" RS\n".into()),
+                title: Some("  snippet\t".into()),
+                start_line: Some(1),
+                content: huge_lines,
+                truncated: false,
+            })
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: huge_bytes,
+                is_error: false,
+                truncated: false,
+            })
+            .with_block(DisplayBlock::Fields {
+                title: Some("  Info\n".into()),
+                fields: vec![
+                    DisplayField {
+                        key: "  k\t1 ".into(),
+                        value: "v\n1".into(),
+                    },
+                    DisplayField {
+                        key: "   ".into(),
+                        value: "dropped".into(),
+                    },
+                ],
+            })
+            .clamp();
+
+        assert_eq!(display.summary.as_deref(), Some("hello world"));
+        assert_eq!(display.preview, None);
+
+        match &display.blocks[0] {
+            DisplayBlock::Code {
+                lang,
+                title,
+                content,
+                truncated,
+                ..
+            } => {
+                assert_eq!(lang.as_deref(), Some("RS"));
+                assert_eq!(title.as_deref(), Some("snippet"));
+                assert_eq!(content.lines().count(), MAX_DISPLAY_LINES);
+                assert!(*truncated);
+            }
+            other => panic!("expected Code block, got {other:?}"),
+        }
+
+        match &display.blocks[1] {
+            DisplayBlock::Text {
+                content, truncated, ..
+            } => {
+                assert_eq!(content.len(), MAX_DISPLAY_BYTES);
+                assert!(*truncated);
+            }
+            other => panic!("expected Text block, got {other:?}"),
+        }
+
+        match &display.blocks[2] {
+            DisplayBlock::Fields { title, fields } => {
+                assert_eq!(title.as_deref(), Some("Info"));
+                assert_eq!(
+                    fields,
+                    &vec![DisplayField {
+                        key: "k 1".into(),
+                        value: "v 1".into(),
+                    }]
+                );
+            }
+            other => panic!("expected Fields block, got {other:?}"),
+        }
+    }
+}

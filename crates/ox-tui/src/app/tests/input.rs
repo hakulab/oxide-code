@@ -907,6 +907,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
         id: "call_1".into(),
         name: "bash".into(),
         arguments: serde_json::json!({ "command": "sleep 60" }),
+        summary: None,
     });
     assert!(app.is_busy());
     assert!(app.needs_spinner());

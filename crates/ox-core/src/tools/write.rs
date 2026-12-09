@@ -5,7 +5,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
+    ToolOutput, lang_from_path, truncate_display_text,
+};
 
 /// Built-in tool that writes content to a file, creating parent directories as needed.
 #[derive(Debug, Default, Clone, Copy)]
@@ -39,6 +42,7 @@ impl Tool for WriteTool {
                 "required": ["path", "content"]
             }),
             deferred: false,
+            display_arg: Some("path".into()),
         }
     }
 
@@ -51,7 +55,8 @@ impl Tool for WriteTool {
         }
 
         let resolved = ctx.resolve_path(&args.path);
-        let write_path = if tokio::fs::try_exists(&resolved).await? {
+        let existed = tokio::fs::try_exists(&resolved).await?;
+        let write_path = if existed {
             ctx.file_tracker.check_unchanged(&resolved)?;
             tokio::fs::canonicalize(&resolved).await?
         } else {
@@ -59,16 +64,34 @@ impl Tool for WriteTool {
         };
 
         let content_len = args.content.len();
+        let line_count = args.content.lines().count();
+        let verb = if existed { "updated" } else { "created" };
+        let line_word = if line_count == 1 { "line" } else { "lines" };
+        let mut display = ToolDisplay::default()
+            .with_summary(args.path.clone())
+            .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"));
+        if !args.content.is_empty() {
+            let (snippet, truncated) =
+                truncate_display_text(&args.content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            display = display.with_block(DisplayBlock::Code {
+                lang: lang_from_path(&args.path),
+                title: None,
+                start_line: Some(1),
+                content: snippet,
+                truncated,
+            });
+        }
+
         let content = args.content;
         tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, content))
             .await
             .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
         ctx.file_tracker.record_read(&resolved)?;
 
-        Ok(ToolOutput::ok(format!(
-            "Wrote {content_len} bytes to {}",
-            args.path
-        )))
+        Ok(
+            ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path))
+                .with_display(display),
+        )
     }
 }
 
@@ -95,19 +118,59 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error);
+        assert_eq!(tool.spec().display_arg.as_deref(), Some("path"));
+        let created_display = out.display.expect("write should set display");
+        assert_eq!(
+            created_display.summary.as_deref(),
+            Some("nested/dir/file.txt")
+        );
+        assert_eq!(
+            created_display.preview.as_deref(),
+            Some("created 1 line (5 B)")
+        );
+        assert_eq!(
+            created_display.blocks,
+            vec![DisplayBlock::Code {
+                lang: Some("txt".into()),
+                title: None,
+                start_line: Some(1),
+                content: "hello".into(),
+                truncated: false,
+            }]
+        );
 
         let full_path = dir.path().join("nested/dir/file.txt");
         assert_eq!(fs::read_to_string(&full_path).unwrap(), "hello");
         ctx.file_tracker.check_unchanged(&full_path).unwrap();
 
         // Subsequent overwrite succeeds because write updated the tracker.
-        tool.execute(
-            &ctx,
-            json!({ "path": "nested/dir/file.txt", "content": "updated" }),
-        )
-        .await
-        .unwrap();
+        let updated = tool
+            .execute(
+                &ctx,
+                json!({ "path": "nested/dir/file.txt", "content": "updated" }),
+            )
+            .await
+            .unwrap();
         assert_eq!(fs::read_to_string(&full_path).unwrap(), "updated");
+        assert_eq!(
+            updated.display.unwrap().preview.as_deref(),
+            Some("updated 1 line (7 B)")
+        );
+
+        // Empty write omits the Code block.
+        let empty = tool
+            .execute(
+                &ctx,
+                json!({ "path": "nested/dir/empty.rs", "content": "" }),
+            )
+            .await
+            .unwrap();
+        let empty_display = empty.display.expect("empty write should set display");
+        assert_eq!(
+            empty_display.preview.as_deref(),
+            Some("created 0 lines (0 B)")
+        );
+        assert_eq!(empty_display.blocks, []);
     }
 
     #[tokio::test]

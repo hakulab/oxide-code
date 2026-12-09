@@ -62,7 +62,8 @@ Response:
         "name": "example_tool",
         "description": "Run an example action",
         "input_schema": { "type": "object" },
-        "deferred": false
+        "deferred": false,
+        "display_arg": "path"
       }
     ],
     "commands": [
@@ -98,7 +99,10 @@ Response:
 }
 ```
 
-Each entry in `tools` accepts an optional `deferred` boolean (defaults to `false`). When `deferred` is `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
+Each entry in `tools` accepts two optional fields:
+
+- `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
+- `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
 ### `tool/call`
 
@@ -121,8 +125,39 @@ Request:
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":2,"result":{"content":"output text","is_error":false}}
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "content": "output text",
+    "is_error": false,
+    "display": {
+      "summary": "src/lib.rs",
+      "preview": "2 lines",
+      "blocks": [
+        {
+          "type": "code",
+          "lang": "rs",
+          "start_line": 1,
+          "content": "pub fn greet() {}\n"
+        }
+      ]
+    }
+  }
+}
 ```
+
+`display` is optional and carries structured presentation metadata for UI hosts without altering the model-facing `content` string. It accepts `summary` (single-line header target), `preview` (single-line status or result count), and `blocks` (an array of tagged `DisplayBlock` objects discriminated by `"type"`):
+
+| `type`     | Fields                                                                    |
+| ---------- | ------------------------------------------------------------------------- |
+| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`            |
+| `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated` |
+| `markdown` | `content`, optional `title`, `truncated`                                  |
+| `fields`   | `fields` (`[{ "key": string, "value": string }]`), optional `title`       |
+| `text`     | `content`, optional `title`, `is_error`, `truncated`                      |
+
+The host sanitizes single-line fields (collapsing control characters and whitespace, capping at 120 characters) and clamps every block's `content` to at most `200` lines and `16 KiB` (`16384` UTF-8 bytes), setting `truncated: true` when shortened.
 
 ### `command/list`
 

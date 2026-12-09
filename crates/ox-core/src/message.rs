@@ -126,6 +126,9 @@ pub struct ToolSpec {
     /// When `true`, the full schema is omitted from model requests until explicitly loaded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// Optional argument key whose value summarizes a tool invocation in UI headers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_arg: Option<String>,
 }
 
 #[cfg(test)]
@@ -216,17 +219,22 @@ mod tests {
         assert_eq!(spec.name, "list_files");
         assert_eq!(spec.input_schema["required"][0], "path");
         assert!(!spec.deferred);
+        assert_eq!(spec.display_arg, None);
 
         let serialized = serde_json::to_string(&spec).unwrap();
         assert!(!serialized.contains("deferred"));
+        assert!(!serialized.contains("display_arg"));
 
         let deferred_spec = ToolSpec {
             deferred: true,
+            display_arg: Some("path".into()),
             ..spec
         };
         let deferred_json = serde_json::to_string(&deferred_spec).unwrap();
         assert!(deferred_json.contains(r#""deferred":true"#));
+        assert!(deferred_json.contains(r#""display_arg":"path""#));
         let round_tripped: ToolSpec = serde_json::from_str(&deferred_json).unwrap();
         assert!(round_tripped.deferred);
+        assert_eq!(round_tripped.display_arg.as_deref(), Some("path"));
     }
 }

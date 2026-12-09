@@ -43,12 +43,14 @@ impl App {
                 id,
                 name,
                 arguments,
+                ..
             } => self.apply_tool_call_start(id, name, &arguments),
             AgentEvent::ToolResult {
                 call_id,
                 name,
                 content,
                 is_error,
+                ..
             } => self.apply_tool_result(call_id, name, content, is_error),
             AgentEvent::TurnUsage(turn) => self.usage.record_turn(turn),
             AgentEvent::Done {

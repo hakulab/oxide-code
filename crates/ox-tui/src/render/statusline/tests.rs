@@ -222,6 +222,7 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_col
         id: "t1".into(),
         name: "bash".into(),
         arguments: json!({ "command": "true" }),
+        summary: None,
     });
     assert_eq!(app.statusline_input(80).status, "tool:bash");
 

@@ -264,6 +264,7 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
         id: "call_1".into(),
         name: "very_long_diagnostic_tool_name".into(),
         arguments: serde_json::json!({}),
+        summary: None,
     });
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(12)));
 

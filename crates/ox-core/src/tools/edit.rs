@@ -1,11 +1,18 @@
 //! Built-in `edit` tool for targeted text replacement in files.
 
+use std::fmt::Write as _;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
+    ToolOutput, lang_from_path, truncate_display_text,
+};
+
+const DIFF_CONTEXT_LINES: usize = 3;
 
 /// Built-in tool that replaces text in a previously read file.
 #[derive(Debug, Default, Clone, Copy)]
@@ -92,6 +99,7 @@ impl Tool for EditTool {
                 "required": ["path"]
             }),
             deferred: false,
+            display_arg: Some("path".into()),
         }
     }
 
@@ -163,6 +171,8 @@ impl Tool for EditTool {
             }
         }
 
+        let display = build_edit_display(&args.path, body, &spans);
+
         let mut updated = body.to_owned();
         for span in spans.iter().rev() {
             let replacement = apply_line_ending(span.new_text, eol);
@@ -178,7 +188,7 @@ impl Tool for EditTool {
             .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
         ctx.file_tracker.record_read(&resolved)?;
 
-        Ok(ToolOutput::ok(summary))
+        Ok(ToolOutput::ok(summary).with_display(display))
     }
 }
 
@@ -382,6 +392,218 @@ fn apply_line_ending(text: &str, eol: &str) -> String {
     } else {
         lf
     }
+}
+
+struct LineSpan<'a> {
+    byte_start: usize,
+    byte_end: usize,
+    text: &'a str,
+}
+
+struct DiffChange {
+    old_start: usize,
+    old_end: usize,
+    new_lines: Vec<String>,
+}
+
+fn build_edit_display(path: &str, body: &str, spans: &[ResolvedSpan<'_>]) -> ToolDisplay {
+    let lines = split_line_spans(body);
+    let changes = build_diff_changes(body, &lines, spans);
+
+    let additions: usize = changes.iter().map(|c| c.new_lines.len()).sum();
+    let deletions: usize = changes.iter().map(|c| c.old_end - c.old_start).sum();
+
+    let raw_diff = format_unified_hunks(&lines, &changes);
+    let (content, truncated) =
+        truncate_display_text(&raw_diff, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+
+    let mut display = ToolDisplay::default()
+        .with_summary(path.to_owned())
+        .with_preview(format!("+{additions} -{deletions}"));
+    if !content.is_empty() {
+        display = display.with_block(DisplayBlock::Diff {
+            path: Some(path.to_owned()),
+            lang: lang_from_path(path),
+            additions: Some(additions),
+            deletions: Some(deletions),
+            content,
+            truncated,
+        });
+    }
+    display
+}
+
+fn split_line_spans(body: &str) -> Vec<LineSpan<'_>> {
+    let mut lines = Vec::new();
+    let mut offset = 0usize;
+    for raw in body.split_inclusive('\n') {
+        let end = offset + raw.len();
+        let text = raw.strip_suffix('\n').unwrap_or(raw);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        lines.push(LineSpan {
+            byte_start: offset,
+            byte_end: end,
+            text,
+        });
+        offset = end;
+    }
+    lines
+}
+
+fn line_index_for_byte(lines: &[LineSpan<'_>], byte_offset: usize) -> usize {
+    let idx = lines.partition_point(|line| line.byte_start <= byte_offset);
+    idx.saturating_sub(1).min(lines.len().saturating_sub(1))
+}
+
+fn build_diff_changes(
+    body: &str,
+    lines: &[LineSpan<'_>],
+    spans: &[ResolvedSpan<'_>],
+) -> Vec<DiffChange> {
+    if lines.is_empty() || spans.is_empty() {
+        return Vec::new();
+    }
+
+    let mut clusters: Vec<(usize, usize, Vec<&ResolvedSpan<'_>>)> = Vec::new();
+    for span in spans {
+        let first_line = line_index_for_byte(lines, span.start);
+        let last_byte = span.end.saturating_sub(1).max(span.start);
+        let last_line_excl = line_index_for_byte(lines, last_byte) + 1;
+
+        if let Some(prev) = clusters.last_mut()
+            && first_line <= prev.1
+        {
+            prev.1 = prev.1.max(last_line_excl);
+            prev.2.push(span);
+        } else {
+            clusters.push((first_line, last_line_excl, vec![span]));
+        }
+    }
+
+    let mut changes = Vec::with_capacity(clusters.len());
+    for (start_line, end_line, cluster_spans) in clusters {
+        let base_offset = lines[start_line].byte_start;
+        let end_offset = lines[end_line - 1].byte_end;
+        let mut replaced = body[base_offset..end_offset].to_owned();
+        for span in cluster_spans.iter().rev() {
+            let rel_start = span.start - base_offset;
+            let rel_end = span.end - base_offset;
+            replaced.replace_range(rel_start..rel_end, span.new_text);
+        }
+
+        let old_slice = &lines[start_line..end_line];
+        let new_lines: Vec<String> = replaced.lines().map(str::to_owned).collect();
+
+        let prefix = old_slice
+            .iter()
+            .zip(new_lines.iter())
+            .take_while(|(old, new)| old.text == new.as_str())
+            .count();
+        let old_rem = old_slice.len() - prefix;
+        let new_rem = new_lines.len() - prefix;
+        let suffix = old_slice[prefix..]
+            .iter()
+            .rev()
+            .zip(new_lines[prefix..].iter().rev())
+            .take(old_rem.min(new_rem))
+            .take_while(|(old, new)| old.text == new.as_str())
+            .count();
+
+        let trimmed_old_start = start_line + prefix;
+        let trimmed_old_end = end_line - suffix;
+        let trimmed_new = new_lines[prefix..(new_lines.len() - suffix)].to_vec();
+
+        if trimmed_old_start == trimmed_old_end && trimmed_new.is_empty() {
+            continue;
+        }
+        changes.push(DiffChange {
+            old_start: trimmed_old_start,
+            old_end: trimmed_old_end,
+            new_lines: trimmed_new,
+        });
+    }
+
+    changes
+}
+
+fn format_unified_hunks(lines: &[LineSpan<'_>], changes: &[DiffChange]) -> String {
+    if changes.is_empty() {
+        return String::new();
+    }
+
+    let mut hunks: Vec<(usize, usize, Vec<&DiffChange>)> = Vec::new();
+    for change in changes {
+        let ctx_start = change.old_start.saturating_sub(DIFF_CONTEXT_LINES);
+        let ctx_end = (change.old_end + DIFF_CONTEXT_LINES).min(lines.len());
+        if let Some(prev) = hunks.last_mut()
+            && ctx_start <= prev.1
+        {
+            prev.1 = prev.1.max(ctx_end);
+            prev.2.push(change);
+        } else {
+            hunks.push((ctx_start, ctx_end, vec![change]));
+        }
+    }
+
+    let mut out = String::new();
+    let mut line_delta: isize = 0;
+
+    for (ctx_start, ctx_end, hunk_changes) in hunks {
+        let old_count = ctx_end - ctx_start;
+        let hunk_deletions: usize = hunk_changes.iter().map(|c| c.old_end - c.old_start).sum();
+        let hunk_additions: usize = hunk_changes.iter().map(|c| c.new_lines.len()).sum();
+        let new_count = old_count - hunk_deletions + hunk_additions;
+
+        let old_start_1 = if old_count == 0 {
+            ctx_start
+        } else {
+            ctx_start + 1
+        };
+        let new_start_0 = ctx_start.saturating_add_signed(line_delta);
+        let new_start_1 = if new_count == 0 {
+            new_start_0
+        } else {
+            new_start_0 + 1
+        };
+
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        _ = write!(
+            out,
+            "@@ -{old_start_1},{old_count} +{new_start_1},{new_count} @@"
+        );
+
+        let mut cursor = ctx_start;
+        for change in hunk_changes {
+            for line in &lines[cursor..change.old_start] {
+                out.push('\n');
+                out.push(' ');
+                out.push_str(line.text);
+            }
+            for line in &lines[change.old_start..change.old_end] {
+                out.push('\n');
+                out.push('-');
+                out.push_str(line.text);
+            }
+            for line in &change.new_lines {
+                out.push('\n');
+                out.push('+');
+                out.push_str(line);
+            }
+            cursor = change.old_end;
+        }
+        for line in &lines[cursor..ctx_end] {
+            out.push('\n');
+            out.push(' ');
+            out.push_str(line.text);
+        }
+
+        line_delta += isize::try_from(hunk_additions).unwrap_or(isize::MAX)
+            - isize::try_from(hunk_deletions).unwrap_or(isize::MAX);
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -755,6 +977,90 @@ mod tests {
         for (label, args) in cases {
             let err = edit.execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_builds_unified_diff_with_separate_and_merged_hunks() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("sample.rs");
+        let mut initial = String::new();
+        for i in 1..=16 {
+            _ = writeln!(initial, "line {i}");
+        }
+        fs::write(&file, &initial).unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        ReadTool
+            .execute(&ctx, json!({ "path": "sample.rs" }))
+            .await
+            .unwrap();
+
+        assert_eq!(EditTool.spec().display_arg.as_deref(), Some("path"));
+
+        // Distant edits (line 2 and line 15) produce two separate hunks with 3 context lines.
+        let separated = EditTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "sample.rs",
+                    "edits": [
+                        { "old_text": "line 2", "new_text": "line 2a\nline 2b" },
+                        { "old_text": "line 15", "new_text": "LINE 15" }
+                    ]
+                }),
+            )
+            .await
+            .unwrap();
+        let sep_display = separated.display.expect("edit should attach ToolDisplay");
+        assert_eq!(sep_display.summary.as_deref(), Some("sample.rs"));
+        assert_eq!(sep_display.preview.as_deref(), Some("+3 -2"));
+        match &sep_display.blocks[0] {
+            DisplayBlock::Diff {
+                path,
+                lang,
+                additions,
+                deletions,
+                content,
+                truncated,
+            } => {
+                assert_eq!(path.as_deref(), Some("sample.rs"));
+                assert_eq!(lang.as_deref(), Some("rs"));
+                assert_eq!(*additions, Some(3));
+                assert_eq!(*deletions, Some(2));
+                assert!(!*truncated);
+                assert_eq!(content.matches("@@ ").count(), 2);
+                assert!(content.contains("@@ -1,5 +1,6 @@\n line 1\n-line 2\n+line 2a\n+line 2b\n line 3\n line 4\n line 5"));
+                assert!(content.contains(
+                    "@@ -12,5 +13,5 @@\n line 12\n line 13\n line 14\n-line 15\n+LINE 15\n line 16"
+                ));
+            }
+            other => panic!("expected Diff block, got {other:?}"),
+        }
+
+        // Nearby edits (line 3 and line 7 in updated file) merge overlapping 3-line context windows.
+        let merged = EditTool
+            .execute(
+                &ctx,
+                json!({
+                    "path": "sample.rs",
+                    "edits": [
+                        { "old_text": "line 3", "new_text": "LINE 3" },
+                        { "old_text": "line 7", "new_text": "LINE 7" }
+                    ]
+                }),
+            )
+            .await
+            .unwrap();
+        let merged_display = merged.display.expect("merged edit should attach display");
+        assert_eq!(merged_display.preview.as_deref(), Some("+2 -2"));
+        match &merged_display.blocks[0] {
+            DisplayBlock::Diff { content, .. } => {
+                assert_eq!(content.matches("@@ ").count(), 1);
+                assert!(content.contains("-line 3\n+LINE 3"));
+                assert!(content.contains("-line 7\n+LINE 7"));
+            }
+            other => panic!("expected Diff block, got {other:?}"),
         }
     }
 }

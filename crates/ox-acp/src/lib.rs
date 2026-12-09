@@ -102,6 +102,7 @@ mod tests {
                 description: "Blocks until cancelled.".into(),
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
+                display_arg: None,
             }
         }
 
