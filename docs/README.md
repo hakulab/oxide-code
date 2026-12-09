@@ -16,42 +16,50 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ## Reference
 
-### Core and CLI
+### Core Reference
 
 | Document                                         | Topic                                                                  |
 | ------------------------------------------------ | ---------------------------------------------------------------------- |
 | [CLI](reference/core/cli.md)                     | Shipped subcommands, flags, and SQLite session storage                 |
-| [Compaction](reference/core/compaction.md)       | Automatic and manual compaction, preservation, and session boundaries  |
 | [Configuration](reference/core/configuration.md) | `config.toml` layering, `package_roots`, providers, and model bindings |
 | [Models](reference/core/models.md)               | Data-driven model catalog TOML schema and tier profiles                |
-| [Performance](reference/performance.md)          | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 | [Sessions](reference/core/sessions.md)           | SQLite session schema, `seq` invariants, and rewind semantics          |
+| [Compaction](reference/core/compaction.md)       | Automatic and manual compaction, preservation, and session boundaries  |
 | [Steering](reference/core/steering.md)           | Mid-stream steering channel, injection points, and persistence         |
 | [System Prompt](reference/core/system-prompt.md) | Named system prompt sections and declarative Markdown overrides        |
 | [Trust](reference/core/trust.md)                 | Project root trust store (`trusted.toml`) and extension gating         |
+| [Performance](reference/core/performance.md)     | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 
-### TUI
+### TUI Reference
 
 | Document                                    | Topic                                                               |
 | ------------------------------------------- | ------------------------------------------------------------------- |
+| [TUI](reference/tui/tui.md)                 | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
 | [Commands](reference/tui/commands.md)       | Built-in TUI slash commands and input triggers                      |
 | [Keybindings](reference/tui/keybindings.md) | Default shortcuts, overlays, fullscreen modes, and `[keybindings]`  |
-| [Statusline](reference/tui/statusline.md)   | Built-in statusline segments and external ANSI command protocol     |
 | [Themes](reference/tui/themes.md)           | Built-in palettes and custom TOML theme file schema                 |
-| [TUI](reference/tui/tui.md)                 | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
+| [Statusline](reference/tui/statusline.md)   | TUI statusline host contract, one-shot command mode, and schema     |
 
-### Extensions and Protocols
+### Extensions
 
-| Document                                                     | Topic                                                              |
-| ------------------------------------------------------------ | ------------------------------------------------------------------ |
-| [ACP](reference/extensions/acp.md)                           | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates   |
-| [Hooks](reference/extensions/hooks.md)                       | Out-of-process command hooks, lifecycle events, and error policy   |
-| [MCP Plugin](reference/extensions/mcp-plugin.md)             | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration |
-| [Memory](reference/extensions/memory.md)                     | Per-project Markdown memory directory and prompt index injection   |
-| [Official Plugins](reference/extensions/official-plugins.md) | Shipped official plugins, auto-enable rules, and configuration     |
-| [Plugin Protocol](reference/extensions/plugin-protocol.md)   | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks            |
-| [Skills](reference/extensions/skills.md)                     | `SKILL.md` discovery roots, frontmatter schema, and `load_skill`   |
-| [Subagents](reference/extensions/subagents.md)               | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`     |
+| Document                                                   | Topic                                                            |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| [Plugin Protocol](reference/extensions/plugin-protocol.md) | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks          |
+| [Hooks](reference/extensions/hooks.md)                     | Out-of-process command hooks, lifecycle events, and error policy |
+| [Skills](reference/extensions/skills.md)                   | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
+| [Subagents](reference/extensions/subagents.md)             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
+| [Memory](reference/extensions/memory.md)                   | Per-project Markdown memory directory and prompt index injection |
+| [ACP](reference/extensions/acp.md)                         | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
+
+### Official Plugins
+
+| Document                                       | Topic                                                                  |
+| ---------------------------------------------- | ---------------------------------------------------------------------- |
+| [Official Plugins](reference/plugins/index.md) | Shipped official plugins, installation, and auto-enable rules          |
+| [Compaction](reference/plugins/compaction.md)  | `ox-plugin-compaction` summarization, file tracking, and prompt config |
+| [MCP](reference/plugins/mcp.md)                | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
+| [Usage Stats](reference/plugins/stats.md)      | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
+| [Statusline](reference/plugins/statusline.md)  | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
 
 ## Architecture
 
@@ -59,7 +67,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | ------------------------------------ | ------------------------------------------------ |
 | [Overview](architecture/overview.md) | Workspace crate layout and dependency boundaries |
 
-## Contributor
+## Contributing
 
 | Document                      | Topic                                                         |
 | ----------------------------- | ------------------------------------------------------------- |

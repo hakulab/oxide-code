@@ -78,7 +78,7 @@ export default defineConfig({
             { slug: 'reference/core/steering' },
             { slug: 'reference/core/system-prompt' },
             { slug: 'reference/core/trust' },
-            { slug: 'reference/performance' },
+            { slug: 'reference/core/performance' },
           ],
         },
 
@@ -97,13 +97,22 @@ export default defineConfig({
           label: 'Extensions',
           items: [
             { slug: 'reference/extensions/plugin-protocol' },
-            { slug: 'reference/extensions/official-plugins' },
-            { slug: 'reference/extensions/mcp-plugin' },
             { slug: 'reference/extensions/hooks' },
             { slug: 'reference/extensions/skills' },
             { slug: 'reference/extensions/subagents' },
             { slug: 'reference/extensions/memory' },
             { slug: 'reference/extensions/acp' },
+          ],
+        },
+
+        {
+          label: 'Official Plugins',
+          items: [
+            { slug: 'reference/plugins' },
+            { slug: 'reference/plugins/compaction' },
+            { slug: 'reference/plugins/mcp' },
+            { slug: 'reference/plugins/stats' },
+            { slug: 'reference/plugins/statusline' },
           ],
         },
 

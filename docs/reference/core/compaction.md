@@ -3,7 +3,7 @@ title: Compaction
 description: Automatic and manual conversation compaction into structured summaries.
 ---
 
-Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping core session state deterministic. `ox-core` manages triggers, cut points, state preservation, and session boundaries, delegating summarization itself to an out-of-process compaction plugin such as [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md).
+Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 
 ## Triggers
 
@@ -26,24 +26,24 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 ## Deterministic Preservation
 
-`ox-core` reconstructs critical session state deterministically alongside the plugin-generated summary:
+Critical session state is reconstructed deterministically alongside the model-generated summary:
 
 - **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, project memory index, and `always` skills current.
 - **Active on-demand skills (`<active-skills>`)**: `ox` collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, reloads their bodies from disk (skipping `always` skills), formats them within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation, and passes the block to the compaction plugin via `active_skills`. Small skills stay intact while oversized skills are truncated with `\n[truncated]`, and skills whose allocated budget falls below `64` characters are recorded as `load_skill("<name>")` pointers. After compaction, `loaded_skills` is reset so `on_files` and `on_tools` skills re-fire when matching activity recurs.
 
 ## Plugin Dispatch and Customization
 
-`ox-core` delegates summarization to the active compaction plugin via [`compaction/compact`](../extensions/plugin-protocol.md#compactioncompact), forwarding the compacted prefix (`messages`), any prior summary (`previous_summary`), workspace `cwd`, configured prompt overrides (`prompt_file` and `prompt_override`), optional user `focus`, `PreCompact` `hook_guidance`, `trigger`, active `model`, and the formatted `<active-skills>` block (`active_skills`). If the plugin returns an unwrapped summary body, `ox-core` wraps it in `<compaction-summary>...</compaction-summary>` before persisting or inserting the summary into active history.
+`ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding the compacted prefix, any prior summary, workspace `cwd`, configured prompt overrides (`[compaction].prompt_file` and `[compaction].prompt`), optional focus and `PreCompact` hook guidance, and the formatted `<active-skills>` block. `ox-core` ensures the `<compaction-summary>` framing is present before persisting or inserting the summary into active history.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 
-Compaction supports three core extension points:
+The official [`ox-plugin-compaction`](../plugins/compaction.md) plugin is auto-enabled when installed and handles tool-output budgeting, file tracking, incremental merge prompts, and prompt resolution.
 
-- **Runtime focus**: `/compact <focus>` forwards user focus instructions to the compaction plugin in `focus`.
-- **Hooks**: `PreCompact` command hooks supply extra compaction guidance in `hook_guidance`. See [Hooks](../extensions/hooks.md).
-- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace the default plugin. See [Plugin Protocol](../extensions/plugin-protocol.md#compactioncompact).
+Additional customization hooks into the same pipeline:
 
-For the shipped official plugin's summarization pipeline, tool-output budgeting, file tracking, prompt resolution, and configuration, see [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) and [Official Plugins](../extensions/official-plugins.md).
+- **Runtime focus**: `/compact <focus>` forwards user focus instructions in `compaction/compact`.
+- **Hooks**: `PreCompact` command hooks can supply extra compaction guidance. See [Hooks](../extensions/hooks.md).
+- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace `ox-plugin-compaction`. See [Plugin Protocol](../extensions/plugin-protocol.md#compactioncompact).
 
 ## Non-Destructive Session History
 

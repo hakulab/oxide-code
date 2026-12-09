@@ -3,14 +3,14 @@ title: Official Plugins
 description: Shipped official plugins, auto-enable rules, and configuration for oxide-code.
 ---
 
-The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol](plugin-protocol.md), while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
+The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol](../extensions/plugin-protocol.md), while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
 
-| Plugin      | Binary / Nix Package                                                      | Capabilities                                                                                                                                       |
-| ----------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Compaction  | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete` (see [Compaction](../core/compaction.md))      |
-| MCP Bridge  | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool prompt sections (see [MCP Plugin](mcp-plugin.md)) |
-| Usage Stats | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                                                          |
-| Statusline  | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio (see [Statusline](../tui/statusline.md))                          |
+| Plugin                      | Binary / Nix Package                                                      | Capabilities                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [Compaction](compaction.md) | [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`      |
+| [MCP Bridge](mcp.md)        | [`ox-plugin-mcp`](../../../plugins/ox-plugin-mcp/README.md)               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool indexes |
+| [Usage Stats](stats.md)     | [`ox-plugin-stats`](../../../plugins/ox-plugin-stats/README.md)           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                |
+| [Statusline](statusline.md) | [`ox-plugin-statusline`](../../../plugins/ox-plugin-statusline/README.md) | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio                         |
 
 ## Installing and Locating Binaries
 
@@ -61,4 +61,4 @@ Supplying an explicit `command` overrides auto-discovery for that plugin verbati
 
 ## Writing Custom Plugins
 
-To build your own plugin in any language, see the [Building Plugins](../../guides/building-plugins.md) guide and the [Plugin Protocol](plugin-protocol.md) reference.
+To build your own plugin in any language, see the [Building Plugins](../../guides/building-plugins.md) guide and the [Plugin Protocol](../extensions/plugin-protocol.md) reference.

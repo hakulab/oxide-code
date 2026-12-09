@@ -62,4 +62,4 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 - [CLI Reference](../reference/core/cli.md): subcommands, flags, and session management.
 - [Commands](../reference/tui/commands.md) and [Keybindings](../reference/tui/keybindings.md): interactive slash commands and shortcuts.
 - [TUI](../reference/tui/tui.md) and [Themes](../reference/tui/themes.md): layout presets, statusline styles, and color palettes.
-- [Official Plugins](../reference/extensions/official-plugins.md): enabling MCP servers, `/stats`, or custom compaction.
+- [Official Plugins](../reference/plugins/index.md): enabling MCP servers, `/stats`, or custom compaction.
