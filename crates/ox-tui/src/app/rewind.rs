@@ -8,7 +8,7 @@ use ox_core::session::is_user_turn;
 use super::{App, AppAction, FullscreenMode, RewindState, message_text};
 
 impl RewindState {
-    pub(super) const fn new(turn_count: usize, prefill: bool, saved_expanded: bool) -> Self {
+    const fn new(turn_count: usize, prefill: bool, saved_expanded: bool) -> Self {
         Self {
             selected_turn: turn_count.saturating_sub(1),
             turn_count,
@@ -19,12 +19,12 @@ impl RewindState {
         }
     }
 
-    pub(super) fn select_prev(&mut self) {
+    fn select_prev(&mut self) {
         self.selected_turn = self.selected_turn.saturating_sub(1);
         self.needs_scroll_to_selected.set(true);
     }
 
-    pub(super) fn select_next(&mut self) {
+    fn select_next(&mut self) {
         let max_turn = self.turn_count.saturating_sub(1);
         self.selected_turn = (self.selected_turn + 1).min(max_turn);
         self.needs_scroll_to_selected.set(true);

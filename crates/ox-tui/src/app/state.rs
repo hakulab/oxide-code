@@ -432,6 +432,7 @@ impl ActivityState {
     }
 
     pub(super) fn set_busy(&mut self, status: AppStatus) {
+        debug_assert!(!matches!(status, AppStatus::Idle));
         if self.turn_started_at.is_none() {
             self.turn_started_at = Some(Instant::now());
             self.spinner_tick = 0;

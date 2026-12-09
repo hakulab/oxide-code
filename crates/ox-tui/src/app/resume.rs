@@ -102,7 +102,7 @@ impl ResumeState {
         }
     }
 
-    pub(super) fn handle_key(
+    fn handle_key(
         &mut self,
         key: KeyEvent,
         cwd: Option<&str>,
@@ -337,11 +337,7 @@ impl ResumeState {
         self.preview_scroll.set(next);
     }
 
-    pub(super) fn refresh_preview(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    fn refresh_preview(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
         let selected_id = self.selected_session(cwd).map(|session| session.id.clone());
 
         if self.preview_session_id == selected_id {
