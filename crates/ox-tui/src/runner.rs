@@ -201,6 +201,12 @@ impl ActiveTurn {
     }
 }
 
+impl Drop for ActiveTurn {
+    fn drop(&mut self) {
+        self.cancel_and_clear();
+    }
+}
+
 struct LoopHandlers<F, R, E, K, W, C> {
     start_turn: F,
     on_rewind: R,
@@ -419,7 +425,6 @@ where
         }
     }
 
-    active_turn.cancel_and_clear();
     Ok(())
 }
 

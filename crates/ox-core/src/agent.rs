@@ -396,6 +396,10 @@ struct LoopState {
 
 impl LoopState {
     async fn run(mut self) {
+        if is_cancelled(self.external_cancel.as_ref()) {
+            return;
+        }
+
         inject_always_active_skills(
             &self.ctx.runtime.skills,
             &mut self.config.system,
@@ -426,6 +430,10 @@ impl LoopState {
     }
 
     async fn step_turn(&mut self) -> StepOutcome {
+        if is_cancelled(self.external_cancel.as_ref()) {
+            return StepOutcome::Aborted;
+        }
+
         maybe_auto_compact(
             &self.ctx,
             &mut self.config,
@@ -481,6 +489,10 @@ impl LoopState {
         }
 
         run_turn_end_hook(&self.ctx, self.turns).await;
+
+        if is_cancelled(self.external_cancel.as_ref()) {
+            return StepOutcome::Aborted;
+        }
 
         if turn.tool_calls.is_empty() {
             return self.finish_no_tools(turn.stop_reason).await;

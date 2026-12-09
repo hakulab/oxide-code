@@ -596,6 +596,28 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
     assert_eq!(wire.recorded_requests().len(), 2);
 }
 
+#[tokio::test]
+async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = scripted_wire(vec![text_turn("should never be requested")]);
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("claude-sonnet-5-5")
+        .build();
+
+    let (_tx, rx) = steering_channel();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+
+    let events: Vec<AgentEvent> = agent
+        .run_with_steering_and_cancel(vec![Message::user("hello")], rx, cancel)
+        .collect()
+        .await;
+
+    assert_eq!(events, []);
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
 struct PreCompletionCase {
     label: &'static str,
     max_turns: Option<usize>,
