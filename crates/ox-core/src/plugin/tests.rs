@@ -162,6 +162,8 @@ async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
 async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     let call_started = Arc::new(Notify::new());
     let call_started_peer = Arc::clone(&call_started);
+    let cancel_seen = Arc::new(Notify::new());
+    let cancel_seen_peer = Arc::clone(&cancel_seen);
 
     let client = ScriptedPlugin::from_peer(
         Value::Null,
@@ -190,6 +192,7 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
             let cancel = peer.read_message().await.unwrap();
             assert_eq!(cancel["method"], CANCEL_REQUEST_METHOD);
             assert_eq!(cancel["params"]["id"], cancel_id);
+            cancel_seen_peer.notify_one();
         },
     )
     .await
@@ -210,6 +213,10 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
         .await
         .expect_err("unbounded tool call should still honor cancellation");
     assert!(matches!(err, PluginError::Cancelled));
+
+    tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
+        .await
+        .expect("peer should receive $/cancelRequest");
 }
 
 #[tokio::test]
