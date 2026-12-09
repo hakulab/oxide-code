@@ -251,7 +251,7 @@ fn append_display_line(buf: &mut String, line_count: &mut usize, truncated: &mut
         *truncated = true;
         return;
     }
-    if buf.is_empty() {
+    if *line_count == 0 {
         if line.len() > MAX_DISPLAY_BYTES {
             let end = line.floor_char_boundary(MAX_DISPLAY_BYTES);
             buf.push_str(&line[..end]);
@@ -472,6 +472,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(past_eof.content, "");
+
+        let leading_blanks = dir.path().join("blanks.rs");
+        fs::write(&leading_blanks, "\n\nfn main() {}\n").unwrap();
+        let blanks_out = tool
+            .execute(&ctx, json!({ "path": "blanks.rs" }))
+            .await
+            .unwrap();
+        assert_eq!(blanks_out.content, "1\t\n2\t\n3\tfn main() {}");
+        let blanks_display = blanks_out.display.expect("blanks read should set display");
+        assert_eq!(
+            blanks_display.blocks,
+            vec![DisplayBlock::Code {
+                lang: Some("rs".into()),
+                title: None,
+                start_line: Some(1),
+                content: "\n\nfn main() {}".into(),
+                truncated: false,
+            }]
+        );
     }
 
     #[tokio::test]

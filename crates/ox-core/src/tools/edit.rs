@@ -468,7 +468,15 @@ fn build_diff_changes(
     for span in spans {
         let first_line = line_index_for_byte(lines, span.start);
         let last_byte = span.end.saturating_sub(1).max(span.start);
-        let last_line_excl = line_index_for_byte(lines, last_byte) + 1;
+        let mut last_line_excl = line_index_for_byte(lines, last_byte) + 1;
+        if last_line_excl < lines.len()
+            && span.end == lines[last_line_excl - 1].byte_end
+            && body[..span.end].ends_with('\n')
+            && !span.new_text.is_empty()
+            && !span.new_text.ends_with('\n')
+        {
+            last_line_excl += 1;
+        }
 
         if let Some(prev) = clusters.last_mut()
             && first_line <= prev.1
@@ -1062,5 +1070,71 @@ mod tests {
             }
             other => panic!("expected Diff block, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn edit_diff_includes_joined_line_when_deleting_trailing_newline() {
+        let dir = tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+
+        let call_file = dir.path().join("call.rs");
+        fs::write(&call_file, "foo(\n    bar);\n").unwrap();
+        ReadTool
+            .execute(&ctx, json!({ "path": "call.rs" }))
+            .await
+            .unwrap();
+
+        let joined_call = EditTool
+            .execute(
+                &ctx,
+                json!({ "path": "call.rs", "old_text": "foo(\n", "new_text": "foo(" }),
+            )
+            .await
+            .unwrap();
+        let display = joined_call
+            .display
+            .expect("line-joining edit should set display");
+        assert_eq!(display.preview.as_deref(), Some("+1 -2"));
+        assert_eq!(
+            display.blocks,
+            vec![DisplayBlock::Diff {
+                path: Some("call.rs".into()),
+                lang: Some("rs".into()),
+                additions: Some(1),
+                deletions: Some(2),
+                content: "@@ -1,2 +1,1 @@\n-foo(\n-    bar);\n+foo(    bar);".into(),
+                truncated: false,
+            }]
+        );
+
+        let lines_file = dir.path().join("lines.txt");
+        fs::write(&lines_file, "a\nb\nc\n").unwrap();
+        ReadTool
+            .execute(&ctx, json!({ "path": "lines.txt" }))
+            .await
+            .unwrap();
+
+        let joined_lines = EditTool
+            .execute(
+                &ctx,
+                json!({ "path": "lines.txt", "old_text": "a\n", "new_text": "X" }),
+            )
+            .await
+            .unwrap();
+        let display = joined_lines
+            .display
+            .expect("line-joining replacement should set display");
+        assert_eq!(display.preview.as_deref(), Some("+1 -2"));
+        assert_eq!(
+            display.blocks,
+            vec![DisplayBlock::Diff {
+                path: Some("lines.txt".into()),
+                lang: Some("txt".into()),
+                additions: Some(1),
+                deletions: Some(2),
+                content: "@@ -1,3 +1,2 @@\n-a\n-b\n+Xb\n c".into(),
+                truncated: false,
+            }]
+        );
     }
 }

@@ -160,39 +160,50 @@ pub enum DisplayBlock {
 /// Normalizes `input` to a single trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar
 /// values.
 ///
-/// Collapses `\r`, `\n`, `\t`, ASCII control characters, and runs of whitespace into single spaces,
-/// appending `"..."` when shortened. Returns `None` if no non-whitespace characters remain.
+/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
+/// shortened. Returns `None` if no non-whitespace characters remain.
 #[must_use]
 pub fn sanitize_single_line(input: &str) -> Option<String> {
     let mut normalized = String::with_capacity(input.len().min(MAX_SUMMARY_CHARS + 3));
-    let mut prev_space = true;
+    let mut char_count = 0usize;
+    let mut pending_space = false;
+    let mut truncated = false;
 
     for ch in input.chars() {
-        if ch.is_ascii_control() || ch.is_whitespace() {
-            if !prev_space {
-                normalized.push(' ');
-                prev_space = true;
+        if ch.is_control() || ch.is_whitespace() {
+            if char_count > 0 {
+                pending_space = true;
             }
-        } else {
-            normalized.push(ch);
-            prev_space = false;
+            continue;
         }
+
+        if pending_space {
+            if char_count >= MAX_SUMMARY_CHARS {
+                truncated = true;
+                break;
+            }
+            normalized.push(' ');
+            char_count += 1;
+            pending_space = false;
+        }
+
+        if char_count >= MAX_SUMMARY_CHARS {
+            truncated = true;
+            break;
+        }
+        normalized.push(ch);
+        char_count += 1;
     }
 
-    if normalized.ends_with(' ') {
-        normalized.pop();
-    }
     if normalized.is_empty() {
         return None;
     }
 
-    if let Some((cut_idx, _)) = normalized.char_indices().nth(MAX_SUMMARY_CHARS) {
+    if truncated {
         let keep = MAX_SUMMARY_CHARS.saturating_sub(3);
-        let prefix_end = normalized
-            .char_indices()
-            .nth(keep)
-            .map_or(cut_idx, |(idx, _)| idx);
-        normalized.truncate(prefix_end);
+        if let Some((prefix_end, _)) = normalized.char_indices().nth(keep) {
+            normalized.truncate(prefix_end);
+        }
         normalized.push_str("...");
     }
 
@@ -215,7 +226,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
             break;
         }
 
-        if out.is_empty() {
+        if lines == 0 {
             if line.len() > max_bytes {
                 let end = line.floor_char_boundary(max_bytes);
                 out.push_str(&line[..end]);
@@ -441,12 +452,13 @@ mod tests {
         assert_eq!(sanitize_single_line(""), None);
         assert_eq!(sanitize_single_line("   \t\r\n\x1b\x00  "), None);
         assert_eq!(
-            sanitize_single_line("  cargo\ttest\r\n--all\x07targets  "),
+            sanitize_single_line("  cargo\ttest\r\n--all\x07\u{009B}targets  "),
             Some("cargo test --all targets".into())
         );
 
         let exact = "a".repeat(MAX_SUMMARY_CHARS);
-        assert_eq!(sanitize_single_line(&exact), Some(exact));
+        assert_eq!(sanitize_single_line(&exact), Some(exact.clone()));
+        assert_eq!(sanitize_single_line(&format!("{exact}   ")), Some(exact));
 
         let multibyte = "🦀".repeat(MAX_SUMMARY_CHARS + 5);
         let clamped = sanitize_single_line(&multibyte).unwrap();
@@ -461,6 +473,10 @@ mod tests {
         assert_eq!(
             truncate_display_text("a\r\nb\r\n", 10, 100),
             ("a\nb".into(), false)
+        );
+        assert_eq!(
+            truncate_display_text("\n\nthird\n", 10, 100),
+            ("\n\nthird".into(), false)
         );
         assert_eq!(
             truncate_display_text("one\r\ntwo\r\nthree", 2, 100),

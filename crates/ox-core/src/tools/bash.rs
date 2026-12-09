@@ -1142,6 +1142,27 @@ mod tests {
 
         assert!(full.len() > MAX_OUTPUT_BYTES);
         assert!(full.ends_with(&format!("{sentinel}\n")));
+
+        let display = out.display.expect("spilled stdout should set display");
+        assert!(matches!(
+            &display.blocks[0],
+            DisplayBlock::Text {
+                title: None,
+                is_error: false,
+                truncated: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            display.blocks[1],
+            DisplayBlock::Fields {
+                title: None,
+                fields: vec![DisplayField {
+                    key: "stdout log".into(),
+                    value: spill_path.display().to_string(),
+                }],
+            }
+        );
     }
 
     #[tokio::test]
@@ -1184,17 +1205,36 @@ mod tests {
             .await
             .unwrap();
 
-        if let Some(spill_path) = extract_spill_path(&out.content) {
-            assert!(spill_path.exists());
-            _ = fs::remove_file(spill_path);
-        } else {
-            panic!("expected spill path in truncated stderr output");
-        }
+        let spill_path = extract_spill_path(&out.content)
+            .expect("expected spill path in truncated stderr output");
+        assert!(spill_path.exists());
+        _ = fs::remove_file(&spill_path);
 
         assert!(out.is_error);
         assert!(out.content.contains("... [stderr truncated]\n"));
         assert!(out.content.contains(sentinel));
         assert!(out.content.ends_with("[exit status: 1]"));
+
+        let display = out.display.expect("spilled stderr should set display");
+        assert!(matches!(
+            &display.blocks[0],
+            DisplayBlock::Text {
+                title: Some(title),
+                is_error: true,
+                truncated: true,
+                ..
+            } if title == "stderr"
+        ));
+        assert_eq!(
+            display.blocks[1],
+            DisplayBlock::Fields {
+                title: None,
+                fields: vec![DisplayField {
+                    key: "stderr log".into(),
+                    value: spill_path.display().to_string(),
+                }],
+            }
+        );
     }
 
     #[tokio::test]

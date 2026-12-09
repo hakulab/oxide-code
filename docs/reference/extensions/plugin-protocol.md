@@ -133,7 +133,7 @@ Response:
     "is_error": false,
     "display": {
       "summary": "src/lib.rs",
-      "preview": "2 lines",
+      "preview": "1 line",
       "blocks": [
         {
           "type": "code",
