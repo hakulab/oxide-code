@@ -36,7 +36,16 @@ Sent immediately after spawning the plugin. The `config` field carries the plugi
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"config":{"mode":"strict"},"state_db_path":"/home/user/.local/state/ox/state.db"}}
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocol_version": 1,
+    "config": { "mode": "strict" },
+    "state_db_path": "/home/user/.local/state/ox/state.db"
+  }
+}
 ```
 
 Response:
@@ -49,20 +58,40 @@ Response:
     "name": "example",
     "version": "0.1.0",
     "tools": [
-      {"name": "example_tool", "description": "Run an example action", "input_schema": {"type": "object"}, "deferred": false}
+      {
+        "name": "example_tool",
+        "description": "Run an example action",
+        "input_schema": { "type": "object" },
+        "deferred": false
+      }
     ],
     "commands": [
-      {"name": "example", "description": "Run example command", "default_keybinding": "ctrl+e"}
+      {
+        "name": "example",
+        "description": "Run example command",
+        "default_keybinding": "ctrl+e"
+      }
     ],
     "hooks": [
-      {"event": "PreToolUse", "matcher": "bash", "on_error": "allow"}
+      {
+        "event": "PreToolUse",
+        "matcher": "bash",
+        "on_error": "allow"
+      }
     ],
     "prompt_sections": [
-      {"name": "example_guidelines", "content": "Follow example plugin conventions."}
+      {
+        "name": "example_guidelines",
+        "content": "Follow example plugin conventions."
+      }
     ],
     "attachment_converters": ["application/pdf", "video/*"],
     "hints": [
-      {"id": "example_tip", "text": "Run /example for quick actions", "priority": 10}
+      {
+        "id": "example_tip",
+        "text": "Run /example for quick actions",
+        "priority": 10
+      }
     ],
     "compaction": true
   }
@@ -78,7 +107,15 @@ Invokes a tool declared in the plugin manifest.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":2,"method":"tool/call","params":{"name":"example_tool","arguments":{"key":"value"}}}
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tool/call",
+  "params": {
+    "name": "example_tool",
+    "arguments": { "key": "value" }
+  }
+}
 ```
 
 Response:
@@ -124,13 +161,36 @@ Invokes a plugin slash command with a raw argument string and runtime `context` 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"stats","args":"week","context":{"state_db_path":"/home/user/.local/state/ox/state.db","session_id":"session-1","cwd":"/workspace","model":"claude-sonnet-5-5","provider":"anthropic"}}}
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "command/invoke",
+  "params": {
+    "name": "stats",
+    "args": "week",
+    "context": {
+      "state_db_path": "/home/user/.local/state/ox/state.db",
+      "session_id": "session-1",
+      "cwd": "/workspace",
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic"
+    }
+  }
+}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":4,"result":{"content":"## Weekly Usage\n...","description":"Weekly usage summary","mode":"markdown"}}
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "content": "## Weekly Usage\n...",
+    "description": "Weekly usage summary",
+    "mode": "markdown"
+  }
+}
 ```
 
 `mode` is optional and controls how the host handles `content`:
@@ -146,13 +206,33 @@ Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":6,"method":"hook/invoke","params":{"event":"PreToolUse","cwd":"/workspace","tool_name":"bash","tool_input":{"command":"ls"}}}
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "hook/invoke",
+  "params": {
+    "event": "PreToolUse",
+    "cwd": "/workspace",
+    "tool_name": "bash",
+    "tool_input": { "command": "ls" }
+  }
+}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":6,"result":{"block":false,"systemMessage":"checked","hookSpecificOutput":{"updatedInput":{"command":"ls -la"}}}}
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "result": {
+    "block": false,
+    "systemMessage": "checked",
+    "hookSpecificOutput": {
+      "updatedInput": { "command": "ls -la" }
+    }
+  }
+}
 ```
 
 ### `prompt/sections`
@@ -168,7 +248,18 @@ Request:
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":7,"result":{"sections":[{"name":"example_guidelines","content":"Dynamic guidance."}]}}
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "sections": [
+      {
+        "name": "example_guidelines",
+        "content": "Dynamic guidance."
+      }
+    ]
+  }
+}
 ```
 
 ### `attachment/convert`
@@ -220,7 +311,12 @@ Request:
   "method": "compaction/compact",
   "params": {
     "messages": [
-      { "role": "user", "content": [{ "type": "text", "text": "Fix the failing parser test." }] }
+      {
+        "role": "user",
+        "content": [
+          { "type": "text", "text": "Fix the failing parser test." }
+        ]
+      }
     ],
     "previous_summary": "Optional prior summary for incremental compaction",
     "focus": "Preserve file paths and error messages",
