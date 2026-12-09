@@ -44,6 +44,7 @@ NumPy
 openpty
 osascript
 oxalica
+pgid
 pkexec
 pkgs
 pname
@@ -62,7 +63,11 @@ rustix
 rustls
 serde
 shfmt
+SIGABRT
+SIGALRM
+SIGSEGV
 smawk
+SRCH
 ssize
 stdenv
 substituters
