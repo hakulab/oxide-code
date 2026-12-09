@@ -5,7 +5,7 @@ use ratatui::text::Line;
 use super::cache::complete_blocks_len;
 use super::{
     CodeBlockSnippet, MarkdownCache, THEMATIC_BREAK_RULE, extract_code_blocks, render_markdown,
-    render_markdown_incremental,
+    render_markdown_incremental, render_markdown_with_width,
 };
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
@@ -90,6 +90,20 @@ fn render_markdown_styles_blockquotes_and_thematic_breaks() {
     for line in &lines[3..6] {
         assert_eq!(line.spans[0].content, THEMATIC_BREAK_RULE);
         assert_eq!(line.spans[0].style, theme.markdown.rule);
+    }
+}
+
+#[test]
+fn render_markdown_clamps_thematic_break_width_without_wrapping_below_12_cols() {
+    let theme = Theme::default();
+    for (viewport, expected_chars) in [(0_u16, 1), (1, 1), (5, 5), (11, 11), (12, 12), (80, 60)] {
+        let lines = render_markdown_with_width("---", None, &theme, Some(viewport));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].spans[0].content,
+            "─".repeat(expected_chars),
+            "viewport width {viewport}"
+        );
     }
 }
 

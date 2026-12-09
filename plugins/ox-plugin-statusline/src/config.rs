@@ -120,8 +120,8 @@ pub enum StatusSegmentRef<'a> {
 /// Built-in or command-backed segment rendered in segment mode.
 ///
 /// Accepts bare string names (`"model"`, `"context"`, `"expanded"`, `"status"`), command objects
-/// (`{ "command": ["..."] }`), or styled objects (`{ "segment": "model", "fg": "...", "bg": "..." }`
-/// and `{ "command": ["..."], "fg": "...", "bg": "..." }`).
+/// (`{ "command": ["..."] }`), or configured objects (`{ "segment": "model", "fg": "...", "bg": "...", "priority": 100 }`
+/// and `{ "command": ["..."], "fg": "...", "bg": "...", "priority": 80 }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusSegment {
     /// Active model identifier.
@@ -134,38 +134,46 @@ pub enum StatusSegment {
     Status,
     /// Output of an external command rendered as a single segment.
     Command(Vec<String>),
-    /// Built-in or command segment paired with per-segment style overrides.
+    /// Built-in or command segment paired with per-segment style or priority overrides.
     Styled {
         /// Underlying segment kind.
         segment: StatusSegmentKind,
         /// Per-segment foreground, background, and modifier overrides.
         style: SegmentStyle,
+        /// Optional layout priority override (higher values survive narrower widths longer).
+        priority: Option<i32>,
     },
 }
 
 impl StatusSegment {
-    /// Attaches per-segment style overrides, returning the unstyled variant when `style` is empty.
+    /// Attaches per-segment style overrides, preserving any priority override and returning the
+    /// bare variant when both `style` and `priority` are unset.
     #[must_use]
     pub fn with_style(self, style: SegmentStyle) -> Self {
-        let kind = match self {
-            Self::Model => StatusSegmentKind::Model,
-            Self::Context => StatusSegmentKind::Context,
-            Self::Expanded => StatusSegmentKind::Expanded,
-            Self::Status => StatusSegmentKind::Status,
-            Self::Command(cmd) => StatusSegmentKind::Command(cmd),
-            Self::Styled { segment, .. } => segment,
-        };
-        if style.is_empty() {
+        let (kind, _, priority) = self.into_parts();
+        if style.is_empty() && priority.is_none() {
             Self::from_kind(kind)
         } else {
             Self::Styled {
                 segment: kind,
                 style,
+                priority,
             }
         }
     }
 
-    /// Returns a borrowed view of the underlying segment kind without style overrides.
+    /// Attaches an explicit layout priority override, preserving any style overrides.
+    #[must_use]
+    pub fn with_priority(self, priority: i32) -> Self {
+        let (kind, style, _) = self.into_parts();
+        Self::Styled {
+            segment: kind,
+            style,
+            priority: Some(priority),
+        }
+    }
+
+    /// Returns a borrowed view of the underlying segment kind without style or priority overrides.
     pub fn kind_ref(&self) -> StatusSegmentRef<'_> {
         match self {
             Self::Model
@@ -199,9 +207,35 @@ impl StatusSegment {
     /// Returns the per-segment style overrides, if any.
     pub const fn style(&self) -> Option<&SegmentStyle> {
         match self {
-            Self::Styled { style, .. } => Some(style),
+            Self::Styled { style, .. } if !style.is_empty() => Some(style),
+            Self::Model
+            | Self::Context
+            | Self::Expanded
+            | Self::Status
+            | Self::Command(_)
+            | Self::Styled { .. } => None,
+        }
+    }
+
+    /// Returns the explicit layout priority override, if configured.
+    pub const fn priority(&self) -> Option<i32> {
+        match self {
+            Self::Styled { priority, .. } => *priority,
             Self::Model | Self::Context | Self::Expanded | Self::Status | Self::Command(_) => None,
         }
+    }
+
+    /// Returns the effective layout priority, falling back to the segment kind's default.
+    ///
+    /// Higher values are kept longer and hidden last when horizontal space is tight.
+    pub fn effective_priority(&self) -> i32 {
+        self.priority().unwrap_or(match self.kind_ref() {
+            StatusSegmentRef::Model => 100,
+            StatusSegmentRef::Status => 60,
+            StatusSegmentRef::Context => 50,
+            StatusSegmentRef::Command(_) => 40,
+            StatusSegmentRef::Expanded => 10,
+        })
     }
 
     /// Returns the command argv if this segment is command-backed.
@@ -212,6 +246,25 @@ impl StatusSegment {
             | StatusSegmentRef::Context
             | StatusSegmentRef::Expanded
             | StatusSegmentRef::Status => None,
+        }
+    }
+
+    fn into_parts(self) -> (StatusSegmentKind, SegmentStyle, Option<i32>) {
+        match self {
+            Self::Model => (StatusSegmentKind::Model, SegmentStyle::default(), None),
+            Self::Context => (StatusSegmentKind::Context, SegmentStyle::default(), None),
+            Self::Expanded => (StatusSegmentKind::Expanded, SegmentStyle::default(), None),
+            Self::Status => (StatusSegmentKind::Status, SegmentStyle::default(), None),
+            Self::Command(cmd) => (
+                StatusSegmentKind::Command(cmd),
+                SegmentStyle::default(),
+                None,
+            ),
+            Self::Styled {
+                segment,
+                style,
+                priority,
+            } => (segment, style, priority),
         }
     }
 
@@ -242,10 +295,15 @@ impl Serialize for StatusSegment {
                 dim: None,
                 italic: None,
                 underlined: None,
+                priority: None,
             }
             .serialize(serializer),
-            Self::Styled { segment, style } => {
-                if style.is_empty() {
+            Self::Styled {
+                segment,
+                style,
+                priority,
+            } => {
+                if style.is_empty() && priority.is_none() {
                     return Self::from_kind(segment.clone()).serialize(serializer);
                 }
                 let (builtin, command) = match segment {
@@ -264,6 +322,7 @@ impl Serialize for StatusSegment {
                     dim: style.dim,
                     italic: style.italic,
                     underlined: style.underlined,
+                    priority: *priority,
                 }
                 .serialize(serializer)
             }
@@ -314,7 +373,11 @@ impl<'de> Deserialize<'de> for StatusSegment {
                     italic: table.italic,
                     underlined: table.underlined,
                 };
-                Ok(StatusSegment::from_kind(kind).with_style(style))
+                let seg = StatusSegment::from_kind(kind).with_style(style);
+                Ok(match table.priority {
+                    Some(priority) => seg.with_priority(priority),
+                    None => seg,
+                })
             }
         }
 
@@ -361,6 +424,8 @@ struct StatusSegmentTable {
     italic: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     underlined: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<i32>,
 }
 
 /// Configuration for the statusline plugin renderer.
@@ -466,6 +531,7 @@ mod tests {
                         italic: Some(true),
                         underlined: None,
                     },
+                    priority: None,
                 },
                 StatusSegment::Context,
                 StatusSegment::Styled {
@@ -482,6 +548,7 @@ mod tests {
                         italic: None,
                         underlined: Some(true),
                     },
+                    priority: None,
                 },
             ]
         );
@@ -497,6 +564,80 @@ mod tests {
         );
 
         let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
+        let reparsed: StatusLineConfig =
+            serde_json::from_value(serialized).expect("reparse statusline config");
+        assert_eq!(reparsed, cfg);
+    }
+
+    #[test]
+    fn status_segment_roundtrips_priority_and_serializes_bare_when_unset() {
+        let raw = json!({
+            "left": [
+                { "segment": "model", "priority": 120 },
+                { "segment": "context" },
+                { "command": ["git", "branch"], "priority": -5, "fg": "green" },
+                { "command": ["hostname"] },
+            ],
+            "right": [
+                { "segment": "expanded", "priority": 90 },
+                "status",
+            ],
+        });
+        let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse statusline config");
+
+        assert_eq!(cfg.left[0].priority(), Some(120));
+        assert_eq!(cfg.left[0].effective_priority(), 120);
+        assert_eq!(cfg.left[0].style(), None);
+        assert_eq!(cfg.left[1], StatusSegment::Context);
+        assert_eq!(cfg.left[1].priority(), None);
+        assert_eq!(cfg.left[1].effective_priority(), 50);
+        assert_eq!(cfg.left[2].priority(), Some(-5));
+        assert_eq!(cfg.left[2].effective_priority(), -5);
+        assert!(cfg.left[2].style().is_some());
+        assert_eq!(cfg.left[3].priority(), None);
+        assert_eq!(cfg.left[3].effective_priority(), 40);
+        assert_eq!(cfg.right[0].priority(), Some(90));
+        assert_eq!(cfg.right[0].effective_priority(), 90);
+        assert_eq!(cfg.right[1].priority(), None);
+        assert_eq!(cfg.right[1].effective_priority(), 60);
+
+        assert_eq!(StatusSegment::Model.effective_priority(), 100);
+        assert_eq!(StatusSegment::Status.effective_priority(), 60);
+        assert_eq!(StatusSegment::Context.effective_priority(), 50);
+        assert_eq!(
+            StatusSegment::Command(vec!["echo".into()]).effective_priority(),
+            40
+        );
+        assert_eq!(StatusSegment::Expanded.effective_priority(), 10);
+
+        let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
+        assert_eq!(
+            serialized["left"],
+            json!([
+                { "segment": "model", "priority": 120 },
+                "context",
+                { "command": ["git", "branch"], "fg": "green", "priority": -5 },
+                { "command": ["hostname"] },
+            ])
+        );
+        assert_eq!(
+            serialized["right"],
+            json!([
+                { "segment": "expanded", "priority": 90 },
+                "status",
+            ])
+        );
+
+        let bare_styled = StatusSegment::Styled {
+            segment: StatusSegmentKind::Model,
+            style: SegmentStyle::default(),
+            priority: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&bare_styled).expect("serialize bare styled"),
+            json!("model")
+        );
+
         let reparsed: StatusLineConfig =
             serde_json::from_value(serialized).expect("reparse statusline config");
         assert_eq!(reparsed, cfg);

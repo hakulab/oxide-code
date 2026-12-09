@@ -3,8 +3,7 @@
 use super::plain::{RenderedSegment, SegmentRenderCtx, render_segment};
 use super::{
     FitBudget, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
-    fit_status_segments, pad_to_width, render_label_spans, segment_can_truncate,
-    segment_drop_priority,
+    fit_status_segments, pad_to_width, render_label_spans,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
 use crate::config::{StatusLineConfig, StatusSegment};
@@ -65,8 +64,7 @@ fn collect_powerline_slots(
             Some(SegmentSlot {
                 label,
                 overhead: 3,
-                can_truncate: segment_can_truncate(segment),
-                drop_priority: segment_drop_priority(segment),
+                priority: segment.effective_priority(),
                 payload,
             })
         })
