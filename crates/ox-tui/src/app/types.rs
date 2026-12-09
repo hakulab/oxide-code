@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use ox_core::agent::SteeringMode;
 use ox_core::message::ContentBlock;
 use ox_core::session::SessionSummary;
+use ox_core::tools::ToolDisplay;
 
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
@@ -47,8 +48,12 @@ pub enum TranscriptEntry {
         name: String,
         /// Serialized tool arguments shown when expanded.
         arguments: String,
+        /// Optional single-line header summary from tool invocation.
+        summary: Option<String>,
         /// Current execution status.
         status: ToolCallStatus,
+        /// Optional structured presentation payload returned by the tool.
+        display: Option<ToolDisplay>,
     },
     /// Informational notice or error from the harness.
     System(String),

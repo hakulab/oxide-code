@@ -1,0 +1,35 @@
+---
+source: crates/ox-tui/src/render/ui/tests/tool_call.rs
+expression: "render_snapshot_matrix([(\"narrow_collapsed_36\", narrow_collapsed),\n(\"narrow_expanded_36\", narrow_expanded),])"
+---
+=== narrow_collapsed_36 ===
+▸  ✓ patch crates/ox-tui/src…  +4 -2
+
+
+
+
+Tip: Press Ctrl+O to expand or
+collapse tool output  (Esc to dismi…
+────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────
+
+=== narrow_expanded_36 ===
+▾  ✓ patch crates/ox-tui/src/render…
+  │ crates/ox-tui/src/render/ui/tool
+  │ _call.rs +4 -2
+  │ @@ -1,2 +1,2 @@
+  │ -old line that wraps cleanly
+  │ inside gutter
+  │ +new line that wraps cleanly
+  │ inside gutter
+  │ … (truncated)
+
+
+
+
+Tip: Press Ctrl+O to expand or
+collapse tool output  (Esc to dismi…
+────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────
