@@ -95,7 +95,9 @@ jobs:
         run: |
           bins=(ox)
           while IFS= read -r dir; do
-            [[ -d "$dir" ]] && bins+=("$(basename "$dir")")
+            if [[ -d "$dir" ]]; then
+              bins+=("$(basename "$dir")")
+            fi
           done < <(printf '%s\n' plugins/ox-plugin-* | LC_ALL=C sort)
           IFS=,
           printf 'list=%s\n' "${bins[*]}" >> "$GITHUB_OUTPUT"

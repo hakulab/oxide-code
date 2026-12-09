@@ -46,7 +46,7 @@ self: {
             lib.mkOption {
               type = lib.types.bool;
               default = true;
-              description = "Whether to install the official `${plugin.package}` plugin (${plugin.description}).";
+              description = "Whether to install `${plugin.package}`: ${plugin.description}.";
             }
           ) officialPlugins;
 
