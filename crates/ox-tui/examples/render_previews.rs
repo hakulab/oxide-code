@@ -1,5 +1,8 @@
 //! Deterministic intermediate SVG exporter for all `ox-tui` static WebP previews and hero demo.
 
+#[path = "../tests/common/cursor_backend.rs"]
+mod cursor_backend;
+
 #[path = "../tests/common/demo_frames.rs"]
 mod demo_frames;
 

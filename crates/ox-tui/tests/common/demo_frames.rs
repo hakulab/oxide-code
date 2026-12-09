@@ -11,10 +11,10 @@ use ox_tui::{
 };
 use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+use crate::cursor_backend::CursorTrackingBackend;
 use crate::preview_scenes::mocha_canvas;
 use crate::statusline_helper::StatuslineHelper;
 
@@ -88,7 +88,7 @@ impl FrameRecorder {
         self.statusline.populate(app, COLS);
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
-        let backend = TestBackend::new(COLS, ROWS);
+        let backend = CursorTrackingBackend::new(COLS, ROWS);
         let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
         _ = terminal
             .draw(|frame| render(app, frame))
@@ -97,6 +97,7 @@ impl FrameRecorder {
         let options = SvgOptions {
             title: "ox - oxide-code".to_owned(),
             canvas: mocha_canvas(),
+            cursor: terminal.backend().visible_cursor(),
         };
         let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");

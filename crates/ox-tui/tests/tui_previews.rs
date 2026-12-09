@@ -1,5 +1,8 @@
 //! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews and hero demo.
 
+#[path = "common/cursor_backend.rs"]
+mod cursor_backend;
+
 #[path = "common/demo_frames.rs"]
 mod demo_frames;
 
