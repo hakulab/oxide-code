@@ -14,6 +14,7 @@ mod layout;
 mod mouse;
 mod narrow;
 mod overlays;
+mod tool_call;
 mod transcript;
 
 fn render_frame(app: &App, width: u16, height: u16) -> (Buffer, Position) {

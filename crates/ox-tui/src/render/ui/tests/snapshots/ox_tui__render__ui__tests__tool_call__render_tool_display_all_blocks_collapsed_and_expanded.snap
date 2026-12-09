@@ -1,0 +1,59 @@
+---
+source: crates/ox-tui/src/render/ui/tests/tool_call.rs
+expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", expanded),])"
+---
+=== collapsed ===
+▸  ✓ inspect src/lib.rs  2 lines
+
+▸  ✓ patch src/lib.rs  +1 -1
+
+▸  ✓ analyze workspace  3 blocks
+
+
+
+
+
+Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
+────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────
+
+=== expanded ===
+▾  ✓ inspect src/lib.rs
+  │ snippet  rs
+  │  9 // compute
+  │ 10 fn add(a: i32) -> i32 { a + 1 }
+  │ … (truncated)
+
+▾  ✓ patch src/lib.rs
+  │ src/lib.rs +1 -1
+  │ --- a/src/lib.rs
+  │ +++ b/src/lib.rs
+  │ @@ -9,3 +9,3 @@
+  │  fn add(a: i32) -> i32 {
+  │ -    a + 1
+  │ +    a + 2
+  │  }
+
+▾  ✓ analyze workspace
+  │ notes
+  │ • Checked ox-tui rendering
+  │ • All good
+  │
+  │ summary
+  │ files   : 12
+  │ duration: 140ms
+  │
+  │ stderr
+  │ warning: unused cache
+  │ … (truncated)
+
+
+
+
+
+
+Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
+────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────

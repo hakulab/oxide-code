@@ -5,8 +5,8 @@ expression: "render_snapshot(&app, 30, 16)"
 ox · claude-sonnet-5-5-202612…
 ❯ run checks
 
-▸  ⣾
-very_long_diagnostic_tool_name
+▸  ⣾ very_long_diagnostic_too…
+
 
 
 

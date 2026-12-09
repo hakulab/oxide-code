@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
+use ox_core::tools::{DisplayBlock, ToolDisplay};
 use ox_tui::{
     ActiveTrigger, App, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
     resolve_tui_config,
@@ -225,82 +226,131 @@ fn record_scene_3_skill_and_tools(
     ));
     recorder.capture_animated(app, 720, elapsed_ms);
 
-    // Auto-load the `rust` skill before inspecting the Rust source file.
+    for call in scene_3_tool_calls() {
+        record_demo_tool_call(app, recorder, elapsed_ms, call);
+    }
+}
+
+fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
+    [
+        DemoToolCall {
+            id: "call_1",
+            name: "load_skill",
+            arguments: json!({ "name": "rust" }),
+            summary: "rust",
+            content: r#"<skill name="rust">Rust style, error handling, and cargo test rules loaded.</skill>"#,
+            display: ToolDisplay::default()
+                .with_summary("rust")
+                .with_preview("loaded")
+                .with_block(DisplayBlock::Markdown {
+                    title: Some("skill: rust".to_owned()),
+                    content: "Rust style, error handling, and cargo test rules loaded.".to_owned(),
+                    truncated: false,
+                }),
+            running_ms: 960,
+            result_ms: 360,
+        },
+        DemoToolCall {
+            id: "call_2",
+            name: "read",
+            arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+            summary: "crates/ox-core/src/plugin.rs",
+            content: "84: let resp = transport.request(req).await?;",
+            display: ToolDisplay::default()
+                .with_summary("crates/ox-core/src/plugin.rs")
+                .with_preview("128 lines")
+                .with_block(DisplayBlock::Code {
+                    lang: Some("rs".to_owned()),
+                    title: None,
+                    start_line: Some(84),
+                    content: "let resp = transport.request(req).await?;".to_owned(),
+                    truncated: false,
+                }),
+            running_ms: 960,
+            result_ms: 480,
+        },
+        DemoToolCall {
+            id: "call_3",
+            name: "edit",
+            arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+            summary: "crates/ox-core/src/plugin.rs",
+            content: "Updated crates/ox-core/src/plugin.rs (+12 -3)",
+            display: ToolDisplay::default()
+                .with_summary("crates/ox-core/src/plugin.rs")
+                .with_preview("+12 -3")
+                .with_block(DisplayBlock::Diff {
+                    path: Some("crates/ox-core/src/plugin.rs".to_owned()),
+                    lang: Some("rs".to_owned()),
+                    additions: Some(12),
+                    deletions: Some(3),
+                    content: indoc! {"
+                        @@ -82,3 +82,5 @@
+                        -let resp = transport.request(req).await?;
+                        +let resp = tokio::time::timeout(self.timeout, transport.request(req))
+                        +    .await
+                        +    .map_err(|_| PluginError::Timeout(self.timeout))??;
+                    "}
+                    .to_owned(),
+                    truncated: false,
+                }),
+            running_ms: 1080,
+            result_ms: 480,
+        },
+        DemoToolCall {
+            id: "call_4",
+            name: "bash",
+            arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
+            summary: "cargo test -p ox-core plugin::timeout",
+            content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed",
+            display: ToolDisplay::default()
+                .with_summary("cargo test -p ox-core plugin::timeout")
+                .with_preview("exit 0")
+                .with_block(DisplayBlock::Text {
+                    title: Some("stdout".to_owned()),
+                    content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
+                        .to_owned(),
+                    is_error: false,
+                    truncated: false,
+                }),
+            running_ms: 1440,
+            result_ms: 1200,
+        },
+    ]
+}
+
+struct DemoToolCall<'a> {
+    id: &'a str,
+    name: &'a str,
+    arguments: serde_json::Value,
+    summary: &'a str,
+    content: &'a str,
+    display: ToolDisplay,
+    running_ms: u32,
+    result_ms: u32,
+}
+
+fn record_demo_tool_call(
+    app: &mut App,
+    recorder: &mut FrameRecorder,
+    elapsed_ms: &mut u32,
+    call: DemoToolCall<'_>,
+) {
     app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_1".to_owned(),
-        name: "load_skill".to_owned(),
-        arguments: json!({ "name": "rust" }),
-        summary: None,
+        id: call.id.to_owned(),
+        name: call.name.to_owned(),
+        arguments: call.arguments,
+        summary: Some(call.summary.to_owned()),
     });
-    recorder.capture_animated(app, 960, elapsed_ms);
+    recorder.capture_animated(app, call.running_ms, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "call_1".to_owned(),
-        name: "load_skill".to_owned(),
-        content:
-            r#"<skill name="rust">Rust style, error handling, and cargo test rules loaded.</skill>"#
-                .to_owned(),
+        call_id: call.id.to_owned(),
+        name: call.name.to_owned(),
+        content: call.content.to_owned(),
         is_error: false,
-        display: None,
+        display: Some(call.display),
     });
-    recorder.capture_animated(app, 360, elapsed_ms);
-
-    // Read `crates/ox-core/src/plugin.rs`.
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_2".to_owned(),
-        name: "read".to_owned(),
-        arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
-        summary: None,
-    });
-    recorder.capture_animated(app, 960, elapsed_ms);
-
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "call_2".to_owned(),
-        name: "read".to_owned(),
-        content: "84: let resp = transport.request(req).await?;".to_owned(),
-        is_error: false,
-        display: None,
-    });
-    recorder.capture_animated(app, 480, elapsed_ms);
-
-    // Edit `crates/ox-core/src/plugin.rs` to add timeout handling.
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_3".to_owned(),
-        name: "edit".to_owned(),
-        arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
-        summary: None,
-    });
-    recorder.capture_animated(app, 1080, elapsed_ms);
-
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "call_3".to_owned(),
-        name: "edit".to_owned(),
-        content: "Updated crates/ox-core/src/plugin.rs (+12 -3)".to_owned(),
-        is_error: false,
-        display: None,
-    });
-    recorder.capture_animated(app, 480, elapsed_ms);
-
-    // Run the targeted `cargo test` check.
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_4".to_owned(),
-        name: "bash".to_owned(),
-        arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
-        summary: None,
-    });
-    recorder.capture_animated(app, 1440, elapsed_ms);
-
-    // Hold on the passing test output.
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "call_4".to_owned(),
-        name: "bash".to_owned(),
-        content:
-            "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
-                .to_owned(),
-        is_error: false,
-        display: None,
-    });
-    recorder.capture_animated(app, 1200, elapsed_ms);
+    recorder.capture_animated(app, call.result_ms, elapsed_ms);
 }
 
 fn record_scene_4_summary_and_command(

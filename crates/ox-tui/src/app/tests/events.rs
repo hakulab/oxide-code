@@ -3,6 +3,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
+use ox_core::tools::{DisplayBlock, ToolDisplay};
 
 use super::super::{
     App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
@@ -128,13 +129,17 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
                 id: "c1".into(),
                 name: "read".into(),
                 arguments: r#"{"path":"a.txt"}"#.into(),
+                summary: None,
                 status: ToolCallStatus::Ok("contents".into()),
+                display: None,
             },
             TranscriptEntry::ToolCall {
                 id: "orphan".into(),
                 name: "bash".into(),
                 arguments: String::new(),
+                summary: None,
                 status: ToolCallStatus::Error("boom".into()),
+                display: None,
             },
             TranscriptEntry::Assistant("Hello world".into()),
         ]
@@ -309,4 +314,87 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
     app.set_input("/clear".into());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.latest_context_tokens(), 0);
+}
+
+#[test]
+fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
+    let mut app = App::new("gemini-4-hydrogen");
+
+    // 1. ToolCallStart records summary; ToolResult attaches non-empty display while keeping start summary.
+    let display = ToolDisplay::default()
+        .with_preview("42 lines")
+        .with_block(DisplayBlock::Text {
+            title: None,
+            content: "hello".into(),
+            is_error: false,
+            truncated: false,
+        });
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "fetch".into(),
+        arguments: serde_json::json!({"target": "src/lib.rs"}),
+        summary: Some("src/lib.rs".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "fetch".into(),
+        content: "hello".into(),
+        is_error: false,
+        display: Some(display.clone()),
+    });
+
+    // 2. Empty ToolDisplay is normalized to None, preserving start summary.
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "check".into(),
+        arguments: serde_json::json!({"path": "Cargo.toml"}),
+        summary: Some("Cargo.toml".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "check".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: Some(ToolDisplay::default()),
+    });
+
+    // 3. Orphan ToolResult carries non-empty display and None start summary.
+    let orphan_display = ToolDisplay::default().with_summary("orphan.rs");
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "orphan".into(),
+        name: "inspect".into(),
+        content: "failed".into(),
+        is_error: true,
+        display: Some(orphan_display.clone()),
+    });
+
+    assert_eq!(
+        app.entries(),
+        &[
+            TranscriptEntry::ToolCall {
+                id: "c1".into(),
+                name: "fetch".into(),
+                arguments: r#"{"target":"src/lib.rs"}"#.into(),
+                summary: Some("src/lib.rs".into()),
+                status: ToolCallStatus::Ok("hello".into()),
+                display: Some(display),
+            },
+            TranscriptEntry::ToolCall {
+                id: "c2".into(),
+                name: "check".into(),
+                arguments: r#"{"path":"Cargo.toml"}"#.into(),
+                summary: Some("Cargo.toml".into()),
+                status: ToolCallStatus::Ok("ok".into()),
+                display: None,
+            },
+            TranscriptEntry::ToolCall {
+                id: "orphan".into(),
+                name: "inspect".into(),
+                arguments: String::new(),
+                summary: None,
+                status: ToolCallStatus::Error("failed".into()),
+                display: Some(orphan_display),
+            },
+        ]
+    );
 }

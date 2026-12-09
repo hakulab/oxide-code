@@ -5,6 +5,7 @@ mod hint_bar;
 mod input;
 mod overlay;
 mod resume;
+mod tool_call;
 mod transcript;
 
 use std::ops::Range;

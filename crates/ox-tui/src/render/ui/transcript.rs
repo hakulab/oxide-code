@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use crate::app::{App, RewindState, ToolCallStatus, TranscriptEntry};
+use crate::app::{App, RewindState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
@@ -30,14 +30,6 @@ struct LineWrapStyle {
     prefix: Style,
     body: Style,
     width: u16,
-}
-
-#[derive(Clone, Copy)]
-struct ToolBody<'a> {
-    label: &'a str,
-    text: &'a str,
-    body_style: Style,
-    summary_style: Style,
 }
 
 struct RawEntrySpan {
@@ -313,10 +305,19 @@ fn build_transcript_lines(
             TranscriptEntry::ToolCall {
                 name,
                 arguments,
+                summary,
                 status,
+                display,
                 ..
             } => {
-                render_tool_call(&mut lines, name, arguments, status, ctx);
+                let view = super::tool_call::ToolCallView {
+                    name,
+                    arguments,
+                    summary: summary.as_deref(),
+                    status,
+                    display: display.as_ref(),
+                };
+                render_tool_call_entry(&mut lines, view, ctx);
                 if lines.len() > entry_start {
                     raw_spans.push(RawEntrySpan {
                         raw_range: entry_start..lines.len(),
@@ -489,98 +490,22 @@ fn render_assistant_entry(
     ));
 }
 
-fn render_tool_call(
+fn render_tool_call_entry(
     out: &mut Vec<Line<'static>>,
-    name: &str,
-    arguments: &str,
-    status: &ToolCallStatus,
+    view: super::tool_call::ToolCallView<'_>,
     ctx: TranscriptCtx<'_>,
 ) {
-    let glyphs = &ctx.config.glyphs;
-    let theme = ctx.render.theme;
-    let marker = if ctx.render.expanded {
-        glyphs.tool_expanded.as_str()
-    } else {
-        glyphs.tool_collapsed.as_str()
-    };
-    let (icon, header_style, body) = match status {
-        ToolCallStatus::Running => (ctx.running_glyph, theme.tool.running, None),
-        ToolCallStatus::Ok(output) => (
-            glyphs.tool_ok.as_str(),
-            theme.tool.ok,
-            Some(ToolBody {
-                label: "out",
-                text: output.as_str(),
-                body_style: theme.tool.body,
-                summary_style: theme.chrome.muted,
-            }),
-        ),
-        ToolCallStatus::Error(err) => (
-            glyphs.tool_error.as_str(),
-            theme.tool.error,
-            Some(ToolBody {
-                label: "err",
-                text: err.as_str(),
-                body_style: theme.tool.error,
-                summary_style: theme.tool.error,
-            }),
-        ),
-    };
-    let marker_span = Span::styled(format!("{marker}  "), theme.chrome.muted);
-    let title_span = Span::styled(format!("{icon} {name}"), header_style);
-
-    if let Some(body) = body
-        && !ctx.render.expanded
-    {
-        let summary = first_line_preview(body.text);
-        out.push(Line::from(vec![
-            marker_span,
-            title_span,
-            Span::styled(format!("  {summary}"), body.summary_style),
-        ]));
-        return;
-    }
-
-    out.push(Line::from(vec![marker_span, title_span]));
-    if ctx.render.expanded {
-        let prefix = if ctx.ascii { "  | " } else { "  │ " };
-        let body_style = ctx.render.theme.tool.body;
-        if !arguments.is_empty() {
-            push_tool_body(out, prefix, "args", arguments, body_style);
-        }
-        if let Some(body) = body {
-            push_tool_body(out, prefix, body.label, body.text, body.body_style);
-        }
-    }
-}
-
-fn push_tool_body(
-    out: &mut Vec<Line<'static>>,
-    prefix: &'static str,
-    label: &str,
-    text: &str,
-    body_style: Style,
-) {
-    let mut lines = text.split('\n');
-    let first = lines.next().unwrap_or_default();
-    out.push(Line::from(vec![
-        Span::styled(prefix, body_style),
-        Span::styled(format!("{label}: {first}"), body_style),
-    ]));
-    for rest in lines {
-        out.push(Line::from(vec![
-            Span::styled(prefix, body_style),
-            Span::styled(rest.to_owned(), body_style),
-        ]));
-    }
-}
-
-fn first_line_preview(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.is_empty() {
-        return "ok".to_owned();
-    }
-    truncate_preview(line)
+    super::tool_call::render_tool_call(
+        out,
+        view,
+        super::tool_call::ToolCallCtx {
+            render: ctx.render,
+            glyphs: &ctx.config.glyphs,
+            running_glyph: ctx.running_glyph,
+            inner_width: ctx.inner_width,
+            ascii: ctx.ascii,
+        },
+    );
 }
 
 fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {

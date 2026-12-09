@@ -8,7 +8,7 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 
 ▎ reading repo
 
-▸  ⣾ read
+▸  ⣾ read path=Cargo.toml
 
 
 
@@ -26,7 +26,7 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 
 ▎ reading repo
 
-▸  ✓ read  first line
+▸  ✓ read path=Cargo.toml  first line
 
 ▸  ✗ bash  permission denied
 
@@ -52,8 +52,9 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 
 ▎ reading repo
 
-▾  ✓ read
-  │ args: {"path":"Cargo.toml"}
+▾  ✓ read path=Cargo.toml
+  │ path: Cargo.toml
+  │
   │ out: first line
   │ second line
 
@@ -64,7 +65,6 @@ Done
 • item ok
 
 · max turns (2) reached
-
 
 
 

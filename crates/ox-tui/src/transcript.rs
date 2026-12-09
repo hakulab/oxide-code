@@ -335,7 +335,9 @@ mod tests {
                 id: "call_1".into(),
                 name: "bash".into(),
                 arguments: r#"{"cmd":"ls"}"#.into(),
+                summary: None,
                 status: ToolCallStatus::Ok("Cargo.toml".into()),
+                display: None,
             },
             TranscriptEntry::Assistant("Found `Cargo.toml`.".into()),
             TranscriptEntry::Shell {

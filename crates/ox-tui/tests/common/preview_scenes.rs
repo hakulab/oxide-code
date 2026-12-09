@@ -11,6 +11,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::state::now_millis;
+use ox_core::tools::{DisplayBlock, ToolDisplay};
 use ox_tui::{
     ActiveTrigger, App, HintContext, Overlay, PendingAttachment, StatusLineConfig, Theme,
     TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render, render_statusline,
@@ -131,14 +132,25 @@ fn build_theme_preview_app(theme: Theme) -> App {
         id: "call_1".to_owned(),
         name: "read".to_owned(),
         arguments: json!({ "path": "crates/ox-tui/src/style/theme.rs" }),
-        summary: None,
+        summary: Some("crates/ox-tui/src/style/theme.rs".to_owned()),
     });
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "call_1".to_owned(),
         name: "read".to_owned(),
         content: "245: pub fn by_name(name: &str) -> Option<Self> { ... }".to_owned(),
         is_error: false,
-        display: None,
+        display: Some(
+            ToolDisplay::default()
+                .with_summary("crates/ox-tui/src/style/theme.rs")
+                .with_preview("42 lines")
+                .with_block(DisplayBlock::Code {
+                    lang: Some("rs".to_owned()),
+                    title: None,
+                    start_line: Some(245),
+                    content: "pub fn by_name(name: &str) -> Option<Self> { ... }".to_owned(),
+                    truncated: false,
+                }),
+        ),
     });
 
     let assistant_markdown = indoc! {"
@@ -319,7 +331,7 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
         id: "call_bash_1".to_owned(),
         name: "bash".to_owned(),
         arguments: json!({ "command": "cargo test -p ox-tui --test tui_previews" }),
-        summary: None,
+        summary: Some("cargo test -p ox-tui --test tui_previews".to_owned()),
     });
     app.set_elapsed_turn_secs_override(Some(2));
     app.open_overlay(Overlay::confirm(

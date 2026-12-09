@@ -5,6 +5,7 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_core::state::now_millis;
+use ox_core::tools::ToolDisplay;
 
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
@@ -43,15 +44,15 @@ impl App {
                 id,
                 name,
                 arguments,
-                ..
-            } => self.apply_tool_call_start(id, name, &arguments),
+                summary,
+            } => self.apply_tool_call_start(id, name, &arguments, summary),
             AgentEvent::ToolResult {
                 call_id,
                 name,
                 content,
                 is_error,
-                ..
-            } => self.apply_tool_result(call_id, name, content, is_error),
+                display,
+            } => self.apply_tool_result(call_id, name, content, is_error, display),
             AgentEvent::TurnUsage(turn) => self.usage.record_turn(turn),
             AgentEvent::Done {
                 reason,
@@ -102,13 +103,21 @@ impl App {
         }
     }
 
-    fn apply_tool_call_start(&mut self, id: String, name: String, arguments: &serde_json::Value) {
+    fn apply_tool_call_start(
+        &mut self,
+        id: String,
+        name: String,
+        arguments: &serde_json::Value,
+        summary: Option<String>,
+    ) {
         self.activity.set_busy(AppStatus::RunningTool(name.clone()));
         self.transcript.entries.push(TranscriptEntry::ToolCall {
             id,
             name,
             arguments: arguments.to_string(),
+            summary,
             status: ToolCallStatus::Running,
+            display: None,
         });
     }
 
@@ -157,24 +166,31 @@ impl App {
         name: String,
         content: String,
         is_error: bool,
+        display: Option<ToolDisplay>,
     ) {
         let next_status = if is_error {
             ToolCallStatus::Error(content)
         } else {
             ToolCallStatus::Ok(content)
         };
-        if let Some(TranscriptEntry::ToolCall { status, .. }) =
+        let next_display = display.filter(|d| !d.is_empty());
+        if let Some(TranscriptEntry::ToolCall {
+            status, display, ..
+        }) =
             self.transcript.entries.iter_mut().rev().find(
                 |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
             )
         {
             *status = next_status;
+            *display = next_display;
         } else {
             self.transcript.entries.push(TranscriptEntry::ToolCall {
                 id: call_id,
                 name,
                 arguments: String::new(),
+                summary: None,
                 status: next_status,
+                display: next_display,
             });
         }
         self.activity.set_busy(AppStatus::Thinking);
