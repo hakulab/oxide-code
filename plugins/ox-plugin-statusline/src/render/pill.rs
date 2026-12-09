@@ -347,3 +347,59 @@ fn render_pill_status(
     let (bg, style) = pill_body_style(seg_style.fg, theme.selected.fg, false, seg_style);
     Some((label, bg, style))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use insta::assert_snapshot;
+    use unicode_width::UnicodeWidthStr as _;
+
+    use super::super::render_statusline_line;
+    use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
+    use crate::color::parse_ansi_spans;
+    use crate::config::StatusLineConfig;
+
+    #[test]
+    fn pill_mode_snapshots_unicode_nerd_and_ascii() {
+        let cfg = StatusLineConfig::default();
+        let outputs = BTreeMap::new();
+
+        let unicode_line = render_statusline_line(&cfg, &sample_input(), &outputs);
+        let unicode_plain = strip_ansi(&unicode_line);
+        assert_eq!(unicode_plain.width(), 50);
+        assert_no_pua_chrome(&unicode_plain);
+        assert_snapshot!(
+            unicode_plain,
+            @" Sonnet 5.5   ◔ 21%                      expanded "
+        );
+        let unicode_spans = parse_ansi_spans(&unicode_line);
+        assert_eq!(unicode_spans[0].text, " ");
+        assert!(unicode_spans[0].style.bg.is_some());
+        assert_eq!(unicode_spans[0].style.bg, unicode_spans[1].style.bg);
+
+        let mut nerd_input = sample_input();
+        nerd_input.glyphs.nerd = true;
+        let nerd_line = render_statusline_line(&cfg, &nerd_input, &outputs);
+        let nerd_plain = strip_ansi(&nerd_line);
+        assert_eq!(nerd_plain.width(), 50);
+        assert_snapshot!(
+            nerd_plain,
+            @"\u{e0b6}Sonnet 5.5\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}"
+        );
+        let nerd_spans = parse_ansi_spans(&nerd_line);
+        assert_eq!(nerd_spans[0].text, "\u{e0b6}");
+        assert_eq!(nerd_spans[0].style.bg, None);
+
+        let mut ascii_input = sample_input();
+        ascii_input.glyphs.ascii = true;
+        let ascii_line = render_statusline_line(&cfg, &ascii_input, &outputs);
+        let ascii_plain = strip_ansi(&ascii_line);
+        assert_eq!(ascii_plain.width(), 50);
+        assert_no_pua_chrome(&ascii_plain);
+        assert_snapshot!(
+            ascii_plain,
+            @"[Sonnet 5.5] [21%]                      [expanded]"
+        );
+    }
+}

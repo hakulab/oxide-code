@@ -94,7 +94,7 @@ impl Modifiers {
     }
 }
 
-/// Terminal text style with optional foreground, background, and additive/subtractive modifiers.
+/// Terminal text style with optional foreground, background, and additive / subtractive modifiers.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     /// Foreground color.
@@ -328,7 +328,7 @@ pub fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
 
 /// Parses an ANSI SGR-styled single line into [`StyledSpan`]s.
 ///
-/// Supports 16-color, 256-color, and 24-bit RGB foreground/background codes plus standard SGR
+/// Supports 16-color, 256-color, and 24-bit RGB foreground / background codes plus standard SGR
 /// modifiers and resets. Non-SGR CSI and OSC sequences are stripped cleanly.
 pub fn parse_ansi_spans(input: &str) -> Vec<StyledSpan> {
     let mut spans = Vec::new();
