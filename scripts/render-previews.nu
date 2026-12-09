@@ -125,7 +125,9 @@ def main []: nothing -> nothing {
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
-  let tmp_root = (mktemp --directory --tmpdir "ox-previews.XXXXXX")
+  let ox_tmp = ($env.TMPDIR? | default "/tmp" | path join "ox")
+  mkdir $ox_tmp
+  let tmp_root = (mktemp --directory --tmpdir-path $ox_tmp "previews.XXXXXX")
 
   try {
     let static_svg_dir = ($tmp_root | path join "previews/svg")
@@ -136,11 +138,7 @@ def main []: nothing -> nothing {
     ^cargo build -p ox-plugin-statusline
 
     with-env {OX_PREVIEW_TMP_DIR: $tmp_root} {
-      (
-        ^cargo run
-          -p ox-tui
-          --example render_previews
-      )
+      ^cargo run -p ox-tui-previews
     }
 
     let maple_out = (
@@ -175,15 +173,15 @@ def main []: nothing -> nothing {
       }
     }
 
-    ^cp ($tmp_root | path join "previews.sha256") "crates/ox-tui/tests/previews.sha256"
-    ^cp ($tmp_root | path join "ox-demo.sha256") "crates/ox-tui/tests/ox-demo.sha256"
+    ^cp ($tmp_root | path join "previews.sha256") "crates/ox-tui-previews/tests/previews.sha256"
+    ^cp ($tmp_root | path join "ox-demo.sha256") "crates/ox-tui-previews/tests/ox-demo.sha256"
   } finally {
     rm -rf $tmp_root
   }
 
   (
     ^cargo test
-      -p ox-tui
+      -p ox-tui-previews
       --test tui_previews
   )
 }

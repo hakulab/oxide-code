@@ -1944,7 +1944,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "syntect",
  "tempfile",
  "textwrap",
@@ -1953,6 +1952,22 @@ dependencies = [
  "tracing",
  "two-face",
  "unicode-width",
+]
+
+[[package]]
+name = "ox-tui-previews"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "crossterm",
+ "indoc",
+ "ox-core",
+ "ox-jsonrpc",
+ "ox-tui",
+ "ox-tui-svg",
+ "ratatui",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
 ]
 
 [[package]]

@@ -38,7 +38,6 @@ async-trait.workspace = true
 criterion.workspace = true
 insta.workspace = true
 ox-tui-svg.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]
