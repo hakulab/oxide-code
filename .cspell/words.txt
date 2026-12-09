@@ -22,6 +22,7 @@ idna
 indoc
 insta
 isom
+isort
 kbytes
 killpg
 libiconv
@@ -37,6 +38,7 @@ nocapture
 nohup
 noindex
 NTFS
+NumPy
 openpty
 osascript
 oxalica
@@ -44,6 +46,7 @@ pkexec
 pkgs
 pname
 Popen
+pydocstyle
 rasterizes
 rects
 resvg
