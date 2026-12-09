@@ -314,7 +314,7 @@ mod tests {
             .execute(&ctx, "read", json!({ "path": "hello.txt" }))
             .await
             .unwrap();
-        assert_eq!(read_out.content, "     1\thi");
+        assert_eq!(read_out.content, "1\thi");
 
         let err = registry
             .execute(&ctx, "unknown", json!({}))

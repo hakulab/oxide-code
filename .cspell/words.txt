@@ -13,6 +13,7 @@ envrc
 esac
 esbuild
 fcntl
+FEFF
 flac
 ftyp
 Ghostty
@@ -53,6 +54,7 @@ resvg
 rfind
 rposition
 RRGGBB
+rsplit
 rusqlite
 rustc
 rustls

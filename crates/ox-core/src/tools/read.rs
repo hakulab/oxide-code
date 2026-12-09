@@ -1,15 +1,21 @@
 //! Built-in `read` tool for reading line-numbered file contents.
 
+use std::fmt::Write as _;
+use std::io::Cursor;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
 use crate::message::ToolSpec;
 use crate::tools::{MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, Tool, ToolContext, ToolError, ToolOutput};
 
 /// Default maximum number of lines returned when `limit` is omitted.
 pub const DEFAULT_MAX_LINES: usize = 2000;
+
+/// Maximum prefix size inspected for NUL bytes to reject binary files.
+const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 /// Built-in tool that reads a file with 1-indexed line numbers and records the read.
 #[derive(Debug, Default, Clone, Copy)]
@@ -70,43 +76,68 @@ impl Tool for ReadTool {
         }
 
         let resolved = ctx.resolve_path(&args.path);
-        // Record the metadata stamp before reading so concurrent writes are detected as drift.
+        let mut file = tokio::fs::File::open(&resolved).await?;
+        let prefix = sniff_binary_prefix(&mut file, &args.path).await?;
+
+        // Record the metadata stamp before reading the body so concurrent writes trigger drift.
         ctx.file_tracker.record_read(&resolved)?;
 
-        let file = tokio::fs::File::open(&resolved).await?;
-        let mut lines = BufReader::new(file).lines();
-
+        let mut reader = BufReader::new(Cursor::new(prefix).chain(file));
         let start_idx = args.offset.unwrap_or(1).saturating_sub(1);
         let max_lines = args.limit.unwrap_or(DEFAULT_MAX_LINES);
+        let mut raw_line = String::new();
         let mut output = String::new();
         let mut line_idx = 0usize;
         let mut collected = 0usize;
-        let mut truncated = false;
+        let mut total_lines = 0usize;
+        let mut stopped_early = false;
+        let mut single_line_truncated = false;
 
-        while let Some(line) = lines.next_line().await? {
+        loop {
+            raw_line.clear();
+            let bytes_read = reader.read_line(&mut raw_line).await?;
+            if bytes_read == 0 {
+                break;
+            }
+
             if line_idx < start_idx {
                 line_idx += 1;
                 continue;
             }
+
             if collected >= max_lines {
-                if args.limit.is_none() {
-                    truncated = true;
-                }
+                total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
+                stopped_early = true;
                 break;
             }
 
-            let formatted = format!("{:>6}\t{line}", line_idx + 1);
+            let line = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let line = if line_idx == 0 {
+                line.strip_prefix('\u{FEFF}').unwrap_or(line)
+            } else {
+                line
+            };
+
+            let line_no = line_idx + 1;
+            let formatted = format!("{line_no}\t{line}");
             let separator_len = usize::from(!output.is_empty());
+
             if !output.is_empty()
                 && output.len() + separator_len + formatted.len() > MAX_OUTPUT_BYTES
             {
-                truncated = true;
+                total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
+                stopped_early = true;
                 break;
             }
             if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
                 let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
                 output.push_str(&formatted[..end]);
-                truncated = true;
+                line_idx += 1;
+                collected += 1;
+                total_lines = line_idx + count_remaining_lines(&mut reader).await?;
+                single_line_truncated = true;
+                stopped_early = true;
                 break;
             }
 
@@ -118,12 +149,77 @@ impl Tool for ReadTool {
             collected += 1;
         }
 
-        if truncated {
-            output.push_str(TRUNCATION_NOTICE);
+        if stopped_early {
+            let start_line = start_idx + 1;
+            let end_line = start_idx + collected;
+            let next_offset = end_line + 1;
+            if end_line < total_lines {
+                _ = write!(
+                    output,
+                    "\n[Showing lines {start_line}-{end_line} of {total_lines}. Use offset={next_offset} to continue.]"
+                );
+            } else if single_line_truncated {
+                output.push_str(TRUNCATION_NOTICE);
+            }
         }
 
         Ok(ToolOutput::ok(output))
     }
+}
+
+async fn sniff_binary_prefix(
+    file: &mut tokio::fs::File,
+    display_path: &str,
+) -> Result<Vec<u8>, ToolError> {
+    let mut buf = vec![0u8; BINARY_SNIFF_BYTES];
+    let mut len = 0usize;
+
+    while len < BINARY_SNIFF_BYTES {
+        let read = file.read(&mut buf[len..]).await?;
+        if read == 0 {
+            break;
+        }
+        len += read;
+    }
+
+    buf.truncate(len);
+    if buf.contains(&0) {
+        return Err(ToolError::PreconditionFailed(format!(
+            "cannot read binary file: {display_path}"
+        )));
+    }
+
+    Ok(buf)
+}
+
+async fn count_remaining_lines<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<usize, std::io::Error> {
+    let mut lines = 0usize;
+    let mut saw_any = false;
+    let mut last_byte = b'\n';
+
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break;
+        }
+        saw_any = true;
+        for &byte in chunk {
+            if byte == b'\n' {
+                lines += 1;
+            }
+        }
+        last_byte = chunk[chunk.len() - 1];
+        let consumed = chunk.len();
+        reader.consume(consumed);
+    }
+
+    if saw_any && last_byte != b'\n' {
+        lines += 1;
+    }
+
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -159,10 +255,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!full.is_error);
-        assert_eq!(
-            full.content,
-            "     1\talpha\n     2\tbeta\n     3\tgamma\n     4\tdelta"
-        );
+        assert_eq!(full.content, "1\talpha\n2\tbeta\n3\tgamma\n4\tdelta");
         ctx.file_tracker.check_unchanged(&file).unwrap();
 
         let sliced = tool
@@ -172,7 +265,51 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(sliced.content, "     2\tbeta\n     3\tgamma");
+        assert_eq!(
+            sliced.content,
+            "2\tbeta\n3\tgamma\n[Showing lines 2-3 of 4. Use offset=4 to continue.]"
+        );
+
+        let tail = tool
+            .execute(
+                &ctx,
+                json!({ "path": "notes.txt", "offset": 4, "limit": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tail.content, "4\tdelta");
+    }
+
+    #[tokio::test]
+    async fn read_strips_utf8_bom_on_line_one() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("bom.txt");
+        fs::write(&file, "\u{FEFF}first\nsecond\n").unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        let out = ReadTool
+            .execute(&ctx, json!({ "path": "bom.txt" }))
+            .await
+            .unwrap();
+
+        assert_eq!(out.content, "1\tfirst\n2\tsecond");
+    }
+
+    #[tokio::test]
+    async fn read_rejects_binary_file() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("blob.bin");
+        fs::write(&file, b"hello\x00world").unwrap();
+
+        let ctx = ToolContext::new(dir.path());
+        let err = ReadTool
+            .execute(&ctx, json!({ "path": "blob.bin" }))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, ToolError::PreconditionFailed(msg) if msg == "cannot read binary file: blob.bin")
+        );
     }
 
     #[tokio::test]
@@ -200,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_truncates_large_output() {
+    async fn read_truncates_large_output_with_continuation_footer() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("big.txt");
         let line = "x".repeat(100);
@@ -214,8 +351,21 @@ mod tests {
             .execute(&ctx, json!({ "path": "big.txt" }))
             .await
             .unwrap();
-        assert!(out.content.ends_with(TRUNCATION_NOTICE));
-        assert!(out.content.len() <= MAX_OUTPUT_BYTES + TRUNCATION_NOTICE.len());
+
+        let (body, footer) = out
+            .content
+            .rsplit_once('\n')
+            .expect("truncated output should include continuation footer");
+        let shown_lines = body.lines().count();
+        let next_offset = shown_lines + 1;
+
+        assert!(body.len() <= MAX_OUTPUT_BYTES);
+        assert_eq!(
+            footer,
+            format!(
+                "[Showing lines 1-{shown_lines} of 1000. Use offset={next_offset} to continue.]"
+            )
+        );
     }
 
     #[tokio::test]
