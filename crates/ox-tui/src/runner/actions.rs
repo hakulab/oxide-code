@@ -1,6 +1,5 @@
 //! [`AppAction`] execution and background task helpers for the TUI runner.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -352,15 +351,7 @@ pub(super) fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPas
 }
 
 pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        app.push_system_message(format!("failed to write {}: {err}", path.display()));
-        return;
-    }
-
-    match fs::write(path, content) {
+    match ox_core::fs::atomic_write_private(path, content) {
         Ok(()) => {
             let (lines, bytes) = text_line_and_byte_counts(content);
             let line_word = if lines == 1 { "line" } else { "lines" };

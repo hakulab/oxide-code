@@ -1,6 +1,7 @@
 //! File modification tracking for read-before-edit and external drift detection.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -11,6 +12,10 @@ use crate::tools::ToolError;
 /// Metadata snapshot of a file at the time it was last read or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
+    /// Device ID containing the file.
+    pub dev: u64,
+    /// Inode number of the file.
+    pub ino: u64,
     /// Last modification timestamp from filesystem metadata.
     pub mtime: SystemTime,
     /// File length in bytes.
@@ -29,7 +34,7 @@ impl FileTracker {
         Self::default()
     }
 
-    /// Records the current `(mtime, len)` stamp for `path` after reading or writing it.
+    /// Records the current `(dev, ino, mtime, len)` stamp for `path` after reading or writing it.
     pub fn record_read(&self, path: &Path) -> Result<FileStamp, ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let stamp = read_stamp(&canonical)?;
@@ -68,6 +73,8 @@ impl FileTracker {
 fn read_stamp(path: &Path) -> Result<FileStamp, ToolError> {
     let meta = std::fs::metadata(path)?;
     Ok(FileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
         mtime: meta.modified()?,
         len: meta.len(),
     })
@@ -105,6 +112,29 @@ mod tests {
         // External modification changing length guarantees drift even on coarse mtime filesystems.
         fs::write(&file, "hello world!").unwrap();
         let err = tracker.check_unchanged(&file).unwrap_err();
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+    }
+
+    #[test]
+    fn check_unchanged_detects_atomic_rename_with_identical_length_new_inode() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("sample.txt");
+        fs::write(&file, "hello").expect("write original");
+
+        let tracker = FileTracker::new();
+        let before = tracker.record_read(&file).expect("record read");
+
+        let replacement = dir.path().join("replacement.txt");
+        fs::write(&replacement, "world").expect("write replacement");
+        fs::rename(&replacement, &file).expect("atomic rename");
+
+        let after = read_stamp(&file).expect("read new stamp");
+        assert_eq!(before.len, after.len);
+        assert_ne!(before.ino, after.ino);
+
+        let err = tracker
+            .check_unchanged(&file)
+            .expect_err("inode change must fail precondition");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
     }
 }

@@ -1,6 +1,6 @@
 //! Bracketed paste normalization, long-paste folding chip storage, and pasted media path parsing.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -427,22 +427,9 @@ fn has_media_extension(path: &Path) -> bool {
 }
 
 fn is_attachable_media_file(path: &Path) -> bool {
-    // Inspect metadata before opening so FIFOs and device nodes never block `File::open`.
-    let Ok(pre_meta) = fs::metadata(path) else {
+    let Ok(Some(mut file)) = ox_core::fs::open_regular_nonblocking(path) else {
         return false;
     };
-    if !pre_meta.is_file() {
-        return false;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
     let mut header = [0u8; 32];
     let Ok(read) = file.read(&mut header) else {
         return false;
@@ -763,5 +750,18 @@ mod tests {
             parse_missing_local_media_paths("/nonexistent/notes.txt"),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn is_attachable_media_file_returns_false_for_fifo_without_blocking() {
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let fifo = dir.path().join("stream.png");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        assert!(!is_attachable_media_file(&fifo));
     }
 }

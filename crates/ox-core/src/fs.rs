@@ -1,13 +1,16 @@
-//! Shared filesystem helpers for directory creation, atomic writes, and optional reads.
+//! Shared filesystem helpers for directory creation, atomic writes, non-blocking opens, and
+//! optional reads.
 
-use std::fs;
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 
+use rustix::fs::{Mode, OFlags};
 use tempfile::NamedTempFile;
 
 /// Creates missing parent directories for `path`.
-pub(crate) fn ensure_parent_dir(path: &Path) -> io::Result<()> {
+pub fn ensure_parent_dir(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -16,8 +19,48 @@ pub(crate) fn ensure_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Ensures `dir` exists as a private (`0o700`) directory.
+///
+/// Creates missing directories with mode `0o700`. If `dir` already exists, rejects non-directories
+/// with [`ErrorKind::AlreadyExists`], and tightens user-owned non-sticky directories whose group
+/// or world permission bits are set to `0o700`.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    match fs::metadata(dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    format!("{} exists and is not a directory", dir.display()),
+                ));
+            }
+            let mode = meta.mode();
+            if meta.uid() == rustix::process::geteuid().as_raw()
+                && (mode & 0o1000) == 0
+                && (mode & 0o077) != 0
+            {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Ensures the parent directory of `path` exists as a private (`0o700`) directory.
+pub fn ensure_private_parent_dir(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_private_dir(parent)?;
+    }
+    Ok(())
+}
+
 /// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
-pub(crate) fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
             fs::create_dir_all(parent)?;
@@ -33,12 +76,59 @@ pub(crate) fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Resul
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
+    temp.as_file().sync_all()?;
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
+/// Writes `contents` to `path` atomically with `0o600` permissions.
+///
+/// Missing parent directories are created with mode `0o700`; pre-existing parent directories are
+/// left with their existing permissions so shared directories such as `/tmp` are never altered.
+pub fn atomic_write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            if !parent.exists() {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            parent
+        }
+        _ => Path::new("."),
+    };
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(contents.as_ref())?;
+    temp.flush()?;
+    temp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
+/// refers to a regular file.
+///
+/// Returns `Ok(None)` for non-regular files such as directories, FIFOs, or device nodes without
+/// blocking on `open`.
+pub fn open_regular_nonblocking(path: &Path) -> io::Result<Option<File>> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let file = File::from(fd);
+    if file.metadata()?.is_file() {
+        Ok(Some(file))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Reads `path` as UTF-8 text, returning `Ok(None)` when the file does not exist.
-pub(crate) fn read_optional(path: &Path) -> io::Result<Option<String>> {
+pub fn read_optional(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(content) => Ok(Some(content)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
@@ -49,12 +139,17 @@ pub(crate) fn read_optional(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{ErrorKind, Read as _};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
+    use std::process::Command;
 
     use tempfile::TempDir;
 
-    use super::{atomic_write, ensure_parent_dir, read_optional};
+    use super::{
+        atomic_write, atomic_write_private, ensure_parent_dir, ensure_private_dir,
+        ensure_private_parent_dir, open_regular_nonblocking, read_optional,
+    };
 
     #[test]
     fn ensure_parent_dir_creates_nested_parents_and_handles_bare_filename() {
@@ -141,5 +236,147 @@ mod tests {
             None
         );
         assert!(read_optional(dir.path()).is_err());
+    }
+
+    #[test]
+    fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
+        let dir = TempDir::new().expect("tempdir");
+        let created = dir.path().join("fresh").join("nested");
+
+        ensure_private_dir(&created).expect("create private dir");
+        let created_mode = fs::metadata(&created)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(created_mode, 0o700);
+
+        let loose = dir.path().join("loose");
+        fs::create_dir(&loose).expect("create loose dir");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+        ensure_private_dir(&loose).expect("tighten loose dir");
+        let tightened_mode = fs::metadata(&loose).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(tightened_mode, 0o700);
+    }
+
+    #[test]
+    fn ensure_private_dir_rejects_file_and_preserves_sticky_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"data").expect("write blocker");
+
+        let err = ensure_private_dir(&blocker).expect_err("file is not a dir");
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+
+        let sticky = dir.path().join("sticky-tmp");
+        fs::create_dir(&sticky).expect("create sticky dir");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+
+        ensure_private_dir(&sticky).expect("sticky dir succeeds without chmod");
+        let sticky_mode = fs::metadata(&sticky)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o1777;
+        assert_eq!(sticky_mode, 0o1777);
+
+        ensure_private_parent_dir(Path::new("bare.txt")).expect("bare filename is a no-op");
+    }
+
+    #[test]
+    fn atomic_write_private_enforces_0600_and_preserves_sticky_or_existing_parent() {
+        let dir = TempDir::new().expect("tempdir");
+
+        // Pre-existing 0o644 file is tightened to 0o600.
+        let existing = dir.path().join("existing.txt");
+        fs::write(&existing, "old").expect("write initial");
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        atomic_write_private(&existing, "new").expect("atomic private overwrite");
+        let mode = fs::metadata(&existing)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read_to_string(&existing).expect("read"), "new");
+
+        // Sticky parent directory (like /tmp) is not altered and child file gets 0o600.
+        let sticky = dir.path().join("sticky");
+        fs::create_dir(&sticky).expect("create sticky dir");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+
+        let exported = sticky.join("export.md");
+        atomic_write_private(&exported, "secret").expect("write in sticky dir");
+        assert_eq!(
+            fs::metadata(&exported)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&sticky)
+                .expect("sticky metadata")
+                .permissions()
+                .mode()
+                & 0o1777,
+            0o1777
+        );
+
+        // Missing parent directory is created with 0o700.
+        let nested = dir.path().join("new-parent").join("secret.txt");
+        atomic_write_private(&nested, "payload").expect("write in new parent");
+        assert_eq!(
+            fs::metadata(dir.path().join("new-parent"))
+                .expect("parent metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&nested)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn open_regular_nonblocking_handles_regular_file_dir_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let regular = dir.path().join("sample.txt");
+        fs::write(&regular, "hello").expect("write regular");
+        let mut file = open_regular_nonblocking(&regular)
+            .expect("open regular")
+            .expect("regular file returns Some");
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).expect("read regular");
+        assert_eq!(buf, "hello");
+
+        assert!(
+            open_regular_nonblocking(dir.path())
+                .expect("open dir")
+                .is_none()
+        );
+
+        let fifo = dir.path().join("pipe.fifo");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        assert!(
+            open_regular_nonblocking(&fifo)
+                .expect("open fifo nonblocking")
+                .is_none()
+        );
     }
 }

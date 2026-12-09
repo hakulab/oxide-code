@@ -10,7 +10,7 @@ pub mod client;
 pub mod compaction;
 pub mod config;
 pub mod frontmatter;
-pub(crate) mod fs;
+pub mod fs;
 pub mod hooks;
 pub mod memory;
 pub mod message;
