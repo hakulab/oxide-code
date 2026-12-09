@@ -50,17 +50,11 @@ pub struct Theme {
     pub tui: Option<TuiConfigPatch>,
 }
 
-macro_rules! impl_theme_apply {
-    ($ty:ty, $patch:ty, $doc:literal, $apply_fn:ident, [$($field:ident),+ $(,)?]) => {
-        impl $ty {
-            #[doc = $doc]
-            pub fn apply(&mut self, patch: &$patch) -> Result<()> {
-                $(
-                    $apply_fn(&mut self.$field, patch.$field.as_ref())?;
-                )+
-                Ok(())
-            }
-        }
+macro_rules! apply_style_fields {
+    ($self:expr, $patch:expr, $apply_fn:ident, [$($field:ident),+ $(,)?]) => {
+        $(
+            $apply_fn(&mut $self.$field, $patch.$field.as_ref())?;
+        )+
     };
 }
 
@@ -77,13 +71,18 @@ pub struct ChromeTheme {
     pub status_bar: Style,
 }
 
-impl_theme_apply!(
-    ChromeTheme,
-    ChromeThemePatch,
-    "Applies a partial chrome patch onto this section.",
-    apply_optional_style,
-    [border, border_focused, muted, status_bar]
-);
+impl ChromeTheme {
+    /// Applies a partial chrome patch onto this section.
+    pub fn apply(&mut self, patch: &ChromeThemePatch) -> Result<()> {
+        apply_style_fields!(
+            self,
+            patch,
+            apply_optional_style,
+            [border, border_focused, muted, status_bar]
+        );
+        Ok(())
+    }
+}
 
 /// User, thinking, assistant, and system message styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,20 +101,25 @@ pub struct MessageTheme {
     pub system: Style,
 }
 
-impl_theme_apply!(
-    MessageTheme,
-    MessageThemePatch,
-    "Applies a partial message patch onto this section.",
-    apply_optional_style,
-    [
-        user_prefix,
-        user_body,
-        thinking_prefix,
-        thinking_body,
-        assistant_body,
-        system,
-    ]
-);
+impl MessageTheme {
+    /// Applies a partial message patch onto this section.
+    pub fn apply(&mut self, patch: &MessageThemePatch) -> Result<()> {
+        apply_style_fields!(
+            self,
+            patch,
+            apply_optional_style,
+            [
+                user_prefix,
+                user_body,
+                thinking_prefix,
+                thinking_body,
+                assistant_body,
+                system,
+            ]
+        );
+        Ok(())
+    }
+}
 
 /// Tool execution status and body styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -130,13 +134,18 @@ pub struct ToolTheme {
     pub body: Style,
 }
 
-impl_theme_apply!(
-    ToolTheme,
-    ToolThemePatch,
-    "Applies a partial tool patch onto this section.",
-    apply_optional_style,
-    [running, ok, error, body]
-);
+impl ToolTheme {
+    /// Applies a partial tool patch onto this section.
+    pub fn apply(&mut self, patch: &ToolThemePatch) -> Result<()> {
+        apply_style_fields!(
+            self,
+            patch,
+            apply_optional_style,
+            [running, ok, error, body]
+        );
+        Ok(())
+    }
+}
 
 /// Markdown block and inline formatting styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -163,24 +172,29 @@ pub struct MarkdownTheme {
     pub table_header: Style,
 }
 
-impl_theme_apply!(
-    MarkdownTheme,
-    MarkdownThemePatch,
-    "Applies a partial markdown patch onto this section.",
-    apply_optional_style,
-    [
-        heading,
-        bullet,
-        inline_code,
-        link,
-        code_block,
-        code_fence,
-        blockquote,
-        rule,
-        table_border,
-        table_header,
-    ]
-);
+impl MarkdownTheme {
+    /// Applies a partial markdown patch onto this section.
+    pub fn apply(&mut self, patch: &MarkdownThemePatch) -> Result<()> {
+        apply_style_fields!(
+            self,
+            patch,
+            apply_optional_style,
+            [
+                heading,
+                bullet,
+                inline_code,
+                link,
+                code_block,
+                code_fence,
+                blockquote,
+                rule,
+                table_border,
+                table_header,
+            ]
+        );
+        Ok(())
+    }
+}
 
 /// Syntax highlighting token styles for fenced code blocks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -197,13 +211,18 @@ pub struct CodeTheme {
     pub type_name: Style,
 }
 
-impl_theme_apply!(
-    CodeTheme,
-    CodeThemePatch,
-    "Applies a partial code-highlighting patch onto this section.",
-    apply_optional_style,
-    [keyword, string, comment, number, type_name]
-);
+impl CodeTheme {
+    /// Applies a partial code-highlighting patch onto this section.
+    pub fn apply(&mut self, patch: &CodeThemePatch) -> Result<()> {
+        apply_style_fields!(
+            self,
+            patch,
+            apply_optional_style,
+            [keyword, string, comment, number, type_name]
+        );
+        Ok(())
+    }
+}
 
 /// Overlay dialog and selection list styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -216,13 +235,13 @@ pub struct OverlayTheme {
     pub item: Style,
 }
 
-impl_theme_apply!(
-    OverlayTheme,
-    OverlayThemePatch,
-    "Applies a partial overlay patch onto this section.",
-    apply_optional_style,
-    [title, selected, item]
-);
+impl OverlayTheme {
+    /// Applies a partial overlay patch onto this section.
+    pub fn apply(&mut self, patch: &OverlayThemePatch) -> Result<()> {
+        apply_style_fields!(self, patch, apply_optional_style, [title, selected, item]);
+        Ok(())
+    }
+}
 
 /// Optional statusline segment style overrides.
 ///
@@ -237,13 +256,13 @@ pub struct StatusLineTheme {
     pub command: Option<Style>,
 }
 
-impl_theme_apply!(
-    StatusLineTheme,
-    StatusLineThemePatch,
-    "Applies a partial statusline patch onto this section.",
-    apply_optional_slot,
-    [model, expanded, command]
-);
+impl StatusLineTheme {
+    /// Applies a partial statusline patch onto this section.
+    pub fn apply(&mut self, patch: &StatusLineThemePatch) -> Result<()> {
+        apply_style_fields!(self, patch, apply_optional_slot, [model, expanded, command]);
+        Ok(())
+    }
+}
 
 impl Default for Theme {
     fn default() -> Self {

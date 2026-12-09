@@ -312,8 +312,10 @@ macro_rules! apply_fields {
 impl TuiConfig {
     /// Applies every set field from `patch` onto `self`.
     pub fn apply(&mut self, patch: &TuiConfigPatch) {
-        if let Some(layout) = &patch.layout {
-            apply_fields!(self.layout, layout, clone: [slots]);
+        if let Some(layout) = &patch.layout
+            && let Some(slots) = &layout.slots
+        {
+            self.layout.slots.clone_from(slots);
         }
 
         if let Some(input) = &patch.input {
