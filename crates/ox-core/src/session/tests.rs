@@ -1,3 +1,4 @@
+use indoc::indoc;
 use tempfile::tempdir;
 
 use super::schema::{CURRENT_SCHEMA_VERSION, sha256_hex};
@@ -242,8 +243,10 @@ fn load_messages_rejects_corrupt_role_and_json() {
     store
         .conn
         .execute(
-            "INSERT INTO messages (session_id, seq, role, content, created_at)
-             VALUES ('session-1', 0, 'system', '[]', 1)",
+            indoc! {"
+                INSERT INTO messages (session_id, seq, role, content, created_at)
+                VALUES ('session-1', 0, 'system', '[]', 1)
+            "},
             [],
         )
         .expect("insert invalid role");
@@ -259,8 +262,10 @@ fn load_messages_rejects_corrupt_role_and_json() {
     store
         .conn
         .execute(
-            "INSERT INTO messages (session_id, seq, role, content, created_at)
-             VALUES ('session-2', 0, 'user', '{not-json', 1)",
+            indoc! {"
+                INSERT INTO messages (session_id, seq, role, content, created_at)
+                VALUES ('session-2', 0, 'user', '{not-json', 1)
+            "},
             [],
         )
         .expect("insert invalid json");

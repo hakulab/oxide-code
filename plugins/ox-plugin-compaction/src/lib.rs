@@ -636,13 +636,11 @@ mod tests {
         assert_eq!(eof_err.code, ox_jsonrpc::INTERNAL_ERROR);
         assert!(eof_err.message.contains("host closed connection"));
 
-        let missing_input = concat!(
-            "not valid json\n",
-            r#"{"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":"compaction-2"}"#,
-            "\n",
-        );
+        let missing_input = indoc! {r#"
+            not valid json
+            {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
+            {"jsonrpc":"2.0","id":"compaction-2"}
+        "#};
         let mut missing_lines = BufReader::new(missing_input.as_bytes());
         let mut sink = Vec::new();
         let missing_err = request_host_complete(&mut missing_lines, &mut sink, 2, sample_params())
@@ -651,10 +649,9 @@ mod tests {
         assert_eq!(missing_err.code, ox_jsonrpc::INTERNAL_ERROR);
         assert!(missing_err.message.contains("missing result payload"));
 
-        let malformed_input = concat!(
-            r#"{"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}"#,
-            "\n",
-        );
+        let malformed_input = indoc! {r#"
+            {"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}
+        "#};
         let mut malformed_lines = BufReader::new(malformed_input.as_bytes());
         let mut sink = Vec::new();
         let malformed_err =

@@ -77,6 +77,7 @@ pub fn parse_optional_params<T: DeserializeOwned + Default>(
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde::Deserialize;
     use serde_json::{Value, json};
 
@@ -90,19 +91,14 @@ mod tests {
 
     #[tokio::test]
     async fn serve_ndjson_handles_parse_error_notifications_reply_ignore_and_shutdown() {
-        let input = concat!(
-            "not valid json\n",
-            r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","id":4,"method":"echo","params":{"x":99}}"#,
-            "\n",
-        );
+        let input = indoc! {r#"
+            not valid json
+            {"jsonrpc":"2.0","method":"notify","params":{}}
+            {"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}
+            {"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}
+            {"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
+            {"jsonrpc":"2.0","id":4,"method":"echo","params":{"x":99}}
+        "#};
         let mut output = Vec::new();
         let mut seen_methods = Vec::new();
 
@@ -146,7 +142,9 @@ mod tests {
 
     #[tokio::test]
     async fn serve_ndjson_exits_cleanly_on_eof() {
-        let input = concat!(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "\n");
+        let input = indoc! {r#"
+            {"jsonrpc":"2.0","id":1,"method":"ping"}
+        "#};
         let mut output = Vec::new();
 
         serve_ndjson(
