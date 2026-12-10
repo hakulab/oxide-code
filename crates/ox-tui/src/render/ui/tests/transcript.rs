@@ -56,7 +56,6 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
 
     let compact = render_snapshot(&app, 90, 24);
 
-    // Toggle Ctrl+O to expand tool arguments and full output
     app.handle_key(ctrl('o'));
     let expanded = render_snapshot(&app, 90, 28);
 
@@ -92,38 +91,6 @@ fn render_reflects_input_and_scroll_offset() {
 }
 
 #[test]
-fn render_displays_hidden_turns_divider_after_clear_screen() {
-    let mut app = test_app();
-    for i in 1..=3 {
-        app.submit_user_message(format!("turn-{i}"), Vec::new());
-        app.apply_agent_event(AgentEvent::TextDelta(format!("reply-{i}")));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: Vec::new(),
-        });
-    }
-
-    // Default keeps 2 turns, hiding 1 earlier turn.
-    app.clear_screen(None);
-    let one = render_snapshot(&app, 80, 16);
-
-    // Keeping 1 turn hides 2 earlier turns (plural label).
-    app.clear_screen(Some(1));
-    let two = render_snapshot(&app, 80, 16);
-
-    // Keeping 0 turns still renders the divider instead of the empty placeholder.
-    app.clear_screen(Some(0));
-    let all = render_snapshot(&app, 80, 16);
-
-    assert_snapshot!(render_snapshot_matrix([
-        ("one", one),
-        ("two", two),
-        ("all", all),
-    ]));
-}
-
-#[test]
 fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
     let mut app = test_app();
     app.submit_user_message("hi".into(), Vec::new());
@@ -143,6 +110,35 @@ fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
             .any(|cache| cache.cached_len() > 0),
         "assistant entry should populate incremental markdown cache"
     );
+}
+
+#[test]
+fn render_displays_hidden_turns_divider_after_clear_screen() {
+    let mut app = test_app();
+    for i in 1..=3 {
+        app.submit_user_message(format!("turn-{i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!("reply-{i}")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+
+    app.clear_screen(None);
+    let one = render_snapshot(&app, 80, 16);
+
+    app.clear_screen(Some(1));
+    let two = render_snapshot(&app, 80, 16);
+
+    app.clear_screen(Some(0));
+    let all = render_snapshot(&app, 80, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("one", one),
+        ("two", two),
+        ("all", all),
+    ]));
 }
 
 #[test]
@@ -170,6 +166,283 @@ fn render_message_styles_cover_all_variants() {
     });
 
     assert_snapshot!(render_snapshot_matrix(sections));
+}
+
+#[test]
+fn render_density_controls_entry_spacing() {
+    let cases = [("compact", Density::Compact), ("normal", Density::Normal)];
+
+    let sections = cases.into_iter().map(|(name, density)| {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.density = density;
+
+        let mut app = test_app().with_tui_config(cfg);
+        app.submit_user_message("first".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta("second".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+
+        (name, render_snapshot(&app, 60, 14))
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
+}
+
+#[test]
+fn render_prefixes_match_builtin_presets_for_all_roles() {
+    for (preset_name, user_pfx, think_pfx, sys_pfx) in [
+        ("default", "❯ ", "▎ ", "· "),
+        ("ascii", "> ", "| ", "- "),
+        ("nerd", "❯ ", "▎ ", "· "),
+    ] {
+        let patch = load_builtin_tui_preset(preset_name).expect("preset should load");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let mut app = test_app().with_tui_config(cfg);
+        app.submit_user_message("u1\nu2".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta("t1\nt2".into()));
+        app.apply_agent_event(AgentEvent::TextDelta("a1".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::MaxTurnsReached,
+            turns: 1,
+            messages: Vec::new(),
+        });
+        app.handle_key(ctrl('o'));
+
+        let screen = render_snapshot(&app, 80, 22);
+        assert!(
+            screen.lines().any(|line| line == format!("{user_pfx}u1")),
+            "{preset_name} user first:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == "  u2"),
+            "{preset_name} user continuation:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == format!("{think_pfx}t1")),
+            "{preset_name} thinking first:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == format!("{think_pfx}t2")),
+            "{preset_name} thinking continuation:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == "a1"),
+            "{preset_name} assistant flush-left:\n{screen}"
+        );
+        assert!(
+            screen
+                .lines()
+                .any(|line| line == format!("{sys_pfx}max turns (1) reached")),
+            "{preset_name} system first:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.prefixes.assistant = MessagePrefix::detailed("ox> ", "│ ");
+    let mut app = test_app().with_tui_config(cfg);
+    let theme = app.theme().clone();
+    app.submit_user_message("hi".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "Intro paragraph with enough words to wrap onto a second line.\n\n| ColA | ColB |\n| ---- | ---- |\n| val1 | val2 |\n\n```rust\nlet x = 1;\n```".into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let buf = render_buffer(&app, 44, 24);
+    let first_row = (0..24)
+        .find(|&y| buf[(0, y)].symbol() == "o" && buf[(2, y)].symbol() == ">")
+        .expect("assistant first row should start with `ox> `");
+    assert_eq!(
+        buf[(0, first_row)].style().fg,
+        theme.message.assistant_prefix.fg
+    );
+    assert_eq!(
+        buf[(0, first_row)].style().add_modifier,
+        theme.message.assistant_prefix.add_modifier
+    );
+
+    let screen = render_snapshot(&app, 44, 24);
+    let assistant_rows: Vec<&str> = screen
+        .lines()
+        .skip_while(|line| !line.starts_with("ox> "))
+        .take_while(|line| !line.starts_with('─'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert!(assistant_rows.len() >= 6, "rows:\n{screen}");
+    assert!(assistant_rows[0].starts_with("ox> "));
+    for row in &assistant_rows[1..] {
+        assert!(
+            *row == "│" || row.starts_with("│ "),
+            "expected continuation rail `│ ` on row `{row}`:\n{screen}"
+        );
+        assert!(
+            unicode_width::UnicodeWidthStr::width(*row) <= 44,
+            "row `{row}` exceeded viewport width 44:\n{screen}"
+        );
+    }
+
+    let mut wide_cfg = TuiConfig::default();
+    wide_cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
+    app = app.with_tui_config(wide_cfg);
+    let unprefixed = render_snapshot(&app, 44, 24);
+    assert!(
+        unprefixed
+            .lines()
+            .any(|line| line.starts_with("Intro paragraph")),
+        "unprefixed assistant should start at column 0:\n{unprefixed}"
+    );
+}
+
+#[test]
+fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.prefixes.user = MessagePrefix::rail("▎ ");
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message(
+        "alpha beta gamma delta epsilon zeta eta theta".into(),
+        Vec::new(),
+    );
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "first second third fourth fifth sixth seventh".into(),
+    ));
+    app.set_turn_started_at(None);
+
+    assert_snapshot!(render_snapshot(&app, 24, 16));
+}
+
+#[test]
+fn render_empty_prefixes_align_strictly_flush_left_across_all_roles() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.prefixes.user = MessagePrefix::simple("");
+    cfg.chrome.prefixes.thinking = MessagePrefix::simple("");
+    cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
+    cfg.chrome.prefixes.system = MessagePrefix::simple("");
+
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message("user-first\nuser-second".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "think-first\nthink-second".into(),
+    ));
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "assistant-first\n\nassistant-second".into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::MaxTurnsReached,
+        turns: 1,
+        messages: Vec::new(),
+    });
+    app.handle_key(ctrl('o'));
+
+    let screen = render_snapshot(&app, 60, 22);
+    for expected in [
+        "user-first",
+        "user-second",
+        "think-first",
+        "think-second",
+        "assistant-first",
+        "assistant-second",
+        "max turns (1) reached",
+    ] {
+        assert!(
+            screen.lines().any(|line| line == expected),
+            "expected column-0 row `{expected}` with zero leading spaces:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
+    let cases = [
+        (
+            "prompt_plural",
+            MessagePrefix::simple("❯ "),
+            "step one\nstep two\nstep three",
+        ),
+        (
+            "accent_bar_singular",
+            MessagePrefix::rail("▎ "),
+            "first line\nsecond line",
+        ),
+    ];
+
+    let sections = cases.into_iter().flat_map(|(name, user_prefix, thinking)| {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.prefixes.user = user_prefix;
+        let mut app = test_app().with_tui_config(cfg);
+        app.submit_user_message("inspect workspace".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
+        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+        app.set_turn_started_at(None);
+
+        let collapsed = render_snapshot(&app, 80, 16);
+
+        app.handle_key(ctrl('o'));
+        let expanded = render_snapshot(&app, 80, 18);
+
+        [
+            (format!("{name}_collapsed"), collapsed),
+            (format!("{name}_expanded"), expanded),
+        ]
+    });
+
+    assert_snapshot!(render_snapshot_matrix(sections));
+}
+
+#[test]
+fn render_trims_trailing_blank_lines_in_thinking_blocks() {
+    let mut app = test_app();
+    app.submit_user_message("hi".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
+    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+    app.set_turn_started_at(None);
+
+    assert_snapshot!(render_snapshot(&app, 60, 14));
+}
+
+#[test]
+fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
+    let sixty = "é".repeat(60);
+    let cases = [
+        (
+            "exact_60",
+            format!("{sixty}\nsecond"),
+            format!("▎ ▸ {sixty} (+1 line)"),
+        ),
+        (
+            "over_60",
+            format!("{sixty}é\nsecond"),
+            format!("▎ ▸ {sixty}... (+1 line)"),
+        ),
+        (
+            "leading_blank",
+            "\nfirst real line\nsecond".to_owned(),
+            "▎ ▸ first real line (+2 lines)".to_owned(),
+        ),
+    ];
+
+    for (name, thinking, expected_row) in cases {
+        let mut app = test_app();
+        app.submit_user_message("hi".into(), Vec::new());
+        app.set_turn_started_at(None);
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
+
+        let screen = render_snapshot(&app, 100, 12);
+        assert!(!screen.contains("second"), "{name}:\n{screen}");
+        let thinking_row = screen
+            .lines()
+            .find(|row| row.contains("▎ ▸"))
+            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
+        assert_eq!(thinking_row, expected_row, "{name}");
+    }
 }
 
 #[test]
@@ -223,130 +496,44 @@ fn render_tool_calls_cover_collapsed_and_expanded_states() {
 }
 
 #[test]
-fn render_density_controls_entry_spacing() {
-    let cases = [("compact", Density::Compact), ("normal", Density::Normal)];
-
-    let sections = cases.into_iter().map(|(name, density)| {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.density = density;
-
-        let mut app = test_app().with_tui_config(cfg);
-        app.submit_user_message("first".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::TextDelta("second".into()));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: Vec::new(),
-        });
-
-        (name, render_snapshot(&app, 60, 14))
-    });
-
-    assert_snapshot!(render_snapshot_matrix(sections));
-}
-
-#[test]
-fn render_trims_trailing_blank_lines_in_thinking_blocks() {
+fn render_tool_header_styles_marker_muted_and_status_semantic() {
     let mut app = test_app();
-    app.submit_user_message("hi".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
-    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-    app.set_turn_started_at(None);
-
-    assert_snapshot!(render_snapshot(&app, 60, 14));
-}
-
-#[test]
-fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
-    let mut cfg = TuiConfig::default();
-    cfg.chrome.prefixes.user = MessagePrefix::rail("▎ ");
-    let mut app = test_app().with_tui_config(cfg);
-    app.submit_user_message(
-        "alpha beta gamma delta epsilon zeta eta theta".into(),
-        Vec::new(),
-    );
-    app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "first second third fourth fifth sixth seventh".into(),
-    ));
-    app.set_turn_started_at(None);
-
-    // Narrow width (24 cols) forces wrapping.
-    assert_snapshot!(render_snapshot(&app, 24, 16));
-}
-
-#[test]
-fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
-    let cases = [
-        (
-            "prompt_plural",
-            MessagePrefix::simple("❯ "),
-            "step one\nstep two\nstep three",
-        ),
-        (
-            "accent_bar_singular",
-            MessagePrefix::rail("▎ "),
-            "first line\nsecond line",
-        ),
-    ];
-
-    let sections = cases.into_iter().flat_map(|(name, user_prefix, thinking)| {
-        let mut cfg = TuiConfig::default();
-        cfg.chrome.prefixes.user = user_prefix;
-        let mut app = test_app().with_tui_config(cfg);
-        app.submit_user_message("inspect workspace".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
-        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-        app.set_turn_started_at(None);
-
-        let collapsed = render_snapshot(&app, 80, 16);
-
-        app.handle_key(ctrl('o'));
-        let expanded = render_snapshot(&app, 80, 18);
-
-        [
-            (format!("{name}_collapsed"), collapsed),
-            (format!("{name}_expanded"), expanded),
-        ]
+    let theme = app.theme().clone();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
     });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    app.set_turn_started_at(None);
 
-    assert_snapshot!(render_snapshot_matrix(sections));
-}
+    let buf = render_buffer(&app, 80, 16);
+    let row = (0..16)
+        .find(|&y| buf[(0, y)].symbol() == "▸")
+        .expect("tool header row");
 
-#[test]
-fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
-    let sixty = "é".repeat(60);
-    let cases = [
-        (
-            "exact_60",
-            format!("{sixty}\nsecond"),
-            format!("▎ ▸ {sixty} (+1 line)"),
-        ),
-        (
-            "over_60",
-            format!("{sixty}é\nsecond"),
-            format!("▎ ▸ {sixty}... (+1 line)"),
-        ),
-        (
-            "leading_blank",
-            "\nfirst real line\nsecond".to_owned(),
-            "▎ ▸ first real line (+2 lines)".to_owned(),
-        ),
-    ];
-
-    for (name, thinking, expected_row) in cases {
-        let mut app = test_app();
-        app.submit_user_message("hi".into(), Vec::new());
-        app.set_turn_started_at(None);
-        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
-
-        let screen = render_snapshot(&app, 100, 12);
-        assert!(!screen.contains("second"), "{name}:\n{screen}");
-        let thinking_row = screen
-            .lines()
-            .find(|row| row.contains("▎ ▸"))
-            .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
-        assert_eq!(thinking_row, expected_row, "{name}");
-    }
+    assert_eq!(buf[(0, row)].style().fg, theme.chrome.muted.fg);
+    assert_eq!(
+        buf[(0, row)].style().add_modifier,
+        theme.chrome.muted.add_modifier
+    );
+    assert_eq!(buf[(1, row)].symbol(), " ");
+    assert_eq!(buf[(2, row)].symbol(), " ");
+    assert_eq!(buf[(3, row)].symbol(), "✓");
+    assert_eq!(buf[(3, row)].style().fg, theme.tool.ok.fg);
+    assert_eq!(
+        buf[(3, row)].style().add_modifier,
+        theme.tool.ok.add_modifier
+    );
+    assert_eq!(buf[(5, row)].symbol(), "r");
+    assert_eq!(buf[(5, row)].style().fg, theme.tool.ok.fg);
 }
 
 #[test]
@@ -463,198 +650,5 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected subagent spinner `{expected_tool}` in:\n{screen}"
         );
         app.tick_spinner();
-    }
-}
-
-#[test]
-fn render_tool_header_styles_marker_muted_and_status_semantic() {
-    let mut app = test_app();
-    let theme = app.theme().clone();
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "c1".into(),
-        name: "read".into(),
-        arguments: serde_json::json!({}),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "c1".into(),
-        name: "read".into(),
-        content: "ok".into(),
-        is_error: false,
-        display: None,
-    });
-    app.set_turn_started_at(None);
-
-    let buf = render_buffer(&app, 80, 16);
-    let row = (0..16)
-        .find(|&y| buf[(0, y)].symbol() == "▸")
-        .expect("tool header row");
-
-    assert_eq!(buf[(0, row)].style().fg, theme.chrome.muted.fg);
-    assert_eq!(
-        buf[(0, row)].style().add_modifier,
-        theme.chrome.muted.add_modifier
-    );
-    assert_eq!(buf[(1, row)].symbol(), " ");
-    assert_eq!(buf[(2, row)].symbol(), " ");
-    assert_eq!(buf[(3, row)].symbol(), "✓");
-    assert_eq!(buf[(3, row)].style().fg, theme.tool.ok.fg);
-    assert_eq!(
-        buf[(3, row)].style().add_modifier,
-        theme.tool.ok.add_modifier
-    );
-    assert_eq!(buf[(5, row)].symbol(), "r");
-    assert_eq!(buf[(5, row)].style().fg, theme.tool.ok.fg);
-}
-
-#[test]
-fn render_empty_prefixes_align_strictly_flush_left_across_all_roles() {
-    let mut cfg = TuiConfig::default();
-    cfg.chrome.prefixes.user = MessagePrefix::simple("");
-    cfg.chrome.prefixes.thinking = MessagePrefix::simple("");
-    cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
-    cfg.chrome.prefixes.system = MessagePrefix::simple("");
-
-    let mut app = test_app().with_tui_config(cfg);
-    app.submit_user_message("user-first\nuser-second".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "think-first\nthink-second".into(),
-    ));
-    app.apply_agent_event(AgentEvent::TextDelta(
-        "assistant-first\n\nassistant-second".into(),
-    ));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::MaxTurnsReached,
-        turns: 1,
-        messages: Vec::new(),
-    });
-    app.handle_key(ctrl('o'));
-
-    let screen = render_snapshot(&app, 60, 22);
-    for expected in [
-        "user-first",
-        "user-second",
-        "think-first",
-        "think-second",
-        "assistant-first",
-        "assistant-second",
-        "max turns (1) reached",
-    ] {
-        assert!(
-            screen.lines().any(|line| line == expected),
-            "expected column-0 row `{expected}` with zero leading spaces:\n{screen}"
-        );
-    }
-}
-
-#[test]
-fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() {
-    let mut cfg = TuiConfig::default();
-    cfg.chrome.prefixes.assistant = MessagePrefix::detailed("ox> ", "│ ");
-    let mut app = test_app().with_tui_config(cfg);
-    let theme = app.theme().clone();
-    app.submit_user_message("hi".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::TextDelta(
-        "Intro paragraph with enough words to wrap onto a second line.\n\n| ColA | ColB |\n| ---- | ---- |\n| val1 | val2 |\n\n```rust\nlet x = 1;\n```".into(),
-    ));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-
-    let buf = render_buffer(&app, 44, 24);
-    let first_row = (0..24)
-        .find(|&y| buf[(0, y)].symbol() == "o" && buf[(2, y)].symbol() == ">")
-        .expect("assistant first row should start with `ox> `");
-    assert_eq!(
-        buf[(0, first_row)].style().fg,
-        theme.message.assistant_prefix.fg
-    );
-    assert_eq!(
-        buf[(0, first_row)].style().add_modifier,
-        theme.message.assistant_prefix.add_modifier
-    );
-
-    let screen = render_snapshot(&app, 44, 24);
-    let assistant_rows: Vec<&str> = screen
-        .lines()
-        .skip_while(|line| !line.starts_with("ox> "))
-        .take_while(|line| !line.starts_with('─'))
-        .filter(|line| !line.is_empty())
-        .collect();
-    assert!(assistant_rows.len() >= 6, "rows:\n{screen}");
-    assert!(assistant_rows[0].starts_with("ox> "));
-    for row in &assistant_rows[1..] {
-        assert!(
-            *row == "│" || row.starts_with("│ "),
-            "expected continuation rail `│ ` on row `{row}`:\n{screen}"
-        );
-        assert!(
-            unicode_width::UnicodeWidthStr::width(*row) <= 44,
-            "row `{row}` exceeded viewport width 44:\n{screen}"
-        );
-    }
-
-    // Changing the assistant prefix width invalidates the MarkdownCache and re-renders cleanly.
-    let mut wide_cfg = TuiConfig::default();
-    wide_cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
-    app = app.with_tui_config(wide_cfg);
-    let unprefixed = render_snapshot(&app, 44, 24);
-    assert!(
-        unprefixed
-            .lines()
-            .any(|line| line.starts_with("Intro paragraph")),
-        "unprefixed assistant should start at column 0:\n{unprefixed}"
-    );
-}
-
-#[test]
-fn render_prefixes_match_builtin_presets_for_all_roles() {
-    for (preset_name, user_pfx, think_pfx, sys_pfx) in [
-        ("default", "❯ ", "▎ ", "· "),
-        ("ascii", "> ", "| ", "- "),
-        ("nerd", "❯ ", "▎ ", "· "),
-    ] {
-        let patch = load_builtin_tui_preset(preset_name).expect("preset should load");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
-        let mut app = test_app().with_tui_config(cfg);
-        app.submit_user_message("u1\nu2".into(), Vec::new());
-        app.apply_agent_event(AgentEvent::ThinkingDelta("t1\nt2".into()));
-        app.apply_agent_event(AgentEvent::TextDelta("a1".into()));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::MaxTurnsReached,
-            turns: 1,
-            messages: Vec::new(),
-        });
-        app.handle_key(ctrl('o'));
-
-        let screen = render_snapshot(&app, 80, 22);
-        assert!(
-            screen.lines().any(|line| line == format!("{user_pfx}u1")),
-            "{preset_name} user first:\n{screen}"
-        );
-        assert!(
-            screen.lines().any(|line| line == "  u2"),
-            "{preset_name} user continuation:\n{screen}"
-        );
-        assert!(
-            screen.lines().any(|line| line == format!("{think_pfx}t1")),
-            "{preset_name} thinking first:\n{screen}"
-        );
-        assert!(
-            screen.lines().any(|line| line == format!("{think_pfx}t2")),
-            "{preset_name} thinking continuation:\n{screen}"
-        );
-        assert!(
-            screen.lines().any(|line| line == "a1"),
-            "{preset_name} assistant flush-left:\n{screen}"
-        );
-        assert!(
-            screen
-                .lines()
-                .any(|line| line == format!("{sys_pfx}max turns (1) reached")),
-            "{preset_name} system first:\n{screen}"
-        );
     }
 }

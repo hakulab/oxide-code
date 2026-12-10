@@ -1,0 +1,135 @@
+---
+source: crates/ox-tui/src/render/ui/tests/narrow.rs
+expression: "render_width_matrix(&app, &NARROW_OVERLAY_WIDTHS, 20)"
+---
+=== width 20 ===
+Type a prompt below
+and press Enter to
+begin (/help for
+commands).
+
+
+
+╭ Command Palette ─╮
+│ ⌕  Type to filt… │
+│ ──────────────── │
+│ >  /clear        │
+│    /clear-screen │
+│    /compact      │
+│    /copy         │
+│    /export       │
+│    /fork         │
+╰──────────────────╯
+────────────────────
+❯ Ask anything...
+────────────────────
+
+=== width 40 ===
+Type a prompt below and press Enter to
+begin (/help for commands).
+
+
+
+
+
+╭ Command Palette ─────────────────────╮
+│ ⌕  Type to filter...                 │
+│ ──────────────────────────────────── │
+│ >  /clear         Clear transcript … │
+│    /clear-screen  Redraw screen and… │
+│    /compact       Compact conversat… │
+│    /copy          Copy last assista… │
+│    /export        Export conversati… │
+│    /fork          Fork the active s… │
+╰──────────────────────────────────────╯
+────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────
+
+=== width 50 ===
+Type a prompt below and press Enter to begin
+(/help for commands).
+
+
+
+
+
+╭ Command Palette (Enter run, Esc cancel) ───────╮
+│ ⌕  Type to filter...                           │
+│ ────────────────────────────────────────────── │
+│ >  /clear         Clear transcript and conver… │
+│    /clear-screen  Redraw screen and hide earl… │
+│    /compact       Compact conversation histor… │
+│    /copy          Copy last assistant message… │
+│    /export        Export conversation transcr… │
+│    /fork          Fork the active session (op… │
+╰────────────────────────────────────────────────╯
+──────────────────────────────────────────────────
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────
+
+=== width 60 ===
+Type a prompt below and press Enter to begin (/help for
+commands).
+
+
+
+
+
+╭ Command Palette (Enter run, Esc cancel) ─────────────────╮
+│ ⌕  Type to filter...                                     │
+│ ──────────────────────────────────────────────────────── │
+│ >  /clear         Clear transcript and conversation his… │
+│    /clear-screen  Redraw screen and hide earlier turns … │
+│    /compact       Compact conversation history ([focus]) │
+│    /copy          Copy last assistant message or a code… │
+│    /export        Export conversation transcript to a M… │
+│    /fork          Fork the active session (optionally u… │
+╰──────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────
+
+=== width 80 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────╮
+│ ⌕  Type to filter...                                                         │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ >  /clear         Clear transcript and conversation history                  │
+│    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
+│    /compact       Compact conversation history ([focus])                     │
+│    /copy          Copy last assistant message or a code block to clipboard   │
+│    /export        Export conversation transcript to a Markdown file          │
+│    /fork          Fork the active session (optionally up to a user turn ind… │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────
+
+=== width 100 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────────────────────────╮
+│ ⌕  Type to filter...                                                                             │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
+│ >  /clear         Clear transcript and conversation history                                      │
+│    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
+│    /compact       Compact conversation history ([focus])                                         │
+│    /copy          Copy last assistant message or a code block to clipboard                       │
+│    /export        Export conversation transcript to a Markdown file                              │
+│    /fork          Fork the active session (optionally up to a user turn index)                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────

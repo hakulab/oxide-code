@@ -6,7 +6,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  Refactor TUI [current]                         │ Refactor TUI  (session-1)
-   just now · claude-sonnet · 2 msgs · /work/ox   │
+   just now · test-model · 2 msgs · /work/ox      │
                                                   │ ❯ preview hello
                                                   │
                                                   │ preview reply
@@ -24,7 +24,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 >  Refactor TUI [current]
-   just now · claude-sonnet · 2 msgs · /work/ox
+   just now · test-model · 2 msgs · /work/ox
 
 
 

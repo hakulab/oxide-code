@@ -1,12 +1,12 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/narrow.rs
-expression: matrix
+expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ---
 === width 100 ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
 ─────────────────────────────────────────────┬──────────────────────────────────────────────────────
 >  Implement narrow-width responsi… [current]│ Implement narrow-width responsive TUI chrome fitting
-   just now · claude-sonnet-5-5-20261201 · 1…│ across all surfaces  (session-long-1)
+   just now · test-model · 1 msg · …/project…│ across all surfaces  (session-long-1)
                                              │
                                              │ ❯ hello narrow world
                                              │
@@ -20,7 +20,7 @@ expression: matrix
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 >  Implement narrow-width responsive TUI chrome fitting across all su… [current]
-   just now · claude-sonnet-5-5-20261201 · 1 msg · …/projects/oxide-code
+   just now · test-model · 1 msg · …/projects/oxide-code
 
 
 
@@ -34,7 +34,7 @@ expression: matrix
 ⌕  Search...  [Current Folder] (1/1)
 ────────────────────────────────────────────────────────────
 >  Implement narrow-width responsive TUI chrome f… [current]
-   just now · claude-sonnet-5-5-20261201 · 1 msg · …/projec…
+   just now · test-model · 1 msg · …/projects/oxide-code
 
 
 
@@ -48,7 +48,7 @@ expression: matrix
 ⌕  Search...  [Current Folder] (1/1)
 ──────────────────────────────────────────────────
 >  Implement narrow-width responsive TU… [current]
-   just now · claude-sonnet-5-5-20261201 · 1 msg …
+   just now · test-model · 1 msg · …/projects/oxi…
 
 
 
@@ -62,7 +62,7 @@ expression: matrix
 ⌕  Search...  [Current Folder] (1/1)
 ────────────────────────────────────────
 >  Implement narrow-width res… [current]
-   just now · claude-sonnet-5-5-2026120…
+   just now · test-model · 1 msg · …/pr…
 
 
 
@@ -76,7 +76,7 @@ expression: matrix
 ⌕  Search... (1/1)
 ────────────────────
 >  Implem… [current]
-   just now · claud…
+   just now · test-…
 
 
 

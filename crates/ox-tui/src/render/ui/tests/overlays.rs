@@ -1,5 +1,6 @@
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
+use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
@@ -9,33 +10,20 @@ use super::{
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::style::config::TuiConfigPatch;
-use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
-
-fn candidate(
-    label: &str,
-    insert_text: &str,
-    description: &str,
-    source_tag: &'static str,
-) -> TriggerCandidate {
-    TriggerCandidate {
-        label: label.to_owned(),
-        insert_text: insert_text.to_owned(),
-        description: description.to_owned(),
-        source_tag,
-    }
-}
+use crate::style::config::{
+    TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
+};
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
     let mut app = test_app();
     app.open_overlay(Overlay::select(
         "Model",
-        vec!["gemini-4-hydrogen".into(), "gpt-6.2".into()],
+        vec![TEST_MODEL.into(), TEST_MODEL_ALT.into()],
     ));
     let select = render_snapshot(&app, 90, 16);
 
-    type_text(&mut app, "gpt");
+    type_text(&mut app, "alt");
     let select_filtered = render_snapshot(&app, 90, 16);
 
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
@@ -50,6 +38,19 @@ fn render_displays_inline_overlays_between_transcript_and_input() {
         ("confirm", confirm),
         ("input", input),
     ]));
+}
+
+#[test]
+fn render_select_overlay_slides_window_past_visible_limit() {
+    let mut app = test_app();
+    let items: Vec<String> = (0..10).map(|i| format!("option-{i}")).collect();
+    app.open_overlay(Overlay::select("Pick", items));
+
+    for _ in 0..7 {
+        app.handle_key(key(KeyCode::Down));
+    }
+
+    assert_snapshot!(render_snapshot(&app, 90, 20));
 }
 
 #[test]
@@ -99,19 +100,6 @@ fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
 }
 
 #[test]
-fn render_select_overlay_slides_window_past_visible_limit() {
-    let mut app = test_app();
-    let items: Vec<String> = (0..10).map(|i| format!("option-{i}")).collect();
-    app.open_overlay(Overlay::select("Pick", items));
-
-    for _ in 0..7 {
-        app.handle_key(key(KeyCode::Down));
-    }
-
-    assert_snapshot!(render_snapshot(&app, 90, 20));
-}
-
-#[test]
 fn render_palette_overlay_and_markdown_help_entry() {
     let mut app = test_app();
     type_text(&mut app, "/help");
@@ -131,6 +119,68 @@ fn render_palette_overlay_and_markdown_help_entry() {
         ("default", default_screen),
         ("empty_filter", empty_filter),
     ]));
+}
+
+#[test]
+fn render_overlays_align_search_query_with_list_items_across_presets() {
+    for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
+    {
+        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+
+        let mut select_app = test_app().with_tui_config(cfg.clone());
+        select_app.open_overlay(Overlay::select(
+            "Model",
+            vec!["alpha-model".into(), "beta-model".into()],
+        ));
+        let select_buf = render_buffer(&select_app, 90, 16);
+        let query_row = (0..select_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&select_buf, y);
+                row.contains("Type to filter...").then_some(row)
+            })
+            .expect("select search row");
+        assert!(
+            query_row.contains(&format!("{expected_prefix}Type to filter...")),
+            "{preset}: expected {expected_prefix:?} before placeholder in `{query_row}`"
+        );
+        let item_row = (0..select_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&select_buf, y);
+                row.contains("alpha-model").then_some(row)
+            })
+            .expect("select item row");
+        let query_col = query_row[..query_row.find("Type to filter...").expect("query")].width();
+        let item_col = item_row[..item_row.find("alpha-model").expect("item")].width();
+        assert_eq!(
+            query_col, item_col,
+            "{preset}: select query col ({query_col}) should match item col ({item_col})\n{query_row}\n{item_row}"
+        );
+
+        let mut palette_app = test_app().with_tui_config(cfg);
+        palette_app.open_palette();
+        let palette_buf = render_buffer(&palette_app, 90, 24);
+        let (palette_query_y, palette_query_row) = (0..palette_buf.area.height)
+            .find_map(|y| {
+                let row = row_text(&palette_buf, y);
+                row.contains("Type to filter...").then_some((y, row))
+            })
+            .expect("palette search row");
+        let palette_item_row = row_text(&palette_buf, palette_query_y + 2);
+        let palette_query_col = palette_query_row
+            [..palette_query_row.find("Type to filter...").expect("query")]
+            .width();
+        let after_marker = palette_item_row.find('>').expect("palette selected marker") + 1;
+        let item_start = after_marker
+            + palette_item_row[after_marker..]
+                .find(|ch: char| ch != ' ')
+                .expect("palette item text");
+        let palette_item_col = palette_item_row[..item_start].width();
+        assert_eq!(
+            palette_query_col, palette_item_col,
+            "{preset}: palette query col ({palette_query_col}) should match item col ({palette_item_col})\n{palette_query_row}\n{palette_item_row}"
+        );
+    }
 }
 
 #[test]
@@ -198,6 +248,17 @@ fn render_overlay_and_completion_align_description_column() {
             case.name
         );
     }
+}
+
+#[test]
+fn render_completion_popup_and_shell_transcript_entry() {
+    let mut app = test_app();
+    app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
+    app.record_shell_result("false".into(), "boom".into(), Some(1), false);
+
+    type_text(&mut app, "/he");
+
+    assert_snapshot!(render_snapshot(&app, 90, 24));
 }
 
 #[test]
@@ -342,68 +403,6 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
 }
 
 #[test]
-fn render_overlays_align_search_query_with_list_items_across_presets() {
-    for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
-    {
-        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
-
-        let mut select_app = test_app().with_tui_config(cfg.clone());
-        select_app.open_overlay(Overlay::select(
-            "Model",
-            vec!["alpha-model".into(), "beta-model".into()],
-        ));
-        let select_buf = render_buffer(&select_app, 90, 16);
-        let query_row = (0..select_buf.area.height)
-            .find_map(|y| {
-                let row = row_text(&select_buf, y);
-                row.contains("Type to filter...").then_some(row)
-            })
-            .expect("select search row");
-        assert!(
-            query_row.contains(&format!("{expected_prefix}Type to filter...")),
-            "{preset}: expected {expected_prefix:?} before placeholder in `{query_row}`"
-        );
-        let item_row = (0..select_buf.area.height)
-            .find_map(|y| {
-                let row = row_text(&select_buf, y);
-                row.contains("alpha-model").then_some(row)
-            })
-            .expect("select item row");
-        let query_col = query_row[..query_row.find("Type to filter...").expect("query")].width();
-        let item_col = item_row[..item_row.find("alpha-model").expect("item")].width();
-        assert_eq!(
-            query_col, item_col,
-            "{preset}: select query col ({query_col}) should match item col ({item_col})\n{query_row}\n{item_row}"
-        );
-
-        let mut palette_app = test_app().with_tui_config(cfg);
-        palette_app.open_palette();
-        let palette_buf = render_buffer(&palette_app, 90, 24);
-        let (palette_query_y, palette_query_row) = (0..palette_buf.area.height)
-            .find_map(|y| {
-                let row = row_text(&palette_buf, y);
-                row.contains("Type to filter...").then_some((y, row))
-            })
-            .expect("palette search row");
-        let palette_item_row = row_text(&palette_buf, palette_query_y + 2);
-        let palette_query_col = palette_query_row
-            [..palette_query_row.find("Type to filter...").expect("query")]
-            .width();
-        let after_marker = palette_item_row.find('>').expect("palette selected marker") + 1;
-        let item_start = after_marker
-            + palette_item_row[after_marker..]
-                .find(|ch: char| ch != ' ')
-                .expect("palette item text");
-        let palette_item_col = palette_item_row[..item_start].width();
-        assert_eq!(
-            palette_query_col, palette_item_col,
-            "{preset}: palette query col ({palette_query_col}) should match item col ({palette_item_col})\n{palette_query_row}\n{palette_item_row}"
-        );
-    }
-}
-
-#[test]
 fn render_completion_popup_renders_top_divider_above_candidates() {
     for (preset, divider) in [("default", "────"), ("ascii", "----")] {
         let patch = load_builtin_tui_preset(preset).expect("built-in preset");
@@ -427,13 +426,16 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
     }
 }
 
-#[test]
-fn render_completion_popup_and_shell_transcript_entry() {
-    let mut app = test_app();
-    app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
-    app.record_shell_result("false".into(), "boom".into(), Some(1), false);
-
-    type_text(&mut app, "/he");
-
-    assert_snapshot!(render_snapshot(&app, 90, 24));
+fn candidate(
+    label: &str,
+    insert_text: &str,
+    description: &str,
+    source_tag: &'static str,
+) -> TriggerCandidate {
+    TriggerCandidate {
+        label: label.to_owned(),
+        insert_text: insert_text.to_owned(),
+        description: description.to_owned(),
+        source_tag,
+    }
 }

@@ -16,131 +16,6 @@ use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
 
-fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected resume fullscreen"),
-    }
-}
-
-fn left_click(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind,
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
-    let mut text = String::new();
-    let mut col_starts = Vec::with_capacity(usize::from(buf.area.width));
-    for x in 0..buf.area.width {
-        col_starts.push((text.len(), x));
-        text.push_str(buf[(x, row)].symbol());
-    }
-    let byte_idx = text.find(needle)?;
-    col_starts
-        .iter()
-        .rev()
-        .find(|&&(start, _)| start <= byte_idx)
-        .map(|&(_, x)| x)
-}
-
-fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
-    for y in 0..buf.area.height {
-        if let Some(x) = try_find_text_in_row(buf, y, needle) {
-            return Some((x, y));
-        }
-    }
-    None
-}
-
-fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
-    try_find_text(buf, needle).unwrap_or_else(|| {
-        panic!(
-            "text {needle:?} not found in rendered buffer:\n{}",
-            buffer_text(buf)
-        )
-    })
-}
-
-fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
-    app.submit_user_message(prompt.into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: format!("call-{tool_name}"),
-        name: tool_name.into(),
-        arguments: json!({"path": "src/main.rs"}),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: format!("call-{tool_name}"),
-        name: tool_name.into(),
-        content: output.into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-    let mut messages = app.messages().to_vec();
-    messages.push(Message::assistant("done"));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages,
-    });
-}
-
-fn make_resume_store() -> Arc<Mutex<SessionStore>> {
-    let store = SessionStore::open_in_memory().expect("open in-memory store");
-    let beta_messages = (1..=10).flat_map(|i| {
-        [
-            Message::user(format!("beta preview line {i:02}")),
-            Message::assistant(format!("beta reply line {i:02}")),
-        ]
-    });
-    for seed in [
-        SessionSeed::new("s-first")
-            .title("Alpha Session")
-            .working_dir("/work/proj-a")
-            .message(Message::user("first preview prompt")),
-        SessionSeed::new("s-second")
-            .title("Beta Session")
-            .working_dir("/work/proj-a")
-            .messages(beta_messages),
-        SessionSeed::new("s-third")
-            .title("Gamma Session")
-            .working_dir("/work/proj-a")
-            .message(Message::user("gamma preview prompt")),
-        SessionSeed::new("s-other")
-            .title("Other Project")
-            .working_dir("/work/proj-b")
-            .message(Message::user("other project prompt")),
-    ] {
-        _ = seed.seed_into(&store);
-    }
-    Arc::new(Mutex::new(store))
-}
-
-fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
-    let mut app = test_app()
-        .with_cwd("/work/proj-a")
-        .with_session_id("s-third")
-        .with_session_store(store);
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
-    app
-}
-
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
     let mut app = test_app();
@@ -626,49 +501,6 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     assert!(app.fullscreen().is_none());
 }
 
-fn make_rewind_app() -> App {
-    let mut app = test_app();
-    for i in 1..=4 {
-        app.submit_user_message(format!("user turn {i}"), Vec::new());
-        app.apply_agent_event(AgentEvent::TextDelta(format!(
-            "reply {i} line a\nreply {i} line b\nreply {i} line c"
-        )));
-        let mut msgs = app.messages().to_vec();
-        msgs.push(Message::assistant(format!("reply {i}")));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: msgs,
-        });
-    }
-    app.submit_user_message("user turn 5".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "thought line 1\nthought line 2".into(),
-    ));
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "t-rewind".into(),
-        name: "search_code".into(),
-        arguments: json!({"query": "hit_map"}),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "t-rewind".into(),
-        name: "search_code".into(),
-        content: "match 1\nmatch 2".into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::TextDelta("final reply".into()));
-    let mut msgs = app.messages().to_vec();
-    msgs.push(Message::assistant("final reply"));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: msgs,
-    });
-    app
-}
-
 #[test]
 fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let mut app = make_rewind_app();
@@ -935,4 +767,172 @@ fn shift_modified_mouse_events_are_ignored_and_empty_hit_map_wheel_falls_back() 
 
     assert!(!app.expanded());
     assert_eq!(app.scroll(), 0);
+}
+
+fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
+    app.submit_user_message(prompt.into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: format!("call-{tool_name}"),
+        name: tool_name.into(),
+        arguments: json!({"path": "src/main.rs"}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: format!("call-{tool_name}"),
+        name: tool_name.into(),
+        content: output.into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+    let mut messages = app.messages().to_vec();
+    messages.push(Message::assistant("done"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages,
+    });
+}
+
+fn find_text(buf: &Buffer, needle: &str) -> (u16, u16) {
+    try_find_text(buf, needle).unwrap_or_else(|| {
+        panic!(
+            "text {needle:?} not found in rendered buffer:\n{}",
+            buffer_text(buf)
+        )
+    })
+}
+
+fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    for y in 0..buf.area.height {
+        if let Some(x) = try_find_text_in_row(buf, y, needle) {
+            return Some((x, y));
+        }
+    }
+    None
+}
+
+fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
+    let mut text = String::new();
+    let mut col_starts = Vec::with_capacity(usize::from(buf.area.width));
+    for x in 0..buf.area.width {
+        col_starts.push((text.len(), x));
+        text.push_str(buf[(x, row)].symbol());
+    }
+    let byte_idx = text.find(needle)?;
+    col_starts
+        .iter()
+        .rev()
+        .find(|&&(start, _)| start <= byte_idx)
+        .map(|&(_, x)| x)
+}
+
+fn left_click(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn make_resume_store() -> Arc<Mutex<SessionStore>> {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let beta_messages = (1..=10).flat_map(|i| {
+        [
+            Message::user(format!("beta preview line {i:02}")),
+            Message::assistant(format!("beta reply line {i:02}")),
+        ]
+    });
+    for seed in [
+        SessionSeed::new("s-first")
+            .title("Alpha Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("first preview prompt")),
+        SessionSeed::new("s-second")
+            .title("Beta Session")
+            .working_dir("/work/proj-a")
+            .messages(beta_messages),
+        SessionSeed::new("s-third")
+            .title("Gamma Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("gamma preview prompt")),
+        SessionSeed::new("s-other")
+            .title("Other Project")
+            .working_dir("/work/proj-b")
+            .message(Message::user("other project prompt")),
+    ] {
+        _ = seed.seed_into(&store);
+    }
+    Arc::new(Mutex::new(store))
+}
+
+fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
+    let mut app = test_app()
+        .with_cwd("/work/proj-a")
+        .with_session_id("s-third")
+        .with_session_store(store);
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
+    app
+}
+
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected resume fullscreen"),
+    }
+}
+
+fn make_rewind_app() -> App {
+    let mut app = test_app();
+    for i in 1..=4 {
+        app.submit_user_message(format!("user turn {i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!(
+            "reply {i} line a\nreply {i} line b\nreply {i} line c"
+        )));
+        let mut msgs = app.messages().to_vec();
+        msgs.push(Message::assistant(format!("reply {i}")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: msgs,
+        });
+    }
+    app.submit_user_message("user turn 5".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "thought line 1\nthought line 2".into(),
+    ));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t-rewind".into(),
+        name: "search_code".into(),
+        arguments: json!({"query": "hit_map"}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t-rewind".into(),
+        name: "search_code".into(),
+        content: "match 1\nmatch 2".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("final reply".into()));
+    let mut msgs = app.messages().to_vec();
+    msgs.push(Message::assistant("final reply"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: msgs,
+    });
+    app
 }
