@@ -238,10 +238,10 @@ impl ActiveTurn {
         }
         self.stream = None;
         self.steering = None;
-        self.clear_telemetry();
+        self.clear_turn_metrics();
     }
 
-    fn clear_telemetry(&mut self) {
+    fn clear_turn_metrics(&mut self) {
         self.tool_starts.clear();
         self.model_turn_started_at = None;
         self.ttft_ms = None;
@@ -681,7 +681,7 @@ fn handle_agent_event(
         active_turn.stream = None;
         active_turn.steering = None;
         active_turn.cancel = None;
-        active_turn.clear_telemetry();
+        active_turn.clear_turn_metrics();
         app.set_active_steering(None);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
@@ -739,11 +739,11 @@ fn handle_agent_event(
                 active_turn.ttft_ms.take(),
                 true,
             );
-            active_turn.clear_telemetry();
+            active_turn.clear_turn_metrics();
         }
 
         AgentEvent::Done { .. } => {
-            active_turn.clear_telemetry();
+            active_turn.clear_turn_metrics();
         }
 
         AgentEvent::Compacted { .. } => {}

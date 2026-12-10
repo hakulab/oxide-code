@@ -13,7 +13,7 @@ use ox_core::plugin::{
     PluginError, PluginManifest,
 };
 use ox_core::state::StateStore;
-use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER, read_tool_events, read_usage_events};
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -247,17 +247,16 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
         false,
     );
 
-    let summary = store
-        .lock()
-        .expect("lock state store")
-        .query_usage_since(None)
-        .expect("query recorded usage");
-    assert_eq!(summary.turns, 1);
-    assert_eq!(summary.input_tokens, 120);
-    assert_eq!(summary.output_tokens, 45);
-    assert_eq!(summary.reasoning_tokens, 30);
-    assert_eq!(summary.cache_read_tokens, 10);
-    assert_eq!(summary.cache_write_tokens, 5);
+    let events = read_usage_events(&store.lock().expect("lock state store"));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].input_tokens, 120);
+    assert_eq!(events[0].output_tokens, 45);
+    assert_eq!(events[0].reasoning_tokens, 30);
+    assert_eq!(events[0].cache_read_tokens, 10);
+    assert_eq!(events[0].cache_write_tokens, 5);
+    assert_eq!(events[0].duration_ms, Some(250));
+    assert_eq!(events[0].ttft_ms, Some(12));
+    assert!(!events[0].is_error);
 }
 
 #[test]
@@ -298,11 +297,7 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
         &mut active_turn,
     );
 
-    let tool_events = store
-        .lock()
-        .expect("lock state store")
-        .list_tool_events(None)
-        .expect("list tool events");
+    let tool_events = read_tool_events(&store.lock().expect("lock state store"));
     assert_eq!(tool_events.len(), 1);
     assert_eq!(tool_events[0].session_id.as_deref(), Some("session-42"));
     assert_eq!(tool_events[0].tool_name, "bash");
@@ -407,11 +402,7 @@ fn handle_agent_event_records_multi_turn_ttft_duration_and_error_usage() {
         &mut active_turn,
     );
 
-    let events = store
-        .lock()
-        .expect("lock state store")
-        .list_usage_events(None)
-        .expect("list usage events");
+    let events = read_usage_events(&store.lock().expect("lock state store"));
     assert_eq!(events.len(), 3);
     assert!(!events[0].is_error);
     assert!(events[0].ttft_ms.is_some());

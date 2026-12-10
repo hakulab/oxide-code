@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
+use indoc::indoc;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ use crate::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginError, PluginManifest, RpcError,
 };
 use crate::session::{SessionRecord, SessionStore};
+use crate::state::{StateStore, ToolEvent, UsageEvent};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Synthetic model identifier for model-agnostic tests.
@@ -680,6 +682,73 @@ impl Tool for StubDeferredTool {
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput::ok("ok"))
     }
+}
+
+/// Reads all recorded [`UsageEvent`] rows from `store` in insertion order.
+pub fn read_usage_events(store: &StateStore) -> Vec<UsageEvent> {
+    let mut stmt = store
+        .conn()
+        .prepare(indoc! {"
+            SELECT
+                ts_ms, session_id, provider, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
+            FROM usage_events
+            ORDER BY id ASC
+        "})
+        .expect("prepare usage_events query");
+    stmt.query_map([], |row| {
+        let input_tokens: i64 = row.get(4)?;
+        let output_tokens: i64 = row.get(5)?;
+        let cache_read_tokens: i64 = row.get(6)?;
+        let cache_write_tokens: i64 = row.get(7)?;
+        let reasoning_tokens: i64 = row.get(8)?;
+        let is_error: i64 = row.get(12)?;
+        Ok(UsageEvent {
+            ts_ms: row.get(0)?,
+            session_id: row.get(1)?,
+            provider: row.get(2)?,
+            model: row.get(3)?,
+            input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+            output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+            cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
+            cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
+            reasoning_tokens: u64::try_from(reasoning_tokens).unwrap_or(0),
+            cost_micros: row.get(9)?,
+            duration_ms: row.get(10)?,
+            ttft_ms: row.get(11)?,
+            is_error: is_error != 0,
+        })
+    })
+    .expect("query usage_events")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("collect usage_events")
+}
+
+/// Reads all recorded [`ToolEvent`] rows from `store` in insertion order.
+pub fn read_tool_events(store: &StateStore) -> Vec<ToolEvent> {
+    let mut stmt = store
+        .conn()
+        .prepare(indoc! {"
+            SELECT ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
+            FROM tool_events
+            ORDER BY id ASC
+        "})
+        .expect("prepare tool_events query");
+    stmt.query_map([], |row| {
+        let is_error: i64 = row.get(3)?;
+        Ok(ToolEvent {
+            ts_ms: row.get(0)?,
+            session_id: row.get(1)?,
+            tool_name: row.get(2)?,
+            is_error: is_error != 0,
+            duration_ms: row.get(4)?,
+            output_bytes: row.get(5)?,
+        })
+    })
+    .expect("query tool_events")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("collect tool_events")
 }
 
 /// Returns a [`ProviderConfig`] for `wire` with all optional fields cleared and `no_proxy` off.
