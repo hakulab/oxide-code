@@ -53,7 +53,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         )),
     });
 
-    // Diff block with path, +add / -del, hunks, header, +/-/context lines
+    // Diff block with path, +add / -del, hunks, header, + / - / context lines
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_diff".into(),
         name: "patch".into(),

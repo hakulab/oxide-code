@@ -220,7 +220,7 @@ pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
     }
 }
 
-/// Strips ANSI CSI/OSC escape sequences, stray `\r`, and C0/C1 control characters while
+/// Strips ANSI CSI / OSC escape sequences, stray `\r`, and C0 / C1 control characters while
 /// preserving tabs for subsequent expansion.
 pub(super) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     if line.chars().all(|c| !c.is_control() || c == '\t') {
@@ -232,7 +232,7 @@ pub(super) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
             match chars.peek().copied() {
-                // CSI sequence: ESC '[' parameter/intermediate bytes until 0x40..=0x7E
+                // CSI sequence: ESC '[' parameter / intermediate bytes until 0x40..=0x7E
                 Some('[') => {
                     _ = chars.next();
                     for next in chars.by_ref() {

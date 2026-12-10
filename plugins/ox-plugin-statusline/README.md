@@ -92,18 +92,18 @@ When a row overflows the terminal width, whole segments drop from lowest to high
 
 Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-RPC 2.0 server loop.
 
-| Flag              | Value  | Description                                                                        |
-| ----------------- | ------ | ---------------------------------------------------------------------------------- |
-| `--once`          | None   | Read one `StatusLineInput` JSON object from stdin, write rendered lines, and exit. |
-| `--socket`        | `PATH` | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`.                       |
-| `--idle-timeout`  | `SECS` | Idle exit timeout in seconds for `--socket` mode (default `30`).                   |
-| `-V`, `--version` | None   | Print the plugin name and version, then exit.                                      |
+| Flag              | Value  | Description                                                                       |
+| ----------------- | ------ | --------------------------------------------------------------------------------- |
+| `--once`          | None   | Read one `StatusLineInput` JSON object from stdin, write rendered lines, and exit |
+| `--socket`        | `PATH` | Run as a shared Unix-socket NDJSON-RPC 2.0 daemon at `PATH`                       |
+| `--idle-timeout`  | `SECS` | Idle exit timeout in seconds for `--socket` mode (default `30`)                   |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit                                      |
 
 `--once` and `--socket` are mutually exclusive, and `--idle-timeout` requires `--socket`.
 
 `ox-plugin-statusline` does not use an `initialize` handshake and handles two JSON-RPC methods:
 
-| Method     | Description                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------------------- |
-| `render`   | Accepts a `StatusLineInput` payload and returns `{ lines }` containing ANSI SGR-styled status bar lines. |
-| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`.     |
+| Method     | Description                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| `render`   | Accepts a `StatusLineInput` payload and returns `{ lines }` containing ANSI SGR-styled status bar lines |
+| `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`     |

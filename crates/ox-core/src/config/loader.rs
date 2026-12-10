@@ -424,7 +424,7 @@ fn load_root_fragments(
     Ok(())
 }
 
-// Packages may contribute additive/mergeable tables (`providers`, `models`, `profiles`, `hooks`,
+// Packages may contribute additive / mergeable tables (`providers`, `models`, `profiles`, `hooks`,
 // `plugins`, `tui`, `statusline`, `keybindings`, `compaction`, `attachments.converters`) but must
 // not hijack user-owned top-level scalars or workspace-wide policies.
 fn reject_package_scalars(package: &str, path: &Path, cfg: &RawConfig) -> Result<(), ConfigError> {
