@@ -1,8 +1,9 @@
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
@@ -102,14 +103,11 @@ async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
 async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop() {
     let dir = tempfile::TempDir::new().expect("tempdir");
 
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
+
     // Cancellation kills grandchild.
     let cancel_pid_file = dir.path().join("shell-cancel.pid");
-    let cancel_cmd = formatdoc! {"
-        sleep 30 &
-        echo $! > '{}'
-        wait",
-        cancel_pid_file.display(),
-    };
+    let cancel_cmd = format!("sh '{}' '{}'", fixture.display(), cancel_pid_file.display());
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();
     let pid_file_for_trigger = cancel_pid_file.clone();
@@ -155,12 +153,7 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
 
     // Dropping the future mid-flight kills grandchild.
     let drop_pid_file = dir.path().join("shell-drop.pid");
-    let drop_cmd = formatdoc! {"
-        sleep 30 &
-        echo $! > '{}'
-        wait",
-        drop_pid_file.display(),
-    };
+    let drop_cmd = format!("sh '{}' '{}'", fixture.display(), drop_pid_file.display());
     let mut fut = Box::pin(run_local_shell_command_with_cancel(
         &drop_cmd,
         None,

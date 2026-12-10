@@ -309,7 +309,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use indoc::formatdoc;
     use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError};
     use ox_jsonrpc::{
         CANCEL_REQUEST_METHOD, INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR,
@@ -341,6 +340,12 @@ mod tests {
         .expect("connect PluginClient");
 
         (client, server_task)
+    }
+
+    fn trapped_grandchild_command(pid_file: &Path) -> String {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/spawn_trapped_grandchild.sh");
+        format!("sh '{}' '{}'", fixture.display(), pid_file.display())
     }
 
     async fn wait_for_pid_file(path: &Path) -> Pid {
@@ -467,11 +472,7 @@ mod tests {
         fs::write(dir.path().join("fast.txt"), "quick\n").expect("write fast");
         let trapped_pid_file = dir.path().join("trapped.pid");
 
-        let script = formatdoc! {"
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
-            trapped_pid_file.display(),
-        };
+        let script = trapped_grandchild_command(&trapped_pid_file);
 
         let cancel = CancellationToken::new();
         let bash_client = Arc::clone(&client);
@@ -543,11 +544,7 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("wire.pid");
-        let script = formatdoc! {"
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
-            pid_file.display(),
-        };
+        let script = trapped_grandchild_command(&pid_file);
 
         client_write
             .write_all(b"not-json\n")
@@ -634,11 +631,7 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("shutdown.pid");
-        let script = formatdoc! {"
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
-            pid_file.display(),
-        };
+        let script = trapped_grandchild_command(&pid_file);
 
         let bash_client = Arc::clone(&client);
         let bash_cwd = dir.path().to_path_buf();

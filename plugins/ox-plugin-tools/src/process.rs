@@ -99,17 +99,22 @@ impl Drop for ProcessGroupChild {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use indoc::formatdoc;
     use rustix::io::Errno;
     use rustix::process::{Pid, test_kill_process};
     use tempfile::tempdir;
     use tokio::process::Command;
 
     use super::{ProcessGroupChild, TERM_GRACE_PERIOD};
+
+    fn fixture_script(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
 
     async fn wait_for_pid_file(path: &Path) -> Pid {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -145,18 +150,10 @@ mod tests {
         let normal_pid_file = dir.path().join("normal.pid");
         let trapped_pid_file = dir.path().join("trapped.pid");
 
-        let script = formatdoc! {"
-            sleep 30 &
-            echo $! > '{}'
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
-            normal_pid_file.display(),
-            trapped_pid_file.display(),
-        };
-
         let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(&script)
+        cmd.arg(fixture_script("spawn_trapped_grandchild.sh"))
+            .arg(&normal_pid_file)
+            .arg(&trapped_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -184,16 +181,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("drop.pid");
 
-        let script = formatdoc! {"
-            sleep 30 &
-            echo $! > '{}'
-            wait",
-            pid_file.display(),
-        };
-
         let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(&script)
+        cmd.arg(fixture_script("spawn_grandchild.sh"))
+            .arg(&pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

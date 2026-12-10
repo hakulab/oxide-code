@@ -23,8 +23,7 @@ Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` YAML frontma
 ```markdown
 ---
 name: rust-review
-description: >-
-  Check Rust changes for idioms, error handling, and test coverage.
+description: Check Rust changes for idioms, error handling, and test coverage.
 activation: on_demand
 on_files:
   - "*.rs"

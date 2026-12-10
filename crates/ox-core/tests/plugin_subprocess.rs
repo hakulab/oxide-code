@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use indoc::formatdoc;
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -92,51 +91,36 @@ async fn spawn_crash_and_timeout_cleanup() {
 }
 
 #[tokio::test]
-async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
+async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
     let dir = tempdir().expect("tempdir");
-
-    // RPC timeout sends $/cancelRequest and keeps the subprocess transport usable.
     let cancel_log = dir.path().join("cancel.log");
-    let timeout_script = formatdoc! {r#"
-        while IFS= read -r line; do
-            case "$line" in
-                *'"method":"initialize"'*)
-                    printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-cancel","version":"0.1.0","tools":[{{"name":"hang","description":"Hangs","input_schema":{{"type":"object"}}}},{{"name":"ping","description":"Pings","input_schema":{{"type":"object"}}}}]}}}}'
-                    ;;
-                *'"method":"$/cancelRequest"'*)
-                    printf '%s\n' "$line" >> '{}'
-                    ;;
-                *'"name":"ping"'*)
-                    printf '%s\n' '{{"jsonrpc":"2.0","id":3,"result":{{"content":"pong-after-timeout","is_error":false}}}}'
-                    ;;
-                *'"method":"shutdown"'*)
-                    printf '%s\n' '{{"jsonrpc":"2.0","id":4,"result":{{}}}}'
-                    exit 0
-                    ;;
-            esac
-        done"#,
-        cancel_log.display(),
-    };
-    let timeout_config = PluginConfig {
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "OX_CANCEL_LOG".to_owned(),
+        cancel_log.to_string_lossy().into_owned(),
+    );
+
+    let config = PluginConfig {
         name: "sh-cancel".to_owned(),
-        command: vec!["sh".to_owned(), "-c".to_owned(), timeout_script],
+        command: fixture_command("cancel_plugin.sh"),
         enabled: None,
         timeout_ms: Some(300),
-        env: BTreeMap::new(),
+        env,
         config: Value::Null,
     };
 
-    let timeout_client = PluginClient::spawn(&timeout_config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-cancel plugin");
 
-    let err = timeout_client
+    let err = client
         .call_tool("hang", json!({}))
         .await
         .expect_err("expected Timeout error");
     assert!(matches!(err, PluginError::Timeout(300)));
 
-    let pong = timeout_client
+    let pong = client
         .call_tool("ping", json!({}))
         .await
         .expect("transport should remain usable after timeout");
@@ -147,38 +131,36 @@ async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
         recorded.contains(r#""method":"$/cancelRequest""#) && recorded.contains(r#""id":2"#),
         "expected $/cancelRequest for id 2, got: {recorded:?}"
     );
-    timeout_client.shutdown().await.expect("shutdown sh-cancel");
+    client.shutdown().await.expect("shutdown sh-cancel");
+}
 
-    // Dropping a live PluginClient kills its process group, including grandchildren.
-    let drop_pid_file = dir.path().join("plugin-drop.pid");
-    let drop_script = formatdoc! {r#"
-        IFS= read -r _
-        sleep 30 &
-        echo $! > '{}'
-        printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"sh-drop-gc","version":"0.1.0"}}}}'
-        wait"#,
-        drop_pid_file.display(),
-    };
-    let drop_config = PluginConfig {
+#[tokio::test]
+async fn dropping_plugin_client_kills_grandchildren() {
+    let dir = tempdir().expect("tempdir");
+    let pid_file = dir.path().join("plugin-drop.pid");
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "OX_PID_FILE".to_owned(),
+        pid_file.to_string_lossy().into_owned(),
+    );
+
+    let config = PluginConfig {
         name: "sh-drop-gc".to_owned(),
-        command: vec!["sh".to_owned(), "-c".to_owned(), drop_script],
+        command: fixture_command("grandchild_plugin.sh"),
         enabled: None,
         timeout_ms: Some(5_000),
-        env: BTreeMap::new(),
+        env,
         config: Value::Null,
     };
 
-    let drop_client = PluginClient::spawn(&drop_config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-drop-gc plugin");
-    let drop_grandchild = read_pid_file(&drop_pid_file).await;
+    let grandchild = read_pid_file(&pid_file).await;
 
-    drop(drop_client);
-    assert_process_exits(
-        drop_grandchild,
-        "dropping PluginClient should kill grandchild",
-    )
-    .await;
+    drop(client);
+    assert_process_exits(grandchild, "dropping PluginClient should kill grandchild").await;
 }
 
 async fn read_pid_file(path: &Path) -> Pid {
