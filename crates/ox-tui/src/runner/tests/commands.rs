@@ -766,6 +766,116 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
 }
 
 #[test]
+fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_transcript() {
+    let mut app = App::new("test-model");
+    let mut active_turn = idle_active_turn();
+    let mut handlers = noop_loop_handlers::<TestBackend>();
+
+    let make_view = |filter: &str| ox_core::plugin::PluginView {
+        title: "Stats".into(),
+        filters: Vec::new(),
+        active_filter: Some(filter.into()),
+        tabs: vec![
+            ox_core::plugin::ViewTab {
+                id: "overview".into(),
+                label: "Overview".into(),
+                scope_label: None,
+                filterable: true,
+                blocks: Vec::new(),
+            },
+            ox_core::plugin::ViewTab {
+                id: "models".into(),
+                label: "Models".into(),
+                scope_label: None,
+                filterable: true,
+                blocks: Vec::new(),
+            },
+        ],
+    };
+
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            result: Ok(PluginCommandOutput {
+                content: "## Fallback Markdown".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+                view: Some(make_view("week")),
+            }),
+        },
+        &mut app,
+        &mut active_turn,
+        &mut handlers,
+    );
+
+    assert_eq!(app.entries(), []);
+    assert!(matches!(
+        app.fullscreen(),
+        Some(crate::app::FullscreenMode::PluginView(state))
+            if state.plugin_name == "ox-stats"
+                && state.command_name == "stats"
+                && state.active_tab == 0
+                && state.view.active_filter.as_deref() == Some("week")
+    ));
+
+    app.handle_key(crate::test_support::key('2'));
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            result: Ok(PluginCommandOutput {
+                content: "## Fallback Markdown".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+                view: Some(make_view("all")),
+            }),
+        },
+        &mut app,
+        &mut active_turn,
+        &mut handlers,
+    );
+
+    assert_eq!(app.entries(), []);
+    assert!(matches!(
+        app.fullscreen(),
+        Some(crate::app::FullscreenMode::PluginView(state))
+            if state.active_tab == 1
+                && state.scroll_offset == 0
+                && state.view.active_filter.as_deref() == Some("all")
+    ));
+}
+
+#[test]
+fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
+    let mut app = App::new("test-model");
+    let mut active_turn = idle_active_turn();
+    let mut handlers = noop_loop_handlers::<TestBackend>();
+
+    apply_plugin_command_outcome(
+        PluginCommandOutcome {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            result: Ok(PluginCommandOutput {
+                content: "## Fallback Markdown".into(),
+                description: None,
+                mode: PluginCommandOutputMode::Markdown,
+                view: Some(ox_core::plugin::PluginView::default()),
+            }),
+        },
+        &mut app,
+        &mut active_turn,
+        &mut handlers,
+    );
+
+    assert!(app.fullscreen().is_none());
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::Markdown("## Fallback Markdown".into()))
+    );
+}
+
+#[test]
 fn apply_clipboard_paste_outcome_attaches_image() {
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(

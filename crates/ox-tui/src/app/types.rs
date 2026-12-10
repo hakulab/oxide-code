@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
+use ox_core::plugin::PluginView;
 use ox_core::session::SessionSummary;
 use ox_core::tools::ToolDisplay;
 
@@ -276,13 +277,34 @@ pub struct ResumeState {
     pub notice: Option<String>,
 }
 
+/// State for the fullscreen interactive plugin view mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginViewState {
+    /// Name of the plugin that produced the view.
+    pub plugin_name: String,
+    /// Slash command name without the leading `/` used to refresh or re-filter.
+    pub command_name: String,
+    /// Declarative multi-tab view payload.
+    pub view: PluginView,
+    /// Zero-based index of the active tab within `view.tabs`.
+    pub active_tab: usize,
+    /// Vertical scroll offset in lines from the top of the body viewport (`0` = top).
+    pub scroll_offset: u16,
+    /// Maximum valid scroll offset computed during the last render frame.
+    pub(crate) max_scroll: Cell<u16>,
+    /// Number of body rows visible in the viewport, updated on each render.
+    pub(crate) viewport_height: Cell<u16>,
+}
+
 /// Active fullscreen mode replacing the normal layout slots.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FullscreenMode {
     /// Fullscreen transcript navigator for `/rewind` and `Esc Esc`.
     Rewind(RewindState),
     /// Fullscreen searchable session picker for `/resume`.
     Resume(ResumeState),
+    /// Fullscreen interactive declarative view returned by a plugin slash command.
+    PluginView(PluginViewState),
 }
 
 /// Purpose-specific metadata attached to an active [`Overlay`].
