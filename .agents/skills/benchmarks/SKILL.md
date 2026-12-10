@@ -40,11 +40,16 @@ Measure `ox` binary size, startup latency, memory footprint, and Criterion hot p
    - `docs/assets/social-preview.svg`: update `<g id="metrics">` (1 decimal for MiB and ms, integer for µs, rounded `~<N>× smaller` ratio vs comparison CLIs) when headline numbers change noticeably.
    - `README.md` (`## Highlights`) and `website/src/content/docs/index.mdx` (`Minimal Rust Core`): keep rounded order-of-magnitude claims linking to the performance reference, editing only if a rounded threshold changes.
 
-4. **Visually inspect `docs/assets/social-preview.svg`**: Rasterize to a temporary PNG without `--skip-system-fonts`, inspect with `read_file` to verify alignment and confirm no text clips against dividers or borders, and remove the temporary directory afterward (never commit raster exports):
+4. **Visually inspect `docs/assets/social-preview.svg`**: Rasterize to a temporary PNG using system fonts, inspect with `read_file` to verify alignment and confirm no text clips against dividers or borders, and remove the temporary directory afterward (never commit raster exports):
 
    ```bash
    mkdir -p "${TMPDIR:-/tmp}/ox/bench"
    nix run nixpkgs#resvg -- docs/assets/social-preview.svg "${TMPDIR:-/tmp}/ox/bench/social-preview.png"
    ```
 
-5. **Verify**: Run `nix develop -c run-hooks` (which formats updated Markdown tables), plus `pnpm --dir website build` if `docs/` or `website/` changed.
+5. **Verify** (include the website build when `docs/` or `website/` changed):
+
+   ```bash
+   nix develop -c run-hooks
+   pnpm --dir website build
+   ```
