@@ -6,6 +6,7 @@ pub mod openai;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::Cursor;
 use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -13,11 +14,11 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use eventsource_stream::{EventStreamError, Eventsource as _};
 use futures_util::{Stream, StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sse_stream::SseByteStream;
 use thiserror::Error;
 
 use crate::config::{ConfigError, ProviderConfig};
@@ -396,7 +397,7 @@ where
     P: SseParser,
 {
     let guarded = guard_sse_line_length(byte_stream);
-    let sse_stream = Box::pin(guarded.eventsource());
+    let sse_stream = Box::pin(SseByteStream::new(guarded));
     let state = (sse_stream, parser, VecDeque::new(), false);
 
     let event_stream = stream::unfold(
@@ -412,8 +413,10 @@ where
 
                 match sse_stream.next().await {
                     Some(Ok(event)) => {
-                        let payload = event.data.trim();
-                        if !payload.is_empty() && payload != "[DONE]" {
+                        if let Some(payload) = event.data.as_deref().map(str::trim)
+                            && !payload.is_empty()
+                            && payload != "[DONE]"
+                        {
                             parser.on_data(payload, &mut pending);
                         }
                     }
@@ -438,7 +441,7 @@ where
 
 fn guard_sse_line_length<S, B, E>(
     byte_stream: S,
-) -> impl Stream<Item = Result<B, ClientError>> + Send + 'static
+) -> impl Stream<Item = Result<Cursor<B>, ClientError>> + Send + 'static
 where
     S: Stream<Item = Result<B, E>> + Send + 'static,
     B: AsRef<[u8]> + Send + 'static,
@@ -455,7 +458,7 @@ where
                     if let Err(err) = check_sse_line_limit(chunk.as_ref(), &mut line_len) {
                         return Some((Err(err), (stream, line_len, true)));
                     }
-                    Some((Ok(chunk), (stream, line_len, false)))
+                    Some((Ok(Cursor::new(chunk)), (stream, line_len, false)))
                 }
                 Some(Err(err)) => Some((Err(err.into()), (stream, line_len, true))),
                 None => None,
@@ -480,15 +483,16 @@ fn check_sse_line_limit(bytes: &[u8], line_len: &mut usize) -> Result<(), Client
     Ok(())
 }
 
-fn map_sse_error(err: EventStreamError<ClientError>) -> ClientError {
+fn map_sse_error(err: sse_stream::Error) -> ClientError {
     match err {
-        EventStreamError::Transport(client_err) => client_err,
-        EventStreamError::Utf8(utf8_err) => {
+        sse_stream::Error::Body(body_err) => match body_err.downcast::<ClientError>() {
+            Ok(client_err) => *client_err,
+            Err(other) => ClientError::StreamParse(format!("SSE body error: {other}")),
+        },
+        sse_stream::Error::Utf8Parse(utf8_err) => {
             ClientError::StreamParse(format!("invalid UTF-8 in SSE stream: {utf8_err}"))
         }
-        EventStreamError::Parser(parse_err) => {
-            ClientError::StreamParse(format!("SSE parse error: {parse_err}"))
-        }
+        other => ClientError::StreamParse(format!("SSE parse error: {other}")),
     }
 }
 

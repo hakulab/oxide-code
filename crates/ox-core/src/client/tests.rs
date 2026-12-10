@@ -267,9 +267,9 @@ async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
     let cases = [
         (
             "invalid utf-8",
-            vec![0xff, 0xfe, b'\n'],
+            b"data: \xff\xfe\n".to_vec(),
             "invalid UTF-8",
-            false,
+            true,
         ),
         ("complete line overflow", complete_buf, "byte limit", true),
         (
