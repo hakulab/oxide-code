@@ -441,12 +441,12 @@ mod tests {
         fs::create_dir_all(&src_dir).expect("mkdir src");
         fs::write(
             src_dir.join("sample.rs"),
-            indoc! {"
+            indoc! {r#"
                 fn greet(name: &str) -> String {
-                    let prefix = \"hello\";
-                    format!(\"{prefix}, {name}!\")
+                    let prefix = "hello";
+                    format!("{prefix}, {name}!")
                 }
-            "},
+            "#},
         )
         .expect("write sample.rs");
         fs::write(dir.path().join("empty.txt"), "").expect("write empty.txt");

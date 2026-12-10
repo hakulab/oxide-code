@@ -547,7 +547,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(&file).expect("read"),
-            concat!("\u{FEFF}first\r\n", "second\r\n", "third\r\n")
+            "\u{FEFF}first\r\nsecond\r\nthird\r\n"
         );
     }
 
@@ -660,19 +660,19 @@ mod tests {
         fs::create_dir_all(&src_dir).expect("mkdir src");
         fs::write(
             &file,
-            indoc! {"
+            indoc! {r#"
                 pub fn greeting() -> &'static str {
-                    \"hello\"
+                    "hello"
                 }
 
                 pub fn label() -> &'static str {
-                    \"item\"
+                    "item"
                 }
 
                 pub fn pair() -> (&'static str, &'static str) {
-                    (\"tag\", \"tag\")
+                    ("tag", "tag")
                 }
-            "},
+            "#},
         )
         .expect("write src/lib.rs");
 
