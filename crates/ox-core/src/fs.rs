@@ -83,7 +83,7 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
 
 /// Writes `contents` to `path` atomically with `0o600` permissions.
 ///
-/// Missing parent directories are created with mode `0o700`; pre-existing parent directories are
+/// Missing parent directories are created with mode `0o700`. Pre-existing parent directories are
 /// left with their existing permissions so shared directories such as `/tmp` are never altered.
 pub fn atomic_write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let parent = match path.parent() {

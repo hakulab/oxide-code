@@ -31,8 +31,8 @@ pub enum ProcessOutput {
 /// Drop guard that sends `SIGKILL` to a Unix process group unless disarmed.
 ///
 /// Ensure this guard drops before the owning child handle so `-pgid` is signaled while the child
-/// is still un-reaped and its process group ID cannot be recycled: as a local variable, declare
-/// this guard after the child handle; as a struct field, declare it before the child field.
+/// is still un-reaped and its process group ID cannot be recycled. Declare this guard after the
+/// child handle as a local variable, or before the child field in a struct.
 #[derive(Debug)]
 pub struct ProcessGroupGuard {
     pgid: Option<Pid>,

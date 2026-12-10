@@ -150,7 +150,7 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_on_double_press_when_empty(
     assert_eq!(app.input(), "");
     assert!(!app.should_quit());
 
-    // First Ctrl+D on an empty buffer arms exit confirmation; second Ctrl+D quits.
+    // First Ctrl+D on an empty buffer arms exit confirmation, and a second Ctrl+D quits.
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
     assert!(!app.should_quit());
@@ -528,7 +528,7 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     assert_eq!(app.input(), "line1\nline2");
     assert_eq!(app.pending_steering().len(), 2);
 
-    // Clear composer; Up atomically recalls the last queued message (attachment-only).
+    // Clear composer so Up atomically recalls the last queued message (attachment-only).
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.input(), "");
