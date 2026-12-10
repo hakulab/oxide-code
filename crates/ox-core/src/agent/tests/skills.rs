@@ -87,15 +87,15 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
         ),
         (
             "rust-files",
-            indoc::indoc! {r#"
+            indoc::indoc! {"
                 ---
                 name: rust-files
                 description: Rust file rules
-                on_files: "*.rs"
+                on_files: '*.rs'
                 ---
 
                 Follow clippy lints.
-            "#},
+            "},
         ),
         (
             "read-tool",

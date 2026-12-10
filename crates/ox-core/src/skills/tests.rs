@@ -7,19 +7,28 @@ use crate::test_support::TEST_MODEL;
 #[test]
 fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
     let path = Path::new("/skills/rust/SKILL.md");
-    let content = formatdoc! {r#"
+    let content = formatdoc! {"
         ---
         name: rust-role
         description: Rust coding rules and reviewer role
         activation: always
-        on_files: "*.rs, Cargo.toml, docs/*"
-        on_tools: edit, write, mcp__*
+        on_files:
+          - '*.rs'
+          - Cargo.toml
+          - 'docs/*'
+        on_tools:
+          - edit
+          - write
+          - 'mcp__*'
         model: {TEST_MODEL}
-        tools: read, grep, glob
+        tools:
+          - read
+          - grep
+          - glob
         ---
 
         Always run clippy.
-    "#};
+    "};
     let (skill, _) = parse_skill_content(path, &content).expect("parse extended frontmatter");
 
     assert_eq!(skill.activation, SkillActivation::Always);
@@ -82,14 +91,14 @@ fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
     let path = Path::new("/skills/yaml/SKILL.md");
     let (skill, body) = parse_skill_content(
         path,
-        indoc! {r#"
+        indoc! {"
             ---
             name: yaml-skill
             description: >-
               Check Rust changes for idioms, error handling,
               and test coverage.
             on_files:
-              - "*.rs"
+              - '*.rs'
               - Cargo.toml
             on_tools:
               - edit
@@ -98,7 +107,7 @@ fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
             ---
 
             # YAML Skill
-        "#},
+        "},
     )
     .expect("parse yaml frontmatter");
 
@@ -390,17 +399,17 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
     write_skill(
         temp.path(),
         "rust-files",
-        indoc! {r#"
+        indoc! {"
             ---
             name: rust-files
             description: Triggered on Rust files
             on_files:
-              - "*.rs"
+              - '*.rs'
               - Cargo.toml
             ---
 
             Rust body.
-        "#},
+        "},
     );
     write_skill(
         temp.path(),
