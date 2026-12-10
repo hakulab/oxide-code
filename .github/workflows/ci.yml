@@ -14,23 +14,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+
+    steps:
+      - name: Check changed files
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            rust:
+              - '**'
+              - '!docs/**'
+              - '!website/**'
+              - '!.cspell/**'
+              - '!.markdownlint*'
+              - '!.prettierrc.json'
+              - '!cspell.json'
+              - '!LICENSE'
+              - '!.github/workflows/docs*.yml'
+              - '!*.md'
+
   nix:
     uses: hakulab/devkit/.github/workflows/nix.yml@v6
+    with:
+      macos: ${{ github.event_name != 'pull_request' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   rust:
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
+    needs: [changes]
     permissions:
       contents: read
       id-token: write
     uses: hakulab/devkit/.github/workflows/rust.yml@v6
+    with:
+      macos: ${{ github.event_name != 'pull_request' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   result:
     name: CI Result
     if: ${{ !cancelled() }}
-    needs: [nix, rust]
+    needs: [changes, nix, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
