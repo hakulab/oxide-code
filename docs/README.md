@@ -76,36 +76,36 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | [Conventions] | Repository-specific architecture, RFC, and verification rules |
 | [Testing]     | Offline test suites and opt-in live provider tests            |
 
-[acp]: reference/extensions/acp.md
-[building plugins]: guides/building-plugins.md
-[cli]: reference/core/cli.md
-[commands]: reference/tui/commands.md
-[compaction]: reference/core/compaction.md
-[configuration]: reference/core/configuration.md
-[conventions]: conventions.md
-[getting started]: guides/getting-started.md
-[hooks]: reference/extensions/hooks.md
-[keybindings]: reference/tui/keybindings.md
-[memory]: reference/extensions/memory.md
-[models]: reference/core/models.md
-[nix]: guides/nix.md
-[official plugins]: reference/plugins/index.md
-[overview]: architecture/overview.md
+[ACP]: reference/extensions/acp.md
+[Building Plugins]: guides/building-plugins.md
+[CLI]: reference/core/cli.md
+[Commands]: reference/tui/commands.md
+[Compaction]: reference/core/compaction.md
+[Configuration]: reference/core/configuration.md
+[Conventions]: conventions.md
+[Getting Started]: guides/getting-started.md
+[Hooks]: reference/extensions/hooks.md
+[Keybindings]: reference/tui/keybindings.md
+[Memory]: reference/extensions/memory.md
+[Models]: reference/core/models.md
+[Nix]: guides/nix.md
+[Official Plugins]: reference/plugins/index.md
+[Overview]: architecture/overview.md
 [ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
-[performance]: reference/core/performance.md
-[plugin protocol]: reference/extensions/plugin-protocol.md
-[plugin ui]: reference/extensions/plugin-ui.md
-[sessions]: reference/core/sessions.md
-[skills]: reference/extensions/skills.md
-[statusline]: reference/tui/statusline.md
-[steering]: reference/core/steering.md
-[subagents]: reference/extensions/subagents.md
-[system prompt]: reference/core/system-prompt.md
-[testing]: testing.md
-[themes]: reference/tui/themes.md
-[trust]: reference/core/trust.md
-[tui]: reference/tui/tui.md
+[Performance]: reference/core/performance.md
+[Plugin Protocol]: reference/extensions/plugin-protocol.md
+[Plugin UI]: reference/extensions/plugin-ui.md
+[Sessions]: reference/core/sessions.md
+[Skills]: reference/extensions/skills.md
+[Statusline]: reference/tui/statusline.md
+[Steering]: reference/core/steering.md
+[Subagents]: reference/extensions/subagents.md
+[System Prompt]: reference/core/system-prompt.md
+[Testing]: testing.md
+[Themes]: reference/tui/themes.md
+[Trust]: reference/core/trust.md
+[TUI]: reference/tui/tui.md

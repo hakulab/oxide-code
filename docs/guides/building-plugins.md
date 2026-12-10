@@ -98,14 +98,14 @@ See [Official Plugins] for the full catalog, installation, configuration, and us
 - [Configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
 
 [compaction]: ../reference/core/compaction.md
-[configuration]: ../reference/core/configuration.md
+[Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
-[official plugins]: ../reference/plugins/index.md
+[Official Plugins]: ../reference/plugins/index.md
 [ox-plugin-stats]: ../../plugins/ox-plugin-stats/
 [ox-plugin-statusline]: ../../plugins/ox-plugin-statusline/
-[plugin protocol]: ../reference/extensions/plugin-protocol.md
-[plugin ui]: ../reference/extensions/plugin-ui.md
-[plugin-to-host callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
+[Plugin Protocol]: ../reference/extensions/plugin-protocol.md
+[Plugin UI]: ../reference/extensions/plugin-ui.md
+[Plugin-to-Host Callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
 [plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell
 [proto-attachment-convert]: ../reference/extensions/plugin-protocol.md#attachmentconvert
 [proto-command-invoke]: ../reference/extensions/plugin-protocol.md#commandinvoke

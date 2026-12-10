@@ -116,10 +116,10 @@ When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is:
 warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 ```
 
-[acp]: ../extensions/acp.md
-[commands]: ../tui/commands.md
-[keybindings]: ../tui/keybindings.md
-[project trust]: trust.md
+[ACP]: ../extensions/acp.md
+[Commands]: ../tui/commands.md
+[Keybindings]: ../tui/keybindings.md
+[Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [session-flags]: #session-flags
 [workspace-flags]: #workspace-flags

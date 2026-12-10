@@ -65,12 +65,12 @@ Supplying an explicit `command` overrides auto-discovery for that plugin verbati
 
 To build your own plugin in any language, see the [Building Plugins] guide and the [Plugin Protocol] reference.
 
-[building plugins]: ../../guides/building-plugins.md
-[configuration]: ../core/configuration.md
-[nix guide]: ../../guides/nix.md
+[Building Plugins]: ../../guides/building-plugins.md
+[Configuration]: ../core/configuration.md
+[Nix guide]: ../../guides/nix.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
-[plugin protocol]: ../extensions/plugin-protocol.md
+[Plugin Protocol]: ../extensions/plugin-protocol.md

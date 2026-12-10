@@ -66,10 +66,10 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 - [TUI] and [Themes]: layout presets, statusline styles, and color palettes.
 - [Official Plugins]: enabling MCP servers, `/stats`, or custom compaction.
 
-[cli reference]: ../reference/core/cli.md
-[commands]: ../reference/tui/commands.md
-[configuration reference]: ../reference/core/configuration.md
-[keybindings]: ../reference/tui/keybindings.md
-[official plugins]: ../reference/plugins/index.md
-[themes]: ../reference/tui/themes.md
-[tui]: ../reference/tui/tui.md
+[CLI Reference]: ../reference/core/cli.md
+[Commands]: ../reference/tui/commands.md
+[Configuration Reference]: ../reference/core/configuration.md
+[Keybindings]: ../reference/tui/keybindings.md
+[Official Plugins]: ../reference/plugins/index.md
+[Themes]: ../reference/tui/themes.md
+[TUI]: ../reference/tui/tui.md

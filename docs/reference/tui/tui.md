@@ -163,14 +163,14 @@ Interactive confirmations, pickers, and the command palette render inline betwee
 - [Commands]: interactive TUI slash commands and input triggers.
 - [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
 
-[commands]: commands.md
-[keybindings]: keybindings.md
+[Commands]: commands.md
+[Keybindings]: keybindings.md
 [keybindings-mouse]: keybindings.md#mouse
 [preset-ascii]: ../../../crates/ox-tui/tui/ascii.toml
 [preset-default]: ../../../crates/ox-tui/tui/default.toml
 [preset-nerd]: ../../../crates/ox-tui/tui/nerd.toml
-[statusline]: statusline.md
-[themes]: themes.md
+[Statusline]: statusline.md
+[Themes]: themes.md
 [themes-bundled-tui]: themes.md#bundled-tui-defaults
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse

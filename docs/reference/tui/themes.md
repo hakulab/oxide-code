@@ -141,5 +141,5 @@ Themes can optionally bundle default `[tui]` overrides. See [TUI] for the suppor
 [catppuccin-mocha]: ../../../crates/ox-tui/themes/catppuccin-mocha.toml
 [material-dark]: ../../../crates/ox-tui/themes/material-dark.toml
 [themes-dir]: ../../../crates/ox-tui/themes/
-[tui]: tui.md
+[TUI]: tui.md
 [tui-precedence]: tui.md#precedence
