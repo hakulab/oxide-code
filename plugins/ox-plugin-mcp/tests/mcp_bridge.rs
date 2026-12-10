@@ -84,7 +84,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn ox-plugin-mcp");
 
@@ -106,7 +106,11 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
     assert_eq!(rpc_sections, *manifest_sections);
 
     let output = client
-        .call_tool("remote__ping", json!({ "msg": "hello" }))
+        .call_tool(
+            "remote__ping",
+            json!({ "msg": "hello" }),
+            ox_core::plugin::ToolCallOptions::default(),
+        )
         .await
         .expect("call remote__ping");
     assert_eq!(output.content, "pong:hello");

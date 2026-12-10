@@ -343,12 +343,12 @@ fn rewind_to_message_deletes_subsequent_rows_and_preserves_seq_order() {
         .expect("append other");
 
     let deleted = store
-        .rewind_to_message("session-1", m1.id)
+        .rewind("session-1", RewindTarget::Message(m1.id))
         .expect("rewind to m1");
     assert_eq!(deleted, 1);
 
     let noop = store
-        .rewind_to_message("session-1", m1.id)
+        .rewind("session-1", RewindTarget::Message(m1.id))
         .expect("rewind to last message is a no-op");
     assert_eq!(noop, 0);
 
@@ -363,12 +363,12 @@ fn rewind_to_message_deletes_subsequent_rows_and_preserves_seq_order() {
     assert_eq!(next.seq, 2);
 
     let missing_session = store
-        .rewind_to_message("missing", m0.id)
+        .rewind("missing", RewindTarget::Message(m0.id))
         .expect_err("missing session");
     assert!(matches!(missing_session, SessionError::NotFound { id } if id == "missing"));
 
     let wrong_session = store
-        .rewind_to_message("session-1", other.id)
+        .rewind("session-1", RewindTarget::Message(other.id))
         .expect_err("message belongs to another session");
     assert!(matches!(
         wrong_session,
@@ -416,7 +416,7 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
         .expect("append reply 1");
 
     let oob = store
-        .rewind_to_user_turn("session-1", 2)
+        .rewind("session-1", RewindTarget::AfterUserTurn(2))
         .expect_err("turn index out of bounds");
     assert!(matches!(
         oob,
@@ -428,7 +428,7 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
     ));
 
     let deleted = store
-        .rewind_to_user_turn("session-1", 1)
+        .rewind("session-1", RewindTarget::AfterUserTurn(1))
         .expect("rewind to turn 1");
     assert_eq!(deleted, 1);
     let after_turn_1 = store.load_messages("session-1").expect("load messages");
@@ -436,7 +436,7 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
     assert_eq!(after_turn_1[4].message, Message::user("turn 1"));
 
     let deleted_zero = store
-        .rewind_to_user_turn("session-1", 0)
+        .rewind("session-1", RewindTarget::AfterUserTurn(0))
         .expect("rewind to turn 0");
     assert_eq!(deleted_zero, 4);
     let after_turn_0 = store.load_messages("session-1").expect("load messages");
@@ -456,7 +456,7 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
     assert_eq!(sequences, vec![0, 1]);
 
     let missing = store
-        .rewind_to_user_turn("missing", 0)
+        .rewind("missing", RewindTarget::AfterUserTurn(0))
         .expect_err("missing session");
     assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 }
@@ -482,7 +482,7 @@ fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
         .expect("append reply 1");
 
     let deleted = store
-        .rewind_before_user_turn("session-1", 1)
+        .rewind("session-1", RewindTarget::BeforeUserTurn(1))
         .expect("rewind before turn 1");
     assert_eq!(deleted, 2);
     let remaining: Vec<Message> = store
@@ -497,7 +497,7 @@ fn rewind_before_user_turn_preserves_prior_reply_and_clears_on_zero() {
     );
 
     let cleared = store
-        .rewind_before_user_turn("session-1", 0)
+        .rewind("session-1", RewindTarget::BeforeUserTurn(0))
         .expect("rewind before turn 0");
     assert_eq!(cleared, 2);
     assert_eq!(
@@ -534,11 +534,11 @@ fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
         .expect("record compaction at seq 1");
 
     store
-        .rewind_to_message("session-c", m1.id)
+        .rewind("session-c", RewindTarget::Message(m1.id))
         .expect("inclusive rewind to m1");
     let retained = store
         .latest_compaction("session-c")
-        .expect("query compaction after rewind_to_message")
+        .expect("query compaction after rewind to message")
         .expect("compaction at target_seq must be retained");
     assert_eq!(retained.up_to_seq, m1.seq);
 
@@ -546,21 +546,21 @@ fn rewind_compaction_boundary_retains_inclusive_and_drops_exclusive() {
         .record_compaction("session-c", m0.seq, "summary up to 0", "manual")
         .expect("record compaction at seq 0");
     store
-        .rewind_to_user_turn("session-c", 0)
+        .rewind("session-c", RewindTarget::AfterUserTurn(0))
         .expect("inclusive rewind to user turn 0");
     let retained_turn = store
         .latest_compaction("session-c")
-        .expect("query compaction after rewind_to_user_turn")
+        .expect("query compaction after rewind after user turn")
         .expect("compaction at turn 0 seq must be retained");
     assert_eq!(retained_turn.up_to_seq, m0.seq);
 
     store
-        .rewind_before_user_turn("session-c", 0)
+        .rewind("session-c", RewindTarget::BeforeUserTurn(0))
         .expect("exclusive rewind before user turn 0");
     assert_eq!(
         store
             .latest_compaction("session-c")
-            .expect("query compaction after rewind_before_user_turn"),
+            .expect("query compaction after rewind before user turn"),
         None
     );
 }
@@ -709,7 +709,10 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
     store.append_message("parent-1", &msg_1).expect("append m1");
     store.append_message("parent-1", &msg_2).expect("append m2");
 
-    let full_fork_id = store.fork_session("parent-1", None).expect("full fork");
+    let full_fork = store
+        .fork_session("parent-1", ForkPoint::Head)
+        .expect("full fork");
+    let full_fork_id = full_fork.id;
     assert_ne!(full_fork_id, "parent-1");
     let full_meta = store
         .get_session(&full_fork_id)
@@ -739,24 +742,29 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
         .expect("count blobs");
     assert_eq!(blob_count, 1);
 
-    let partial_fork_id = store
-        .fork_session("parent-1", Some(1))
+    let partial_fork = store
+        .fork_session("parent-1", ForkPoint::Seq(1))
         .expect("partial fork at seq 1");
+    assert_ne!(partial_fork.id, "parent-1");
+    assert_eq!(partial_fork.title, "Original");
+    assert_eq!(partial_fork.model, TEST_MODEL);
+    assert_eq!(partial_fork.working_dir, "/work");
+    assert_eq!(partial_fork.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(partial_fork.forked_from_seq, Some(1));
     let partial_meta = store
-        .get_session(&partial_fork_id)
+        .get_session(&partial_fork.id)
         .expect("get partial fork")
         .expect("partial fork exists");
-    assert_eq!(partial_meta.parent_session_id.as_deref(), Some("parent-1"));
-    assert_eq!(partial_meta.forked_from_seq, Some(1));
+    assert_eq!(partial_meta, partial_fork);
     let partial_msgs = store
-        .load_messages(&partial_fork_id)
+        .load_messages(&partial_fork.id)
         .expect("load partial fork messages");
     assert_eq!(partial_msgs.len(), 2);
     assert_eq!(partial_msgs[1].message, msg_1);
 
     // Appending to the fork does not affect the parent.
     store
-        .append_message(&partial_fork_id, &Message::user("diverged"))
+        .append_message(&partial_fork.id, &Message::user("diverged"))
         .expect("append to fork");
     assert_eq!(
         store.load_messages("parent-1").expect("load parent").len(),
@@ -764,31 +772,14 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
     );
     assert_eq!(
         store
-            .load_messages(&partial_fork_id)
+            .load_messages(&partial_fork.id)
             .expect("load fork")
             .len(),
         3
     );
 
-    let seq_fork = store
-        .fork_session_at_seq("parent-1", 1)
-        .expect("fork at seq 1");
-    assert_ne!(seq_fork.id, "parent-1");
-    assert_eq!(seq_fork.title, "Original");
-    assert_eq!(seq_fork.model, TEST_MODEL);
-    assert_eq!(seq_fork.working_dir, "/work");
-    assert_eq!(seq_fork.parent_session_id.as_deref(), Some("parent-1"));
-    assert_eq!(seq_fork.forked_from_seq, Some(1));
-    assert_eq!(
-        store
-            .load_messages(&seq_fork.id)
-            .expect("load seq fork")
-            .len(),
-        2
-    );
-
     let missing = store
-        .fork_session_at_seq("missing", 1)
+        .fork_session("missing", ForkPoint::Seq(1))
         .expect_err("missing source must fail");
     assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 }
@@ -801,8 +792,9 @@ fn fork_session_handles_empty_source_and_missing_source() {
         .expect("create empty parent");
 
     let forked_id = store
-        .fork_session("empty-parent", None)
-        .expect("fork empty session");
+        .fork_session("empty-parent", ForkPoint::Head)
+        .expect("fork empty session")
+        .id;
     let meta = store
         .get_session(&forked_id)
         .expect("get fork")
@@ -815,7 +807,7 @@ fn fork_session_handles_empty_source_and_missing_source() {
     );
 
     let err = store
-        .fork_session("nonexistent", None)
+        .fork_session("nonexistent", ForkPoint::Head)
         .expect_err("missing source must fail");
     assert!(matches!(err, SessionError::NotFound { id } if id == "nonexistent"));
 }
@@ -837,8 +829,9 @@ fn fork_session_at_user_turn_respects_turn_index_and_errors() {
         .expect("append turn 1");
 
     let forked_id = store
-        .fork_session_at_user_turn("parent-2", 0)
-        .expect("fork at turn 0");
+        .fork_session("parent-2", ForkPoint::UserTurn(0))
+        .expect("fork at turn 0")
+        .id;
     let meta = store
         .get_session(&forked_id)
         .expect("get fork")
@@ -850,12 +843,12 @@ fn fork_session_at_user_turn_respects_turn_index_and_errors() {
     assert_eq!(msgs[0].message, Message::user("turn 0"));
 
     let missing = store
-        .fork_session_at_user_turn("missing", 0)
+        .fork_session("missing", ForkPoint::UserTurn(0))
         .expect_err("missing session");
     assert!(matches!(missing, SessionError::NotFound { id } if id == "missing"));
 
     let oob = store
-        .fork_session_at_user_turn("parent-2", 5)
+        .fork_session("parent-2", ForkPoint::UserTurn(5))
         .expect_err("out of bounds turn");
     assert!(matches!(
         oob,
@@ -878,8 +871,9 @@ fn fork_session_clamps_seq_and_survives_parent_deletion() {
         .expect("append m0");
 
     let clamped_id = store
-        .fork_session("parent-del", Some(99))
-        .expect("fork with seq above max");
+        .fork_session("parent-del", ForkPoint::Seq(99))
+        .expect("fork with seq above max")
+        .id;
     let clamped_meta = store
         .get_session(&clamped_id)
         .expect("get clamped fork")
@@ -946,7 +940,10 @@ fn compaction_persistence_rewind_and_fork() {
     assert_eq!(store.load_messages("s1").unwrap().len(), 5);
 
     // Fork at seq 2 copies the valid compaction (up_to_seq 1 <= 2).
-    let fork_ok = store.fork_session("s1", Some(2)).expect("fork at seq 2");
+    let fork_ok = store
+        .fork_session("s1", ForkPoint::Seq(2))
+        .expect("fork at seq 2")
+        .id;
     assert_eq!(
         store
             .latest_compaction(&fork_ok)
@@ -955,11 +952,16 @@ fn compaction_persistence_rewind_and_fork() {
         Some(1)
     );
     // Fork at seq 0 excludes the compaction (up_to_seq 1 > 0).
-    let fork_before = store.fork_session("s1", Some(0)).expect("fork at seq 0");
+    let fork_before = store
+        .fork_session("s1", ForkPoint::Seq(0))
+        .expect("fork at seq 0")
+        .id;
     assert!(store.latest_compaction(&fork_before).unwrap().is_none());
 
     // Rewind to user turn 0 (seq 0) invalidates compaction (up_to_seq 1 >= 0).
-    store.rewind_to_user_turn("s1", 0).expect("rewind to u0");
+    store
+        .rewind("s1", RewindTarget::AfterUserTurn(0))
+        .expect("rewind to u0");
     assert!(store.latest_compaction("s1").unwrap().is_none());
 }
 

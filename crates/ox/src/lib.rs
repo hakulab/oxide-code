@@ -20,7 +20,7 @@ use ox_core::trust::TrustDecision;
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
-use crate::runtime::{ProviderLookup, build_wire, resolve_provider};
+use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
 };
@@ -291,7 +291,9 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     let project_root = cwd
         .as_deref()
         .filter(|dir| resolve_workspace_trust(dir, false, false) == TrustDecision::Allowed);
-    let runtime = resolve_provider(common.provider.to_lookup(project_root)).await?;
+    let mut lookup = common.provider.to_lookup(project_root);
+    lookup.default_config_path = resolve_default_config_path();
+    let runtime = resolve_provider(lookup).await?;
     let wire = build_wire(runtime.model.provider)?;
     let req = Request {
         model: runtime.model.wire_model,

@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{
-    AgentEvent, AgentStopReason, CancellationToken, SteeringMessage, SteeringMode, steering_channel,
+    AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMessage, SteeringMode,
+    steering_channel,
 };
 use super::{GatedStreamWire, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
@@ -48,7 +49,10 @@ async fn steering_injects_at_tool_boundary_and_persists_to_session() {
         .expect("queue steering message");
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Write note.txt")], rx)
+        .run(
+            vec![Message::user("Write note.txt")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -128,7 +132,10 @@ async fn steering_pre_completion_cases() {
         }
 
         let events: Vec<AgentEvent> = agent
-            .run_with_steering(vec![Message::user("Initial prompt")], rx)
+            .run(
+                vec![Message::user("Initial prompt")],
+                RunOptions::default().with_steering(rx),
+            )
             .collect()
             .await;
 
@@ -197,7 +204,10 @@ async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
         .expect("queue steering");
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Write note.txt")], rx)
+        .run(
+            vec![Message::user("Write note.txt")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -246,7 +256,10 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     tx.send("persist at tool boundary", SteeringMode::Queue)
         .expect("queue steering");
     let tool_events: Vec<AgentEvent> = tool_agent
-        .run_with_steering(vec![Message::user("Write note.txt")], rx)
+        .run(
+            vec![Message::user("Write note.txt")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -276,7 +289,10 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     tx.send("persist before completion", SteeringMode::Queue)
         .expect("queue steering");
     let completion_events: Vec<AgentEvent> = completion_agent
-        .run_with_steering(vec![Message::user("Hello")], rx)
+        .run(
+            vec![Message::user("Hello")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -328,7 +344,10 @@ async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_ne
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Original prompt")], rx)
+        .run(
+            vec![Message::user("Original prompt")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -404,7 +423,10 @@ async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Write never.txt")], rx)
+        .run(
+            vec![Message::user("Write never.txt")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -471,7 +493,10 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Run blocking tools")], rx)
+        .run(
+            vec![Message::user("Run blocking tools")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -559,7 +584,10 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering_and_cancel(vec![Message::user("Original prompt")], rx, cancel)
+        .run(
+            vec![Message::user("Original prompt")],
+            RunOptions::default().with_steering(rx).with_cancel(cancel),
+        )
         .collect()
         .await;
 
@@ -598,7 +626,10 @@ async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
     cancel.cancel();
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering_and_cancel(vec![Message::user("hello")], rx, cancel)
+        .run(
+            vec![Message::user("hello")],
+            RunOptions::default().with_steering(rx).with_cancel(cancel),
+        )
         .collect()
         .await;
 
@@ -700,7 +731,10 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
         .expect("queue attachment steering");
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Start")], rx)
+        .run(
+            vec![Message::user("Start")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 
@@ -773,7 +807,10 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_steering(vec![Message::user("Run gated tool")], rx)
+        .run(
+            vec![Message::user("Run gated tool")],
+            RunOptions::default().with_steering(rx),
+        )
         .collect()
         .await;
 

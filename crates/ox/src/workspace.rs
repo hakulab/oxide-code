@@ -35,7 +35,7 @@ pub(crate) use self::prompt::{
 };
 use crate::WorkspaceArgs;
 use crate::runtime::{
-    ResolvedRuntime, build_wire, resolve_provider, resolve_provider_with_default, resolve_workdir,
+    ResolvedRuntime, build_wire, resolve_default_config_path, resolve_provider, resolve_workdir,
 };
 
 #[derive(Default)]
@@ -71,13 +71,11 @@ impl WorkspaceRuntime {
         if options.clear_reasoning_effort {
             lookup.reasoning_effort_arg = None;
         }
-        let mut runtime = match options.default_config {
-            DefaultConfigResolution::Standard => resolve_provider(lookup).await?,
-            DefaultConfigResolution::WithDefault(default_config_path) => {
-                lookup.default_config_path = default_config_path;
-                resolve_provider_with_default(lookup).await?
-            }
+        lookup.default_config_path = match options.default_config {
+            DefaultConfigResolution::Standard => resolve_default_config_path(),
+            DefaultConfigResolution::WithDefault(default_config_path) => default_config_path,
         };
+        let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.plugins =
             resolve_effective_plugins(&runtime.extensions.plugins, &workdir, trust);
         let wire = build_wire(runtime.model.provider.clone())?;

@@ -168,9 +168,8 @@ impl SteeringSender {
     }
 }
 
-/// Receiver half of a mid-stream steering queue consumed by
-/// [`Agent::run_with_steering`](super::Agent::run_with_steering) and
-/// [`Agent::run_with_steering_and_cancel`](super::Agent::run_with_steering_and_cancel).
+/// Receiver half of a mid-stream steering queue consumed by [`Agent::run`](super::Agent::run) via
+/// [`RunOptions::with_steering`](super::RunOptions::with_steering).
 #[derive(Debug)]
 pub struct SteeringReceiver {
     state: Arc<Mutex<SteeringState>>,

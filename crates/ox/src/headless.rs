@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, RunOptions};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::message::{ContentBlock, Message, Role};
@@ -117,7 +117,7 @@ async fn run_agent_with_io(
     if let (Some(store), Some(id)) = (&store, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
-    let stream = agent.run(messages);
+    let stream = agent.run(messages, RunOptions::default());
     let run_result = render_agent_stream(stream, stdout, stderr).await;
     shutdown_plugins(&plugin_clients).await;
     let (final_messages, compacted) = run_result?;

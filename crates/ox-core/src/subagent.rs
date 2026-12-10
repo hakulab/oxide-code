@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS};
+use crate::agent::{
+    Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS, RunOptions,
+};
 use crate::client::{Usage, Wire};
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -203,7 +205,7 @@ impl AgentSpawner {
         };
         messages.push(Message::user(spec.prompt));
 
-        let mut stream = agent.run(messages);
+        let mut stream = agent.run(messages, RunOptions::default());
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
         let mut outcome = Err(SpawnError::UnexpectedEnd);

@@ -174,13 +174,6 @@ fn resolve_default_config_path_from(
 }
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
-    lookup.default_config_path = resolve_default_config_path();
-    resolve_provider_with_default(lookup).await
-}
-
-pub(crate) async fn resolve_provider_with_default(
-    mut lookup: ProviderLookup<'_>,
-) -> Result<ResolvedRuntime> {
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
     let catalog = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
 
@@ -443,8 +436,7 @@ mod tests {
 
     use super::{
         ProviderLookup, ResolvedRuntime, build_wire, resolve_default_config_path_from,
-        resolve_provider, resolve_provider_with_default, resolve_theme, resolve_tui_preset,
-        resolve_workdir,
+        resolve_provider, resolve_theme, resolve_tui_preset, resolve_workdir,
     };
 
     #[test]
@@ -549,7 +541,7 @@ mod tests {
         .expect("write tui/custom.toml");
 
         let config_path = root.join("config.toml");
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             config_path: Some(config_path),
             ..ProviderLookup::default()
         })
@@ -715,7 +707,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_provider_without_config_uses_google_and_requires_model() {
         let google_model = builtin_model_id(ProviderWire::Google);
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             model_arg: Some(&google_model),
             base_url: Some("https://example.invalid".into()),
             api_key: Some("key".into()),
@@ -737,14 +729,14 @@ mod tests {
         assert_eq!(runtime.extensions.plugins, []);
         assert_eq!(runtime.tui.theme, None);
 
-        let err = resolve_provider_with_default(ProviderLookup::default())
+        let err = resolve_provider(ProviderLookup::default())
             .await
             .expect_err("missing model without config must fail");
         assert!(err.to_string().contains("pass --model"));
     }
 
     #[tokio::test]
-    async fn resolve_provider_with_default_discovers_or_falls_back() {
+    async fn resolve_provider_discovers_default_or_falls_back() {
         let default_file = NamedTempFile::new().expect("create default config");
         let default_toml = formatdoc! {r#"
             default_model = "fast"
@@ -778,7 +770,7 @@ mod tests {
             .expect("write explicit config");
 
         // Auto-discovers default config when no explicit path is passed
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(default_file.path().to_path_buf()),
             ..ProviderLookup::default()
         })
@@ -792,7 +784,7 @@ mod tests {
         assert_eq!(runtime.model.wire_model, TEST_MODEL);
 
         // Explicit config takes precedence over default config
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             config_path: Some(explicit_file.path().to_path_buf()),
             default_config_path: Some(default_file.path().to_path_buf()),
             ..ProviderLookup::default()
@@ -807,7 +799,7 @@ mod tests {
         assert_eq!(runtime.model.wire_model, TEST_MODEL_ALT);
 
         // Missing explicit config returns an error even when default config exists
-        let err = resolve_provider_with_default(ProviderLookup {
+        let err = resolve_provider(ProviderLookup {
             config_path: Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
             default_config_path: Some(default_file.path().to_path_buf()),
             ..ProviderLookup::default()
@@ -817,7 +809,7 @@ mod tests {
         assert!(err.to_string().contains("failed to read config"));
 
         // Missing default config falls back to built-in defaults
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(PathBuf::from("/nonexistent/default-ox.toml")),
             model_arg: Some(TEST_MODEL),
             api_key: Some("cli-key".into()),
@@ -934,7 +926,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_provider_with_default_loads_dir_only_config_root() {
+    async fn resolve_provider_loads_dir_only_config_root() {
         let dir_only = tempfile::tempdir().expect("create dir-only config root");
         let root = dir_only.path();
         tokio::fs::create_dir_all(root.join("config.d"))
@@ -971,7 +963,7 @@ mod tests {
         .await
         .expect("write models/dir.toml");
 
-        let runtime = resolve_provider_with_default(ProviderLookup {
+        let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(root.join("config.toml")),
             ..ProviderLookup::default()
         })
@@ -1214,7 +1206,7 @@ mod tests {
         )],
     ) {
         for &(model_arg, effort_arg, expected) in cases {
-            let runtime = resolve_provider_with_default(ProviderLookup {
+            let runtime = resolve_provider(ProviderLookup {
                 default_config_path: Some(default_cfg_path.to_path_buf()),
                 project_root: Some(project_dir),
                 model_arg,

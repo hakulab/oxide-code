@@ -1,6 +1,7 @@
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::message::Message;
+use ox_core::session::ForkPoint;
 use ox_core::test_support::SessionSeed;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -80,8 +81,9 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     let fork_id = store
         .lock()
         .unwrap()
-        .fork_session("s-active", None)
-        .unwrap();
+        .fork_session("s-active", ForkPoint::Head)
+        .unwrap()
+        .id;
 
     let mut ascii_cfg = TuiConfig::default();
     let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");

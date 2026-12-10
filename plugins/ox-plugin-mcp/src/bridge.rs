@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-pub use self::server::{serve, serve_with_socket};
+pub use self::server::serve;
 use crate::config::McpConfig;
 use crate::mcp::McpClient;
 use crate::protocol::{

@@ -6,7 +6,7 @@ use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::agent::AgentEvent;
+use crate::agent::{AgentEvent, RunOptions};
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
 use crate::test_support::{
@@ -146,7 +146,11 @@ async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
     assert_eq!(out, ToolOutput::ok("ok"));
 
     let direct = client
-        .call_tool("where", json!({ "flag": false }))
+        .call_tool(
+            "where",
+            json!({ "flag": false }),
+            ToolCallOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(direct, ToolOutput::ok("ok"));
@@ -200,7 +204,10 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     .await
     .unwrap();
 
-    let out = client.call_tool("slow_op", json!({})).await.unwrap();
+    let out = client
+        .call_tool("slow_op", json!({}), ToolCallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(out, ToolOutput::ok("slow-done"));
 
     let token = CancellationToken::new();
@@ -211,7 +218,11 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     });
 
     let err = client
-        .call_tool_with_cancel("cancellable_op", json!({}), None, Some(&token))
+        .call_tool(
+            "cancellable_op",
+            json!({}),
+            ToolCallOptions::default().with_cancel(&token),
+        )
         .await
         .expect_err("unbounded tool call should still honor cancellation");
     assert!(matches!(err, PluginError::Cancelled));
@@ -299,7 +310,11 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
     );
 
     let out = client
-        .call_tool("inspect", json!({ "target": "demo" }))
+        .call_tool(
+            "inspect",
+            json!({ "target": "demo" }),
+            ToolCallOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(out.content, "raw model text");
@@ -649,7 +664,10 @@ async fn bidirectional_host_callback_during_tool_call() {
     .await
     .unwrap();
 
-    let out = client.call_tool("ask", json!({})).await.unwrap();
+    let out = client
+        .call_tool("ask", json!({}), ToolCallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(out, ToolOutput::ok("confirmed"));
 
     let calls = callback.calls.lock().unwrap();
@@ -705,7 +723,10 @@ async fn bidirectional_host_log_notification_and_ask_permission_request() {
     .await
     .unwrap();
 
-    let out = client.call_tool("check", json!({})).await.unwrap();
+    let out = client
+        .call_tool("check", json!({}), ToolCallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(out, ToolOutput::ok("allowed"));
 
     let logs = callback.notifications.lock().unwrap();
@@ -741,7 +762,7 @@ async fn spawn_rejects_empty_command() {
     };
 
     assert!(matches!(
-        PluginClient::spawn(&empty, Arc::new(NoopHostCallback)).await,
+        PluginClient::spawn(&empty, Arc::new(NoopHostCallback), None).await,
         Err(PluginError::EmptyCommand)
     ));
 }
@@ -758,7 +779,7 @@ async fn spawn_returns_error_for_missing_binary() {
     };
 
     assert!(matches!(
-        PluginClient::spawn(&missing, Arc::new(NoopHostCallback)).await,
+        PluginClient::spawn(&missing, Arc::new(NoopHostCallback), None).await,
         Err(PluginError::Spawn { .. })
     ));
 }
@@ -838,11 +859,13 @@ async fn timeout_sends_cancel_and_keeps_transport_usable() {
     .unwrap();
 
     assert!(matches!(
-        client.call_tool("hang", json!({})).await,
+        client
+            .call_tool("hang", json!({}), ToolCallOptions::default())
+            .await,
         Err(PluginError::Timeout(100))
     ));
     let out = client
-        .call_tool("after_timeout", json!({}))
+        .call_tool("after_timeout", json!({}), ToolCallOptions::default())
         .await
         .expect("transport should remain usable after timeout");
     assert_eq!(out, ToolOutput::ok("recovered"));
@@ -886,8 +909,8 @@ async fn concurrent_tool_calls_correlate_out_of_order_responses() {
     .unwrap();
 
     let (res_a, res_b) = tokio::join!(
-        client.call_tool("tool_a", json!({})),
-        client.call_tool("tool_b", json!({})),
+        client.call_tool("tool_a", json!({}), ToolCallOptions::default()),
+        client.call_tool("tool_b", json!({}), ToolCallOptions::default()),
     );
     assert_eq!(res_a.unwrap(), ToolOutput::ok("reply:tool_a"));
     assert_eq!(res_b.unwrap(), ToolOutput::ok("reply:tool_b"));
@@ -953,7 +976,10 @@ async fn reentrant_host_callback_invokes_second_tool_call_without_deadlock() {
     );
     callback.set_client(Arc::clone(&client));
 
-    let out = client.call_tool("outer", json!({})).await.unwrap();
+    let out = client
+        .call_tool("outer", json!({}), ToolCallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(out, ToolOutput::ok("outer(from-inner)"));
 }
 
@@ -1005,13 +1031,17 @@ async fn cancel_token_sends_cancel_request_ignores_late_response_and_keeps_trans
     });
 
     let err = client
-        .call_tool_with_cancel("slow", json!({}), None, Some(&token))
+        .call_tool(
+            "slow",
+            json!({}),
+            ToolCallOptions::default().with_cancel(&token),
+        )
         .await
         .expect_err("expected Cancelled error");
     assert!(matches!(err, PluginError::Cancelled));
 
     let out = client
-        .call_tool("follow_up", json!({}))
+        .call_tool("follow_up", json!({}), ToolCallOptions::default())
         .await
         .expect("follow-up request should succeed");
     assert_eq!(out, ToolOutput::ok("fresh"));
@@ -1054,12 +1084,12 @@ async fn dropped_request_future_sends_cancel_request_and_keeps_transport_usable(
     let dropped = tokio::select! {
         biased;
         () = call_started.notified() => true,
-        _ = client.call_tool("slow", json!({})) => false,
+        _ = client.call_tool("slow", json!({}), ToolCallOptions::default()) => false,
     };
     assert!(dropped, "select! should drop in-flight call_tool future");
 
     let out = client
-        .call_tool("after_drop", json!({}))
+        .call_tool("after_drop", json!({}), ToolCallOptions::default())
         .await
         .expect("subsequent request should succeed");
     assert_eq!(out, ToolOutput::ok("ok-after-drop"));
@@ -1094,12 +1124,19 @@ async fn pre_cancelled_token_returns_immediately_without_writing() {
     token.cancel();
 
     let err = client
-        .call_tool_with_cancel("skipped", json!({}), None, Some(&token))
+        .call_tool(
+            "skipped",
+            json!({}),
+            ToolCallOptions::default().with_cancel(&token),
+        )
         .await
         .expect_err("pre-cancelled token should fail immediately");
     assert!(matches!(err, PluginError::Cancelled));
 
-    let out = client.call_tool("real_call", json!({})).await.unwrap();
+    let out = client
+        .call_tool("real_call", json!({}), ToolCallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(out, ToolOutput::ok("ran"));
 }
 
@@ -1166,7 +1203,10 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_cancel(vec![Message::user("run slow tool")], cancel)
+        .run(
+            vec![Message::user("run slow tool")],
+            RunOptions::default().with_cancel(cancel),
+        )
         .collect()
         .await;
 
@@ -1329,7 +1369,7 @@ impl HostCallback for ReentrantCallback {
                     .get()
                     .ok_or_else(|| RpcError::internal_error("client not initialized"))?;
                 let out = client
-                    .call_tool(&req.name, req.arguments)
+                    .call_tool(&req.name, req.arguments, ToolCallOptions::default())
                     .await
                     .map_err(|err| RpcError::internal_error(err.to_string()))?;
                 Ok(serde_json::to_value(HostInvokeToolResult {

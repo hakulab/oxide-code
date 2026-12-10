@@ -9,7 +9,6 @@ use thiserror::Error;
 use crate::client::ReasoningEffort;
 use crate::config::ProviderWire;
 use crate::fs::read_optional;
-use crate::xdg;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
 
@@ -189,31 +188,6 @@ impl ModelCatalog {
         Ok(Self { models })
     }
 
-    /// Reads and parses a [`ModelCatalog`] from a TOML file on disk.
-    pub fn load_file(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        let path = path.as_ref();
-        let raw = std::fs::read_to_string(path).map_err(|source| CatalogError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Self::from_toml_with_path(&raw, Some(path))
-    }
-
-    /// Loads the built-in catalog merged with optional user (`$XDG_CONFIG_HOME/ox/models.toml`) and
-    /// project (`<project_root>/.ox/models.toml`) override files.
-    pub fn load(project_root: Option<&Path>) -> Result<Self, CatalogError> {
-        Self::load_with_config_home(xdg::config_home().as_deref(), project_root)
-    }
-
-    fn load_with_config_home(
-        config_home: Option<&Path>,
-        project_root: Option<&Path>,
-    ) -> Result<Self, CatalogError> {
-        let user_path = config_home.map(|dir| dir.join("ox").join("models.toml"));
-        let project_path = project_root.map(|root| root.join(".ox").join("models.toml"));
-        Self::load_from(user_path.as_deref(), project_path.as_deref())
-    }
-
     /// Loads the built-in catalog merged with explicit optional user and project override files.
     ///
     /// Missing files are ignored. Project entries take precedence over user entries, which take
@@ -270,7 +244,7 @@ impl ModelCatalog {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
-    use tempfile::{NamedTempFile, TempDir};
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -373,26 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn load_file_reads_disk_and_reports_io_error() {
-        let file = NamedTempFile::new().unwrap();
-        let raw = indoc! {r#"
-            [[models]]
-            id = "local-mini"
-            provider_wire = "openai"
-            context_window = 64000
-            max_output_tokens = 8192
-            supports_reasoning = false
-        "#};
-        std::fs::write(file.path(), raw).unwrap();
-
-        let catalog = ModelCatalog::load_file(file.path()).unwrap();
-        assert_eq!(catalog.get("local-mini").unwrap().context_window, 64_000);
-
-        let err = ModelCatalog::load_file("/nonexistent/ox/models.toml").unwrap_err();
-        assert!(matches!(err, CatalogError::Io { .. }));
-    }
-
-    #[test]
     fn merge_overrides_existing_entries_and_adds_new_ones() {
         let mut catalog = ModelCatalog::builtin();
         let existing_id = catalog.models().next().unwrap().id.clone();
@@ -489,30 +443,6 @@ mod tests {
             local.supported_efforts,
             vec![ReasoningEffort::Low, ReasoningEffort::High]
         );
-    }
-
-    #[test]
-    fn load_discovers_project_models_toml() {
-        let dir = TempDir::new().unwrap();
-        let project_ox = dir.path().join(".ox");
-        std::fs::create_dir_all(&project_ox).unwrap();
-        std::fs::write(
-            project_ox.join("models.toml"),
-            indoc! {r#"
-                [[models]]
-                id = "project-local-model"
-                provider_wire = "openai"
-                context_window = 16384
-                max_output_tokens = 2048
-                supports_reasoning = false
-            "#},
-        )
-        .unwrap();
-
-        let builtin_id = ModelCatalog::builtin().models().next().unwrap().id.clone();
-        let catalog = ModelCatalog::load_with_config_home(None, Some(dir.path())).unwrap();
-        assert!(catalog.get("project-local-model").is_some());
-        assert!(catalog.get(&builtin_id).is_some());
     }
 
     #[test]

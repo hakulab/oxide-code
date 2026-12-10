@@ -153,22 +153,11 @@ impl SystemPromptBuilder {
     /// - Non-`.md` files and subdirectories are skipped.
     /// - Files whose trimmed content is empty remove the matching section.
     /// - Non-empty files replace the matching section body after rendering template placeholders
-    ///   with `{{default}}` bound to the existing section content.
+    ///   with `{{default}}` bound to the existing section content alongside `vars`.
     /// - Files whose stem does not match a registered section are ignored.
     ///
     /// Returns the number of registered sections updated.
     pub fn apply_overrides_from_dir(
-        &mut self,
-        dir: impl AsRef<Path>,
-    ) -> Result<usize, PromptError> {
-        self.apply_overrides_from_dir_with_vars(dir, &[])
-    }
-
-    /// Applies declarative `<section-name>.md` overrides from `dir`, rendering each non-empty
-    /// override with `{{default}}` bound to the existing section content alongside `vars`.
-    ///
-    /// Returns the number of registered sections updated.
-    pub fn apply_overrides_from_dir_with_vars(
         &mut self,
         dir: impl AsRef<Path>,
         vars: &[(&str, &str)],

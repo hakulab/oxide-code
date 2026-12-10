@@ -9,8 +9,8 @@ use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use wiremock::MockServer;
 
-use super::server::serve_with_socket_ready;
-use super::{McpBridge, serve, serve_with_socket};
+use super::server::serve_with_ready;
+use super::{McpBridge, serve};
 use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{PluginManifest, RpcRequest};
 use crate::test_support::MockMcpServerBuilder;
@@ -195,7 +195,7 @@ async fn serve_handles_initialize_unknown_method_and_shutdown() {
         {"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
     "#};
     let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, McpConfig::default())
+    serve(input.as_bytes(), &mut output, McpConfig::default(), None)
         .await
         .expect("serve succeeds");
 
@@ -240,7 +240,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
         {"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}
     "#};
     let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, config)
+    serve(input.as_bytes(), &mut output, config, None)
         .await
         .expect("serve succeeds");
 
@@ -285,7 +285,7 @@ async fn serve_reports_parse_error_and_invalid_tool_name() {
         {"jsonrpc":"1.0","id":7,"method":"tools/list"}
     "#};
     let mut output = Vec::new();
-    serve(input.as_bytes(), &mut output, McpConfig::default())
+    serve(input.as_bytes(), &mut output, McpConfig::default(), None)
         .await
         .expect("serve succeeds");
 
@@ -312,7 +312,7 @@ async fn serve_with_socket_refuses_to_overwrite_non_socket_file() {
     std::fs::write(&regular_file, b"keep").expect("write regular file");
 
     let (stdio_server, _stdio_client) = tokio::io::duplex(64);
-    let err = serve_with_socket(
+    let err = serve(
         stdio_server,
         tokio::io::sink(),
         McpConfig::default(),
@@ -331,7 +331,7 @@ async fn serve_with_socket_rejects_second_listener_on_live_socket() {
     let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
 
     let (second_stdio, _second_client) = tokio::io::duplex(64);
-    let err = serve_with_socket(
+    let err = serve(
         second_stdio,
         tokio::io::sink(),
         McpConfig::default(),
@@ -557,7 +557,7 @@ async fn start_test_socket_server(
     let (stdio_client, stdio_server) = tokio::io::duplex(4096);
     let (ready_tx, ready_rx) = oneshot::channel();
     let server_task = tokio::spawn(async move {
-        serve_with_socket_ready(
+        serve_with_ready(
             stdio_server,
             tokio::io::sink(),
             McpConfig::default(),

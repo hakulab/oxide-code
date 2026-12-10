@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
-use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken};
+use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken, RunOptions};
 use ox_core::client::StopReason;
 use ox_core::message::{Message, Role};
 use ox_jsonrpc::{
@@ -161,7 +161,10 @@ where
         };
 
         let cancel = CancellationToken::new();
-        let stream = turn.agent.run_with_cancel(turn.messages, cancel.clone());
+        let stream = turn.agent.run(
+            turn.messages,
+            RunOptions::default().with_cancel(cancel.clone()),
+        );
         let outcome = match self
             .drive_prompt_stream(&turn.session_id, stream, cancel)
             .await?

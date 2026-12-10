@@ -59,10 +59,7 @@ pub(crate) fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<
         if let Some(model) = inputs.model.as_deref() {
             vars.push(("model", model));
         }
-        builder.apply_overrides_from_dir_with_vars(
-            inputs.workdir.join(".ox").join("prompts"),
-            &vars,
-        )?;
+        builder.apply_overrides_from_dir(inputs.workdir.join(".ox").join("prompts"), &vars)?;
     }
 
     let rendered = builder.render();

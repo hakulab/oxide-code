@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_mcp::bridge::serve_with_socket;
+use ox_plugin_mcp::bridge::serve;
 use ox_plugin_mcp::config::McpConfig;
 
 /// CLI arguments for `ox-plugin-mcp`.
@@ -46,6 +46,6 @@ async fn main() -> Result<()> {
         config.add_http_cli(spec)?;
     }
 
-    serve_with_socket(tokio::io::stdin(), tokio::io::stdout(), config, cli.listen).await?;
+    serve(tokio::io::stdin(), tokio::io::stdout(), config, cli.listen).await?;
     Ok(())
 }

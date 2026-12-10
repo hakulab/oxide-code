@@ -5,7 +5,7 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::super::{AgentConfig, AgentEvent, AgentStopReason};
+use super::super::{AgentConfig, AgentEvent, AgentStopReason, RunOptions};
 use super::stub_file_tools_registry;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
@@ -41,7 +41,10 @@ async fn single_turn_text_and_thinking() {
     let dir = tempdir().expect("create tempdir");
     let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
 
     assert_eq!(events[0], AgentEvent::ThinkingDelta("plan".into()));
     assert_eq!(events[1], AgentEvent::TextDelta("Hello ".into()));
@@ -107,7 +110,7 @@ async fn multi_turn_tool_call_roundtrip() {
         .build();
 
     let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("write a file")])
+        .run(vec![Message::user("write a file")], RunOptions::default())
         .collect()
         .await;
 
@@ -182,7 +185,10 @@ async fn preserves_redacted_reasoning_thought_signature_and_effort() {
         .config(cfg)
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("go")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
     assert!(matches!(
         events.last(),
         Some(AgentEvent::Done {
@@ -243,7 +249,10 @@ async fn agent_resolves_attachments_via_plugin_before_wire_stream() {
         .build()
         .with_attachment_resolver(resolver);
 
-    let events: Vec<_> = agent.run(vec![pdf_user_message()]).collect().await;
+    let events: Vec<_> = agent
+        .run(vec![pdf_user_message()], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
     let recorded = wire.recorded_requests();
@@ -273,7 +282,10 @@ async fn agent_attachment_policy_error_emits_error_without_calling_wire() {
         .build()
         .with_attachment_resolver(resolver);
 
-    let events: Vec<_> = agent.run(vec![pdf_user_message()]).collect().await;
+    let events: Vec<_> = agent
+        .run(vec![pdf_user_message()], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(
         events.as_slice(),
@@ -303,7 +315,10 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
         .tools(registry)
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("Use echo")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("Use echo")], RunOptions::default())
+        .collect()
+        .await;
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 3);
@@ -340,7 +355,10 @@ async fn tool_error_is_returned_to_model_without_crashing() {
         .build();
 
     let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("try unknown tool")])
+        .run(
+            vec![Message::user("try unknown tool")],
+            RunOptions::default(),
+        )
         .collect()
         .await;
 
@@ -373,7 +391,10 @@ async fn stops_when_max_turns_reached() {
         .max_turns(2)
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("loop")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("loop")], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(
         events.last(),
@@ -395,7 +416,10 @@ async fn emits_error_on_wire_connect_failure() {
         ))])
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
 
     assert_eq!(
         events,
@@ -415,7 +439,10 @@ async fn emits_error_on_midstream_parse_failure() {
         ])])
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
 
     assert_eq!(
         events,
@@ -433,7 +460,10 @@ async fn empty_stream_completes_without_appending_empty_assistant_message() {
         .turns([events_turn([])])
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
     match &events[0] {
         AgentEvent::Done {
             reason,
@@ -458,7 +488,10 @@ async fn zero_max_turns_stops_immediately_without_calling_wire() {
         .max_turns(0)
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(
         &events[0],
@@ -484,7 +517,10 @@ async fn signature_only_reasoning_is_preserved_in_assistant_message() {
         ])])
         .build();
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hi")], RunOptions::default())
+        .collect()
+        .await;
 
     assert_eq!(events.len(), 1);
     match &events[0] {

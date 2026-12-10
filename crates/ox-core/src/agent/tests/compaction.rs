@@ -5,7 +5,7 @@ use indoc::indoc;
 use serde_json::json;
 use tempfile::{TempDir, tempdir};
 
-use super::super::{Agent, AgentConfig, AgentEvent};
+use super::super::{Agent, AgentConfig, AgentEvent, RunOptions};
 use super::{empty_agent, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
@@ -13,7 +13,7 @@ use crate::compaction::{
 };
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
-use crate::session::SessionStore;
+use crate::session::{RewindTarget, SessionStore};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
     TEST_MODEL, events_turn, test_manifest, text_turn,
@@ -203,11 +203,14 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
         }
 
         let events: Vec<AgentEvent> = agent
-            .run(vec![
-                Message::user("earlier turn"),
-                Message::assistant("earlier reply"),
-                Message::user(prompt),
-            ])
+            .run(
+                vec![
+                    Message::user("earlier turn"),
+                    Message::assistant("earlier reply"),
+                    Message::user(prompt),
+                ],
+                RunOptions::default(),
+            )
             .collect()
             .await;
 
@@ -244,11 +247,14 @@ async fn auto_compact_without_plugin_continues_without_failing_turn() {
         .build();
 
     let events: Vec<AgentEvent> = agent
-        .run(vec![
-            Message::user("earlier turn"),
-            Message::assistant("earlier reply"),
-            Message::user("next turn"),
-        ])
+        .run(
+            vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("next turn"),
+            ],
+            RunOptions::default(),
+        )
         .collect()
         .await;
 
@@ -344,7 +350,7 @@ fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlit
     );
 
     agent
-        .rewind_before_user_message(1)
+        .rewind(RewindTarget::BeforeUserTurn(1))
         .expect("rewind before u1");
 
     let expected_before = store
@@ -364,7 +370,7 @@ fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_fro
     let (_dir, store, mut agent) = compacted_session_fixture();
 
     agent
-        .rewind_to_user_message(0)
+        .rewind(RewindTarget::AfterUserTurn(0))
         .expect("rewind to u0 after compaction");
 
     let expected = store

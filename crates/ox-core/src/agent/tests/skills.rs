@@ -4,7 +4,7 @@ use futures_util::StreamExt as _;
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::super::AgentEvent;
+use super::super::{AgentEvent, RunOptions};
 use super::stub_file_tools_registry;
 use crate::client::Wire;
 use crate::message::Message;
@@ -37,7 +37,7 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
         .with_skills(skills);
 
     let events: Vec<AgentEvent> = agent
-        .run(vec![Message::user("check lib.rs")])
+        .run(vec![Message::user("check lib.rs")], RunOptions::default())
         .collect()
         .await;
 

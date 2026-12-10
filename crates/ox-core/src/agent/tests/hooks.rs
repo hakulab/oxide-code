@@ -4,7 +4,7 @@ use futures_util::StreamExt as _;
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::super::{AgentEvent, AgentStopReason};
+use super::super::{AgentEvent, AgentStopReason, RunOptions};
 use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
@@ -72,7 +72,10 @@ async fn lifecycle_hooks_fire_and_inject_context() {
         .build()
         .with_hooks(hooks);
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write note")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write note")], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(
         &events[1],
@@ -135,7 +138,10 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
         .build()
         .with_hooks(hooks);
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write")], RunOptions::default())
+        .collect()
+        .await;
     assert!(matches!(
         events.last(),
         Some(AgentEvent::Done {
@@ -186,7 +192,10 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
         .build()
         .with_hooks(hooks);
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("write")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write")], RunOptions::default())
+        .collect()
+        .await;
 
     assert!(matches!(
         &events[1],
@@ -229,7 +238,10 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
         .build()
         .with_hooks(hooks);
 
-    let events: Vec<AgentEvent> = agent.run(vec![Message::user("secret")]).collect().await;
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("secret")], RunOptions::default())
+        .collect()
+        .await;
     assert_eq!(events.len(), 1);
     assert!(matches!(
         &events[0],
@@ -330,7 +342,10 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
             agent = agent.with_permission_handler(Arc::new(FixedPermissionHandler(decision)));
         }
 
-        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("hi")], RunOptions::default())
+            .collect()
+            .await;
         assert!(
             events.iter().any(|e| matches!(
                 e,
@@ -391,7 +406,10 @@ async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
     });
 
     let events: Vec<AgentEvent> = agent
-        .run_with_cancel(vec![Message::user("hi")], cancel)
+        .run(
+            vec![Message::user("hi")],
+            RunOptions::default().with_cancel(cancel),
+        )
         .collect()
         .await;
 
