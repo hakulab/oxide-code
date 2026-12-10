@@ -122,28 +122,34 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
             cache_write_tokens: 2,
         }
     );
+    assert_eq!(app.entries().len(), 4);
     assert_eq!(
-        app.entries(),
-        &[
-            TranscriptEntry::Thinking("plan steps".into()),
-            TranscriptEntry::ToolCall {
-                id: "c1".into(),
-                name: "read".into(),
-                arguments: r#"{"path":"a.txt"}"#.into(),
-                summary: None,
-                status: ToolCallStatus::Ok("contents".into()),
-                display: None,
-            },
-            TranscriptEntry::ToolCall {
-                id: "orphan".into(),
-                name: "bash".into(),
-                arguments: String::new(),
-                summary: None,
-                status: ToolCallStatus::Error("boom".into()),
-                display: None,
-            },
-            TranscriptEntry::Assistant("Hello world".into()),
-        ]
+        app.entries()[0],
+        TranscriptEntry::Thinking("plan steps".into())
+    );
+    assert!(matches!(
+        &app.entries()[1],
+        TranscriptEntry::ToolCall {
+            id, name, arguments, summary: None, status: ToolCallStatus::Ok(out),
+            display: None, started_at: Some(_), duration: Some(_),
+        } if id == "c1" && name == "read" && arguments == r#"{"path":"a.txt"}"# && out == "contents"
+    ));
+    assert_eq!(
+        app.entries()[2],
+        TranscriptEntry::ToolCall {
+            id: "orphan".into(),
+            name: "bash".into(),
+            arguments: String::new(),
+            summary: None,
+            status: ToolCallStatus::Error("boom".into()),
+            display: None,
+            started_at: None,
+            duration: None,
+        }
+    );
+    assert_eq!(
+        app.entries()[3],
+        TranscriptEntry::Assistant("Hello world".into())
     );
 }
 
@@ -370,33 +376,53 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         display: Some(orphan_display.clone()),
     });
 
+    assert_eq!(app.entries().len(), 3);
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            name,
+            arguments,
+            summary: Some(s),
+            status: ToolCallStatus::Ok(out),
+            display: Some(d),
+            started_at: Some(_),
+            duration: Some(_),
+        } if id == "c1"
+            && name == "fetch"
+            && arguments == r#"{"target":"src/lib.rs"}"#
+            && s == "src/lib.rs"
+            && out == "hello"
+            && d == &display
+    ));
+    assert!(matches!(
+        &app.entries()[1],
+        TranscriptEntry::ToolCall {
+            id,
+            name,
+            arguments,
+            summary: Some(s),
+            status: ToolCallStatus::Ok(out),
+            display: None,
+            started_at: Some(_),
+            duration: Some(_),
+        } if id == "c2"
+            && name == "check"
+            && arguments == r#"{"path":"Cargo.toml"}"#
+            && s == "Cargo.toml"
+            && out == "ok"
+    ));
     assert_eq!(
-        app.entries(),
-        &[
-            TranscriptEntry::ToolCall {
-                id: "c1".into(),
-                name: "fetch".into(),
-                arguments: r#"{"target":"src/lib.rs"}"#.into(),
-                summary: Some("src/lib.rs".into()),
-                status: ToolCallStatus::Ok("hello".into()),
-                display: Some(display),
-            },
-            TranscriptEntry::ToolCall {
-                id: "c2".into(),
-                name: "check".into(),
-                arguments: r#"{"path":"Cargo.toml"}"#.into(),
-                summary: Some("Cargo.toml".into()),
-                status: ToolCallStatus::Ok("ok".into()),
-                display: None,
-            },
-            TranscriptEntry::ToolCall {
-                id: "orphan".into(),
-                name: "inspect".into(),
-                arguments: String::new(),
-                summary: None,
-                status: ToolCallStatus::Error("failed".into()),
-                display: Some(orphan_display),
-            },
-        ]
+        app.entries()[2],
+        TranscriptEntry::ToolCall {
+            id: "orphan".into(),
+            name: "inspect".into(),
+            arguments: String::new(),
+            summary: None,
+            status: ToolCallStatus::Error("failed".into()),
+            display: Some(orphan_display),
+            started_at: None,
+            duration: None,
+        }
     );
 }

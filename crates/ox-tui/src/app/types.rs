@@ -55,6 +55,10 @@ pub enum TranscriptEntry {
         status: ToolCallStatus,
         /// Optional structured presentation payload returned by the tool.
         display: Option<ToolDisplay>,
+        /// Timestamp when this tool call started, or `None` for replayed history.
+        started_at: Option<Instant>,
+        /// Elapsed execution duration once finished, or `None` while running or replayed.
+        duration: Option<Duration>,
     },
     /// Informational notice or error from the harness.
     System(String),

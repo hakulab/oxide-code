@@ -339,6 +339,8 @@ mod tests {
                 summary: None,
                 status: ToolCallStatus::Ok("Cargo.toml".into()),
                 display: None,
+                started_at: None,
+                duration: None,
             },
             TranscriptEntry::Assistant("Found `Cargo.toml`.".into()),
             TranscriptEntry::Shell {

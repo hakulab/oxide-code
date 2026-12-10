@@ -19,23 +19,19 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 ────────────────────────────────────────────────────────────────────────────────────
 
 === expanded ===
-▾  ✓ inspect src/lib.rs
+▾  ✓ inspect src/lib.rs  2 lines
    │ snippet  rs
-   │  9 // compute
-   │ 10 fn add(a: i32) -> i32 { a + 1 }
+   │  9 │ // compute
+   │ 10 │ fn add(a: i32) -> i32 { a + 1 }
    │ … (truncated)
 
-▾  ✓ patch src/lib.rs
-   │ src/lib.rs +1 -1
-   │ --- a/src/lib.rs
-   │ +++ b/src/lib.rs
-   │ @@ -9,3 +9,3 @@
-   │  fn add(a: i32) -> i32 {
-   │ -    a + 1
-   │ +    a + 2
-   │  }
+▾  ✓ patch src/lib.rs  +1 -1
+   │  9   fn add(a: i32) -> i32 {
+   │ 10 -     a + 1
+   │ 10 +     a + 2
+   │ 11   }
 
-▾  ✓ analyze workspace
+▾  ✓ analyze workspace  3 blocks
    │ notes
    │ • Checked ox-tui rendering
    │ • All good
@@ -47,6 +43,10 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
    │ stderr
    │ warning: unused cache
    │ … (truncated)
+
+
+
+
 
 
 

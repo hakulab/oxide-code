@@ -4,6 +4,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::tools::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::buffer::Buffer;
+use ratatui::style::Modifier;
 
 use super::{
     ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
@@ -416,39 +417,53 @@ fn render_tool_display_applies_semantic_cell_colors() {
     let buf = render_buffer(&app, 80, 30);
     let theme = app.theme();
 
-    // Header: fold marker muted, tool status ok.
     assert_eq!(find_cell_fg(&buf, "▾"), theme.chrome.muted.fg);
     assert_eq!(find_cell_fg(&buf, "patch"), theme.tool.ok.fg);
-
-    // Gutter rail muted
-    assert_eq!(find_cell_fg(&buf, "│"), theme.chrome.muted.fg);
-
-    // Diff semantic colors
-    assert_eq!(find_cell_fg(&buf, "+3"), theme.code.string.fg);
-    assert_eq!(find_cell_fg(&buf, "-1"), theme.tool.error.fg);
-    assert_eq!(
-        find_cell_fg(&buf, "--- a/src/main.rs"),
-        theme.chrome.muted.fg
+    assert!(
+        find_cell_modifier(&buf, "patch").is_some_and(|m| m.contains(Modifier::BOLD)),
+        "tool name should be bold"
     );
-    assert_eq!(
-        find_cell_fg(&buf, "+++ b/src/main.rs"),
-        theme.chrome.muted.fg
-    );
-    assert_eq!(
-        find_cell_fg(&buf, "@@ -1,3 +1,3 @@"),
-        theme.markdown.bullet.fg
-    );
-    assert_eq!(find_cell_fg(&buf, "context_line"), theme.tool.body.fg);
-    assert_eq!(find_cell_fg(&buf, "-removed_line"), theme.tool.error.fg);
-    assert_eq!(find_cell_fg(&buf, "+added_line"), theme.code.string.fg);
+    assert_eq!(find_cell_fg(&buf, "+3"), theme.diff.added.fg);
+    assert_eq!(find_cell_fg(&buf, "-1"), theme.diff.removed.fg);
 
-    // Code block syntax highlighting + lang tag
+    assert_eq!(find_cell_fg(&buf, "│"), theme.chrome.border.fg);
+
+    assert_eq!(find_cell_bg(&buf, "removed_line"), theme.diff.removed.bg);
+    assert_eq!(find_cell_bg(&buf, "added_line"), theme.diff.added.bg);
+
     assert_eq!(find_cell_fg(&buf, "fn "), theme.code.keyword.fg);
     assert_eq!(find_cell_fg(&buf, "\"hi\""), theme.code.string.fg);
 
-    // Error text block title + body
     assert_eq!(find_cell_fg(&buf, "stderr_note"), theme.tool.error.fg);
     assert_eq!(find_cell_fg(&buf, "fatal_detail"), theme.tool.error.fg);
+}
+
+#[test]
+fn render_shell_entry_supports_collapsed_preview_and_expanded_output() {
+    let mut app = test_app();
+    app.record_shell_result(
+        "seq 5".into(),
+        "line 1\nline 2\nline 3\nline 4\nline 5".into(),
+        Some(0),
+        true,
+    );
+    app.record_shell_result("false".into(), "boom".into(), Some(1), false);
+
+    let collapsed = render_to_string(&app, 70, 14);
+    assert!(collapsed.contains("▸  ✓ !seq 5  exit 0"));
+    assert!(collapsed.contains("   │ line 1"));
+    assert!(collapsed.contains("   │ line 3"));
+    assert!(!collapsed.contains("   │ line 4"));
+    assert!(collapsed.contains("   │ \u{2026} +2 more lines"));
+    assert!(collapsed.contains("▸  ✗ !false  [local]  exit 1"));
+    assert!(collapsed.contains("   │ boom"));
+
+    app.handle_key(ctrl('o'));
+    let expanded = render_to_string(&app, 70, 16);
+    assert!(expanded.contains("▾  ✓ !seq 5  exit 0"));
+    assert!(expanded.contains("   │ line 4"));
+    assert!(expanded.contains("   │ line 5"));
+    assert!(!expanded.contains("+2 more lines"));
 }
 
 fn finish_turn(app: &mut App) {
@@ -460,6 +475,18 @@ fn finish_turn(app: &mut App) {
 }
 
 fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
+    find_cell(buf, needle).map(|cell| cell.fg)
+}
+
+fn find_cell_bg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
+    find_cell(buf, needle).map(|cell| cell.bg)
+}
+
+fn find_cell_modifier(buf: &Buffer, needle: &str) -> Option<Modifier> {
+    find_cell(buf, needle).map(|cell| cell.modifier)
+}
+
+fn find_cell<'a>(buf: &'a Buffer, needle: &str) -> Option<&'a ratatui::buffer::Cell> {
     let area = buf.area();
     for y in area.top()..area.bottom() {
         let row = row_text(buf, y);
@@ -468,7 +495,7 @@ fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
             if let Ok(col_u16) = u16::try_from(col)
                 && col_u16 < area.width
             {
-                return Some(buf[(area.x + col_u16, y)].fg);
+                return Some(&buf[(area.x + col_u16, y)]);
             }
         }
     }
