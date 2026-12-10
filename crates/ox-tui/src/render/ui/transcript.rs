@@ -1,5 +1,6 @@
 //! Transcript rendering and entry formatting.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ox_core::tools::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
@@ -600,10 +601,12 @@ fn render_shell_entry(
             icon,
             name: &name,
             header_style: status_style,
-            summary: None,
-            summary_style: body_style,
-            diff_stats: None,
-            preview: Some((&meta, muted_style)),
+            target: None,
+            target_style: body_style,
+            badge: Some(super::tool_call::HeaderBadge::Text(
+                Cow::Borrowed(&meta),
+                muted_style,
+            )),
             duration: None,
         },
         theme,

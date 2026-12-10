@@ -548,7 +548,7 @@ fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
 
     if !stderr.is_empty() {
         display = display.with_block(clamped_text_block(
-            Some("stderr".to_owned()),
+            (!stdout.is_empty()).then(|| "stderr".to_owned()),
             stderr,
             true,
             stderr_truncated,

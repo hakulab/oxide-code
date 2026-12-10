@@ -119,14 +119,10 @@ fn build_mcp_display(content: &str, is_error: bool) -> Option<ToolDisplay> {
 
     let pretty_json = try_pretty_json(content, is_error);
     let source = pretty_json.as_deref().unwrap_or(content);
-    let preview = if is_error {
-        "error".to_owned()
-    } else {
-        match source.lines().count() {
-            1 => "1 line".to_owned(),
-            n => format!("{n} lines"),
-        }
-    };
+    let preview = (!is_error).then(|| match source.lines().count() {
+        1 => "1 line".to_owned(),
+        n => format!("{n} lines"),
+    });
 
     let (snippet, truncated, omitted_lines) =
         truncate_display_text(source, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
@@ -151,7 +147,7 @@ fn build_mcp_display(content: &str, is_error: bool) -> Option<ToolDisplay> {
 
     Some(ToolDisplay {
         summary: None,
-        preview: Some(preview),
+        preview,
         blocks: vec![block],
     })
 }
@@ -277,7 +273,7 @@ mod tests {
             mapped.display,
             Some(ToolDisplay {
                 summary: None,
-                preview: Some("error".into()),
+                preview: None,
                 blocks: vec![DisplayBlock::Text {
                     title: None,
                     content: expected.into(),
