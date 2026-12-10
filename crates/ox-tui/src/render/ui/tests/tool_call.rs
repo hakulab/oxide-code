@@ -4,7 +4,9 @@ use ox_core::client::StopReason;
 use ox_core::tools::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::buffer::Buffer;
 
-use super::{ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string};
+use super::{
+    ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
+};
 use crate::app::App;
 use crate::style::config::{
     Density, MessagePrefix, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
@@ -37,7 +39,7 @@ fn finish_turn(app: &mut App) {
 
 #[test]
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // 1. Code block with lang, title, start_line, and truncation.
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -144,7 +146,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
 
 #[test]
 fn render_tool_structured_fallback_collapsed_and_expanded() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "f1".into(),
@@ -192,7 +194,7 @@ fn render_tool_structured_fallback_collapsed_and_expanded() {
 
 #[test]
 fn render_tool_display_narrow_and_tiny_widths() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "n1".into(),
         name: "patch".into(),
@@ -237,7 +239,7 @@ fn render_tool_display_narrow_and_tiny_widths() {
 fn render_tool_display_ascii_mode_emits_pure_ascii() {
     let preset = load_builtin_tui_preset("ascii").expect("ascii preset exists");
     let config = resolve_tui_config(None, Some(&preset), &TuiConfigPatch::default());
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(config);
+    let mut app = test_app().with_tui_config(config);
 
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "a1".into(),
@@ -303,7 +305,7 @@ fn render_expanded_tool_call_rail_aligns_with_status_icon_across_styles_and_dens
                 let expected_col =
                     unicode_width::UnicodeWidthStr::width(config.glyphs.tool_expanded.as_str()) + 2;
 
-                let mut app = App::new("gemini-4-hydrogen").with_tui_config(config);
+                let mut app = test_app().with_tui_config(config);
                 app.handle_key(ctrl('o'));
                 app.apply_agent_event(AgentEvent::ToolCallStart {
                     id: "align_1".into(),
@@ -362,7 +364,7 @@ fn render_expanded_tool_call_rail_aligns_with_status_icon_across_styles_and_dens
 
 #[test]
 fn render_tool_display_applies_semantic_cell_colors() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.handle_key(ctrl('o'));
 
     app.apply_agent_event(AgentEvent::ToolCallStart {

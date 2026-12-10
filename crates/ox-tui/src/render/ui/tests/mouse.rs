@@ -6,10 +6,11 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
+use ox_core::test_support::SessionSeed;
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
-use super::{key, render_buffer, type_text};
+use super::{key, render_buffer, test_app, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
@@ -99,60 +100,38 @@ fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output
 }
 
 fn make_resume_store() -> Arc<Mutex<SessionStore>> {
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().expect("lock store");
-        guard
-            .create_session("s-first", "Alpha Session", "claude-sonnet", "/work/proj-a")
-            .expect("create s-first");
-        guard
-            .append_message("s-first", &Message::user("first preview prompt"))
-            .expect("append s-first");
-
-        guard
-            .create_session("s-second", "Beta Session", "claude-sonnet", "/work/proj-a")
-            .expect("create s-second");
-        for i in 1..=10 {
-            guard
-                .append_message(
-                    "s-second",
-                    &Message::user(format!("beta preview line {i:02}")),
-                )
-                .expect("append s-second user");
-            guard
-                .append_message(
-                    "s-second",
-                    &Message::assistant(format!("beta reply line {i:02}")),
-                )
-                .expect("append s-second assistant");
-        }
-
-        guard
-            .create_session("s-third", "Gamma Session", "claude-sonnet", "/work/proj-a")
-            .expect("create s-third");
-        guard
-            .append_message("s-third", &Message::user("gamma preview prompt"))
-            .expect("append s-third");
-
-        guard
-            .create_session(
-                "s-other",
-                "Other Project",
-                "gemini-4-hydrogen",
-                "/work/proj-b",
-            )
-            .expect("create s-other");
-        guard
-            .append_message("s-other", &Message::user("other project prompt"))
-            .expect("append s-other");
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let beta_messages = (1..=10).flat_map(|i| {
+        [
+            Message::user(format!("beta preview line {i:02}")),
+            Message::assistant(format!("beta reply line {i:02}")),
+        ]
+    });
+    for seed in [
+        SessionSeed::new("s-first")
+            .title("Alpha Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("first preview prompt")),
+        SessionSeed::new("s-second")
+            .title("Beta Session")
+            .working_dir("/work/proj-a")
+            .messages(beta_messages),
+        SessionSeed::new("s-third")
+            .title("Gamma Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("gamma preview prompt")),
+        SessionSeed::new("s-other")
+            .title("Other Project")
+            .working_dir("/work/proj-b")
+            .message(Message::user("other project prompt")),
+    ] {
+        _ = seed.seed_into(&store);
     }
-    store
+    Arc::new(Mutex::new(store))
 }
 
 fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
-    let mut app = App::new("claude-sonnet")
+    let mut app = test_app()
         .with_cwd("/work/proj-a")
         .with_session_id("s-third")
         .with_session_store(store);
@@ -164,7 +143,7 @@ fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
 
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     push_completed_tool_turn(&mut app, "run check", "read_file", "line 1\nline 2");
     app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(app.expanded());
@@ -222,7 +201,7 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
 
 #[test]
 fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_through() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     push_completed_tool_turn(&mut app, "inspect", "read_file", "ok");
     let items: Vec<String> = (0..10).map(|i| format!("option-{i:02}")).collect();
     app.open_overlay(Overlay::select("Choose option", items));
@@ -299,7 +278,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
 
 #[test]
 fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     push_completed_tool_turn(&mut app, "inspect", "read_file", "ok");
 
     type_text(&mut app, "/palette");
@@ -366,7 +345,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
 
 #[test]
 fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     for i in 1..=6 {
         app.submit_user_message(format!("turn {i}"), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta(format!("reply {i}\nline b")));
@@ -648,7 +627,7 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 }
 
 fn make_rewind_app() -> App {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     for i in 1..=4 {
         app.submit_user_message(format!("user turn {i}"), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta(format!(
@@ -775,7 +754,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
     let cases = [("bottom", false), ("scrolled", true)];
 
     for (label, scrolled) in cases {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
 
         app.submit_user_message("start".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("single line thought".into()));
@@ -847,7 +826,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
 
 #[test]
 fn composer_attachment_chips_click_removes_target_across_wrapped_rows_unless_busy() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let png_stub = b"\x89PNG\r\n\x1a\nstub";
     app.attach_bytes(png_stub, "image/png", Some("alpha-image.png".into()));
     app.attach_bytes(png_stub, "image/png", Some("beta-image.png".into()));
@@ -888,7 +867,7 @@ fn composer_attachment_chips_click_removes_target_across_wrapped_rows_unless_bus
 
 #[test]
 fn clicking_readonly_statusline_does_not_toggle_expanded() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines("model  expanded"));
     app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(app.expanded(), "starts expanded");
@@ -905,7 +884,7 @@ fn clicking_readonly_statusline_does_not_toggle_expanded() {
 
 #[test]
 fn shift_modified_mouse_events_are_ignored_and_empty_hit_map_wheel_falls_back() {
-    let mut unrendered = App::new("gemini-4-hydrogen");
+    let mut unrendered = test_app();
 
     assert_eq!(
         unrendered.handle_mouse(wheel(MouseEventKind::ScrollUp, 5, 5)),
@@ -923,7 +902,7 @@ fn shift_modified_mouse_events_are_ignored_and_empty_hit_map_wheel_falls_back() 
     );
     assert_eq!(unrendered.scroll(), 0);
 
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     push_completed_tool_turn(&mut app, "check", "read_file", "ok");
     let buf = render_buffer(&app, 80, 14);
     let (tool_col, tool_row) = find_text(&buf, "read_file");

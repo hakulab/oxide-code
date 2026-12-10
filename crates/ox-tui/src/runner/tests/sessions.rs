@@ -1,24 +1,24 @@
 use std::io;
-use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::test_support::SessionSeed;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
 use super::noop_loop_handlers;
-use crate::app::{App, TranscriptEntry};
-use crate::test_support::key;
+use crate::app::TranscriptEntry;
+use crate::test_support::{key, test_app, test_app_with_sessions};
 
 #[tokio::test]
 async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     app.submit_user_message("first".into(), Vec::new());
     app.apply_agent_event(AgentEvent::Done {
@@ -77,7 +77,7 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
 async fn run_loop_with_fork_handles_ok_none_and_error() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("test-model").with_messages(vec![
+    let mut app = test_app().with_messages(vec![
         Message::user("turn 0"),
         Message::assistant("reply 0"),
         Message::user("turn 1"),
@@ -142,7 +142,7 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
 
 #[test]
 fn handle_switch_session_updates_state_and_reports_errors() {
-    let mut app = App::new("test-model").with_session_id("s-old");
+    let mut app = test_app().with_session_id("s-old");
 
     super::super::handle_switch_session(&mut app, "s-new", &mut |id| {
         assert_eq!(id, "s-new");
@@ -172,7 +172,7 @@ fn handle_switch_session_updates_state_and_reports_errors() {
 #[test]
 fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
     // 1. No session store configured.
-    let mut no_store_app = App::new("test-model");
+    let mut no_store_app = test_app();
     super::super::handle_fork_session(&mut no_store_app, "s-src", &mut |_| {
         unreachable!("switch_session should not be called without a store")
     });
@@ -183,22 +183,10 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
     ));
 
     // 2. With an in-memory session store.
-    let store = Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("s-src", "Source", "test-model", "/work")
-            .unwrap();
-        guard
-            .append_message("s-src", &Message::user("hello"))
-            .unwrap();
-    }
-
-    let mut app = App::new("test-model")
-        .with_session_id("s-src")
-        .with_session_store(Arc::clone(&store));
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-src")
+        .title("Source")
+        .message(Message::user("hello"))]);
+    app = app.with_session_id("s-src");
 
     // 2a. Missing source session fails during fork_session.
     super::super::handle_fork_session(&mut app, "s-missing", &mut |_| {

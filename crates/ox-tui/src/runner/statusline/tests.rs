@@ -13,9 +13,8 @@ use super::{
     PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
     render_with_reconnect_using, resolve_socket_path_from, spawn_stdio_transport, unix_transport,
 };
-use crate::app::App;
 use crate::render::statusline::StatusLineConfig;
-use crate::test_support::line_text;
+use crate::test_support::{line_text, test_app};
 
 #[test]
 fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
@@ -49,7 +48,7 @@ fn resolve_socket_path_prefers_env_then_xdg_then_tmpdir() {
 
 #[test]
 fn width_only_change_detects_pure_resize() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let a = app.statusline_input(80);
     let b = app.statusline_input(100);
     assert!(is_width_only_change(&a, &b));
@@ -62,15 +61,14 @@ fn width_only_change_detects_pure_resize() {
 
 #[tokio::test]
 async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
-    let disabled = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::disabled());
+    let disabled = test_app().with_statusline(StatusLineConfig::disabled());
     let mut refresher = StatuslineRefresher::new();
     refresher.poll_refresh(&disabled, 80);
     assert!(!refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
 
     let cmd = vec!["sh".into(), "-c".into(), "printf 'ok'".into()];
-    let mut app =
-        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(cmd));
+    let mut app = test_app().with_statusline(StatusLineConfig::with_command(cmd));
     refresher.poll_refresh(&app, 80);
     assert!(refresher.in_flight);
     assert!(refresher.debounce_deadline().is_none());
@@ -118,7 +116,7 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     let (closed_tx, closed_rx) = mpsc::unbounded_channel();
     drop(closed_rx);
     refresher.worker_tx = Some(closed_tx);
-    let default_app = App::new("gemini-4-hydrogen");
+    let default_app = test_app();
     refresher.poll_refresh(&default_app, 80);
     assert!(refresher.in_flight);
     _ = refresher.result_rx.recv().await;
@@ -169,7 +167,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         tokio::time::sleep(Duration::from_millis(250)).await;
     });
 
-    let app = App::new("gemini-4-hydrogen");
+    let app = test_app();
     let input = app.statusline_input(80);
     let mut transport: Option<PluginTransport> = None;
     let mut next_id = 1_u64;
@@ -232,7 +230,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
 #[tokio::test]
 async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_binary() {
     let dir = TempDir::new().expect("tempdir");
-    let app = App::new("gemini-4-hydrogen");
+    let app = test_app();
     let input = app.statusline_input(80);
 
     let mut missing = false;

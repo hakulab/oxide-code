@@ -3,8 +3,13 @@ use std::time::{Duration, Instant};
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::agent::AgentEvent;
+use ox_core::message::Message;
+use ox_core::test_support::SessionSeed;
 
-use super::{key, render_snapshot, render_snapshot_matrix, render_to_string, type_text};
+use super::{
+    key, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
+    test_app_with_sessions, type_text,
+};
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
@@ -12,7 +17,7 @@ use crate::style::config::{LayoutSlot, TuiConfig};
 
 #[test]
 fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() {
-    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
+    let mut app = test_app().with_messages(vec![
         ox_core::message::Message::user("first prompt"),
         ox_core::message::Message::assistant("first answer"),
         ox_core::message::Message::user("second prompt"),
@@ -48,31 +53,14 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
 }
 
 fn open_narrow_resume_app() -> App {
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session(
-                "session-long-1",
-                "Implement narrow-width responsive TUI chrome fitting across all surfaces",
-                "claude-sonnet-5-5-20261201",
-                "/home/u/projects/oxide-code",
-            )
-            .unwrap();
-        guard
-            .append_message(
-                "session-long-1",
-                &ox_core::message::Message::user("hello narrow world"),
-            )
-            .unwrap();
-    }
-
-    let mut app = App::new("claude-sonnet-5-5-20261201")
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("session-long-1")
+        .title("Implement narrow-width responsive TUI chrome fitting across all surfaces")
+        .model("claude-sonnet-5-5-20261201")
+        .working_dir("/home/u/projects/oxide-code")
+        .message(Message::user("hello narrow world"))]);
+    app = app
         .with_cwd("/home/u/projects/oxide-code")
-        .with_session_id("session-long-1")
-        .with_session_store(store);
+        .with_session_id("session-long-1");
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
     app
@@ -103,7 +91,7 @@ fn narrow_composer_hints_drop_lower_priority_items() {
         LayoutSlot::Statusline,
         LayoutSlot::Hints,
     ];
-    let app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let app = test_app().with_tui_config(cfg);
 
     let summary = [100_u16, 80, 60, 50, 40, 20]
         .into_iter()
@@ -134,7 +122,7 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
         LayoutSlot::Statusline,
         LayoutSlot::Hints,
     ];
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.hint_engine_mut().push_dynamic(
         "test.wrap",
         "Press Ctrl+O to expand collapsed tool output",
@@ -181,7 +169,7 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
 fn narrow_overlays_and_completion_popup_truncate_gracefully() {
     let widths = [20_u16, 40, 50, 60, 80, 100];
 
-    let mut select_app = App::new("gemini-4-hydrogen");
+    let mut select_app = test_app();
     select_app.open_overlay(Overlay::select(
         "Select Active Provider Model",
         vec![
@@ -190,16 +178,16 @@ fn narrow_overlays_and_completion_popup_truncate_gracefully() {
         ],
     ));
 
-    let mut confirm_app = App::new("gemini-4-hydrogen");
+    let mut confirm_app = test_app();
     confirm_app.open_overlay(Overlay::confirm(
         "Approve tool execution",
         "Allow bash to run a very long diagnostic command across the workspace?",
     ));
 
-    let mut palette_app = App::new("gemini-4-hydrogen");
+    let mut palette_app = test_app();
     palette_app.open_palette();
 
-    let mut comp_app = App::new("gemini-4-hydrogen");
+    let mut comp_app = test_app();
     comp_app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 0,
@@ -231,7 +219,7 @@ fn narrow_overlays_and_completion_popup_truncate_gracefully() {
     assert_snapshot!(matrix);
 
     for tiny in [0_u16, 1, 2, 5] {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
         app.open_palette();
         _ = render_to_string(&app, tiny, 12);
     }

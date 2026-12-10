@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use indoc::formatdoc;
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
@@ -12,20 +13,21 @@ pub fn ox_bin() -> &'static str {
     env!("CARGO_BIN_EXE_ox")
 }
 
-/// Writes an isolated TOML config pointing an Anthropic-wire provider at `base_url`.
-pub fn write_anthropic_config(dir: &Path, base_url: &str, extra_toml: &str) -> PathBuf {
+/// Writes an isolated TOML config pointing a `wire` provider at `base_url`.
+pub fn write_mock_config(dir: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
     let config_path = dir.join("ox.toml");
     let contents = formatdoc! {r#"
         default_model = "test"
 
-        [providers.mock]
-        wire = "anthropic"
+        [providers.{TEST_PROVIDER}]
+        wire = "{wire}"
         base_url = "{base_url}"
         api_key = "test-key"
+        no_proxy = true
 
         [models.test]
-        provider = "mock"
-        model = "claude-test"
+        provider = "{TEST_PROVIDER}"
+        model = "{TEST_MODEL}"
         {extra_toml}
     "#};
     std::fs::write(&config_path, contents).expect("write mock ox config");

@@ -1,10 +1,12 @@
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
+use ox_core::message::Message;
+use ox_core::test_support::SessionSeed;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    type_text,
+    test_app, test_app_with_sessions, type_text,
 };
 use crate::app::{App, FullscreenMode, ResumeState};
 use crate::style::config::{
@@ -20,11 +22,11 @@ fn resume_state(app: &App) -> &ResumeState {
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
-    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
-        ox_core::message::Message::user("first prompt"),
-        ox_core::message::Message::assistant("first answer"),
-        ox_core::message::Message::user("second prompt"),
-        ox_core::message::Message::assistant("second answer"),
+    let mut app = test_app().with_messages(vec![
+        Message::user("first prompt"),
+        Message::assistant("first answer"),
+        Message::user("second prompt"),
+        Message::assistant("second answer"),
     ]);
 
     type_text(&mut app, "/rewind");
@@ -43,32 +45,15 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
 
 #[test]
 fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("session-1", "Refactor TUI", "claude-sonnet", "/work/ox")
-            .unwrap();
-        guard
-            .append_message(
-                "session-1",
-                &ox_core::message::Message::user("preview hello"),
-            )
-            .unwrap();
-        guard
-            .append_message(
-                "session-1",
-                &ox_core::message::Message::assistant("preview `reply`"),
-            )
-            .unwrap();
-    }
-
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/work/ox")
-        .with_session_id("session-1")
-        .with_session_store(store);
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("session-1")
+        .title("Refactor TUI")
+        .model("claude-sonnet")
+        .working_dir("/work/ox")
+        .messages([
+            Message::user("preview hello"),
+            Message::assistant("preview `reply`"),
+        ])]);
+    app = app.with_cwd("/work/ox").with_session_id("session-1");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -91,32 +76,31 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
 
 #[test]
 fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    let fork_id = {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("s-empty", "Empty Session", "claude-sonnet", "/a/b/c/ox")
-            .unwrap();
-        guard
-            .create_session("s-active", "", "claude-sonnet", "/a/b/c/ox")
-            .unwrap();
-        guard
-            .append_message("s-active", &ox_core::message::Message::user("only one"))
-            .unwrap();
-        guard.fork_session("s-active", None).unwrap()
-    };
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-empty")
+            .title("Empty Session")
+            .model("claude-sonnet")
+            .working_dir("/a/b/c/ox"),
+        SessionSeed::new("s-active")
+            .title("")
+            .model("claude-sonnet")
+            .working_dir("/a/b/c/ox")
+            .message(Message::user("only one")),
+    ]);
+    let fork_id = store
+        .lock()
+        .unwrap()
+        .fork_session("s-active", None)
+        .unwrap();
 
     let mut ascii_cfg = TuiConfig::default();
     let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
     ascii_cfg.apply(&ascii_patch);
 
-    let mut app = App::new("claude-sonnet")
+    app = app
         .with_tui_config(ascii_cfg)
         .with_cwd("/a/b/c/ox")
-        .with_session_id("s-active")
-        .with_session_store(store);
+        .with_session_id("s-active");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -164,26 +148,12 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
 
 #[test]
 fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        for idx in 1..=20 {
-            guard
-                .create_session(
-                    &format!("s-{idx:02}"),
-                    &format!("Session {idx}"),
-                    "claude-sonnet",
-                    "/work/ox",
-                )
-                .unwrap();
-        }
-    }
-
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/work/ox")
-        .with_session_store(store);
+    let (mut app, _store) = test_app_with_sessions((1..=20).map(|idx| {
+        SessionSeed::new(format!("s-{idx:02}"))
+            .title(format!("Session {idx}"))
+            .working_dir("/work/ox")
+    }));
+    app = app.with_cwd("/work/ox");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
@@ -208,25 +178,17 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
 fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets() {
     for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
     {
-        let store = std::sync::Arc::new(std::sync::Mutex::new(
-            ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-        ));
-        {
-            let guard = store.lock().expect("lock store");
-            guard
-                .create_session("s-first", "First Session", "claude-sonnet", "/work/ox")
-                .expect("create first session");
-            guard
-                .create_session("s-second", "Second Session", "claude-sonnet", "/work/ox")
-                .expect("create second session");
-        }
-
         let patch = load_builtin_tui_preset(preset).expect("built-in preset");
         let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
-        let mut app = App::new("claude-sonnet")
-            .with_cwd("/work/ox")
-            .with_tui_config(cfg)
-            .with_session_store(store);
+        let (mut app, _store) = test_app_with_sessions([
+            SessionSeed::new("s-first")
+                .title("First Session")
+                .working_dir("/work/ox"),
+            SessionSeed::new("s-second")
+                .title("Second Session")
+                .working_dir("/work/ox"),
+        ]);
+        app = app.with_cwd("/work/ox").with_tui_config(cfg);
 
         type_text(&mut app, "/resume");
         app.handle_key(key(KeyCode::Enter));
@@ -261,19 +223,11 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
 
 #[test]
 fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        ox_core::session::SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("s-short", "Short Viewport", "claude-sonnet", "/work/ox")
-            .unwrap();
-    }
-
-    let mut app = App::new("claude-sonnet")
-        .with_cwd("/work/ox")
-        .with_session_store(store);
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-short")
+        .title("Short Viewport")
+        .model("claude-sonnet")
+        .working_dir("/work/ox")]);
+    app = app.with_cwd("/work/ox");
 
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
