@@ -1,5 +1,4 @@
 use std::io;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,7 +12,9 @@ use ox_core::plugin::{
     PluginError, PluginManifest,
 };
 use ox_core::state::StateStore;
-use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER, read_tool_events, read_usage_events};
+use ox_core::test_support::{
+    TEST_MODEL, TEST_PROVIDER, fixture_script, read_tool_events, read_usage_events,
+};
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -108,7 +109,7 @@ async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
 async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop() {
     let dir = tempfile::TempDir::new().expect("tempdir");
 
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
+    let fixture = fixture_script("spawn_grandchild.sh");
 
     // Cancellation kills grandchild.
     let cancel_pid_file = dir.path().join("shell-cancel.pid");

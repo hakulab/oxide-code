@@ -310,6 +310,7 @@ mod tests {
     use std::time::Duration;
 
     use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError, ToolCallOptions};
+    use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
     use ox_jsonrpc::{
         CANCEL_REQUEST_METHOD, INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR,
         REQUEST_CANCELLED, Request, Response, read_line, write_message,
@@ -320,7 +321,6 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::serve;
-    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 
     async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -342,8 +342,12 @@ mod tests {
     }
 
     fn trapped_grandchild_command(pid_file: &Path) -> String {
-        let fixture = fixture_script("spawn_trapped_grandchild.sh");
-        format!("sh '{}' '{}'", fixture.display(), pid_file.display())
+        let fixture = fixture_script("spawn_grandchild.sh");
+        format!(
+            "sh '{}' --trapped '{}'",
+            fixture.display(),
+            pid_file.display()
+        )
     }
 
     #[tokio::test]

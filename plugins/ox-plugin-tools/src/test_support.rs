@@ -1,49 +1,6 @@
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
 
 use crate::{DisplayBlock, ToolDisplay, ToolError, ToolOutput};
-
-/// Returns the path to a test fixture script under `tests/fixtures/`.
-pub(crate) fn fixture_script(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
-/// Polls until `path` contains a valid PID written by a test fixture subprocess.
-pub(crate) async fn wait_for_pid_file(path: &Path) -> Pid {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(raw) = fs::read_to_string(path)
-            && let Ok(pid) = raw.trim().parse::<i32>()
-            && let Some(pid) = Pid::from_raw(pid)
-        {
-            return pid;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-/// Asserts that process `pid` exits within 500ms.
-pub(crate) async fn assert_process_exits(pid: Pid, context: &str) {
-    for _ in 0..50 {
-        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{context}: process {} still alive", pid.as_raw_nonzero());
-}
 
 /// Joins labeled snapshot cases with `=== <label> ===` headers.
 pub(crate) fn format_snapshot_matrix<'a>(

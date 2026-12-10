@@ -1,11 +1,10 @@
 //! Offline integration tests for `PluginClient::spawn` over real OS subprocesses.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
-use ox_core::test_support::{assert_process_exits, wait_for_pid_file};
+use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -16,7 +15,7 @@ async fn spawn_tool_call_and_shutdown() {
 
     let config = PluginConfig {
         name: "sh-echo".to_owned(),
-        command: fixture_command("echo_plugin.sh"),
+        command: fixture_command("echo"),
         enabled: None,
         timeout_ms: Some(5_000),
         env,
@@ -45,7 +44,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     // Unexpected child exit yields PluginError::Closed.
     let crash_config = PluginConfig {
         name: "sh-crash".to_owned(),
-        command: fixture_command("crash_plugin.sh"),
+        command: fixture_command("crash"),
         enabled: None,
         timeout_ms: Some(5_000),
         env: BTreeMap::new(),
@@ -67,7 +66,7 @@ async fn spawn_crash_and_timeout_cleanup() {
     // Hung child yields PluginError::Timeout and is cleaned up on drop.
     let hang_config = PluginConfig {
         name: "sh-hang".to_owned(),
-        command: fixture_command("hang_plugin.sh"),
+        command: fixture_command("hang"),
         enabled: None,
         timeout_ms: Some(200),
         env: BTreeMap::new(),
@@ -101,7 +100,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
 
     let config = PluginConfig {
         name: "sh-cancel".to_owned(),
-        command: fixture_command("cancel_plugin.sh"),
+        command: fixture_command("cancel"),
         enabled: None,
         timeout_ms: Some(300),
         env,
@@ -145,7 +144,7 @@ async fn dropping_plugin_client_kills_grandchildren() {
 
     let config = PluginConfig {
         name: "sh-drop-gc".to_owned(),
-        command: fixture_command("grandchild_plugin.sh"),
+        command: fixture_command("grandchild"),
         enabled: None,
         timeout_ms: Some(5_000),
         env,
@@ -161,9 +160,12 @@ async fn dropping_plugin_client_kills_grandchildren() {
     assert_process_exits(grandchild, "dropping PluginClient should kill grandchild").await;
 }
 
-fn fixture_command(script: &str) -> Vec<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(script);
-    vec!["sh".to_owned(), path.to_string_lossy().into_owned()]
+fn fixture_command(mode: &str) -> Vec<String> {
+    vec![
+        "sh".to_owned(),
+        fixture_script("mock_plugin.sh")
+            .to_string_lossy()
+            .into_owned(),
+        mode.to_owned(),
+    ]
 }

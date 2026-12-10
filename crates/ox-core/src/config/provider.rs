@@ -190,12 +190,12 @@ pub struct ModelConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use tempfile::{NamedTempFile, tempdir};
 
     use super::*;
-    use crate::test_support::{assert_process_exits, test_provider_config, wait_for_pid_file};
+    use crate::test_support::{
+        assert_process_exits, fixture_script, test_provider_config, wait_for_pid_file,
+    };
 
     #[tokio::test]
     async fn resolve_api_key_precedence_and_trimming() {
@@ -317,8 +317,7 @@ mod tests {
     async fn resolve_api_key_auth_command_timeout_kills_grandchild() {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("auth-grandchild.pid");
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
+        let script = fixture_script("spawn_grandchild.sh");
 
         let cfg = ProviderConfig {
             auth_command: Some(vec![

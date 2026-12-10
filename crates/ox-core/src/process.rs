@@ -248,7 +248,6 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -258,13 +257,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD};
-    use crate::test_support::{assert_process_exits, wait_for_pid_file};
-
-    fn fixture_script(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name)
-    }
+    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 
     #[tokio::test]
     async fn process_group_guard_kills_on_drop_and_skips_when_disarmed() {
@@ -330,8 +323,9 @@ mod tests {
         let trapped_pid_file = dir.path().join("trapped.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_trapped_grandchild.sh"))
+        cmd.arg(fixture_script("spawn_grandchild.sh"))
             .arg(&normal_pid_file)
+            .arg("--trapped")
             .arg(&trapped_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -381,7 +375,8 @@ mod tests {
         let pid_file = dir.path().join("mid_grace.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_trapped_grandchild.sh"))
+        cmd.arg(fixture_script("spawn_grandchild.sh"))
+            .arg("--trapped")
             .arg(&pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

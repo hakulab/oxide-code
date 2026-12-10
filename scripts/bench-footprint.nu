@@ -1,7 +1,9 @@
 #!/usr/bin/env nu
 
+# ==================================================================================================
 # Measure ox binary size, startup latency, memory footprint, and optional Criterion hot-path
 # benchmarks, printing structured JSON to stdout.
+# ==================================================================================================
 
 const SCRIPT_DIR = path self "."
 const BYTES_PER_MIB = 1048576.0
