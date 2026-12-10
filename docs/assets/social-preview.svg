@@ -118,13 +118,13 @@
     <rect class="card" width="588" height="492" rx="18" />
 
     <text class="mono card-kicker" x="32" y="42">DESIGNED FOR CONTROL</text>
-    <text class="mono card-meta" x="556" y="42">ox-core · 4 built-in tools</text>
+    <text class="mono card-meta" x="556" y="42">ox-core · out-of-process tools</text>
     <line class="card-header-rule" x1="32" y1="62" x2="556" y2="62" />
 
     <g transform="translate(32, 92)">
       <rect y="2" width="4" height="46" rx="2" fill="#a6e3a1" />
       <text class="sans item-title" x="20" y="21">Out-of-Process JSON-RPC 2.0 Plugins</text>
-      <text class="body item-desc" x="20" y="46">Extend tools, hooks, compaction &amp; MCP in any language.</text>
+      <text class="body item-desc" x="20" y="46">Tools, hooks, compaction, UI &amp; MCP in any language.</text>
     </g>
 
     <line class="card-rule" x1="32" y1="169.5" x2="556" y2="169.5" />
