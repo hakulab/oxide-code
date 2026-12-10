@@ -521,28 +521,14 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
 
 fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    let view = preview_stats_view(&app, (PREVIEW_COLS, 25));
-    app.open_plugin_view(
-        "stats".to_owned(),
-        "stats".to_owned(),
-        view,
-        "30d".to_owned(),
-        (PREVIEW_COLS, 25),
-    );
+    open_preview_stats(&mut app, (PREVIEW_COLS, 25));
 
     render_app_svg(&mut app, statusline, 25, "ox - /stats", mocha_canvas())
 }
 
 fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    let view = preview_stats_view(&app, (PREVIEW_COLS, 22));
-    app.open_plugin_view(
-        "stats".to_owned(),
-        "stats".to_owned(),
-        view,
-        "30d".to_owned(),
-        (PREVIEW_COLS, 22),
-    );
+    open_preview_stats(&mut app, (PREVIEW_COLS, 22));
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
 
     render_app_svg(
@@ -552,6 +538,17 @@ fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
         "ox - /stats (context)",
         mocha_canvas(),
     )
+}
+
+pub(crate) fn open_preview_stats(app: &mut App, viewport: (u16, u16)) {
+    let view = preview_stats_view(app, viewport);
+    app.open_plugin_view(
+        "stats".to_owned(),
+        "stats".to_owned(),
+        view,
+        "30d".to_owned(),
+        viewport,
+    );
 }
 
 fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
@@ -835,7 +832,7 @@ fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
     )
 }
 
-fn base_app(theme: Theme, hints_enabled: bool) -> App {
+pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = hints_enabled;
@@ -848,7 +845,7 @@ fn base_app(theme: Theme, hints_enabled: bool) -> App {
         .with_cwd("oxide-code")
 }
 
-fn mocha_theme() -> Theme {
+pub(crate) fn mocha_theme() -> Theme {
     Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve")
 }
 

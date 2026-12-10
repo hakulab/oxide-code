@@ -2,23 +2,20 @@
 
 use std::fmt::Write as _;
 
-use indoc::{formatdoc, indoc};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::tools::{DisplayBlock, ToolDisplay};
-use ox_tui::{
-    ActiveTrigger, App, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
-    resolve_tui_config,
-};
+use ox_tui::{ActiveTrigger, App, TriggerCandidate, render};
 use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::cursor_backend::CursorTrackingBackend;
-use crate::preview_scenes::mocha_canvas;
+use crate::preview_scenes::{base_app, mocha_canvas, mocha_theme, open_preview_stats};
 use crate::statusline_helper::StatuslineHelper;
-use crate::{SHOWCASE_MODEL_ANTHROPIC, showcase_model};
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
@@ -60,7 +57,8 @@ impl DemoFrames {
 #[must_use]
 pub fn render_demo_frames() -> DemoFrames {
     let mut recorder = FrameRecorder::new();
-    let mut app = base_app();
+    let mut app = base_app(mocha_theme(), false);
+    app.set_elapsed_turn_secs_override(Some(0));
 
     record_scene_1_initial(&mut app, &mut recorder);
     record_scene_2_prompt_and_trigger(&mut app, &mut recorder);
@@ -129,22 +127,6 @@ impl FrameRecorder {
             manifest: self.manifest,
         }
     }
-}
-
-fn base_app() -> App {
-    let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
-    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
-    tui_config.hints.enabled = false;
-    let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC);
-    let mut app = App::new(&anthropic.id)
-        .with_model_display_name(anthropic.display_name())
-        .with_theme(theme)
-        .with_tui_config(tui_config)
-        .with_context_window(200_000)
-        .with_cwd("oxide-code");
-    app.set_elapsed_turn_secs_override(Some(0));
-    app
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
@@ -243,9 +225,9 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
             content: r#"<skill name="rust">Rust style, error handling, and cargo test rules loaded.</skill>"#,
             display: ToolDisplay::default()
                 .with_summary("rust")
-                .with_preview("loaded")
+                .with_preview("48 lines")
                 .with_block(DisplayBlock::Markdown {
-                    title: Some("skill: rust".to_owned()),
+                    title: None,
                     content: "Rust style, error handling, and cargo test rules loaded.".to_owned(),
                     truncated: false,
                     omitted_lines: None,
@@ -309,9 +291,9 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
             content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed",
             display: ToolDisplay::default()
                 .with_summary("cargo test -p ox-core plugin::timeout")
-                .with_preview("exit 0")
+                .with_preview("2 lines")
                 .with_block(DisplayBlock::Text {
-                    title: Some("stdout".to_owned()),
+                    title: None,
                     content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
                         .to_owned(),
                     is_error: false,
@@ -430,27 +412,13 @@ fn record_scene_4_summary_and_command(
     app.set_input("/stats".to_owned());
     recorder.capture(app, 450);
 
-    // Execute `/stats` to render the session usage table.
+    // Execute `/stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
     app.set_input(String::new());
-    let anthropic_model = &showcase_model(SHOWCASE_MODEL_ANTHROPIC).id;
-    app.push_markdown_message(formatdoc! {"
-        ## Usage Statistics (All time)
+    open_preview_stats(app, (COLS, ROWS));
+    recorder.capture(app, 2200);
 
-        | Metric | Value |
-        | --- | --- |
-        | Turns | 4 |
-        | Input tokens | 64,000 |
-        | Output tokens | 1,420 |
-        | Cache read | 38,200 |
-        | Cache write | 6,400 |
-
-        ### By Model
-
-        | Model | Turns | Input | Output | Cache Read | Cache Write |
-        | --- | --- | --- | --- | --- | --- |
-        | `{anthropic_model}` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
-    "});
-    recorder.capture(app, 3600);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+    recorder.capture(app, 1800);
 }
 
 fn type_input(
@@ -517,19 +485,20 @@ fn command_trigger_candidates() -> Vec<TriggerCandidate> {
         TriggerCandidate {
             label: "/stats".to_owned(),
             insert_text: "/stats".to_owned(),
-            description: "Show token usage and session metrics".to_owned(),
+            description: "Show usage analytics, model and tool breakdowns, and session context"
+                .to_owned(),
             source_tag: "[cmd]",
         },
         TriggerCandidate {
-            label: "/skills".to_owned(),
-            insert_text: "/skills".to_owned(),
-            description: "List loaded and available skills".to_owned(),
+            label: "/resume".to_owned(),
+            insert_text: "/resume".to_owned(),
+            description: "Resume another session (or open searchable session picker)".to_owned(),
             source_tag: "[cmd]",
         },
         TriggerCandidate {
-            label: "/diff".to_owned(),
-            insert_text: "/diff".to_owned(),
-            description: "Inspect uncommitted workspace changes".to_owned(),
+            label: "/clear-screen".to_owned(),
+            insert_text: "/clear-screen".to_owned(),
+            description: "Redraw screen and hide earlier turns (keeps history)".to_owned(),
             source_tag: "[cmd]",
         },
     ]
