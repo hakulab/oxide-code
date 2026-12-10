@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
-use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
+use ox_core::agent::{AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
@@ -20,20 +20,16 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use super::super::{
     ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
-    copy_and_report_to, format_shell_output, record_turn_usage, run_local_shell_command,
-    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
-    write_file_and_report,
+    copy_and_report_to, format_shell_output, handle_agent_event, record_turn_usage,
+    run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
+    spawn_plugin_command, write_file_and_report,
 };
 use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
 use crate::clipboard::ClipboardContent;
 
 fn idle_active_turn() -> ActiveTurn {
-    ActiveTurn {
-        stream: None,
-        steering: None,
-        cancel: None,
-    }
+    ActiveTurn::default()
 }
 
 #[test]
@@ -231,24 +227,27 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
             output_tokens: 5,
             ..Usage::default()
         },
+        None,
     );
 
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
-    let app = App::new("gemini-4-hydrogen")
+    let mut app = App::new("gemini-4-hydrogen")
         .with_provider("google")
         .with_session_id("session-1")
         .with_state_store(Arc::clone(&store));
+    app.set_turn_started_at(Some(std::time::Instant::now()));
     record_turn_usage(
         &app,
         Usage {
             input_tokens: 120,
             output_tokens: 45,
+            reasoning_tokens: 30,
             cache_read_tokens: 10,
             cache_write_tokens: 5,
-            ..Usage::default()
         },
+        Some(12),
     );
 
     let summary = store
@@ -259,8 +258,59 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
     assert_eq!(summary.turns, 1);
     assert_eq!(summary.input_tokens, 120);
     assert_eq!(summary.output_tokens, 45);
+    assert_eq!(summary.reasoning_tokens, 30);
     assert_eq!(summary.cache_read_tokens, 10);
     assert_eq!(summary.cache_write_tokens, 5);
+}
+
+#[test]
+fn handle_agent_event_records_tool_event_and_context_snapshot() {
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+    let mut app = App::new("claude-sonnet")
+        .with_provider("anthropic")
+        .with_session_id("session-42")
+        .with_context_window(200_000)
+        .with_auto_compact_threshold_pct(85)
+        .with_state_store(Arc::clone(&store));
+    app.set_context_metadata(1_000, 2_000, 8);
+    let mut active_turn = idle_active_turn();
+
+    handle_agent_event(
+        Some(AgentEvent::ToolCallStart {
+            id: "call_1".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({ "command": "ls" }),
+            summary: Some("ls".into()),
+        }),
+        &mut app,
+        &mut active_turn,
+    );
+    handle_agent_event(
+        Some(AgentEvent::ToolResult {
+            call_id: "call_1".into(),
+            name: "bash".into(),
+            content: "Cargo.toml\nsrc".into(),
+            is_error: false,
+            display: None,
+        }),
+        &mut app,
+        &mut active_turn,
+    );
+
+    let ctx = app.plugin_command_context();
+    let snapshot = ctx
+        .session_context
+        .expect("session_context should be populated");
+    assert_eq!(snapshot.model, "claude-sonnet");
+    assert_eq!(snapshot.provider.as_deref(), Some("anthropic"));
+    assert_eq!(snapshot.session_id.as_deref(), Some("session-42"));
+    assert_eq!(snapshot.context_window, Some(200_000));
+    assert_eq!(snapshot.auto_compact_threshold_pct, Some(85));
+    assert_eq!(snapshot.system_tokens, 1_000);
+    assert_eq!(snapshot.tool_schema_tokens, 2_000);
+    assert_eq!(snapshot.tool_count, 8);
 }
 
 #[test]
@@ -463,6 +513,7 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
         content: "## Ping OK".into(),
         description: None,
         mode: PluginCommandOutputMode::Markdown,
+        view: None,
     };
     let client = mock_command_plugin("ox-demo", "ping", expected.clone()).await;
     let mut app = App::new("test-model").with_plugins(vec![client]);
@@ -495,6 +546,7 @@ fn apply_plugin_command_outcome_appends_markdown_entry() {
                 content: "## Custom Stats".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
+                view: None,
             }),
         },
         &mut app,
@@ -521,6 +573,7 @@ fn apply_plugin_command_outcome_appends_system_entry() {
                 content: "done".into(),
                 description: None,
                 mode: PluginCommandOutputMode::System,
+                view: None,
             }),
         },
         &mut app,
@@ -578,6 +631,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
                 content: "Review this PR".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Prompt,
+                view: None,
             }),
         },
         &mut app,

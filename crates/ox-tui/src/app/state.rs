@@ -391,6 +391,10 @@ pub(super) struct UsageState {
     pub(super) usage: Usage,
     pub(super) latest_context_tokens: u64,
     pub(super) context_window: Option<u64>,
+    pub(super) auto_compact_threshold_pct: Option<u8>,
+    pub(super) system_tokens: u64,
+    pub(super) tool_schema_tokens: u64,
+    pub(super) tool_count: u64,
 }
 
 impl UsageState {

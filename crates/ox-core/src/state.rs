@@ -13,7 +13,7 @@ use crate::xdg;
 
 pub use crate::sqlite::now_millis;
 
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Errors produced while opening or querying a [`StateStore`].
 #[derive(Debug, Error)]
@@ -64,10 +64,33 @@ pub struct UsageEvent {
     pub cache_read_tokens: u64,
     /// Prompt tokens written into provider cache.
     pub cache_write_tokens: u64,
+    /// Reasoning / thought tokens generated, if reported separately.
+    pub reasoning_tokens: u64,
     /// Optional estimated cost in microdollars (`1e-6` USD).
     pub cost_micros: Option<i64>,
     /// Optional turn duration in milliseconds.
     pub duration_ms: Option<i64>,
+    /// Optional time to first token in milliseconds.
+    pub ttft_ms: Option<i64>,
+    /// Whether the turn ended in an error.
+    pub is_error: bool,
+}
+
+/// A single recorded tool execution event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolEvent {
+    /// Event timestamp in Unix epoch milliseconds.
+    pub ts_ms: i64,
+    /// Optional session identifier associated with the tool invocation.
+    pub session_id: Option<String>,
+    /// Executed tool name.
+    pub tool_name: String,
+    /// Whether the tool invocation returned an error.
+    pub is_error: bool,
+    /// Optional tool execution duration in milliseconds.
+    pub duration_ms: Option<i64>,
+    /// Optional UTF-8 byte length of the tool output.
+    pub output_bytes: Option<i64>,
 }
 
 /// Aggregated usage statistics for a single model.
@@ -85,6 +108,8 @@ pub struct ModelUsageSummary {
     pub cache_read_tokens: u64,
     /// Total cache-write tokens.
     pub cache_write_tokens: u64,
+    /// Total reasoning tokens.
+    pub reasoning_tokens: u64,
     /// Total estimated cost in microdollars.
     pub cost_micros: i64,
 }
@@ -102,6 +127,8 @@ pub struct UsageSummary {
     pub cache_read_tokens: u64,
     /// Total cache-write tokens.
     pub cache_write_tokens: u64,
+    /// Total reasoning tokens.
+    pub reasoning_tokens: u64,
     /// Total estimated cost in microdollars.
     pub cost_micros: i64,
     /// Per-model breakdown ordered by turn count descending, then model name ascending.
@@ -154,15 +181,16 @@ impl StateStore {
         let output_tokens = i64::try_from(event.output_tokens).unwrap_or(i64::MAX);
         let cache_read_tokens = i64::try_from(event.cache_read_tokens).unwrap_or(i64::MAX);
         let cache_write_tokens = i64::try_from(event.cache_write_tokens).unwrap_or(i64::MAX);
+        let reasoning_tokens = i64::try_from(event.reasoning_tokens).unwrap_or(i64::MAX);
 
         self.conn.execute(
             indoc! {"
                 INSERT INTO usage_events (
                     ts_ms, session_id, provider, model,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    cost_micros, duration_ms
+                    reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             "},
             params![
                 event.ts_ms,
@@ -173,8 +201,33 @@ impl StateStore {
                 output_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
+                reasoning_tokens,
                 event.cost_micros,
                 event.duration_ms,
+                event.ttft_ms,
+                i64::from(event.is_error),
+            ],
+        )?;
+
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records a single tool execution event and returns its inserted row identifier.
+    pub fn record_tool_event(&self, event: &ToolEvent) -> Result<i64, StateError> {
+        self.conn.execute(
+            indoc! {"
+                INSERT INTO tool_events (
+                    ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "},
+            params![
+                event.ts_ms,
+                event.session_id,
+                event.tool_name,
+                i64::from(event.is_error),
+                event.duration_ms,
+                event.output_bytes,
             ],
         )?;
 
@@ -192,6 +245,7 @@ impl StateStore {
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
                 COALESCE(SUM(cost_micros), 0) AS cost_micros
             FROM usage_events
             WHERE (?1 IS NULL OR ts_ms >= ?1)
@@ -205,7 +259,8 @@ impl StateStore {
             let output_tokens: i64 = row.get(3)?;
             let cache_read_tokens: i64 = row.get(4)?;
             let cache_write_tokens: i64 = row.get(5)?;
-            let cost_micros: i64 = row.get(6)?;
+            let reasoning_tokens: i64 = row.get(6)?;
+            let cost_micros: i64 = row.get(7)?;
             Ok(ModelUsageSummary {
                 model: row.get(0)?,
                 turns: u64::try_from(turns).unwrap_or(0),
@@ -213,6 +268,7 @@ impl StateStore {
                 output_tokens: u64::try_from(output_tokens).unwrap_or(0),
                 cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
                 cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
+                reasoning_tokens: u64::try_from(reasoning_tokens).unwrap_or(0),
                 cost_micros,
             })
         })?;
@@ -233,6 +289,9 @@ impl StateStore {
             summary.cache_write_tokens = summary
                 .cache_write_tokens
                 .saturating_add(model_summary.cache_write_tokens);
+            summary.reasoning_tokens = summary
+                .reasoning_tokens
+                .saturating_add(model_summary.reasoning_tokens);
             summary.cost_micros = summary
                 .cost_micros
                 .saturating_add(model_summary.cost_micros);
@@ -304,6 +363,28 @@ impl StateStore {
             "})?;
         }
 
+        if version < 2 {
+            tx.execute_batch(indoc! {"
+                ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE usage_events ADD COLUMN ttft_ms INTEGER;
+                ALTER TABLE usage_events ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE IF NOT EXISTS tool_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_ms INTEGER NOT NULL,
+                    session_id TEXT,
+                    tool_name TEXT NOT NULL,
+                    is_error INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER,
+                    output_bytes INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_tool_events_ts_ms
+                    ON tool_events (ts_ms);
+                CREATE INDEX IF NOT EXISTS idx_tool_events_name_ts_ms
+                    ON tool_events (tool_name, ts_ms);
+                PRAGMA user_version = 2;
+            "})?;
+        }
+
         tx.commit()?;
         Ok(Self { conn, path })
     }
@@ -341,10 +422,12 @@ fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+    use rusqlite::Connection;
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
-    use super::{ModelUsageSummary, StateError, StateStore, UsageEvent, UsageSummary};
+    use super::{ModelUsageSummary, StateError, StateStore, ToolEvent, UsageEvent, UsageSummary};
 
     fn sample_event(ts_ms: i64, model: &str, input: u64, output: u64) -> UsageEvent {
         UsageEvent {
@@ -356,8 +439,11 @@ mod tests {
             output_tokens: output,
             cache_read_tokens: 10,
             cache_write_tokens: 5,
+            reasoning_tokens: 20,
             cost_micros: Some(250),
             duration_ms: Some(1200),
+            ttft_ms: Some(180),
+            is_error: false,
         }
     }
 
@@ -384,6 +470,7 @@ mod tests {
         assert_eq!(all.output_tokens, 250);
         assert_eq!(all.cache_read_tokens, 30);
         assert_eq!(all.cache_write_tokens, 15);
+        assert_eq!(all.reasoning_tokens, 60);
         assert_eq!(all.cost_micros, 750);
         assert_eq!(
             all.by_model,
@@ -395,6 +482,7 @@ mod tests {
                     output_tokens: 130,
                     cache_read_tokens: 20,
                     cache_write_tokens: 10,
+                    reasoning_tokens: 40,
                     cost_micros: 500,
                 },
                 ModelUsageSummary {
@@ -404,6 +492,7 @@ mod tests {
                     output_tokens: 120,
                     cache_read_tokens: 10,
                     cache_write_tokens: 5,
+                    reasoning_tokens: 20,
                     cost_micros: 250,
                 },
             ]
@@ -415,7 +504,157 @@ mod tests {
         assert_eq!(recent.turns, 2);
         assert_eq!(recent.input_tokens, 500);
         assert_eq!(recent.output_tokens, 200);
+        assert_eq!(recent.reasoning_tokens, 40);
         assert_eq!(recent.by_model.len(), 2);
+    }
+
+    #[test]
+    fn record_usage_persists_v2_fields_and_record_tool_event_inserts_rows() {
+        let store = StateStore::open_in_memory().expect("open in-memory state store");
+
+        let usage_id = store
+            .record_usage(&UsageEvent {
+                ts_ms: 5_000,
+                session_id: Some("session-42".into()),
+                provider: "openai".into(),
+                model: "gpt-5".into(),
+                input_tokens: 400,
+                output_tokens: 150,
+                cache_read_tokens: 50,
+                cache_write_tokens: 0,
+                reasoning_tokens: 90,
+                cost_micros: Some(700),
+                duration_ms: Some(1_500),
+                ttft_ms: Some(210),
+                is_error: true,
+            })
+            .expect("record v2 usage");
+        assert!(usage_id > 0);
+
+        let (reasoning, ttft, is_error): (i64, Option<i64>, i64) = store
+            .conn
+            .query_row(
+                "SELECT reasoning_tokens, ttft_ms, is_error FROM usage_events WHERE id = ?1",
+                [usage_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query v2 usage row");
+        assert_eq!((reasoning, ttft, is_error), (90, Some(210), 1));
+
+        let tool_id = store
+            .record_tool_event(&ToolEvent {
+                ts_ms: 5_100,
+                session_id: Some("session-42".into()),
+                tool_name: "bash".into(),
+                is_error: true,
+                duration_ms: Some(340),
+                output_bytes: Some(2_048),
+            })
+            .expect("record tool event");
+        assert!(tool_id > 0);
+
+        let row: (i64, Option<String>, String, i64, Option<i64>, Option<i64>) = store
+            .conn
+            .query_row(
+                indoc! {"
+                    SELECT ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
+                    FROM tool_events
+                    WHERE id = ?1
+                "},
+                [tool_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .expect("query tool_events row");
+        assert_eq!(
+            row,
+            (
+                5_100,
+                Some("session-42".into()),
+                "bash".into(),
+                1,
+                Some(340),
+                Some(2_048),
+            )
+        );
+    }
+
+    #[test]
+    fn migrates_v1_database_to_v2_preserving_existing_usage() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("v1-state.db");
+
+        {
+            let conn = Connection::open(&db_path).expect("create v1 db");
+            conn.execute_batch(indoc! {"
+                CREATE TABLE usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_ms INTEGER NOT NULL,
+                    session_id TEXT,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_micros INTEGER,
+                    duration_ms INTEGER
+                );
+                CREATE TABLE state_kv (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO usage_events (
+                    ts_ms, session_id, provider, model, input_tokens, output_tokens
+                ) VALUES (1000, 's1', 'anthropic', 'claude-opus', 120, 45);
+                PRAGMA user_version = 1;
+            "})
+                .expect("seed v1 schema");
+        }
+
+        let store = StateStore::open(&db_path).expect("migrate v1 to v2");
+        let version: u32 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read user_version");
+        assert_eq!(version, 2);
+
+        let migrated: (i64, Option<i64>, i64) = store
+            .conn
+            .query_row(
+                "SELECT reasoning_tokens, ttft_ms, is_error FROM usage_events WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query migrated row");
+        assert_eq!(migrated, (0, None, 0));
+
+        let summary = store.query_usage_since(None).expect("query migrated usage");
+        assert_eq!(summary.turns, 1);
+        assert_eq!(summary.input_tokens, 120);
+        assert_eq!(summary.output_tokens, 45);
+        assert_eq!(summary.reasoning_tokens, 0);
+
+        let tool_id = store
+            .record_tool_event(&ToolEvent {
+                ts_ms: 2_000,
+                session_id: Some("s1".into()),
+                tool_name: "read".into(),
+                is_error: false,
+                duration_ms: Some(15),
+                output_bytes: Some(512),
+            })
+            .expect("record tool event after migration");
+        assert_eq!(tool_id, 1);
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -494,7 +733,7 @@ mod tests {
             err,
             StateError::UnsupportedSchemaVersion {
                 version: 99,
-                max_supported: 1
+                max_supported: 2
             }
         ));
     }
