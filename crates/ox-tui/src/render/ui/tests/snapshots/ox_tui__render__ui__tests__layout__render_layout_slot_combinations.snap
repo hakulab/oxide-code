@@ -19,7 +19,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === header_no_cwd ===
-ox · gemini-4-hydrogen
+ox · test-model
 Type a prompt below and press Enter to begin (/help for commands).
 
 
@@ -35,7 +35,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === header_cwd_and_hints ===
-ox · gemini-4-hydrogen · /home/u/src/app
+ox · test-model · /home/u/src/app
 Type a prompt below and press Enter to begin (/help for commands).
 
 

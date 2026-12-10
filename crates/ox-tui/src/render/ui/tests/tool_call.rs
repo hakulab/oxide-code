@@ -14,30 +14,6 @@ use crate::style::config::{
 };
 use crate::test_support::row_text;
 
-fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
-    let area = buf.area();
-    for y in area.top()..area.bottom() {
-        let row = row_text(buf, y);
-        if let Some(byte_idx) = row.find(needle) {
-            let col = unicode_width::UnicodeWidthStr::width(&row[..byte_idx]);
-            if let Ok(col_u16) = u16::try_from(col)
-                && col_u16 < area.width
-            {
-                return Some(buf[(area.x + col_u16, y)].fg);
-            }
-        }
-    }
-    None
-}
-
-fn finish_turn(app: &mut App) {
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-}
-
 const ALL_BLOCKS_DIFF: &str = indoc! {"
     --- a/src/lib.rs
     +++ b/src/lib.rs
@@ -463,4 +439,28 @@ fn render_tool_display_applies_semantic_cell_colors() {
     // Error text block title + body.
     assert_eq!(find_cell_fg(&buf, "stderr_note"), theme.tool.error.fg);
     assert_eq!(find_cell_fg(&buf, "fatal_detail"), theme.tool.error.fg);
+}
+
+fn finish_turn(app: &mut App) {
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+}
+
+fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
+    let area = buf.area();
+    for y in area.top()..area.bottom() {
+        let row = row_text(buf, y);
+        if let Some(byte_idx) = row.find(needle) {
+            let col = unicode_width::UnicodeWidthStr::width(&row[..byte_idx]);
+            if let Ok(col_u16) = u16::try_from(col)
+                && col_u16 < area.width
+            {
+                return Some(buf[(area.x + col_u16, y)].fg);
+            }
+        }
+    }
+    None
 }

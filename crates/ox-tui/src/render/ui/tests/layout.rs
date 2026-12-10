@@ -9,6 +9,7 @@ use ox_core::agent::{
 use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::test_support::TEST_MODEL;
 use ratatui::layout::Position;
 
 use super::{
@@ -21,25 +22,6 @@ use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, TuiConfig, load_builtin_tui_preset,
 };
-
-fn preset_config(name: &str) -> TuiConfig {
-    let mut cfg = TuiConfig::default();
-    let patch = load_builtin_tui_preset(name).expect("load built-in preset");
-    cfg.apply(&patch);
-    cfg
-}
-
-fn find_row(screen: &str, needle: &str) -> usize {
-    screen
-        .lines()
-        .position(|row| row.contains(needle))
-        .unwrap_or_else(|| panic!("expected row containing {needle:?} in:\n{screen}"))
-}
-
-fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
-    app.hint_engine_mut().push_dynamic(id, text, 100);
-    app.evaluate_hints();
-}
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
@@ -75,7 +57,7 @@ fn render_layout_slot_combinations() {
             let mut cfg = TuiConfig::default();
             cfg.layout.slots = slots.to_vec();
 
-            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            let mut app = test_app().with_tui_config(cfg);
             if let Some(dir) = cwd {
                 app = app.with_cwd(dir);
             }
@@ -84,7 +66,6 @@ fn render_layout_slot_combinations() {
         })
         .collect();
 
-    // Overlay still renders when the Input slot is omitted.
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![Transcript, Statusline];
     let mut app = test_app().with_tui_config(cfg);
@@ -92,6 +73,66 @@ fn render_layout_slot_combinations() {
     sections.push(("overlay_without_input", render_snapshot(&app, 90, 14)));
 
     assert_snapshot!(render_snapshot_matrix(sections));
+}
+
+#[test]
+fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
+    let mut app = test_app();
+    app.set_statusline_lines(parse_ansi_lines("status-left"));
+    app.submit_user_message("hello world".into(), Vec::new());
+
+    let screen = render_to_string(&app, 80, 12);
+    let rows: Vec<&str> = screen.lines().collect();
+
+    let transcript_user_row = rows
+        .iter()
+        .find(|r| r.contains("hello world"))
+        .expect("transcript user row");
+    let transcript_prompt_col = transcript_user_row
+        .chars()
+        .position(|c| c == '❯')
+        .expect("transcript prompt glyph");
+    assert_eq!(transcript_prompt_col, 0, "transcript ❯ at col 0");
+
+    let activity_row = rows
+        .iter()
+        .find(|r| r.contains("Thinking..."))
+        .expect("activity indicator row");
+    let activity_col = activity_row
+        .chars()
+        .position(|c| c == '⣾')
+        .expect("activity spinner glyph");
+    assert_eq!(activity_col, 0, "activity spinner at col 0");
+
+    let rule_rows: Vec<&&str> = rows
+        .iter()
+        .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
+        .collect();
+    assert_eq!(rule_rows.len(), 2, "full-width top/bottom rules");
+
+    let input_row = rows
+        .iter()
+        .find(|r| r.contains("Working..."))
+        .expect("input row");
+    let input_prompt_col = input_row
+        .chars()
+        .position(|c| c == '❯')
+        .expect("input prompt glyph");
+    assert_eq!(input_prompt_col, 0, "input ❯ at col 0");
+
+    let status_row = rows.last().expect("statusline row");
+    assert!(
+        status_row.starts_with("status-left"),
+        "expected cached statusline on bottom row, got: {status_row:?}"
+    );
+}
+
+#[test]
+fn render_records_transcript_viewport_height() {
+    let app = test_app();
+    assert_eq!(app.viewport_height(), 0);
+    _ = render_to_string(&app, 80, 20);
+    assert!(app.viewport_height() > 2);
 }
 
 #[test]
@@ -108,6 +149,60 @@ fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
     app.set_turn_started_at(None);
 
     assert_snapshot!(render_snapshot(&app, 80, 16));
+}
+
+#[test]
+fn ascii_preset_renders_only_seven_bit_ascii_characters() {
+    let mut app = test_app().with_tui_config(preset_config("ascii"));
+
+    app.submit_user_message("hello".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        indoc! {"
+            # Heading
+
+            - item one
+            > quote
+
+            ---
+
+            ```rust
+            let x = 1;
+            ```
+
+            | A | B |
+            | - | - |
+            | 1 | 2 |"
+        }
+        .into(),
+    ));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "read".into(),
+        arguments: r#"{"path":"a.rs"}"#.into(),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
+
+    let screen = render_to_string(&app, 80, 30);
+    for (idx, ch) in screen.char_indices() {
+        assert!(
+            ch.is_ascii(),
+            "non-ASCII char {ch:?} (U+{:04X}) at byte {idx} in screen:\n{screen}",
+            ch as u32
+        );
+    }
 }
 
 #[test]
@@ -166,204 +261,6 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
 }
 
 #[test]
-fn render_subagent_strip_appears_above_input_only_when_active() {
-    let mut app = test_app();
-    let idle_screen = render_snapshot(&app, 80, 12);
-    assert!(!idle_screen.contains("reviewer"));
-    assert!(!idle_screen.contains("waiting"));
-
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-2".into(),
-        role: "tester".into(),
-        state: SubagentState::Waiting,
-    });
-
-    let active = render_snapshot(&app, 80, 12);
-
-    app.tick_spinner();
-    let ticked_screen = render_to_string(&app, 80, 12);
-    assert!(ticked_screen.contains("⣽ reviewer: checking diff"));
-
-    // Running subagent with empty detail omits the colon separator.
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running(String::new()),
-    });
-    let compact = render_snapshot(&app, 80, 12);
-
-    assert_snapshot!(render_snapshot_matrix([
-        ("active", active),
-        ("compact", compact),
-    ]));
-
-    // Removing all subagents restores the exact zero-chrome idle layout.
-    assert!(app.remove_subagent("sub-1"));
-    assert!(app.remove_subagent("sub-2"));
-    assert_eq!(render_snapshot(&app, 80, 12), idle_screen);
-}
-
-#[test]
-fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
-    let mut cfg = TuiConfig::default();
-    cfg.input.prompt = "> ".to_owned();
-    cfg.input.border = InputBorderStyle::TopBottom;
-    cfg.input.min_height = 1;
-    cfg.input.max_height = 5;
-    let mut app = test_app().with_tui_config(cfg);
-
-    // Width 12 with "> " (2 cols): "hello world foo" wraps to 2 visual rows:
-    // row 0: "> hello" (7 cols), row 1: "world foo" (9 cols).
-    type_text(&mut app, "hello world foo");
-
-    let input_h = super::super::input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &app.tui_config().input,
-        &app.tui_config().glyphs.attachment,
-        12,
-    );
-    assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
-
-    let (_, cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(cursor, Position::new(9, 10));
-
-    for _ in 0..7 {
-        app.handle_key(key(KeyCode::Left));
-    }
-    let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(mid_cursor, Position::new(2, 10));
-}
-
-#[test]
-fn ascii_preset_renders_only_seven_bit_ascii_characters() {
-    let mut app = test_app().with_tui_config(preset_config("ascii"));
-
-    app.submit_user_message("hello".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::TextDelta(
-        indoc::indoc! {"
-            # Heading
-
-            - item one
-            > quote
-
-            ---
-
-            ```rust
-            let x = 1;
-            ```
-
-            | A | B |
-            | - | - |
-            | 1 | 2 |"
-        }
-        .into(),
-    ));
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_1".into(),
-        name: "read".into(),
-        arguments: r#"{"path":"a.rs"}"#.into(),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "call_1".into(),
-        name: "read".into(),
-        content: "ok".into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: Vec::new(),
-    });
-    app.open_overlay(Overlay::confirm("Confirm", "Proceed?"));
-
-    let screen = render_to_string(&app, 80, 30);
-    for (idx, ch) in screen.char_indices() {
-        assert!(
-            ch.is_ascii(),
-            "non-ASCII char {ch:?} (U+{:04X}) at byte {idx} in screen:\n{screen}",
-            ch as u32
-        );
-    }
-}
-
-#[test]
-fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
-    let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines("gemini-4-hydrogen"));
-    let without_hint = render_snapshot(&app, 100, 20);
-    let input_y_without = find_row(&without_hint, "Ask anything...");
-    let status_y_without = find_row(&without_hint, "gemini-4-hydrogen");
-
-    activate_dynamic_hint(&mut app, "test.tip", "Try /stats for token usage");
-    assert!(app.active_hint().is_some());
-
-    // Default layout omits LayoutSlot::Hints, so a transient ContextualHint row is inserted
-    // above the input without shifting the input or statusline rows.
-    let with_tip = render_snapshot(&app, 100, 20);
-    assert_snapshot!(with_tip);
-    let hint_y = find_row(
-        &with_tip,
-        "Tip: Try /stats for token usage  (Esc to dismiss)",
-    );
-    let input_y_with = find_row(&with_tip, "Ask anything...");
-    let status_y_with = find_row(&with_tip, "gemini-4-hydrogen");
-
-    assert_eq!(input_y_with, input_y_without);
-    assert_eq!(status_y_with, status_y_without);
-    assert!(hint_y < input_y_with);
-
-    // Pressing Esc when idle with no overlay or trigger dismisses the active hint.
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.active_hint().is_none());
-    assert_eq!(render_snapshot(&app, 100, 20), without_hint);
-}
-
-#[test]
-fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
-    let mut config = TuiConfig::default();
-    config.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-        LayoutSlot::Hints,
-    ];
-    let mut app = test_app().with_tui_config(config);
-
-    let fallback = render_snapshot(&app, 100, 20);
-
-    activate_dynamic_hint(&mut app, "test.slot", "Press Ctrl+O to expand");
-
-    let with_tip = render_snapshot(&app, 100, 20);
-
-    assert_snapshot!(render_snapshot_matrix([
-        ("fallback", fallback),
-        ("with_tip", with_tip),
-    ]));
-}
-
-#[test]
-fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.enabled = false;
-    let mut app = test_app().with_tui_config(cfg);
-
-    activate_dynamic_hint(&mut app, "test.disabled", "Should not render");
-    assert!(app.active_hint().is_none());
-
-    let screen = render_to_string(&app, 90, 20);
-    assert!(!screen.contains("Should not render"));
-    assert!(!screen.contains("Tip:"));
-}
-
-#[test]
 fn render_input_displays_pending_attachment_chips_and_expands_height() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let png = dir.path().join("shot.png");
@@ -391,63 +288,62 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
 }
 
 #[test]
-fn render_records_transcript_viewport_height() {
-    let app = test_app();
-    assert_eq!(app.viewport_height(), 0);
-    _ = render_to_string(&app, 80, 20);
-    assert!(app.viewport_height() > 2);
+fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
+    let mut cfg = TuiConfig::default();
+    cfg.input.prompt = "> ".to_owned();
+    cfg.input.border = InputBorderStyle::TopBottom;
+    cfg.input.min_height = 1;
+    cfg.input.max_height = 5;
+    let mut app = test_app().with_tui_config(cfg);
+
+    type_text(&mut app, "hello world foo");
+
+    let input_h = super::super::input::compute_input_height(
+        app.input(),
+        app.pending_attachments(),
+        &app.tui_config().input,
+        &app.tui_config().glyphs.attachment,
+        12,
+    );
+    assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
+
+    let (_, cursor) = render_with_cursor(&app, 12, 12);
+    assert_eq!(cursor, Position::new(9, 10));
+
+    for _ in 0..7 {
+        app.handle_key(key(KeyCode::Left));
+    }
+    let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
+    assert_eq!(mid_cursor, Position::new(2, 10));
 }
 
 #[test]
-fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
-    let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines("status-left"));
-    app.submit_user_message("hello world".into(), Vec::new());
+fn render_sizes_statusline_slot_for_multiline_external_command_output() {
+    let mut app =
+        test_app().with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
 
-    let screen = render_to_string(&app, 80, 12);
-    let rows: Vec<&str> = screen.lines().collect();
+    app.set_statusline_lines(parse_ansi_lines(concat!(
+        "\x1b[32m",
+        "ext-row-1\x1b[0m\n",
+        "\x1b[34m",
+        "ext-row-2\x1b[0m\n\n",
+    )));
+    let two_rows = render_snapshot(&app, 60, 12);
 
-    let transcript_user_row = rows
-        .iter()
-        .find(|r| r.contains("hello world"))
-        .expect("transcript user row");
-    let transcript_prompt_col = transcript_user_row
-        .chars()
-        .position(|c| c == '❯')
-        .expect("transcript prompt glyph");
-    assert_eq!(transcript_prompt_col, 0, "transcript ❯ at col 0");
+    app.set_statusline_lines(parse_ansi_lines(indoc! {"
+        line-1
+        line-2
+        line-3
+        line-4
+        line-5
 
-    let activity_row = rows
-        .iter()
-        .find(|r| r.contains("Thinking..."))
-        .expect("activity indicator row");
-    let activity_col = activity_row
-        .chars()
-        .position(|c| c == '⣾')
-        .expect("activity spinner glyph");
-    assert_eq!(activity_col, 0, "activity spinner at col 0");
+    "}));
+    let capped_four_rows = render_snapshot(&app, 60, 14);
 
-    let rule_rows: Vec<&&str> = rows
-        .iter()
-        .filter(|r| r.chars().all(|c| c == '─') && r.chars().count() == 80)
-        .collect();
-    assert_eq!(rule_rows.len(), 2, "full-width top/bottom rules");
-
-    let input_row = rows
-        .iter()
-        .find(|r| r.contains("Working..."))
-        .expect("input row");
-    let input_prompt_col = input_row
-        .chars()
-        .position(|c| c == '❯')
-        .expect("input prompt glyph");
-    assert_eq!(input_prompt_col, 0, "input ❯ at col 0");
-
-    let status_row = rows.last().expect("statusline row");
-    assert!(
-        status_row.starts_with("status-left"),
-        "expected cached statusline on bottom row, got: {status_row:?}"
-    );
+    assert_snapshot!(render_snapshot_matrix([
+        ("two_rows", two_rows),
+        ("capped_four_rows", capped_four_rows),
+    ]));
 }
 
 #[test]
@@ -508,6 +404,28 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 }
 
 #[test]
+fn render_activity_indicator_uses_preset_and_custom_spinner_frames() {
+    assert_spinner_frames(
+        preset_config("ascii"),
+        "run ascii",
+        2,
+        &["|", "/", "-", "\\", "|"],
+    );
+    assert_spinner_frames(
+        preset_config("nerd"),
+        "run nerd",
+        3,
+        &[
+            "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
+        ],
+    );
+
+    let mut cfg = TuiConfig::default();
+    cfg.glyphs.spinner = GlyphFrames::Single("*".into());
+    assert_spinner_frames(cfg, "run static", 1, &["*", "*", "*"]);
+}
+
+#[test]
 fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.activity_indicator = false;
@@ -561,119 +479,220 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     assert!(app.needs_spinner());
 }
 
-fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
-    let mut app = test_app().with_tui_config(cfg);
-    app.submit_user_message(prompt.into(), Vec::new());
-    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(elapsed_secs)));
-
-    for expected_frame in frames {
-        let screen = render_to_string(&app, 80, 14);
-        let expected = format!("{expected_frame} Thinking... ({elapsed_secs}s)");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        app.tick_spinner();
-    }
-}
-
 #[test]
-fn render_activity_indicator_uses_preset_and_custom_spinner_frames() {
-    assert_spinner_frames(
-        preset_config("ascii"),
-        "run ascii",
-        2,
-        &["|", "/", "-", "\\", "|"],
-    );
-    assert_spinner_frames(
-        preset_config("nerd"),
-        "run nerd",
-        3,
-        &[
-            "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
-        ],
-    );
+fn render_subagent_strip_appears_above_input_only_when_active() {
+    let mut app = test_app();
+    let idle_screen = render_snapshot(&app, 80, 12);
+    assert!(!idle_screen.contains("reviewer"));
+    assert!(!idle_screen.contains("waiting"));
 
-    let mut cfg = TuiConfig::default();
-    cfg.glyphs.spinner = GlyphFrames::Single("*".into());
-    assert_spinner_frames(cfg, "run static", 1, &["*", "*", "*"]);
-}
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("checking diff".into()),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-2".into(),
+        role: "tester".into(),
+        state: SubagentState::Waiting,
+    });
 
-#[test]
-fn render_sizes_statusline_slot_for_multiline_external_command_output() {
-    let mut app =
-        test_app().with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
+    let active = render_snapshot(&app, 80, 12);
 
-    // Two-line ANSI external statusline allocates 2 bottom rows and renders both lines.
-    app.set_statusline_lines(parse_ansi_lines(concat!(
-        "\x1b[32m",
-        "ext-row-1\x1b[0m\n",
-        "\x1b[34m",
-        "ext-row-2\x1b[0m\n\n",
-    )));
-    let two_rows = render_snapshot(&app, 60, 12);
+    app.tick_spinner();
+    let ticked_screen = render_to_string(&app, 80, 12);
+    assert!(ticked_screen.contains("⣽ reviewer: checking diff"));
 
-    // Output exceeding 4 lines caps the statusline slot height at 4 rows.
-    app.set_statusline_lines(parse_ansi_lines(indoc! {"
-        line-1
-        line-2
-        line-3
-        line-4
-        line-5
-
-    "}));
-    let capped_four_rows = render_snapshot(&app, 60, 14);
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running(String::new()),
+    });
+    let compact = render_snapshot(&app, 80, 12);
 
     assert_snapshot!(render_snapshot_matrix([
-        ("two_rows", two_rows),
-        ("capped_four_rows", capped_four_rows),
+        ("active", active),
+        ("compact", compact),
+    ]));
+
+    assert!(app.remove_subagent("sub-1"));
+    assert!(app.remove_subagent("sub-2"));
+    assert_eq!(render_snapshot(&app, 80, 12), idle_screen);
+}
+
+#[test]
+fn render_pending_steering_strip_above_input() {
+    let png = attachment_from_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("shot.png".into()),
+        1024,
+    )
+    .expect("encode png");
+    let pdf = attachment_from_bytes(
+        b"%PDF-1.7\n",
+        "application/pdf",
+        Some("spec.pdf".into()),
+        1024,
+    )
+    .expect("encode pdf");
+
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    let empty_screen = render_to_string(&app, 80, 14);
+    assert!(!empty_screen.contains("Queued:"));
+
+    tx.send(
+        SteeringMessage::new("line one\n  line two", vec![png.clone()]),
+        SteeringMode::Queue,
+    )
+    .expect("queue item 1");
+    tx.send(
+        SteeringMessage::new("", vec![png.clone(), pdf.clone()]),
+        SteeringMode::Queue,
+    )
+    .expect("queue item 2");
+
+    let two_items = render_to_string(&app, 80, 14);
+    let activity_row = find_row(&two_items, "Thinking...");
+    let queued_row_1 = find_row(
+        &two_items,
+        "↳ Queued: line one line two [image/png: shot.png]",
+    );
+    let queued_row_2 = find_row(&two_items, "↳ Queued: [2 attachments]");
+    let input_row = two_items
+        .lines()
+        .enumerate()
+        .filter(|(_, row)| row.contains('❯'))
+        .map(|(idx, _)| idx)
+        .last()
+        .expect("expected input prompt row");
+    assert!(activity_row < queued_row_1);
+    assert_eq!(queued_row_1 + 1, queued_row_2);
+    assert!(queued_row_2 < input_row);
+
+    tx.send("third item", SteeringMode::Queue)
+        .expect("queue item 3");
+    tx.send("fourth item", SteeringMode::Queue)
+        .expect("queue item 4");
+    let overflow_screen = render_to_string(&app, 80, 14);
+    assert!(overflow_screen.contains("↳ Queued: line one line two [image/png: shot.png]"));
+    assert!(overflow_screen.contains("↳ Queued: [2 attachments]"));
+    assert!(overflow_screen.contains("… +2 more queued"));
+    assert!(!overflow_screen.contains("third item"));
+
+    let narrow = render_to_string(&app, 20, 14);
+    assert!(narrow.contains("↳ Queued:"));
+
+    let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
+    ascii_app.submit_user_message("initial".into(), Vec::new());
+    ascii_app.set_turn_started_at(None);
+    ascii_app.set_active_steering(Some(tx.clone()));
+    let ascii_screen = render_to_string(&ascii_app, 80, 14);
+    assert!(ascii_screen.contains("> Queued: line one line two [image/png: shot.png]"));
+    assert!(ascii_screen.contains("... +2 more queued"));
+    assert!(ascii_screen.is_ascii());
+
+    while tx.pop_last().is_some() {}
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("injected"),
+        mode: SteeringMode::Queue,
+    });
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    tx.send("leftover on done", SteeringMode::Queue)
+        .expect("queue leftover");
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("initial")],
+    });
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    app.submit_user_message("turn 2".into(), Vec::new());
+    app.set_active_steering(Some(tx.clone()));
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    app.apply_agent_event(AgentEvent::Error("boom".into()));
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+
+    app.submit_user_message("turn 3".into(), Vec::new());
+    app.set_active_steering(Some(tx));
+    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
+    assert!(app.handle_key(ctrl('c')).is_some());
+    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
+    drop(rx.recv());
+}
+
+#[test]
+fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
+    let mut app = test_app();
+    app.set_statusline_lines(parse_ansi_lines(TEST_MODEL));
+    let without_hint = render_snapshot(&app, 100, 20);
+    let input_y_without = find_row(&without_hint, "Ask anything...");
+    let status_y_without = find_row(&without_hint, TEST_MODEL);
+
+    activate_dynamic_hint(&mut app, "test.tip", "Try /stats for token usage");
+    assert!(app.active_hint().is_some());
+
+    let with_tip = render_snapshot(&app, 100, 20);
+    assert_snapshot!(with_tip);
+    let hint_y = find_row(
+        &with_tip,
+        "Tip: Try /stats for token usage  (Esc to dismiss)",
+    );
+    let input_y_with = find_row(&with_tip, "Ask anything...");
+    let status_y_with = find_row(&with_tip, TEST_MODEL);
+
+    assert_eq!(input_y_with, input_y_without);
+    assert_eq!(status_y_with, status_y_without);
+    assert!(hint_y < input_y_with);
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.active_hint().is_none());
+    assert_eq!(render_snapshot(&app, 100, 20), without_hint);
+}
+
+#[test]
+fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
+    let mut config = TuiConfig::default();
+    config.layout.slots = vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+        LayoutSlot::Hints,
+    ];
+    let mut app = test_app().with_tui_config(config);
+
+    let fallback = render_snapshot(&app, 100, 20);
+
+    activate_dynamic_hint(&mut app, "test.slot", "Press Ctrl+O to expand");
+
+    let with_tip = render_snapshot(&app, 100, 20);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("fallback", fallback),
+        ("with_tip", with_tip),
     ]));
 }
 
 #[test]
-fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() {
-    let mut app = test_app();
-    activate_dynamic_hint(&mut app, "custom", "Use /help for commands");
-    let before = render_to_string(&app, 80, 12);
-    assert!(before.contains("Tip: Use /help for commands"));
-
-    // Armed Ctrl+C confirmation takes priority over contextual hints.
-    assert_eq!(app.handle_key(ctrl('c')), None);
-    let armed_c = render_to_string(&app, 80, 12);
-    assert!(
-        armed_c.contains("Press Ctrl+C again to exit"),
-        "expected Ctrl+C quit hint in:\n{armed_c}"
-    );
-    assert!(
-        !armed_c.contains("Tip: Use /help for commands"),
-        "quit confirmation hint should take priority over contextual hint in:\n{armed_c}"
-    );
-
-    // Armed Ctrl+D confirmation renders via the transient slot even when LayoutSlot::Hints is omitted.
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-    let mut no_hints_app = test_app().with_tui_config(cfg);
-    assert_eq!(no_hints_app.handle_key(ctrl('d')), None);
-    let armed_d = render_to_string(&no_hints_app, 80, 12);
-    assert!(
-        armed_d.contains("Press Ctrl+D again to exit"),
-        "expected transient Ctrl+D quit hint in:\n{armed_d}"
-    );
-}
-
-#[test]
-fn quit_confirm_hint_renders_when_hints_disabled() {
+fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
     let mut cfg = TuiConfig::default();
     cfg.hints.enabled = false;
     let mut app = test_app().with_tui_config(cfg);
 
-    assert_eq!(app.handle_key(ctrl('c')), None);
+    activate_dynamic_hint(&mut app, "test.disabled", "Should not render");
+    assert!(app.active_hint().is_none());
 
-    let screen = render_to_string(&app, 80, 12);
-    assert!(
-        screen.contains("Press Ctrl+C again to exit"),
-        "expected Ctrl+C quit hint when hints are disabled in:\n{screen}"
-    );
+    let screen = render_to_string(&app, 90, 20);
+    assert!(!screen.contains("Should not render"));
+    assert!(!screen.contains("Tip:"));
 }
 
 #[test]
@@ -711,6 +730,50 @@ fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() 
 }
 
 #[test]
+fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() {
+    let mut app = test_app();
+    activate_dynamic_hint(&mut app, "custom", "Use /help for commands");
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("Tip: Use /help for commands"));
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    let armed_c = render_to_string(&app, 80, 12);
+    assert!(
+        armed_c.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint in:\n{armed_c}"
+    );
+    assert!(
+        !armed_c.contains("Tip: Use /help for commands"),
+        "quit confirmation hint should take priority over contextual hint in:\n{armed_c}"
+    );
+
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+    let mut no_hints_app = test_app().with_tui_config(cfg);
+    assert_eq!(no_hints_app.handle_key(ctrl('d')), None);
+    let armed_d = render_to_string(&no_hints_app, 80, 12);
+    assert!(
+        armed_d.contains("Press Ctrl+D again to exit"),
+        "expected transient Ctrl+D quit hint in:\n{armed_d}"
+    );
+}
+
+#[test]
+fn quit_confirm_hint_renders_when_hints_disabled() {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = false;
+    let mut app = test_app().with_tui_config(cfg);
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let screen = render_to_string(&app, 80, 12);
+    assert!(
+        screen.contains("Press Ctrl+C again to exit"),
+        "expected Ctrl+C quit hint when hints are disabled in:\n{screen}"
+    );
+}
+
+#[test]
 fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
     let mut app = test_app();
     type_text(&mut app, "draft prompt");
@@ -738,121 +801,37 @@ fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
     );
 }
 
-#[test]
-fn render_pending_steering_strip_above_input() {
-    let png = attachment_from_bytes(
-        b"\x89PNG\r\n\x1a\nfake",
-        "image/png",
-        Some("shot.png".into()),
-        1024,
-    )
-    .expect("encode png");
-    let pdf = attachment_from_bytes(
-        b"%PDF-1.7\n",
-        "application/pdf",
-        Some("spec.pdf".into()),
-        1024,
-    )
-    .expect("encode pdf");
+fn preset_config(name: &str) -> TuiConfig {
+    let mut cfg = TuiConfig::default();
+    let patch = load_builtin_tui_preset(name).expect("load built-in preset");
+    cfg.apply(&patch);
+    cfg
+}
 
-    let mut app = test_app();
-    app.submit_user_message("initial".into(), Vec::new());
-    app.set_turn_started_at(None);
-
-    let (tx, mut rx) = steering_channel();
-    app.set_active_steering(Some(tx.clone()));
-
-    // Empty queue renders no pending steering strip.
-    let empty_screen = render_to_string(&app, 80, 14);
-    assert!(!empty_screen.contains("Queued:"));
-
-    // Multi-line text collapses to one line, single attachment uses label, multi uses count,
-    // and attachment-only omits text cleanly.
-    tx.send(
-        SteeringMessage::new("line one\n  line two", vec![png.clone()]),
-        SteeringMode::Queue,
-    )
-    .expect("queue item 1");
-    tx.send(
-        SteeringMessage::new("", vec![png.clone(), pdf.clone()]),
-        SteeringMode::Queue,
-    )
-    .expect("queue item 2");
-
-    let two_items = render_to_string(&app, 80, 14);
-    let activity_row = find_row(&two_items, "Thinking...");
-    let queued_row_1 = find_row(
-        &two_items,
-        "↳ Queued: line one line two [image/png: shot.png]",
-    );
-    let queued_row_2 = find_row(&two_items, "↳ Queued: [2 attachments]");
-    let input_row = two_items
+fn find_row(screen: &str, needle: &str) -> usize {
+    screen
         .lines()
-        .enumerate()
-        .filter(|(_, row)| row.contains('❯'))
-        .map(|(idx, _)| idx)
-        .last()
-        .expect("expected input prompt row");
-    assert!(activity_row < queued_row_1);
-    assert_eq!(queued_row_1 + 1, queued_row_2);
-    assert!(queued_row_2 < input_row);
+        .position(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("expected row containing {needle:?} in:\n{screen}"))
+}
 
-    // 4-item overflow shows 2 rows + overflow count line.
-    tx.send("third item", SteeringMode::Queue)
-        .expect("queue item 3");
-    tx.send("fourth item", SteeringMode::Queue)
-        .expect("queue item 4");
-    let overflow_screen = render_to_string(&app, 80, 14);
-    assert!(overflow_screen.contains("↳ Queued: line one line two [image/png: shot.png]"));
-    assert!(overflow_screen.contains("↳ Queued: [2 attachments]"));
-    assert!(overflow_screen.contains("… +2 more queued"));
-    assert!(!overflow_screen.contains("third item"));
+fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message(prompt.into(), Vec::new());
+    app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(elapsed_secs)));
 
-    // Narrow width truncates cleanly without panicking.
-    let narrow = render_to_string(&app, 20, 14);
-    assert!(narrow.contains("↳ Queued:"));
+    for expected_frame in frames {
+        let screen = render_to_string(&app, 80, 14);
+        let expected = format!("{expected_frame} Thinking... ({elapsed_secs}s)");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        app.tick_spinner();
+    }
+}
 
-    // ASCII preset uses 7-bit ASCII prefix and overflow ellipsis.
-    let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
-    ascii_app.submit_user_message("initial".into(), Vec::new());
-    ascii_app.set_turn_started_at(None);
-    ascii_app.set_active_steering(Some(tx.clone()));
-    let ascii_screen = render_to_string(&ascii_app, 80, 14);
-    assert!(ascii_screen.contains("> Queued: line one line two [image/png: shot.png]"));
-    assert!(ascii_screen.contains("... +2 more queued"));
-    assert!(ascii_screen.is_ascii());
-
-    // Draining/injection clears queued items immediately.
-    while tx.pop_last().is_some() {}
-    app.apply_agent_event(AgentEvent::SteeringInjected {
-        message: Message::user("injected"),
-        mode: SteeringMode::Queue,
-    });
-    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
-
-    // Done clears active steering even if items remained queued.
-    tx.send("leftover on done", SteeringMode::Queue)
-        .expect("queue leftover");
-    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: vec![Message::user("initial")],
-    });
-    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
-
-    // Error clears active steering.
-    app.submit_user_message("turn 2".into(), Vec::new());
-    app.set_active_steering(Some(tx.clone()));
-    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
-    app.apply_agent_event(AgentEvent::Error("boom".into()));
-    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
-
-    // Ctrl+C interrupt clears active steering.
-    app.submit_user_message("turn 3".into(), Vec::new());
-    app.set_active_steering(Some(tx));
-    assert!(render_to_string(&app, 80, 14).contains("Queued:"));
-    assert!(app.handle_key(ctrl('c')).is_some());
-    assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
-    drop(rx.recv());
+fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
+    app.hint_engine_mut().push_dynamic(id, text, 100);
+    app.evaluate_hints();
 }

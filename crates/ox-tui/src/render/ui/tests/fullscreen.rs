@@ -13,13 +13,6 @@ use crate::style::config::{
     TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
 };
 
-fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected FullscreenMode::Resume"),
-    }
-}
-
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
     let mut app = test_app().with_messages(vec![
@@ -47,7 +40,6 @@ fn render_fullscreen_rewind_shows_transcript_and_footer() {
 fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("session-1")
         .title("Refactor TUI")
-        .model("claude-sonnet")
         .working_dir("/work/ox")
         .messages([
             Message::user("preview hello"),
@@ -79,11 +71,9 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     let (mut app, store) = test_app_with_sessions([
         SessionSeed::new("s-empty")
             .title("Empty Session")
-            .model("claude-sonnet")
             .working_dir("/a/b/c/ox"),
         SessionSeed::new("s-active")
             .title("")
-            .model("claude-sonnet")
             .working_dir("/a/b/c/ox")
             .message(Message::user("only one")),
     ]);
@@ -225,7 +215,6 @@ fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets
 fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-short")
         .title("Short Viewport")
-        .model("claude-sonnet")
         .working_dir("/work/ox")]);
     app = app.with_cwd("/work/ox");
 
@@ -243,4 +232,11 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
 
     // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
     assert_snapshot!(render_snapshot(&app, 110, 5));
+}
+
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected FullscreenMode::Resume"),
+    }
 }

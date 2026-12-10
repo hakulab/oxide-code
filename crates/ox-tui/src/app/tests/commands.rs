@@ -5,10 +5,11 @@ use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
-use super::super::{App, AppAction, TranscriptEntry};
-use super::{key, type_text};
+use super::super::{AppAction, TranscriptEntry};
+use super::{key, test_app, type_text};
 use crate::input::overlay::Overlay;
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiTriggerPatch, resolve_tui_config};
 
@@ -31,7 +32,7 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
     .expect("write SKILL.md");
 
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = App::new("gemini-4-neon").with_skills(&skills);
+    let mut app = test_app().with_skills(&skills);
 
     type_text(&mut app, "/review crates/ox-tui");
     assert_eq!(
@@ -57,8 +58,8 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
 
 #[test]
 fn fork_command_emits_action() {
-    let mut app = App::new("test-model")
-        .with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
+    let mut app =
+        test_app().with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
     assert_eq!(app.messages().len(), 2);
     assert_eq!(app.entries().len(), 2);
 
@@ -115,9 +116,9 @@ fn shell_prefix_dispatches_commands_and_records_results() {
 
     for (name, default_inject, input, expected) in cases {
         let mut app = if default_inject {
-            App::new("gemini-4-hydrogen")
+            test_app()
         } else {
-            App::new("gemini-4-hydrogen").with_tui_config(inverted_cfg.clone())
+            test_app().with_tui_config(inverted_cfg.clone())
         };
         app.set_input(input.into());
         let expected_action = expected.map(|(command, inject)| AppAction::RunShell {
@@ -131,7 +132,7 @@ fn shell_prefix_dispatches_commands_and_records_results() {
         );
     }
 
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
     assert_eq!(app.messages().len(), 1);
     assert_eq!(
@@ -150,7 +151,7 @@ fn shell_prefix_dispatches_commands_and_records_results() {
 
 #[test]
 fn completion_popup_navigation_and_set_input_clear_trigger() {
-    let mut popup_app = App::new("gemini-4-hydrogen");
+    let mut popup_app = test_app();
     type_text(&mut popup_app, "/");
     assert!(popup_app.active_trigger().is_some());
     let first = popup_app.active_trigger().unwrap().selected;
@@ -184,7 +185,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
 
 #[test]
 fn copy_command_copies_last_assistant_message_or_reports_empty() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.set_input("/copy".into());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
@@ -205,7 +206,7 @@ fn copy_command_copies_last_assistant_message_or_reports_empty() {
 
 #[test]
 fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.set_input("/copy code".into());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
@@ -234,7 +235,7 @@ fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() 
 
 #[test]
 fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
             First:
@@ -291,7 +292,7 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
 
 #[test]
 fn compact_command_dispatches_with_optional_instructions() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.set_input("/compact".into());
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
@@ -315,7 +316,7 @@ fn busy_guards_reject_mutating_slash_commands() {
     ];
 
     for (cmd, expected_notice) in cases {
-        let mut app = App::new("test-model");
+        let mut app = test_app();
         app.submit_user_message("working".into(), Vec::new());
         let entry_count = app.entries().len();
 
@@ -336,7 +337,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 
-    let mut app = App::new("claude-sonnet")
+    let mut app = test_app()
         .with_provider("anthropic")
         .with_session_id("session-9")
         .with_context_window(200_000)
@@ -401,7 +402,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
     app.set_context_metadata(500, 1_500, 12);
 
     let snap = app.session_context_snapshot();
-    assert_eq!(snap.model, "claude-sonnet");
+    assert_eq!(snap.model, TEST_MODEL);
     assert_eq!(snap.provider.as_deref(), Some("anthropic"));
     assert_eq!(snap.session_id.as_deref(), Some("session-9"));
     assert_eq!(snap.context_window, Some(200_000));
