@@ -4,13 +4,14 @@ use futures_util::StreamExt as _;
 use tempfile::tempdir;
 
 use super::super::{Agent, AgentEvent};
-use super::{AgentTestBuilder, empty_agent, scripted_wire, seeded_session_store, text_turn};
+use super::empty_agent;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::Wire;
 use crate::config::{AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::session::{SessionError, SessionStore};
+use crate::test_support::{AgentTestBuilder, ScriptedWire, SessionSeed, text_turn};
 
 #[test]
 fn agent_set_history_and_append_session_message() {
@@ -23,7 +24,9 @@ fn agent_set_history_and_append_session_message() {
         .append_session_message(&Message::assistant("no-op"))
         .expect("no-op without session");
 
-    let store = seeded_session_store("session-1", "Append", &[], None);
+    let store = SessionSeed::new("session-1")
+        .title("Append")
+        .into_shared_store();
 
     let agent = agent.with_session(Arc::clone(&store), "session-1");
     agent
@@ -47,7 +50,10 @@ fn agent_rewind_to_user_message_preserves_history_on_storage_error() {
         Message::user("turn 1"),
         Message::assistant("reply 1"),
     ];
-    let store = seeded_session_store("session-1", "Rewind", &history, None);
+    let store = SessionSeed::new("session-1")
+        .title("Rewind")
+        .messages(history.clone())
+        .into_shared_store();
 
     let mut agent = empty_agent(dir.path())
         .with_session(Arc::clone(&store), "session-1")
@@ -145,7 +151,10 @@ fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
         Message::user("turn 1"),
         Message::assistant("reply 1"),
     ];
-    let store = seeded_session_store("session-1", "Chat", &history, None);
+    let store = SessionSeed::new("session-1")
+        .title("Chat")
+        .messages(history.clone())
+        .into_shared_store();
 
     let mut agent = empty_agent(dir.path())
         .with_history(history)
@@ -196,7 +205,10 @@ fn agent_fork_session_handles_full_turn_detached_and_errors() {
         Message::assistant("reply 0"),
         Message::user("turn 1"),
     ];
-    let store = seeded_session_store("session-1", "Fork", &initial_history, None);
+    let store = SessionSeed::new("session-1")
+        .title("Fork")
+        .messages(initial_history.clone())
+        .into_shared_store();
 
     let mut agent = empty_agent(dir.path())
         .with_session(Arc::clone(&store), "session-1")
@@ -243,21 +255,16 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
         SessionError::NotFound { ref id } if id == "missing"
     ));
 
-    let store = seeded_session_store(
-        "s1",
-        "First",
-        &[Message::user("u1"), Message::assistant("a1")],
-        None,
-    );
+    let store = SessionSeed::new("s1")
+        .title("First")
+        .messages([Message::user("u1"), Message::assistant("a1")])
+        .into_shared_store();
     {
         let guard = store.lock().unwrap();
-        guard
-            .create_session("s2", "Second", "mock-model", "/work")
-            .unwrap();
-        guard.append_message("s2", &Message::user("u2")).unwrap();
-        guard
-            .append_message("s2", &Message::assistant("a2"))
-            .unwrap();
+        SessionSeed::new("s2")
+            .title("Second")
+            .messages([Message::user("u2"), Message::assistant("a2")])
+            .seed_into(&guard);
     }
 
     let mut agent = empty_agent(dir.path())
@@ -306,21 +313,20 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
             attachment.clone(),
         ],
     };
-    let store = seeded_session_store("s1", "First", &[Message::user("u1")], None);
+    let store = SessionSeed::new("s1")
+        .title("First")
+        .message(Message::user("u1"))
+        .into_shared_store();
     {
         let guard = store.lock().expect("lock store");
-        guard
-            .create_session("s2", "With attachment", "mock-model", "/work")
-            .expect("create s2");
-        guard
-            .append_message("s2", &attachment_msg)
-            .expect("append attachment msg");
-        guard
-            .append_message("s2", &Message::assistant("looks good"))
-            .expect("append assistant reply");
-        guard
-            .append_message("s2", &Message::user("follow up"))
-            .expect("append second user turn");
+        SessionSeed::new("s2")
+            .title("With attachment")
+            .messages([
+                attachment_msg,
+                Message::assistant("looks good"),
+                Message::user("follow up"),
+            ])
+            .seed_into(&guard);
 
         let raw = guard.load_messages("s2").expect("load raw s2 messages");
         assert!(matches!(
@@ -332,7 +338,11 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
         ));
     }
 
-    let wire = scripted_wire(vec![text_turn("ok"), text_turn("ok"), text_turn("ok")]);
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("ok"),
+        text_turn("ok"),
+        text_turn("ok"),
+    ]));
     let model = CatalogModel {
         id: "vision-model".into(),
         name: None,

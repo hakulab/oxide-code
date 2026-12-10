@@ -5,26 +5,24 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::super::{AgentEvent, AgentStopReason};
-use super::{
-    AgentTestBuilder, FixedPermissionHandler, GatedStreamWire, scripted_wire, sh_hook,
-    stub_file_tools_registry, text_turn, tool_turn,
-};
+use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message};
+use crate::test_support::{AgentTestBuilder, ScriptedWire, text_turn, tool_call_turn};
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
     let dir = tempdir().expect("create tempdir");
     let log_file = dir.path().join("events.log");
-    let wire = scripted_wire(vec![
-        tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
             "call_ctx",
             "write",
             json!({ "path": "note.txt", "content": "hi\n" }),
         ),
         text_turn("All set."),
-    ]);
+    ]));
 
     let hooks = HookRunner::new(vec![
         sh_hook(
@@ -69,8 +67,7 @@ async fn lifecycle_hooks_fire_and_inject_context() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
-        .model("claude-sonnet-5-5")
+        .tools(stub_file_tools_registry())
         .system("base-system")
         .build()
         .with_hooks(hooks);
@@ -110,14 +107,14 @@ async fn lifecycle_hooks_fire_and_inject_context() {
 async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
     let dir = tempdir().expect("create tempdir");
     let post_marker = dir.path().join("post.txt");
-    let wire = scripted_wire(vec![
-        tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
             "call_rewrite",
             "write",
             json!({ "path": "orig.txt", "content": "orig\n" }),
         ),
         text_turn("Done."),
-    ]);
+    ]));
 
     let hooks = HookRunner::new(vec![
         sh_hook(
@@ -134,8 +131,7 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .stub_file_tools()
-        .model("gpt-6.2")
+        .tools(stub_file_tools_registry())
         .build()
         .with_hooks(hooks);
 
@@ -162,14 +158,14 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
 async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
     let dir = tempdir().expect("create tempdir");
     let stop_marker = dir.path().join("stop.txt");
-    let wire = scripted_wire(vec![
-        tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
             "call_blocked",
             "write",
             json!({ "path": "forbidden.txt", "content": "nope\n" }),
         ),
         text_turn("Understood."),
-    ]);
+    ]));
 
     let hooks = HookRunner::new(vec![
         sh_hook(
@@ -186,8 +182,7 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .stub_file_tools()
-        .model("gemini-4-hydrogen")
+        .tools(stub_file_tools_registry())
         .build()
         .with_hooks(hooks);
 
@@ -211,7 +206,7 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
 async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     let dir = tempdir().expect("create tempdir");
     let end_marker = dir.path().join("ended.txt");
-    let wire = scripted_wire(Vec::new());
+    let wire = Arc::new(ScriptedWire::empty());
 
     let mut block_prompt = sh_hook(
         HookEvent::UserPromptSubmit,
@@ -230,8 +225,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
-        .model("gemini-4-hydrogen")
+        .tools(stub_file_tools_registry())
         .build()
         .with_hooks(hooks);
 
@@ -328,7 +322,6 @@ async fn permission_request_hook_and_fallback_handler_gate_tool_calls() {
         let mut agent = AgentTestBuilder::new(dir.path())
             .wire(single_read_tool_wire())
             .tools_arc(Arc::clone(&registry))
-            .model("claude-sonnet-5-5")
             .build();
         if let Some((matcher, script)) = hook {
             agent = agent.with_hooks(permission_hook_runner(matcher, script));
@@ -358,7 +351,6 @@ async fn pre_compact_hook_returns_compaction_guidance() {
         r#"printf '{"systemMessage":"Keep error traces."}'"#,
     )]);
     let agent = AgentTestBuilder::new(dir.path())
-        .model("claude-sonnet-5-5")
         .build()
         .with_hooks(compact_hooks);
     assert_eq!(
@@ -388,7 +380,6 @@ async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
     ));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .model("claude-sonnet-5-5")
         .build()
         .with_hooks(hooks);
 
@@ -424,8 +415,8 @@ fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
 }
 
 fn single_read_tool_wire() -> Arc<dyn Wire> {
-    scripted_wire(vec![
-        tool_turn("c1", "read", json!({ "path": "note.txt" })),
+    Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "read", json!({ "path": "note.txt" })),
         text_turn("ok"),
-    ])
+    ]))
 }

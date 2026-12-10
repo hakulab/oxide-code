@@ -6,15 +6,18 @@ use serde_json::json;
 use tempfile::{TempDir, tempdir};
 
 use super::super::{Agent, AgentConfig, AgentEvent};
-use super::{AgentTestBuilder, empty_agent, scripted_wire, seeded_session_store, text_turn};
-use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
+use super::{empty_agent, stub_file_tools_registry};
+use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary,
 };
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::SessionStore;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
+    TEST_MODEL, events_turn, test_manifest, text_turn,
+};
 
 #[tokio::test]
 async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
@@ -24,15 +27,16 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         Message::assistant("reply"),
         Message::user("second"),
     ];
-    let store = seeded_session_store("session-compact", "Compact", &history, None);
-    let wire = scripted_wire(Vec::new());
+    let store = SessionSeed::new("session-compact")
+        .title("Compact")
+        .messages(history.clone())
+        .into_shared_store();
     let plugins = compactor_plugin_manager("## Goal\nPlugin summary").await;
 
-    let mut cfg = AgentConfig::new("mock-model");
+    let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
 
     let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(wire)
         .config(cfg)
         .build()
         .with_session(Arc::clone(&store), "session-compact")
@@ -81,11 +85,10 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
         Message::assistant("reply"),
         Message::user("second"),
     ];
-    let mut cfg = AgentConfig::new("mock-model");
+    let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
 
     let mut no_plugin_agent = AgentTestBuilder::new(dir.path())
-        .wire(scripted_wire(Vec::new()))
         .config(cfg.clone())
         .build()
         .with_history(history.clone());
@@ -109,7 +112,6 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
         .expect("connect failing compactor"),
     );
     let mut err_agent = AgentTestBuilder::new(dir.path())
-        .wire(scripted_wire(Vec::new()))
         .config(cfg.clone())
         .build()
         .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
@@ -120,7 +122,6 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
     ));
 
     let mut empty_agent = AgentTestBuilder::new(dir.path())
-        .wire(scripted_wire(Vec::new()))
         .config(cfg)
         .build()
         .with_plugins(compactor_plugin_manager("   \n  ").await)
@@ -189,11 +190,11 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
     ) in cases
     {
         let dir = tempdir().expect("create tempdir");
-        let wire = scripted_wire(turns);
+        let wire = Arc::new(ScriptedWire::from_turns(turns));
         let plugins = compactor_plugin_manager(plugin_summary).await;
         let mut agent = AgentTestBuilder::new(dir.path())
             .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .stub_file_tools()
+            .tools(stub_file_tools_registry())
             .config(auto_compact_config(enabled, pct))
             .build()
             .with_plugins(plugins);
@@ -236,7 +237,7 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
 #[tokio::test]
 async fn auto_compact_without_plugin_continues_without_failing_turn() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![text_turn("All done.")]);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("All done.")]));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .config(auto_compact_config(true, 0))
@@ -267,26 +268,25 @@ async fn auto_compact_without_plugin_continues_without_failing_turn() {
 #[tokio::test]
 async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_reload() {
     let dir = tempdir().expect("create tempdir");
-    let store = seeded_session_store(
-        "session-inc",
-        "Incremental",
-        &[
+    let store = SessionSeed::new("session-inc")
+        .title("Incremental")
+        .messages([
             Message::user("u0"),
             Message::assistant("a0"),
             Message::user("u1"),
-        ],
-        Some((
+        ])
+        .compaction(
             1,
             indoc! {"
                 <compaction-summary>
                 First summary
                 </compaction-summary>"
             },
-        )),
-    );
-    let wire = scripted_wire(Vec::new());
+            "manual",
+        )
+        .into_shared_store();
     let plugins = compactor_plugin_manager("Updated summary").await;
-    let mut cfg = AgentConfig::new("mock-model");
+    let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
 
     let initial_active = store
@@ -297,7 +297,6 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
     assert_eq!(initial_active.len(), 2);
 
     let mut agent = AgentTestBuilder::new(dir.path())
-        .wire(wire)
         .config(cfg)
         .build()
         .with_session(Arc::clone(&store), "session-inc")
@@ -393,27 +392,27 @@ async fn compactor_plugin_manager(summary: &'static str) -> Arc<PluginManager> {
     Arc::new(PluginManager::from_clients(vec![plugin]))
 }
 
-fn high_usage_write_turn(path: &str) -> Vec<Result<ResponseEvent, ClientError>> {
-    vec![
-        Ok(ResponseEvent::ToolCall {
+fn high_usage_write_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
             id: "c1".into(),
             name: "write".into(),
             arguments: json!({ "path": path, "content": "hi\n" }),
             thought_signature: None,
-        }),
-        Ok(ResponseEvent::Usage(Usage {
+        },
+        ResponseEvent::Usage(Usage {
             input_tokens: 9_000,
             output_tokens: 500,
             reasoning_tokens: 0,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
-        })),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ]
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }
 
 fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
-    let mut cfg = AgentConfig::new("mock-model");
+    let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.context_window = Some(10_000);
     cfg.compaction.enabled = enabled;
     cfg.compaction.auto_compact_pct = auto_compact_pct;
@@ -424,26 +423,26 @@ fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
 
 fn compacted_session_fixture() -> (TempDir, Arc<Mutex<SessionStore>>, Agent) {
     let dir = tempdir().expect("create tempdir");
-    let store = seeded_session_store(
-        "session-post-compact",
-        "PostCompact",
-        &[
+    let store = SessionSeed::new("session-post-compact")
+        .title("PostCompact")
+        .messages([
             Message::user("u0"),
             Message::assistant("a0"),
             Message::user("u1"),
             Message::assistant("a1"),
             Message::user("u2"),
             Message::assistant("a2"),
-        ],
-        Some((
+        ])
+        .compaction(
             3,
             indoc! {"
                 <compaction-summary>
                 Compacted u0..a1
                 </compaction-summary>"
             },
-        )),
-    );
+            "manual",
+        )
+        .into_shared_store();
 
     let initial_active = store
         .lock()

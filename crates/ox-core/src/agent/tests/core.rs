@@ -6,34 +6,37 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{AgentConfig, AgentEvent, AgentStopReason};
-use super::{AgentTestBuilder, scripted_wire, text_turn, tool_turn};
+use super::stub_file_tools_registry;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
 use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest};
-use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
+    events_turn, stream_events_turn, test_manifest, text_turn, tool_call_turn,
+};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
 async fn single_turn_text_and_thinking() {
-    let wire = scripted_wire(vec![vec![
-        Ok(ResponseEvent::ReasoningDelta {
+    let wire = Arc::new(ScriptedWire::from_turns([events_turn([
+        ResponseEvent::ReasoningDelta {
             text: "plan".into(),
             signature: Some("sig-1".into()),
-        }),
-        Ok(ResponseEvent::TextDelta("Hello ".into())),
-        Ok(ResponseEvent::TextDelta("world".into())),
-        Ok(ResponseEvent::Usage(Usage {
+        },
+        ResponseEvent::TextDelta("Hello ".into()),
+        ResponseEvent::TextDelta("world".into()),
+        ResponseEvent::Usage(Usage {
             input_tokens: 10,
             output_tokens: 5,
             reasoning_tokens: 2,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
-        })),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ]]);
+        }),
+        ResponseEvent::Done(StopReason::EndTurn),
+    ])]));
 
     let dir = tempdir().expect("create tempdir");
     let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
@@ -85,22 +88,22 @@ async fn single_turn_text_and_thinking() {
 #[tokio::test]
 async fn multi_turn_tool_call_roundtrip() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![
-        vec![
-            Ok(ResponseEvent::ToolCall {
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
                 id: "call_1".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "note.txt", "content": "hello\n" }),
                 thought_signature: Some("sig-call-1".into()),
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ],
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
         text_turn("Wrote note.txt."),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
+        .tools(stub_file_tools_registry())
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -156,26 +159,26 @@ async fn multi_turn_tool_call_roundtrip() {
 #[tokio::test]
 async fn preserves_redacted_reasoning_thought_signature_and_effort() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![
-        vec![
-            Ok(ResponseEvent::RedactedReasoning("opaque-blob".into())),
-            Ok(ResponseEvent::ToolCall {
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::RedactedReasoning("opaque-blob".into()),
+            ResponseEvent::ToolCall {
                 id: "call_sig".into(),
                 name: "write".into(),
                 arguments: json!({ "path": "sig.txt", "content": "ok\n" }),
                 thought_signature: Some("sig-call-1".into()),
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ],
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
         text_turn("Done."),
-    ]);
+    ]));
 
-    let mut cfg = AgentConfig::new("mock-model");
+    let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.reasoning_effort = Some(ReasoningEffort::High);
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
+        .tools(stub_file_tools_registry())
         .config(cfg)
         .build();
 
@@ -232,7 +235,7 @@ async fn agent_resolves_attachments_via_plugin_before_wire_stream() {
             .with_plugins(plugins),
     );
 
-    let wire = scripted_wire(vec![text_turn("ok")]);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
     let dir = tempdir().unwrap();
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -262,7 +265,7 @@ async fn agent_attachment_policy_error_emits_error_without_calling_wire() {
         },
         text_only_model(),
     ));
-    let wire = scripted_wire(Vec::new());
+    let wire = Arc::new(ScriptedWire::empty());
     let dir = tempdir().unwrap();
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -282,15 +285,15 @@ async fn agent_attachment_policy_error_emits_error_without_calling_wire() {
 #[tokio::test]
 async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
     let dir = tempdir().unwrap();
-    let wire = scripted_wire(vec![
-        tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
             "call_load",
             crate::tools::LOAD_TOOL_SCHEMAS_NAME,
             json!({ "names": ["mcp__echo"] }),
         ),
-        tool_turn("call_echo", "mcp__echo", json!({ "msg": "hi" })),
+        tool_call_turn("call_echo", "mcp__echo", json!({ "msg": "hi" })),
         text_turn("All done."),
-    ]);
+    ]));
 
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeferredEchoTool { name: "mcp__echo" }));
@@ -326,14 +329,14 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
 #[tokio::test]
 async fn tool_error_is_returned_to_model_without_crashing() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![
-        tool_turn("call_missing", "nonexistent", json!({})),
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_missing", "nonexistent", json!({})),
         text_turn("Recovered."),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .stub_file_tools()
+        .tools(stub_file_tools_registry())
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -360,10 +363,10 @@ async fn tool_error_is_returned_to_model_without_crashing() {
 #[tokio::test]
 async fn stops_when_max_turns_reached() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![
-        tool_turn("call_1", "nonexistent", json!({})),
-        tool_turn("call_2", "nonexistent", json!({})),
-    ]);
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "nonexistent", json!({})),
+        tool_call_turn("call_2", "nonexistent", json!({})),
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -386,10 +389,11 @@ async fn stops_when_max_turns_reached() {
 #[tokio::test]
 async fn emits_error_on_wire_connect_failure() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::new(vec![Err(ClientError::StreamParse(
-        "connect failed".into(),
-    ))]));
-    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+    let agent = AgentTestBuilder::new(dir.path())
+        .turns([error_turn(ClientError::StreamParse(
+            "connect failed".into(),
+        ))])
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
 
@@ -404,11 +408,12 @@ async fn emits_error_on_wire_connect_failure() {
 #[tokio::test]
 async fn emits_error_on_midstream_parse_failure() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![vec![
-        Ok(ResponseEvent::TextDelta("partial".into())),
-        Err(ClientError::StreamParse("truncated".into())),
-    ]]);
-    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+    let agent = AgentTestBuilder::new(dir.path())
+        .turns([stream_events_turn([
+            Ok(ResponseEvent::TextDelta("partial".into())),
+            Err(ClientError::StreamParse("truncated".into())),
+        ])])
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
 
@@ -424,8 +429,9 @@ async fn emits_error_on_midstream_parse_failure() {
 #[tokio::test]
 async fn empty_stream_completes_without_appending_empty_assistant_message() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![Vec::new()]);
-    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+    let agent = AgentTestBuilder::new(dir.path())
+        .turns([events_turn([])])
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
     match &events[0] {
@@ -446,7 +452,7 @@ async fn empty_stream_completes_without_appending_empty_assistant_message() {
 #[tokio::test]
 async fn zero_max_turns_stops_immediately_without_calling_wire() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(Vec::new());
+    let wire = Arc::new(ScriptedWire::empty());
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .max_turns(0)
@@ -468,14 +474,15 @@ async fn zero_max_turns_stops_immediately_without_calling_wire() {
 #[tokio::test]
 async fn signature_only_reasoning_is_preserved_in_assistant_message() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![vec![
-        Ok(ResponseEvent::ReasoningDelta {
-            text: String::new(),
-            signature: Some("sig-only".into()),
-        }),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ]]);
-    let agent = AgentTestBuilder::new(dir.path()).wire(wire).build();
+    let agent = AgentTestBuilder::new(dir.path())
+        .turns([events_turn([
+            ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-only".into()),
+            },
+            ResponseEvent::Done(StopReason::EndTurn),
+        ])])
+        .build();
 
     let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
 

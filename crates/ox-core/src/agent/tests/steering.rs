@@ -8,38 +8,35 @@ use tempfile::tempdir;
 use super::super::{
     AgentEvent, AgentStopReason, CancellationToken, SteeringMessage, SteeringMode, steering_channel,
 };
-use super::{AgentTestBuilder, GatedStreamWire, scripted_wire, text_turn, tool_turn};
+use super::{GatedStreamWire, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::message::{AttachmentSource, ContentBlock, Message};
 use crate::session::SessionStore;
+use crate::test_support::{
+    AgentTestBuilder, ScriptedWire, SessionSeed, events_turn, text_turn, tool_call_turn,
+};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
 async fn steering_injects_at_tool_boundary_and_persists_to_session() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("session-1", "Steering", "claude-sonnet-5-5", "/work")
-        .expect("create session");
+    let store = SessionSeed::new("session-1")
+        .title("Steering")
+        .into_shared_store();
 
-    let wire = scripted_wire(vec![
-        tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
             "call_1",
             "write",
             json!({ "path": "note.txt", "content": "hi" }),
         ),
         text_turn("Steered reply."),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
-        .model("claude-sonnet-5-5")
+        .tools(stub_file_tools_registry())
         .build()
         .with_session(Arc::clone(&store), "session-1");
 
@@ -113,11 +110,12 @@ async fn steering_pre_completion_cases() {
 
     for case in cases {
         let dir = tempdir().expect("create tempdir");
-        let wire = scripted_wire(case.replies.iter().map(|text| text_turn(text)).collect());
+        let wire = Arc::new(ScriptedWire::from_turns(
+            case.replies.iter().map(|text| text_turn(*text)),
+        ));
 
-        let mut builder = AgentTestBuilder::new(dir.path())
-            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .model("claude-sonnet-5-5");
+        let mut builder =
+            AgentTestBuilder::new(dir.path()).wire(Arc::clone(&wire) as Arc<dyn Wire>);
         if let Some(limit) = case.max_turns {
             builder = builder.max_turns(limit);
         }
@@ -177,25 +175,19 @@ async fn steering_pre_completion_cases() {
 #[tokio::test]
 async fn steering_not_injected_at_tool_boundary_when_max_turns_reached() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("session-1", "Max turns", "claude-sonnet-5-5", "/work")
-        .expect("create session");
+    let store = SessionSeed::new("session-1")
+        .title("Max turns")
+        .into_shared_store();
 
-    let wire = scripted_wire(vec![tool_turn(
+    let wire = Arc::new(ScriptedWire::from_turns([tool_call_turn(
         "call_1",
         "write",
         json!({ "path": "note.txt", "content": "hi" }),
-    )]);
+    )]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
-        .stub_file_tools()
-        .model("claude-sonnet-5-5")
+        .tools(stub_file_tools_registry())
         .max_turns(1)
         .build()
         .with_session(Arc::clone(&store), "session-1");
@@ -239,15 +231,14 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
         SessionStore::open_in_memory().expect("open in-memory store"),
     ));
 
-    let tool_wire = scripted_wire(vec![tool_turn(
+    let tool_wire = Arc::new(ScriptedWire::from_turns([tool_call_turn(
         "call_1",
         "write",
         json!({ "path": "note.txt", "content": "hi" }),
-    )]);
+    )]));
     let tool_agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&tool_wire) as Arc<dyn Wire>)
-        .stub_file_tools()
-        .model("claude-sonnet-5-5")
+        .tools(stub_file_tools_registry())
         .build()
         .with_session(Arc::clone(&store), "missing-session");
 
@@ -275,10 +266,9 @@ async fn steering_persistence_error_aborts_at_tool_boundary_and_pre_completion()
     );
     assert_eq!(tool_wire.recorded_requests().len(), 1);
 
-    let completion_wire = scripted_wire(vec![text_turn("First answer.")]);
+    let completion_wire = Arc::new(ScriptedWire::from_turns([text_turn("First answer.")]));
     let completion_agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&completion_wire) as Arc<dyn Wire>)
-        .model("claude-sonnet-5-5")
         .build()
         .with_session(store, "missing-session");
 
@@ -325,7 +315,6 @@ async fn interrupt_cancels_in_flight_stream_preserves_partial_text_and_starts_ne
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .model("claude-sonnet-5-5")
         .build();
 
     let (tx, rx) = steering_channel();
@@ -401,8 +390,7 @@ async fn interrupt_during_stream_strips_unexecuted_tool_calls() {
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .stub_file_tools()
-        .model("claude-sonnet-5-5")
+        .tools(stub_file_tools_registry())
         .build();
 
     let (tx, rx) = steering_channel();
@@ -448,29 +436,28 @@ async fn interrupt_during_tool_execution_emits_cancelled_tool_results_and_inject
         started: Arc::clone(&started),
     }));
 
-    let wire = scripted_wire(vec![
-        vec![
-            Ok(ResponseEvent::ToolCall {
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
                 id: "call_1".into(),
                 name: "blocking_tool".into(),
                 arguments: json!({}),
                 thought_signature: None,
-            }),
-            Ok(ResponseEvent::ToolCall {
+            },
+            ResponseEvent::ToolCall {
                 id: "call_2".into(),
                 name: "blocking_tool".into(),
                 arguments: json!({}),
                 thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ],
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
         text_turn("Recovered after interrupt."),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(tools)
-        .model("claude-sonnet-5-5")
         .build();
 
     let (tx, rx) = steering_channel();
@@ -554,7 +541,6 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(tools)
-        .model("claude-sonnet-5-5")
         .build();
 
     let (tx, rx) = steering_channel();
@@ -600,10 +586,11 @@ async fn run_with_steering_and_cancel_redirects_on_interrupt_then_aborts_on_canc
 #[tokio::test]
 async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
     let dir = tempdir().expect("create tempdir");
-    let wire = scripted_wire(vec![text_turn("should never be requested")]);
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn(
+        "should never be requested",
+    )]));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .model("claude-sonnet-5-5")
         .build();
 
     let (_tx, rx) = steering_channel();
@@ -689,23 +676,20 @@ async fn steering_sender_pop_last_is_atomic_with_drain_and_prevents_duplicate_in
 #[tokio::test]
 async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("session-att", "Attachments", "test-model", "/work")
-        .expect("create session");
+    let store = SessionSeed::new("session-att")
+        .title("Attachments")
+        .into_shared_store();
 
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png";
     let attachment = attachment_from_bytes(png_bytes, "image/png", Some("shot.png".into()), 1024)
         .expect("encode png attachment");
 
-    let wire = scripted_wire(vec![text_turn("First answer."), text_turn("Saw image.")]);
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("First answer."),
+        text_turn("Saw image."),
+    ]));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-        .model("test-model")
         .build()
         .with_session(Arc::clone(&store), "session-att");
 
@@ -765,15 +749,14 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
         release: Arc::clone(&release),
     }));
 
-    let wire = scripted_wire(vec![
-        tool_turn("call_1", "gated_tool", json!({})),
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "gated_tool", json!({})),
         text_turn("Completed after queued steering."),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(tools)
-        .model("test-model")
         .build();
 
     let (tx, rx) = steering_channel();

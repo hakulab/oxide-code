@@ -5,9 +5,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::super::AgentEvent;
-use super::{AgentTestBuilder, scripted_wire, stub_file_tools_registry, text_turn, tool_turn};
+use super::stub_file_tools_registry;
 use crate::client::Wire;
 use crate::message::Message;
+use crate::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn};
 
 #[tokio::test]
 async fn skills_inject_always_on_start_and_matchers_once_per_session() {
@@ -20,17 +21,17 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
         &skills,
     ))));
 
-    let wire = scripted_wire(vec![
-        tool_turn("call_0", "load_skill", json!({ "name": "manual-first" })),
-        tool_turn("call_1", "read", json!({ "path": "lib.rs" })),
-        tool_turn("call_2", "read", json!({ "path": "lib.rs" })),
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_0", "load_skill", json!({ "name": "manual-first" })),
+        tool_call_turn("call_1", "read", json!({ "path": "lib.rs" })),
+        tool_call_turn("call_2", "read", json!({ "path": "lib.rs" })),
         text_turn("done"),
-    ]);
+    ]));
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(registry)
-        .model("claude-sonnet-5-5")
+        .model(TEST_MODEL)
         .system("Base system.")
         .build()
         .with_skills(skills);

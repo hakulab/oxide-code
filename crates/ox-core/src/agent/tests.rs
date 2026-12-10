@@ -11,129 +11,15 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{Agent, AgentConfig, PermissionHandler};
-use crate::client::{ClientError, ResponseEvent, StopReason, Wire};
+use super::{Agent, PermissionHandler};
+use crate::client::{ClientError, ResponseEvent, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
-use crate::message::{Message, ToolSpec};
-use crate::session::SessionStore;
-use crate::test_support::ScriptedWire;
+use crate::message::ToolSpec;
+use crate::test_support::AgentTestBuilder;
 use crate::tools::{Tool, ToolContext, ToolDisplay, ToolError, ToolOutput, ToolRegistry};
-
-fn scripted_wire(turns: Vec<Vec<Result<ResponseEvent, ClientError>>>) -> Arc<ScriptedWire> {
-    Arc::new(ScriptedWire::new(turns.into_iter().map(Ok).collect()))
-}
-
-fn text_turn(text: &str) -> Vec<Result<ResponseEvent, ClientError>> {
-    vec![
-        Ok(ResponseEvent::TextDelta(text.into())),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ]
-}
-
-fn tool_turn(id: &str, name: &str, arguments: Value) -> Vec<Result<ResponseEvent, ClientError>> {
-    vec![
-        Ok(ResponseEvent::ToolCall {
-            id: id.into(),
-            name: name.into(),
-            arguments,
-            thought_signature: None,
-        }),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ]
-}
-
-struct AgentTestBuilder<'a> {
-    cwd: &'a Path,
-    wire: Option<Arc<dyn Wire>>,
-    tools: Option<Arc<ToolRegistry>>,
-    config: AgentConfig,
-}
-
-impl<'a> AgentTestBuilder<'a> {
-    fn new(cwd: &'a Path) -> Self {
-        Self {
-            cwd,
-            wire: None,
-            tools: None,
-            config: AgentConfig::new("mock-model"),
-        }
-    }
-
-    fn wire(mut self, wire: Arc<dyn Wire>) -> Self {
-        self.wire = Some(wire);
-        self
-    }
-
-    fn stub_file_tools(self) -> Self {
-        self.tools(stub_file_tools_registry())
-    }
-
-    fn tools(self, tools: ToolRegistry) -> Self {
-        self.tools_arc(Arc::new(tools))
-    }
-
-    fn tools_arc(mut self, tools: Arc<ToolRegistry>) -> Self {
-        self.tools = Some(tools);
-        self
-    }
-
-    fn config(mut self, config: AgentConfig) -> Self {
-        self.config = config;
-        self
-    }
-
-    fn model(mut self, model: impl Into<String>) -> Self {
-        self.config.model = model.into();
-        self
-    }
-
-    fn max_turns(mut self, max_turns: usize) -> Self {
-        self.config.max_turns = max_turns;
-        self
-    }
-
-    fn system(mut self, system: impl Into<String>) -> Self {
-        self.config.system = Some(system.into());
-        self
-    }
-
-    fn build(self) -> Agent {
-        Agent::new(
-            self.wire
-                .unwrap_or_else(|| Arc::new(ScriptedWire::new(Vec::new())) as Arc<dyn Wire>),
-            self.tools.unwrap_or_else(|| Arc::new(ToolRegistry::new())),
-            ToolContext::new(self.cwd),
-            self.config,
-        )
-    }
-}
 
 fn empty_agent(cwd: &Path) -> Agent {
     AgentTestBuilder::new(cwd).build()
-}
-
-fn seeded_session_store(
-    session_id: &str,
-    title: &str,
-    messages: &[Message],
-    compaction: Option<(i64, &str)>,
-) -> Arc<Mutex<SessionStore>> {
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session(session_id, title, "mock-model", "/work")
-            .unwrap();
-        for message in messages {
-            guard.append_message(session_id, message).unwrap();
-        }
-        if let Some((up_to_seq, summary)) = compaction {
-            guard
-                .record_compaction(session_id, up_to_seq, summary, "manual")
-                .unwrap();
-        }
-    }
-    store
 }
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {

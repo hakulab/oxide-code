@@ -1,13 +1,9 @@
 use std::io;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use crossterm::event::Event;
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
-use ox_core::client::{
-    ClientError, EventStream as WireEventStream, Request, ResponseEvent, StopReason, Usage, Wire,
-};
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ratatui::Terminal;
@@ -219,21 +215,3 @@ impl Backend for SnapshotBackend {
 }
 
 impl super::SyncOutputBackend for SnapshotBackend {}
-
-struct StaticWire;
-
-#[async_trait]
-impl Wire for StaticWire {
-    async fn stream(&self, _req: Request) -> Result<WireEventStream, ClientError> {
-        let events = vec![
-            Ok(ResponseEvent::TextDelta("pong".into())),
-            Ok(ResponseEvent::Usage(Usage {
-                input_tokens: 10,
-                output_tokens: 5,
-                ..Usage::default()
-            })),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ];
-        Ok(Box::pin(stream::iter(events)))
-    }
-}

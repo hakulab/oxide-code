@@ -1,5 +1,4 @@
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,10 +6,10 @@ use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, Mo
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
-use ox_core::agent::{Agent, AgentConfig, AgentEvent, AgentStopReason, SteeringMode};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_core::test_support::{AgentTestBuilder, TEST_MODEL, text_turn_with_usage};
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
@@ -22,7 +21,7 @@ use super::super::{
     run_loop_with_fork, unix_signal_stream,
 };
 use super::{
-    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, StaticWire, noop_loop_handlers,
+    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, noop_loop_handlers,
     run_loop_with_noop_handlers,
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
@@ -31,14 +30,11 @@ use crate::test_support::{buffer_text, ctrl, key};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = App::new(TEST_MODEL);
 
-    let agent = Agent::new(
-        Arc::new(StaticWire),
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(PathBuf::from(".")),
-        AgentConfig::new("gemini-4-hydrogen"),
-    );
+    let agent = AgentTestBuilder::new(".")
+        .turns([text_turn_with_usage("pong", 10, 5)])
+        .build();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {

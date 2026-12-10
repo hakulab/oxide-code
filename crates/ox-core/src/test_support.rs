@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,52 +11,31 @@ use futures_util::stream;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
-use crate::client::{ClientError, EventStream, Request, ResponseEvent, Wire};
+use crate::agent::{Agent, AgentConfig};
+use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
 #[cfg(test)]
 use crate::config::{ProviderConfig, ProviderWire};
+use crate::message::Message;
 use crate::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginError, PluginManifest, RpcError,
 };
+use crate::session::{SessionRecord, SessionStore};
+use crate::tools::{ToolContext, ToolRegistry};
+
+/// Synthetic model identifier for model-agnostic tests.
+pub const TEST_MODEL: &str = "test-model";
+
+/// Alternate synthetic model identifier for tests verifying model overrides or switching.
+pub const TEST_MODEL_ALT: &str = "test-model-alt";
+
+/// Synthetic provider identifier for provider-agnostic tests.
+pub const TEST_PROVIDER: &str = "test-provider";
 
 const DUPLEX_BUF_SIZE: usize = 64 * 1024;
 const DEFAULT_SCRIPTED_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Scripted outcome for a single [`Wire::stream`] turn in [`ScriptedWire`].
 pub type ScriptedTurn = Result<Vec<Result<ResponseEvent, ClientError>>, ClientError>;
-
-/// Returns a [`ProviderConfig`] for `wire` with all optional fields cleared and `no_proxy` off.
-#[cfg(test)]
-pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
-    ProviderConfig {
-        wire,
-        base_url: None,
-        api_key: None,
-        api_key_file: None,
-        auth_command: None,
-        extra_headers: BTreeMap::new(),
-        extra_ca_certs: Vec::new(),
-        no_proxy: false,
-        timeout_ms: None,
-        max_retries: None,
-        retry_base_delay_ms: None,
-    }
-}
-
-/// Returns a minimal [`PluginManifest`] named `name` at version `"0.1.0"` with empty capabilities.
-#[cfg(test)]
-pub(crate) fn test_manifest(name: &str) -> PluginManifest {
-    PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-    }
-}
 
 /// Deterministic in-memory [`Wire`] that replays scripted turns and records requests.
 pub struct ScriptedWire {
@@ -70,6 +50,16 @@ impl ScriptedWire {
             turns: Mutex::new(turns.into()),
             requests: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Creates a wire with no scripted turns.
+    pub fn empty() -> Self {
+        Self::new(Vec::new())
+    }
+
+    /// Creates a wire from any iterable of [`ScriptedTurn`] values.
+    pub fn from_turns(turns: impl IntoIterator<Item = ScriptedTurn>) -> Self {
+        Self::new(turns.into_iter().collect())
     }
 
     /// Returns a snapshot of every [`Request`] received so far.
@@ -89,6 +79,256 @@ impl Wire for ScriptedWire {
             .pop_front()
             .expect("scripted wire ran out of turns");
         turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
+    }
+}
+
+/// Builds a [`ScriptedTurn`] that emits a single text delta followed by `EndTurn`.
+pub fn text_turn(text: impl Into<String>) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::TextDelta(text.into()),
+        ResponseEvent::Done(StopReason::EndTurn),
+    ])
+}
+
+/// Builds a [`ScriptedTurn`] that emits a text delta, token usage, and `EndTurn`.
+pub fn text_turn_with_usage(
+    text: impl Into<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::TextDelta(text.into()),
+        ResponseEvent::Usage(Usage {
+            input_tokens,
+            output_tokens,
+            ..Usage::default()
+        }),
+        ResponseEvent::Done(StopReason::EndTurn),
+    ])
+}
+
+/// Builds a [`ScriptedTurn`] that emits a single tool call followed by `ToolUse`.
+pub fn tool_call_turn(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    arguments: Value,
+) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+            thought_signature: None,
+        },
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
+}
+
+/// Builds a [`ScriptedTurn`] from an explicit sequence of successful [`ResponseEvent`] items.
+pub fn events_turn(events: impl IntoIterator<Item = ResponseEvent>) -> ScriptedTurn {
+    Ok(events.into_iter().map(Ok).collect())
+}
+
+/// Builds a [`ScriptedTurn`] from a stream of [`Result<ResponseEvent, ClientError>`] items,
+/// allowing mid-stream error injection.
+pub fn stream_events_turn(
+    events: impl IntoIterator<Item = Result<ResponseEvent, ClientError>>,
+) -> ScriptedTurn {
+    Ok(events.into_iter().collect())
+}
+
+/// Builds a [`ScriptedTurn`] that fails immediately when [`Wire::stream`] is called.
+pub fn error_turn(err: ClientError) -> ScriptedTurn {
+    Err(err)
+}
+
+/// Builder for constructing a test [`Agent`] with sensible defaults (`TEST_MODEL`, empty tools,
+/// empty [`ScriptedWire`]).
+pub struct AgentTestBuilder {
+    cwd: PathBuf,
+    wire: Option<Arc<dyn Wire>>,
+    tools: Option<Arc<ToolRegistry>>,
+    config: AgentConfig,
+}
+
+impl AgentTestBuilder {
+    /// Creates a builder rooted at `cwd` with [`TEST_MODEL`] and no tools or scripted turns.
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            wire: None,
+            tools: None,
+            config: AgentConfig::new(TEST_MODEL),
+        }
+    }
+
+    /// Sets the [`Wire`] implementation used by the agent.
+    #[must_use]
+    pub fn wire(mut self, wire: Arc<dyn Wire>) -> Self {
+        self.wire = Some(wire);
+        self
+    }
+
+    /// Configures a [`ScriptedWire`] populated with `turns`.
+    #[must_use]
+    pub fn turns(self, turns: impl IntoIterator<Item = ScriptedTurn>) -> Self {
+        self.wire(Arc::new(ScriptedWire::from_turns(turns)))
+    }
+
+    /// Sets the [`ToolRegistry`] used by the agent.
+    #[must_use]
+    pub fn tools(self, tools: ToolRegistry) -> Self {
+        self.tools_arc(Arc::new(tools))
+    }
+
+    /// Sets a shared [`ToolRegistry`] used by the agent.
+    #[must_use]
+    pub fn tools_arc(mut self, tools: Arc<ToolRegistry>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Replaces the entire [`AgentConfig`].
+    #[must_use]
+    pub fn config(mut self, config: AgentConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Overrides the configured model identifier.
+    #[must_use]
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.config.model = model.into();
+        self
+    }
+
+    /// Overrides the maximum number of turns per run.
+    #[must_use]
+    pub fn max_turns(mut self, max_turns: usize) -> Self {
+        self.config.max_turns = max_turns;
+        self
+    }
+
+    /// Sets the system prompt on the agent configuration.
+    #[must_use]
+    pub fn system(mut self, system: impl Into<String>) -> Self {
+        self.config.system = Some(system.into());
+        self
+    }
+
+    /// Builds the configured [`Agent`].
+    pub fn build(self) -> Agent {
+        Agent::new(
+            self.wire
+                .unwrap_or_else(|| Arc::new(ScriptedWire::empty()) as Arc<dyn Wire>),
+            self.tools.unwrap_or_else(|| Arc::new(ToolRegistry::new())),
+            ToolContext::new(self.cwd),
+            self.config,
+        )
+    }
+}
+
+/// Builder for seeding a test session inside an in-memory or existing [`SessionStore`].
+#[derive(Debug, Clone)]
+pub struct SessionSeed {
+    id: String,
+    title: String,
+    model: String,
+    working_dir: String,
+    messages: Vec<Message>,
+    compactions: Vec<(i64, String, String)>,
+}
+
+impl SessionSeed {
+    /// Creates a seed for a session named `id` with [`TEST_MODEL`] and `"/work"` as defaults.
+    pub fn new(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            title: id.clone(),
+            id,
+            model: TEST_MODEL.into(),
+            working_dir: "/work".into(),
+            messages: Vec::new(),
+            compactions: Vec::new(),
+        }
+    }
+
+    /// Sets the session title.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets the session model identifier.
+    #[must_use]
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
+        self
+    }
+
+    /// Sets the session working directory.
+    #[must_use]
+    pub fn working_dir(mut self, working_dir: impl Into<String>) -> Self {
+        self.working_dir = working_dir.into();
+        self
+    }
+
+    /// Appends a single message to the seeded session.
+    #[must_use]
+    pub fn message(mut self, message: Message) -> Self {
+        self.messages.push(message);
+        self
+    }
+
+    /// Appends `messages` in order to the seeded session.
+    #[must_use]
+    pub fn messages(mut self, messages: impl IntoIterator<Item = Message>) -> Self {
+        self.messages.extend(messages);
+        self
+    }
+
+    /// Records a compaction boundary at `up_to_seq` with `summary` and `trigger`.
+    #[must_use]
+    pub fn compaction(
+        mut self,
+        up_to_seq: i64,
+        summary: impl Into<String>,
+        trigger: impl Into<String>,
+    ) -> Self {
+        self.compactions
+            .push((up_to_seq, summary.into(), trigger.into()));
+        self
+    }
+
+    /// Inserts this session, its messages, and any compaction records into `store`.
+    pub fn seed_into(self, store: &SessionStore) -> SessionRecord {
+        let record = store
+            .create_session(&self.id, &self.title, &self.model, &self.working_dir)
+            .expect("create seeded session");
+        for message in &self.messages {
+            store
+                .append_message(&self.id, message)
+                .expect("append seeded message");
+        }
+        for (up_to_seq, summary, trigger) in &self.compactions {
+            store
+                .record_compaction(&self.id, *up_to_seq, summary, trigger)
+                .expect("record seeded compaction");
+        }
+        record
+    }
+
+    /// Opens an in-memory [`SessionStore`], seeds this session into it, and returns the store.
+    pub fn into_store(self) -> SessionStore {
+        let store = SessionStore::open_in_memory().expect("open in-memory session store");
+        _ = self.seed_into(&store);
+        store
+    }
+
+    /// Opens an in-memory [`SessionStore`] wrapped in `Arc<Mutex<_>>` and seeds this session.
+    pub fn into_shared_store(self) -> Arc<Mutex<SessionStore>> {
+        Arc::new(Mutex::new(self.into_store()))
     }
 }
 
@@ -305,5 +545,107 @@ impl ScriptedPlugin {
         tokio::spawn(driver(PluginPeer::new(peer_read, peer_write)));
 
         PluginClient::from_io(client_read, client_write, config, timeout, callback).await
+    }
+}
+
+/// Returns a [`ProviderConfig`] for `wire` with all optional fields cleared and `no_proxy` off.
+#[cfg(test)]
+pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
+    ProviderConfig {
+        wire,
+        base_url: None,
+        api_key: None,
+        api_key_file: None,
+        auth_command: None,
+        extra_headers: BTreeMap::new(),
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: None,
+        max_retries: None,
+        retry_base_delay_ms: None,
+    }
+}
+
+/// Returns a minimal [`PluginManifest`] named `name` at version `"0.1.0"` with empty capabilities.
+#[cfg(test)]
+pub(crate) fn test_manifest(name: &str) -> PluginManifest {
+    PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::StreamExt as _;
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::agent::AgentEvent;
+
+    #[tokio::test]
+    async fn scripted_wire_turn_builders_and_agent_builder_roundtrip() {
+        let dir = tempdir().expect("create tempdir");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+            "hello", 7, 3,
+        )]));
+        let agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .model(TEST_MODEL_ALT)
+            .max_turns(3)
+            .system("stay concise")
+            .build();
+
+        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+        assert!(matches!(&events[0], AgentEvent::TextDelta(t) if t == "hello"));
+        assert!(matches!(
+            &events[1],
+            AgentEvent::TurnUsage(u) if u.input_tokens == 7 && u.output_tokens == 3
+        ));
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model, TEST_MODEL_ALT);
+        assert_eq!(requests[0].system.as_deref(), Some("stay concise"));
+    }
+
+    #[test]
+    fn session_seed_populates_metadata_messages_and_compactions() {
+        let store = SessionSeed::new("s-1")
+            .title("Seeded")
+            .model(TEST_MODEL_ALT)
+            .working_dir("/tmp/proj")
+            .message(Message::user("first"))
+            .messages([Message::assistant("second")])
+            .compaction(0, "summary", "manual")
+            .into_store();
+
+        let record = store
+            .get_session("s-1")
+            .expect("get session")
+            .expect("session exists");
+        assert_eq!(record.title, "Seeded");
+        assert_eq!(record.model, TEST_MODEL_ALT);
+        assert_eq!(record.working_dir, "/tmp/proj");
+
+        let messages = store.load_messages("s-1").expect("load messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].message, Message::user("first"));
+        assert_eq!(messages[1].message, Message::assistant("second"));
+
+        let latest = store
+            .latest_compaction("s-1")
+            .expect("latest compaction")
+            .expect("compaction exists");
+        assert_eq!(latest.up_to_seq, 0);
+        assert_eq!(latest.summary, "summary");
+        assert_eq!(latest.trigger, "manual");
     }
 }
