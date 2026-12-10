@@ -31,6 +31,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::cursor_backend::CursorTrackingBackend;
 use crate::statusline_helper::StatuslineHelper;
+use crate::{
+    SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, SHOWCASE_MODEL_PRIMARY, SHOWCASE_MODEL_SECONDARY,
+    showcase_model,
+};
 
 const PREVIEW_COLS: u16 = 104;
 const THEME_ROWS: u16 = 28;
@@ -361,12 +365,13 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
         SessionStore::open_in_memory().expect("in-memory session store must open"),
     ));
     {
+        let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
         let guard = store.lock().expect("session store lock must succeed");
         guard
             .create_session(
                 "s-rpc-timeout",
                 "Fix plugin RPC timeout handling",
-                "claude-opus-5-5",
+                primary_id,
                 "oxide-code",
             )
             .expect("create active session");
@@ -374,7 +379,7 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
             .create_session(
                 "s-overlay-polish",
                 "Unify overlay search and confirm UI",
-                "claude-opus-5-5",
+                primary_id,
                 "oxide-code",
             )
             .expect("create selected session");
@@ -416,11 +421,13 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
 }
 
 fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
+    let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
+    let secondary_id = &showcase_model(SHOWCASE_MODEL_SECONDARY).id;
     vec![
         SessionSummary {
             id: "s-rpc-timeout".to_owned(),
             title: "Fix plugin RPC timeout handling".to_owned(),
-            model: "claude-opus-5-5".to_owned(),
+            model: primary_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 30 * 60_000,
@@ -431,7 +438,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-overlay-polish".to_owned(),
             title: "Unify overlay search and confirm UI".to_owned(),
-            model: "claude-opus-5-5".to_owned(),
+            model: primary_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 4 * 3_600_000,
@@ -442,7 +449,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-thinking-collapse".to_owned(),
             title: "Collapse multi-line thinking blocks".to_owned(),
-            model: "claude-sonnet-5-5".to_owned(),
+            model: secondary_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: Some("s-overlay-polish".to_owned()),
             created_at: now - 2 * 86_400_000,
@@ -453,7 +460,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-narrow-hints".to_owned(),
             title: "Fit statusline and hints at narrow width".to_owned(),
-            model: "claude-opus-5-5".to_owned(),
+            model: primary_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 4 * 86_400_000,
@@ -464,7 +471,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-devkit-flake".to_owned(),
             title: "Update Nix flake inputs".to_owned(),
-            model: "claude-sonnet-5-5".to_owned(),
+            model: secondary_id.clone(),
             working_dir: "/repo/devkit".to_owned(),
             parent_session_id: None,
             created_at: now - 6 * 86_400_000,
@@ -637,7 +644,7 @@ fn preview_stats_overview_tab() -> ViewTab {
                     ],
                     vec![
                         "Favorite model".to_owned(),
-                        "claude-opus-5-5 (58.4%)".to_owned(),
+                        format!("{} (58.4%)", showcase_model(SHOWCASE_MODEL_PRIMARY).id),
                     ],
                     vec![
                         "Avg turn latency".to_owned(),
@@ -656,25 +663,25 @@ fn preview_stats_top_models() -> ViewBlock {
         title: "Top Models".to_owned(),
         items: vec![
             BarItem {
-                label: "claude-opus-5-5".to_owned(),
+                label: showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone(),
                 value_label: "2.81M".to_owned(),
                 share: 0.584,
                 detail: Some("58.4% · 174 turns".to_owned()),
             },
             BarItem {
-                label: "claude-sonnet-5-5".to_owned(),
+                label: showcase_model(SHOWCASE_MODEL_SECONDARY).id.clone(),
                 value_label: "1.34M".to_owned(),
                 share: 0.278,
                 detail: Some("27.8% · 96 turns".to_owned()),
             },
             BarItem {
-                label: "gpt-6.2-sol".to_owned(),
+                label: showcase_model(SHOWCASE_MODEL_OPENAI).id.clone(),
                 value_label: "486.2K".to_owned(),
                 share: 0.101,
                 detail: Some("10.1% · 34 turns".to_owned()),
             },
             BarItem {
-                label: "gemini-4-neon".to_owned(),
+                label: showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone(),
                 value_label: "178.4K".to_owned(),
                 share: 0.037,
                 detail: Some("3.7% · 14 turns".to_owned()),
@@ -701,9 +708,10 @@ fn preview_stats_context_tab() -> ViewTab {
 }
 
 fn preview_stats_context_meter() -> ViewBlock {
+    let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
     ViewBlock::Meter {
         title: "Context Window".to_owned(),
-        subtitle: Some("claude-opus-5-5 (anthropic) · 36.2% of 1.00M".to_owned()),
+        subtitle: Some(format!("{primary_id} (anthropic) · 36.2% of 1.00M")),
         total: 1_000_000,
         used: 362_000,
         unit: "tokens".to_owned(),
@@ -995,8 +1003,9 @@ fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = hints_enabled;
-    App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
+    let primary = showcase_model(SHOWCASE_MODEL_PRIMARY);
+    App::new(&primary.id)
+        .with_model_display_name(primary.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)

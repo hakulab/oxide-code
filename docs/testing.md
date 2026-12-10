@@ -19,11 +19,11 @@ In-module `#[cfg(test)]` tests cover:
 
 ### Snapshot Testing (`insta`)
 
-Formatted text, terminal frame, and SVG outputs use [`insta`](https://insta.rs/) snapshots:
+Formatted text, tool output contracts, terminal frames, and SVG outputs use [`insta`](https://insta.rs/) snapshots:
 
 - **Running and updating**: `cargo test` checks snapshots in place and fails on drift. Review and accept intentional updates interactively with `cargo insta review`, or overwrite in bulk with `INSTA_UPDATE=always cargo test`.
-- **Snapshot boundaries**: Follow a one-test, one-snapshot rule. Use inline `@"..."` snapshots for concise or single-line outputs (including multi-width summaries), and one default-named `.snap` file per test for multi-line TUI frames and SVG documents, joining width or style matrices with `=== <label> ===` headers. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
-- **Determinism**: Pin terminal dimensions, use neutral synthetic paths, and avoid live wall-clock timestamps or host environment variables in snapshotted output.
+- **Snapshot boundaries**: Follow a one-test, one-snapshot rule. Use inline `@"..."` snapshots for concise or single-line outputs (including multi-width summaries), and one default-named `.snap` file per test for multi-line TUI frames, SVG documents, and `ox-plugin-tools` contract snapshots (`bash`, `edit`, `read`, and `write`), joining width, case, or style matrices with `=== <label> ===` headers. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
+- **Determinism**: Pin terminal dimensions, use neutral synthetic paths and model names (`TEST_MODEL`), and avoid live wall-clock timestamps or host environment variables in snapshotted output.
 
 ## Layer 2: Offline Integration Tests
 
@@ -31,6 +31,7 @@ Integration tests under `tests/*.rs` run with zero external network access and e
 
 - `crates/ox/tests/cli_run.rs`: invokes `ox run` and `ox sessions` against a local `wiremock` server, covering tool round-trips, `-a` / `--attach` multimodal payloads, session lifecycle (`--continue`, `--fork`, `list`, `delete`), and `--trust` command hooks.
 - `crates/ox/tests/cli_acp.rs`: drives `ox acp` over real child process stdin / stdout NDJSON against `wiremock`, covering `initialize`, `session/new`, `session/prompt`, `session/cancel`, and `shutdown`.
+- `crates/ox-core/tests/model_name_guard.rs`: scans workspace `.rs` and `.snap` files under `crates/` and `plugins/` to block hardcoded real model prefixes outside the explicit model-aware allowlist.
 - `crates/ox-core/tests/plugin_subprocess.rs`: exercises `PluginClient::spawn` against real POSIX shell subprocesses, covering `env` forwarding, `tool/call`, `shutdown`, unexpected exit, and timeout cleanup.
 - `crates/ox-tui-previews/tests/tui_previews.rs`: verifies deterministic intermediate-SVG SHA-256 parity and asset presence for `ox-tui` static WebP previews and the animated hero demo.
 - `plugins/ox-plugin-mcp/tests/mcp_bridge.rs`: launches `ox-plugin-mcp` via `PluginClient::spawn` against a local Streamable HTTP MCP `wiremock` server.
@@ -61,9 +62,31 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignor
 
 ## Shared Test and Tooling Code
 
-- **Unit-test helpers within a crate**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` (for example `crates/ox-tui/src/test_support.rs`).
-- **Integration-test helpers within a crate**: place helpers shared across `tests/*.rs` under `tests/common/mod.rs` (for example `crates/ox/tests/common/mod.rs`).
-- **Code shared across Cargo target kinds**: when a generator binary and integration tests share implementation code, extract an internal workspace crate (`publish = false`) such as `crates/ox-tui-previews`, avoiding `#[path = ...]` imports across `examples/` and `tests/`.
+Test support is organized into three layers:
+
+1. **Workspace test support (`ox_core::test_support`)**: gated behind the `test-support` Cargo feature on `ox-core` for dev-dependencies across crates. It provides synthetic identifiers (`TEST_MODEL`, `TEST_MODEL_ALT`, and `TEST_PROVIDER`), `ScriptedWire` with turn builders (`text_turn`, `text_turn_with_usage`, `tool_call_turn`, `events_turn`, `stream_events_turn`, and `error_turn`), `AgentTestBuilder`, `SessionSeed`, and `ScriptedPlugin`.
+2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` (such as `crates/ox-tui/src/test_support.rs` and `plugins/ox-plugin-tools/src/test_support.rs`), and helpers shared across `tests/*.rs` under `tests/common/mod.rs` (such as `crates/ox/tests/common/mod.rs`).
+3. **Internal cross-target crates**: when a generator binary and integration tests share implementation code, extract an internal workspace crate (`publish = false`) such as `crates/ox-tui-previews`.
+
+### Test Construction Style (DAMP)
+
+Keep each test readable on its own by composing fluent builders with explicit per-test overrides and inline assertions:
+
+```rust
+let agent = AgentTestBuilder::new(dir.path())
+    .turns([text_turn("hello")])
+    .model(TEST_MODEL_ALT)
+    .build();
+```
+
+Use builders (`AgentTestBuilder`, `SessionSeed`, and `ScriptedPlugin`) to eliminate repetitive boilerplate while keeping every input relevant to the assertion visible at the call site.
+
+### Model-Name Governance
+
+Model-agnostic tests and snapshots use synthetic identifiers from `ox_core::test_support` (`TEST_MODEL`, `TEST_MODEL_ALT`, and `TEST_PROVIDER`, or `"test-model"` in standalone plugins without an `ox-core` dependency) so catalog updates never cause unrelated test churn.
+
+- `crates/ox-core/tests/model_name_guard.rs` enforces this rule across `.rs` and `.snap` files under `crates/` and `plugins/`. Only explicitly allowlisted model-aware files (provider wire-protocol tests, render benchmarks, the guard itself, and `crates/ox-tui-previews/src/lib.rs`) may reference real provider model prefixes (`claude-`, `gpt-`, and `gemini-`).
+- `crates/ox-tui-previews` resolves every showcase model constant through `ModelCatalog::builtin()` via `showcase_model`, and `crates/ox-core/src/catalog.rs` checks structural invariants including unique model IDs in `crates/ox-core/catalog/models.toml`.
 
 ## Benchmarks
 
