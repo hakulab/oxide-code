@@ -767,6 +767,13 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
         }
 
         let before = render_to_string(&app, 80, 12);
+        if let Some(tip) = case.contextual_tip {
+            assert!(
+                before.contains(tip),
+                "{}: contextual tip should render before quit-confirm in:\n{before}",
+                case.name
+            );
+        }
         let before_input_y = find_row(&before, "Ask anything...");
         let before_hints_y = case
             .include_hints_slot
