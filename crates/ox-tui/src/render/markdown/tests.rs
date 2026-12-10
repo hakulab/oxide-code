@@ -263,7 +263,7 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
         Theme::by_name("catppuccin-latte").expect("catppuccin-latte palette should load");
     let mut cache = MarkdownCache::new();
 
-    let first = "# One\n\nTwo";
+    let first = "---\n\nTwo";
     let default_opts = MarkdownOptions::new(&default_theme);
     let lines = render_markdown_incremental(&mut cache, first, &default_opts);
     assert_eq!(lines, render_markdown(first, &default_opts));
@@ -276,6 +276,21 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     let prefixed_opts = latte_opts.first_prefix("ox> ", latte_theme.message.user_prefix);
     let prefixed = render_markdown_incremental(&mut cache, first, &prefixed_opts);
     assert_eq!(prefixed, render_markdown(first, &prefixed_opts));
+
+    let styled_opts = prefixed_opts.base_style(latte_theme.tool.body);
+    let styled = render_markdown_incremental(&mut cache, first, &styled_opts);
+    assert_eq!(styled, render_markdown(first, &styled_opts));
+    assert_ne!(styled, prefixed);
+
+    let narrow_opts = styled_opts.width(Some(10));
+    let narrow = render_markdown_incremental(&mut cache, first, &narrow_opts);
+    assert_eq!(narrow, render_markdown(first, &narrow_opts));
+    assert_ne!(narrow, styled);
+
+    let ascii_opts = narrow_opts.ascii(true);
+    let ascii = render_markdown_incremental(&mut cache, first, &ascii_opts);
+    assert_eq!(ascii, render_markdown(first, &ascii_opts));
+    assert_ne!(ascii, narrow);
 
     let diverged = "# Different\n\nBody";
     let diverged_lines = render_markdown_incremental(&mut cache, diverged, &latte_opts);
@@ -357,7 +372,7 @@ fn complete_blocks_len_defers_unclosed_fenced_code_blocks() {
 }
 
 #[test]
-fn render_markdown_with_options_formats_code_blocks_with_fence_chrome() {
+fn render_markdown_formats_code_blocks_with_fence_chrome() {
     let theme = Theme::default();
     let cases = [
         (

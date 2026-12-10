@@ -82,9 +82,9 @@ pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
 /// Options controlling Markdown rendering.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkdownOptions<'a> {
-    first_prefix: Option<(&'a str, Style)>,
     theme: &'a Theme,
     base_style: Style,
+    first_prefix: Option<(&'a str, Style)>,
     width: Option<u16>,
     ascii: bool,
 }
@@ -95,9 +95,9 @@ impl<'a> MarkdownOptions<'a> {
     #[must_use]
     pub const fn new(theme: &'a Theme) -> Self {
         Self {
-            first_prefix: None,
             theme,
             base_style: theme.message.assistant_body,
+            first_prefix: None,
             width: None,
             ascii: false,
         }

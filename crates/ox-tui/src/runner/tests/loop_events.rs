@@ -1171,7 +1171,7 @@ async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
         )
     })
     .await
-    .expect("run_loop_with_fork should exit on SignalEvent::Terminate");
+    .expect("run_loop should exit on SignalEvent::Terminate");
 
     loop_res.expect("SignalEvent::Terminate should exit cleanly");
     assert!(cancel.is_cancelled());
@@ -1219,9 +1219,9 @@ async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
         )
     })
     .await
-    .expect("run_loop_with_fork should handle SignalEvent::Continue");
+    .expect("run_loop should handle SignalEvent::Continue");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly");
+    loop_res.expect("run_loop should exit cleanly");
     assert_eq!(resume_calls, 1);
 }
 
@@ -1268,9 +1268,9 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
         )
     })
     .await
-    .expect("run_loop_with_fork should handle Ctrl+Z");
+    .expect("run_loop should handle Ctrl+Z");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly");
+    loop_res.expect("run_loop should exit cleanly");
     assert_eq!(suspend_calls, 1);
 }
 
@@ -1320,9 +1320,9 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
         )
     })
     .await
-    .expect("run_loop_with_fork should stay responsive after signal stream closes");
+    .expect("run_loop should stay responsive after signal stream closes");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly on event EOF");
+    loop_res.expect("run_loop should exit cleanly on event EOF");
     assert_eq!(app.input(), "ok");
 }
 

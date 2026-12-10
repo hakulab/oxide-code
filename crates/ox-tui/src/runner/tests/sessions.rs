@@ -74,7 +74,7 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
 }
 
 #[tokio::test]
-async fn run_loop_with_fork_handles_ok_none_and_error() {
+async fn run_loop_handles_fork_ok_none_and_error() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut app = test_app().with_messages(vec![
@@ -116,7 +116,7 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
         },
     )
     .await
-    .expect("run_loop_with_fork should succeed");
+    .expect("run_loop should succeed");
 
     assert_eq!(app.messages(), &[Message::user("turn 0")]);
     let system_msgs: Vec<&str> = app
