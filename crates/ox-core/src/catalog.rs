@@ -276,9 +276,16 @@ mod tests {
 
     #[test]
     fn builtin_catalog_satisfies_structural_invariants() {
+        let raw: RawCatalog =
+            toml::from_str(BUILTIN_CATALOG_TOML).expect("bundled models.toml must parse");
         let catalog = ModelCatalog::builtin();
         let models: Vec<&CatalogModel> = catalog.models().collect();
         assert!(!models.is_empty(), "builtin catalog must not be empty");
+        assert_eq!(
+            raw.models.len(),
+            models.len(),
+            "bundled models.toml must not contain duplicate model IDs"
+        );
 
         let mut prev_id: Option<&str> = None;
 
