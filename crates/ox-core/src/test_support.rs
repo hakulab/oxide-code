@@ -555,11 +555,12 @@ impl ScriptedPlugin {
     }
 }
 
-/// Polls `path` until it contains a valid non-zero Unix PID, failing after 5 seconds.
+/// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.
 pub async fn wait_for_pid_file(path: &Path) -> Pid {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(raw) = fs::read_to_string(path)
+            && raw.ends_with('\n')
             && let Ok(pid) = raw.trim().parse::<i32>()
             && let Some(pid) = Pid::from_raw(pid)
         {

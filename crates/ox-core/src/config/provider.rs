@@ -326,13 +326,13 @@ mod tests {
                 script.to_string_lossy().into_owned(),
                 pid_file.to_string_lossy().into_owned(),
             ]),
-            timeout_ms: Some(250),
+            timeout_ms: Some(2_000),
             ..test_provider_config(ProviderWire::Google)
         };
         assert!(matches!(
             cfg.resolve_api_key().await.unwrap_err(),
             ConfigError::AuthCommandTimeout {
-                timeout_ms: 250,
+                timeout_ms: 2_000,
                 ..
             }
         ));

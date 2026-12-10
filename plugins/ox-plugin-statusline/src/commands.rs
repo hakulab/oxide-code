@@ -197,8 +197,10 @@ mod tests {
     async fn cache_omits_timed_out_and_failing_commands() {
         let dir = tempdir().expect("tempdir");
         let cwd = dir.path().to_string_lossy().into_owned();
-        let cache =
-            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_millis(100));
+        let cache = CommandCache::with_ttl_and_timeout(
+            Duration::from_secs(2),
+            Duration::from_millis(1_000),
+        );
 
         let slow = vec![
             "sh".to_owned(),
