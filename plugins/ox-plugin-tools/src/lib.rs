@@ -11,6 +11,8 @@ pub mod fs;
 pub mod process;
 pub mod read;
 pub mod server;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod write;
 
 use std::path::PathBuf;

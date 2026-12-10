@@ -774,6 +774,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::test_support::{format_snapshot_matrix, format_tool_output};
 
     fn extract_spill_path(output: &str) -> Option<PathBuf> {
         let marker = "full output saved to ";
@@ -856,5 +857,39 @@ mod tests {
             .await
             .expect_err("zero timeout");
         assert!(matches!(err, ToolError::InvalidArgs(_)));
+    }
+
+    #[tokio::test]
+    async fn bash_contract_snapshot() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let stdout_only = execute(&ctx, json!({ "command": "printf 'hello\\nworld\\n'" }))
+            .await
+            .expect("stdout only");
+
+        let stdout_stderr_nonzero = execute(
+            &ctx,
+            json!({ "command": "printf 'out line\\n'; printf 'err line\\n' >&2; exit 3" }),
+        )
+        .await
+        .expect("stdout stderr nonzero");
+
+        let stderr_only_nonzero =
+            execute(&ctx, json!({ "command": "printf 'failed\\n' >&2; exit 2" }))
+                .await
+                .expect("stderr only nonzero");
+
+        insta::assert_snapshot!(format_snapshot_matrix([
+            ("stdout_only", format_tool_output(&stdout_only)),
+            (
+                "stdout_stderr_nonzero",
+                format_tool_output(&stdout_stderr_nonzero),
+            ),
+            (
+                "stderr_only_nonzero",
+                format_tool_output(&stderr_only_nonzero),
+            ),
+        ]));
     }
 }

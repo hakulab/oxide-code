@@ -1,0 +1,46 @@
+---
+source: plugins/ox-plugin-tools/src/edit.rs
+expression: "format_snapshot_matrix([(\"single_edit\", format_tool_output(&single)),\n(\"multi_edit_batch\", format_tool_output(&batch)),\n(\"error_not_found\", format_tool_error(&not_found)),\n(\"error_ambiguous\", format_tool_error(&ambiguous)),])"
+---
+=== single_edit ===
+status: ok
+content:
+  Applied 1 edit(s) in src/lib.rs
+display:
+  summary: src/lib.rs
+  preview: +1 -1
+  block[0]: diff (path=src/lib.rs, lang=rs, +1 -1)
+    @@ -1,5 +1,5 @@
+     pub fn greeting() -> &'static str {
+    -    "hello"
+    +    "hi"
+     }
+     
+     pub fn label() -> &'static str {
+
+=== multi_edit_batch ===
+status: ok
+content:
+  Applied 2 edit(s) in src/lib.rs
+display:
+  summary: src/lib.rs
+  preview: +2 -2
+  block[0]: diff (path=src/lib.rs, lang=rs, +2 -2)
+    @@ -3,9 +3,9 @@
+     }
+     
+     pub fn label() -> &'static str {
+    -    "item"
+    +    "entry"
+     }
+     
+     pub fn pair() -> (&'static str, &'static str) {
+    -    ("tag", "tag")
+    +    ("badge", "badge")
+     }
+
+=== error_not_found ===
+error (precondition_failed): edits[0].old_text not found in 'src/lib.rs'
+
+=== error_ambiguous ===
+error (precondition_failed): edits[0].old_text matched 2 times in 'src/lib.rs'. Provide more context or set replace_all to true

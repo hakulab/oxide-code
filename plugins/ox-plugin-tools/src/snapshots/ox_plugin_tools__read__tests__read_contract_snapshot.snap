@@ -1,0 +1,52 @@
+---
+source: plugins/ox-plugin-tools/src/read.rs
+expression: "format_snapshot_matrix([(\"full\", format_tool_output(&full)),\n(\"slice\", format_tool_output(&slice)), (\"tail\", format_tool_output(&tail)),\n(\"empty\", format_tool_output(&empty)),\n(\"binary_error\", format_tool_error(&binary_err)),])"
+---
+=== full ===
+status: ok
+content:
+  1	fn greet(name: &str) -> String {
+  2	    let prefix = "hello";
+  3	    format!("{prefix}, {name}!")
+  4	}
+display:
+  summary: src/sample.rs
+  preview: 4 lines
+  block[0]: code (lang=rs, start_line=1)
+    fn greet(name: &str) -> String {
+        let prefix = "hello";
+        format!("{prefix}, {name}!")
+    }
+
+=== slice ===
+status: ok
+content:
+  2	    let prefix = "hello";
+  3	    format!("{prefix}, {name}!")
+  [Showing lines 2-3 of 4. Use offset=4 to continue.]
+display:
+  summary: src/sample.rs
+  preview: lines 2-3 of 4
+  block[0]: code (lang=rs, start_line=2)
+        let prefix = "hello";
+        format!("{prefix}, {name}!")
+
+=== tail ===
+status: ok
+content:
+  4	}
+display:
+  summary: src/sample.rs
+  preview: lines 4-4
+  block[0]: code (lang=rs, start_line=4)
+    }
+
+=== empty ===
+status: ok
+content: <empty>
+display:
+  summary: empty.txt
+  preview: 0 lines
+
+=== binary_error ===
+error (precondition_failed): cannot read binary file: blob.bin

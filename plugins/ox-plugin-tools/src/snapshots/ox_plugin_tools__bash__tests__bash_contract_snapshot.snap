@@ -1,0 +1,44 @@
+---
+source: plugins/ox-plugin-tools/src/bash.rs
+expression: "format_snapshot_matrix([(\"stdout_only\", format_tool_output(&stdout_only)),\n(\"stdout_stderr_nonzero\", format_tool_output(&stdout_stderr_nonzero),),\n(\"stderr_only_nonzero\", format_tool_output(&stderr_only_nonzero),),])"
+---
+=== stdout_only ===
+status: ok
+content:
+  hello
+  world
+display:
+  summary: printf 'hello\nworld\n'
+  preview: 2 lines
+  block[0]: text
+    hello
+    world
+
+=== stdout_stderr_nonzero ===
+status: error
+content:
+  stdout:
+  out line
+
+  stderr:
+  err line
+  [exit status: 3]
+display:
+  summary: printf 'out line\n'; printf 'err line\n' >&2; exit 3
+  preview: exit 3
+  block[0]: text (title=stdout)
+    out line
+  block[1]: text (title=stderr, is_error=true)
+    err line
+
+=== stderr_only_nonzero ===
+status: error
+content:
+  stderr:
+  failed
+  [exit status: 2]
+display:
+  summary: printf 'failed\n' >&2; exit 2
+  preview: exit 2
+  block[0]: text (title=stderr, is_error=true)
+    failed

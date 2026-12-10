@@ -528,11 +528,13 @@ fn format_unified_hunks(lines: &[LineSpan<'_>], changes: &[DiffChange]) -> Strin
 mod tests {
     use std::fs;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
     use crate::read;
+    use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
 
     #[test]
     fn spec_requires_path_and_edits_only() {
@@ -792,5 +794,90 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn edit_contract_snapshot() {
+        let dir = tempdir().expect("tempdir");
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::write(
+            src_dir.join("lib.rs"),
+            indoc! {"
+                pub fn greeting() -> &'static str {
+                    \"hello\"
+                }
+
+                pub fn label() -> &'static str {
+                    \"item\"
+                }
+
+                pub fn pair() -> (&'static str, &'static str) {
+                    (\"tag\", \"tag\")
+                }
+            "},
+        )
+        .expect("write src/lib.rs");
+
+        let ctx = ToolContext::new(dir.path());
+        read::execute(&ctx, json!({ "path": "src/lib.rs" }))
+            .await
+            .expect("read");
+
+        let single = execute(
+            &ctx,
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "\"hello\"", "new_text": "\"hi\"" }
+                ]
+            }),
+        )
+        .await
+        .expect("single edit");
+
+        let batch = execute(
+            &ctx,
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "\"item\"", "new_text": "\"entry\"" },
+                    { "old_text": "\"tag\"", "new_text": "\"badge\"", "replace_all": true }
+                ]
+            }),
+        )
+        .await
+        .expect("batch edit");
+
+        let not_found = execute(
+            &ctx,
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "missing_symbol", "new_text": "replacement" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("not found");
+
+        let ambiguous = execute(
+            &ctx,
+            json!({
+                "path": "src/lib.rs",
+                "edits": [
+                    { "old_text": "\"badge\"", "new_text": "\"chip\"" }
+                ]
+            }),
+        )
+        .await
+        .expect_err("ambiguous match");
+
+        insta::assert_snapshot!(format_snapshot_matrix([
+            ("single_edit", format_tool_output(&single)),
+            ("multi_edit_batch", format_tool_output(&batch)),
+            ("error_not_found", format_tool_error(&not_found)),
+            ("error_ambiguous", format_tool_error(&ambiguous)),
+        ]));
     }
 }
