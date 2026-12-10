@@ -1,6 +1,8 @@
-//! Lightweight YAML frontmatter parser for Markdown documents.
+//! YAML frontmatter parser for Markdown documents.
 
 use std::collections::BTreeMap;
+
+use yaml_rust2::{Yaml, YamlLoader};
 
 /// Errors produced while parsing YAML frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,7 +23,7 @@ pub struct Frontmatter<'a> {
     pub fields: BTreeMap<String, String>,
     /// Sequence (list) fields parsed from the frontmatter block.
     pub lists: BTreeMap<String, Vec<String>>,
-    /// Markdown body following the closing `---` delimiter.
+    /// Markdown body following the closing `---` or `...` delimiter.
     pub body: &'a str,
 }
 
@@ -42,9 +44,9 @@ impl Frontmatter<'_> {
 
 /// Parses a leading `---` YAML frontmatter block and returns its fields and remaining body.
 ///
-/// Supports single-line unquoted, single-quoted, and double-quoted scalars, folded (`>`, `>-`,
-/// `>+`) and literal (`|`, `|-`, `|+`) block scalars, block sequences (`- item`), and flow
-/// sequences (`[a, b]`). Blank lines and `#` comments inside the block are ignored.
+/// Extracts the YAML document between the opening `---` line and the closing `---` or `...` line,
+/// then parses it with YAML 1.2 (`yaml-rust2`). Top-level mapping entries must have string keys
+/// and scalar or scalar-sequence values.
 pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
     let Some(rest) = content
         .strip_prefix("---\r\n")
@@ -53,81 +55,57 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
         return Err(FrontmatterError::Missing);
     };
 
+    let (header, body) = split_frontmatter(rest)?;
+    let mut docs = YamlLoader::load_from_str(header)
+        .map_err(|err| FrontmatterError::Malformed(err.to_string()))?
+        .into_iter();
+
     let mut fields = BTreeMap::new();
     let mut lists = BTreeMap::new();
-    let mut body_offset: Option<usize> = None;
-    let mut cursor = 0usize;
 
-    while let Some((line, next_cursor)) = peek_line(rest, cursor) {
-        cursor = next_cursor;
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            body_offset = Some(cursor);
-            break;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if line.starts_with([' ', '\t']) {
-            return Err(FrontmatterError::Malformed(format!(
-                "unexpected indentation in `{trimmed}`"
-            )));
-        }
+    match (docs.next(), docs.next()) {
+        (None, _) => {}
 
-        let Some((key, raw_value)) = line.split_once(':') else {
-            return Err(FrontmatterError::Malformed(format!(
-                "expected `key: value`, got `{trimmed}`"
-            )));
-        };
+        (Some(Yaml::Hash(map)), None) => {
+            for (raw_key, raw_value) in map {
+                let key = match raw_key {
+                    Yaml::String(key) if !key.trim().is_empty() => key,
+                    _ => {
+                        return Err(FrontmatterError::Malformed(
+                            "frontmatter keys must be non-empty strings".into(),
+                        ));
+                    }
+                };
 
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(FrontmatterError::Malformed(format!(
-                "empty frontmatter key in `{trimmed}`"
-            )));
-        }
-
-        let raw_value = raw_value.trim();
-
-        if let Some((style, chomping)) =
-            parse_block_scalar_header(raw_value).map_err(FrontmatterError::Malformed)?
-        {
-            let value = parse_block_scalar(rest, &mut cursor, style, chomping);
-            lists.remove(key);
-            fields.insert(key.to_owned(), value);
-            continue;
-        }
-
-        if raw_value.starts_with('[') {
-            let items = parse_flow_sequence(raw_value).map_err(FrontmatterError::Malformed)?;
-            fields.remove(key);
-            lists.insert(key.to_owned(), items);
-            continue;
-        }
-
-        if raw_value.is_empty() {
-            if let Some(items) = parse_block_sequence(rest, &mut cursor)? {
-                fields.remove(key);
-                lists.insert(key.to_owned(), items);
-            } else {
-                lists.remove(key);
-                fields.insert(key.to_owned(), String::new());
+                match raw_value {
+                    Yaml::Array(items) => {
+                        let values = items
+                            .into_iter()
+                            .map(yaml_scalar_to_string)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        lists.insert(key, values);
+                    }
+                    other => {
+                        let value = yaml_scalar_to_string(other)?;
+                        fields.insert(key, value);
+                    }
+                }
             }
-            continue;
         }
 
-        let value = parse_yaml_scalar(raw_value).map_err(FrontmatterError::Malformed)?;
-        lists.remove(key);
-        fields.insert(key.to_owned(), value);
+        (Some(_), None) => {
+            return Err(FrontmatterError::Malformed(
+                "frontmatter root must be a YAML mapping".into(),
+            ));
+        }
+
+        (Some(_), Some(_)) => {
+            return Err(FrontmatterError::Malformed(
+                "frontmatter must contain a single YAML document".into(),
+            ));
+        }
     }
 
-    let Some(offset) = body_offset else {
-        return Err(FrontmatterError::Malformed(
-            "unclosed frontmatter block".into(),
-        ));
-    };
-
-    let body = rest[offset..].trim_start_matches(['\r', '\n']);
     Ok(Frontmatter {
         fields,
         lists,
@@ -135,17 +113,20 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BlockStyle {
-    Folded,
-    Literal,
-}
+fn split_frontmatter(rest: &str) -> Result<(&str, &str), FrontmatterError> {
+    let mut cursor = 0usize;
+    while let Some((line, next_cursor)) = peek_line(rest, cursor) {
+        if matches!(line.trim_end(), "---" | "...") {
+            let header = &rest[..cursor];
+            let body = rest[next_cursor..].trim_start_matches(['\r', '\n']);
+            return Ok((header, body));
+        }
+        cursor = next_cursor;
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chomping {
-    Clip,
-    Strip,
-    Keep,
+    Err(FrontmatterError::Malformed(
+        "unclosed frontmatter block".into(),
+    ))
 }
 
 fn peek_line(text: &str, cursor: usize) -> Option<(&str, usize)> {
@@ -162,323 +143,22 @@ fn peek_line(text: &str, cursor: usize) -> Option<(&str, usize)> {
     }
 }
 
-fn leading_spaces(line: &str) -> usize {
-    line.bytes().take_while(|&b| b == b' ').count()
-}
-
-fn strip_sequence_dash(s: &str) -> Option<&str> {
-    if s == "-" {
-        Some("")
-    } else {
-        s.strip_prefix("- ")
+fn yaml_scalar_to_string(value: Yaml) -> Result<String, FrontmatterError> {
+    match value {
+        Yaml::String(s) | Yaml::Real(s) => Ok(s),
+        Yaml::Boolean(b) => Ok(b.to_string()),
+        Yaml::Integer(i) => Ok(i.to_string()),
+        Yaml::Null => Ok(String::new()),
+        Yaml::Hash(_) => Err(FrontmatterError::Malformed(
+            "nested YAML mappings are not supported in frontmatter".into(),
+        )),
+        Yaml::Array(_) => Err(FrontmatterError::Malformed(
+            "nested YAML sequences are not supported in frontmatter".into(),
+        )),
+        Yaml::Alias(_) | Yaml::BadValue => Err(FrontmatterError::Malformed(
+            "unsupported YAML value in frontmatter".into(),
+        )),
     }
-}
-
-fn parse_block_scalar_header(raw: &str) -> Result<Option<(BlockStyle, Chomping)>, String> {
-    let mut chars = raw.chars();
-    let style = match chars.next() {
-        Some('>') => BlockStyle::Folded,
-        Some('|') => BlockStyle::Literal,
-        _ => return Ok(None),
-    };
-
-    let rest = chars.as_str();
-    let (chomping, after) = if let Some(after) = rest.strip_prefix('-') {
-        (Chomping::Strip, after)
-    } else if let Some(after) = rest.strip_prefix('+') {
-        (Chomping::Keep, after)
-    } else {
-        (Chomping::Clip, rest)
-    };
-
-    let trailing = after.trim_start();
-    if trailing.is_empty() || (after.len() > trailing.len() && trailing.starts_with('#')) {
-        Ok(Some((style, chomping)))
-    } else {
-        Err(format!("invalid block scalar header `{raw}`"))
-    }
-}
-
-fn parse_block_scalar(
-    text: &str,
-    cursor: &mut usize,
-    style: BlockStyle,
-    chomping: Chomping,
-) -> String {
-    let mut base_indent: Option<usize> = None;
-    let mut lines: Vec<&str> = Vec::new();
-
-    while let Some((line, next_cursor)) = peek_line(text, *cursor) {
-        if line.trim().is_empty() {
-            lines.push("");
-            *cursor = next_cursor;
-            continue;
-        }
-
-        let indent = leading_spaces(line);
-        let required_indent = match base_indent {
-            Some(base) => base,
-            None if indent > 0 => {
-                base_indent = Some(indent);
-                indent
-            }
-            None => break,
-        };
-
-        if indent < required_indent {
-            break;
-        }
-
-        lines.push(&line[required_indent..]);
-        *cursor = next_cursor;
-    }
-
-    let trailing_blanks = lines
-        .iter()
-        .rev()
-        .take_while(|line| line.is_empty())
-        .count();
-    let content_end = lines.len() - trailing_blanks;
-    let content_lines = &lines[..content_end];
-
-    if content_lines.is_empty() {
-        return match chomping {
-            Chomping::Strip | Chomping::Clip => String::new(),
-            Chomping::Keep => "\n".repeat(trailing_blanks),
-        };
-    }
-
-    let mut out = match style {
-        BlockStyle::Literal => content_lines.join("\n"),
-        BlockStyle::Folded => fold_block_lines(content_lines),
-    };
-
-    match chomping {
-        Chomping::Strip => {}
-        Chomping::Clip => out.push('\n'),
-        Chomping::Keep => {
-            out.push('\n');
-            for _ in 0..trailing_blanks {
-                out.push('\n');
-            }
-        }
-    }
-
-    out
-}
-
-fn fold_block_lines(content_lines: &[&str]) -> String {
-    let mut out = String::new();
-    let mut prev_more_indented = false;
-    let mut blank_run = 0usize;
-    let mut saw_content = false;
-
-    for &line in content_lines {
-        if line.is_empty() {
-            if saw_content {
-                blank_run += 1;
-            } else {
-                out.push('\n');
-            }
-            continue;
-        }
-
-        let more_indented = line.starts_with([' ', '\t']);
-        if saw_content {
-            if blank_run > 0 {
-                if prev_more_indented || more_indented {
-                    out.push('\n');
-                }
-                for _ in 0..blank_run {
-                    out.push('\n');
-                }
-            } else if prev_more_indented || more_indented {
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
-        }
-
-        out.push_str(line);
-        saw_content = true;
-        prev_more_indented = more_indented;
-        blank_run = 0;
-    }
-
-    out
-}
-
-fn parse_block_sequence(
-    text: &str,
-    cursor: &mut usize,
-) -> Result<Option<Vec<String>>, FrontmatterError> {
-    let mut scan = *cursor;
-    let seq_indent = loop {
-        let Some((line, next_cursor)) = peek_line(text, scan) else {
-            return Ok(None);
-        };
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            return Ok(None);
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            scan = next_cursor;
-            continue;
-        }
-        let indent = leading_spaces(line);
-        if strip_sequence_dash(&line[indent..]).is_some() {
-            break indent;
-        }
-        if indent > 0 {
-            return Err(FrontmatterError::Malformed(format!(
-                "expected sequence item `- ...`, got `{trimmed}`"
-            )));
-        }
-        return Ok(None);
-    };
-
-    let mut items = Vec::new();
-    *cursor = scan;
-
-    while let Some((line, next_cursor)) = peek_line(text, *cursor) {
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            break;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            *cursor = next_cursor;
-            continue;
-        }
-
-        let indent = leading_spaces(line);
-        if indent == seq_indent
-            && let Some(item_raw) = strip_sequence_dash(&line[indent..])
-        {
-            *cursor = next_cursor;
-            let value = parse_yaml_scalar(item_raw.trim()).map_err(FrontmatterError::Malformed)?;
-            items.push(value);
-            continue;
-        }
-
-        if indent > seq_indent {
-            return Err(FrontmatterError::Malformed(format!(
-                "unexpected indentation in sequence: `{trimmed}`"
-            )));
-        }
-
-        break;
-    }
-
-    Ok(Some(items))
-}
-
-fn parse_flow_sequence(raw: &str) -> Result<Vec<String>, String> {
-    let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return Err("unclosed flow sequence".into());
-    };
-
-    if inner.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut items = Vec::new();
-    let mut start = 0usize;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let bytes = inner.as_bytes();
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if b == b'\'' {
-                if bytes.get(i + 1) == Some(&b'\'') {
-                    i += 1;
-                } else {
-                    in_single = false;
-                }
-            }
-        } else {
-            match b {
-                b'"' => in_double = true,
-                b'\'' => in_single = true,
-                b',' => {
-                    let part = inner[start..i].trim();
-                    if part.is_empty() {
-                        return Err("empty item in flow sequence".into());
-                    }
-                    items.push(parse_yaml_scalar(part)?);
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-
-    if in_double {
-        return Err("unclosed double-quoted string".into());
-    }
-    if in_single {
-        return Err("unclosed single-quoted string".into());
-    }
-
-    let tail = inner[start..].trim();
-    if !tail.is_empty() {
-        items.push(parse_yaml_scalar(tail)?);
-    }
-
-    Ok(items)
-}
-
-fn parse_yaml_scalar(raw: &str) -> Result<String, String> {
-    if let Some(inner) = raw.strip_prefix('"') {
-        let Some(inner) = inner.strip_suffix('"') else {
-            return Err("unclosed double-quoted string".into());
-        };
-        return unescape_double_quoted(inner);
-    }
-
-    if let Some(inner) = raw.strip_prefix('\'') {
-        let Some(inner) = inner.strip_suffix('\'') else {
-            return Err("unclosed single-quoted string".into());
-        };
-        return Ok(inner.replace("''", "'"));
-    }
-
-    Ok(raw.to_owned())
-}
-
-fn unescape_double_quoted(inner: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => return Err("trailing escape in double-quoted string".into()),
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -595,10 +275,36 @@ mod tests {
             "#},
         ),
         (
-            "top-level indent",
+            "inconsistent indent",
             indoc! {"
                 ---
-                  indented: bad
+                name: ok
+                  bad: indent
+                ---
+            "},
+        ),
+        (
+            "duplicate key",
+            indoc! {"
+                ---
+                name: first
+                name: second
+                ---
+            "},
+        ),
+        (
+            "non-mapping root",
+            indoc! {"
+                ---
+                - item
+                ---
+            "},
+        ),
+        (
+            "non-string key",
+            indoc! {"
+                ---
+                123: value
                 ---
             "},
         ),
@@ -621,12 +327,30 @@ mod tests {
             "},
         ),
         (
-            "over-indented sequence",
+            "nested sequence",
+            indoc! {"
+                ---
+                items:
+                  - [a, b]
+                ---
+            "},
+        ),
+        (
+            "sequence of mappings",
+            indoc! {"
+                ---
+                items:
+                  - child: bad
+                ---
+            "},
+        ),
+        (
+            "misaligned sequence",
             indoc! {"
                 ---
                 items:
                   - ok
-                    - deep
+                 - bad
                 ---
             "},
         ),
@@ -756,9 +480,6 @@ mod tests {
             - second
             flow_items: [edit, "write, patch", 'it''s', "a\"b\\c",]
             empty_flow: []
-            override_key: scalar
-            override_key:
-              - list_val
             ---
             Body
         "#};
@@ -794,11 +515,51 @@ mod tests {
             )
         );
         assert_eq!(parsed.get_list("empty_flow"), Some(&[][..]));
-        assert_eq!(parsed.get("override_key"), None);
-        assert_eq!(
-            parsed.get_list("override_key"),
-            Some(&["list_val".to_owned()][..])
-        );
         assert_eq!(parsed.body, "Body\n");
+    }
+
+    #[test]
+    fn parse_supports_yaml_1_2_features_and_empty_blocks() {
+        let doc = indoc! {r#"
+            ---
+            name: demo # inline comment
+            unicode: "hi \u2764"
+            enabled: true
+            count: 42
+            ratio: 1.5
+            mixed: [alpha, false, 7, null]
+            ...
+
+            Body after ellipsis.
+        "#};
+
+        let parsed = parse(doc).expect("parse YAML 1.2 features");
+        assert_eq!(parsed.get("name"), Some("demo"));
+        assert_eq!(parsed.get("unicode"), Some("hi ❤"));
+        assert_eq!(parsed.get("enabled"), Some("true"));
+        assert_eq!(parsed.get("count"), Some("42"));
+        assert_eq!(parsed.get("ratio"), Some("1.5"));
+        assert_eq!(
+            parsed.get_list("mixed"),
+            Some(
+                &[
+                    "alpha".to_owned(),
+                    "false".to_owned(),
+                    "7".to_owned(),
+                    String::new(),
+                ][..]
+            )
+        );
+        assert_eq!(parsed.body, "Body after ellipsis.\n");
+
+        let empty = parse("---\n---\nBody\n").expect("parse empty frontmatter");
+        assert!(empty.fields.is_empty());
+        assert!(empty.lists.is_empty());
+        assert_eq!(empty.body, "Body\n");
+
+        let comment_only = parse("---\n# only a comment\n...\nBody\n").expect("parse comment-only");
+        assert!(comment_only.fields.is_empty());
+        assert!(comment_only.lists.is_empty());
+        assert_eq!(comment_only.body, "Body\n");
     }
 }
