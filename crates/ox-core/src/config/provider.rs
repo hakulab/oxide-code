@@ -190,7 +190,8 @@ pub struct ModelConfig {
 
 #[cfg(test)]
 mod tests {
-    use indoc::formatdoc;
+    use std::path::Path;
+
     use rustix::io::Errno;
     use rustix::process::{Pid, test_kill_process};
     use tempfile::{NamedTempFile, tempdir};
@@ -309,15 +310,15 @@ mod tests {
     async fn resolve_api_key_auth_command_timeout_kills_grandchild() {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("auth-grandchild.pid");
-        let script = formatdoc! {"
-            sleep 30 &
-            echo $! > '{}'
-            wait",
-            pid_file.display(),
-        };
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
 
         let cfg = ProviderConfig {
-            auth_command: Some(vec!["sh".into(), "-c".into(), script]),
+            auth_command: Some(vec![
+                "sh".into(),
+                script.to_string_lossy().into_owned(),
+                pid_file.to_string_lossy().into_owned(),
+            ]),
             timeout_ms: Some(250),
             ..test_provider_config(ProviderWire::Google)
         };

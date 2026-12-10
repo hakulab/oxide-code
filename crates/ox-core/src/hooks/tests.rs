@@ -1,7 +1,8 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::json;
@@ -266,14 +267,18 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
 async fn runner_hook_timeout_kills_grandchild() {
     let dir = tempdir().expect("create tempdir");
     let pid_file = dir.path().join("hook-grandchild.pid");
-    let script = formatdoc! {"
-        sleep 30 &
-        echo $! > '{}'
-        wait",
-        pid_file.display(),
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
+    let hook = HookConfig {
+        event: HookEvent::Stop,
+        matcher: None,
+        command: vec![
+            "sh".into(),
+            script.to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        ],
+        timeout_ms: Some(250),
+        on_error: HookErrorPolicy::default(),
     };
-    let mut hook = sh_hook(HookEvent::Stop, None, &script);
-    hook.timeout_ms = Some(250);
     let runner = HookRunner::new(vec![hook]);
 
     let outcome = runner.run(&HookInput::stop(dir.path())).await;
