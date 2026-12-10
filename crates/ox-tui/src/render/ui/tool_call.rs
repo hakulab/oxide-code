@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ox_core::tools::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
-    ToolDisplay, sanitize_single_line, truncate_display_text,
+    ToolDisplay, sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
 };
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -380,48 +380,6 @@ fn normalize_tool_call<'a>(call: ToolCallView<'a>, theme: &Theme) -> NormalizedT
     }
 }
 
-fn effective_duration(call: ToolCallView<'_>) -> Option<String> {
-    match call.status {
-        ToolCallStatus::Running => call
-            .started_at
-            .and_then(|started| format_duration(started.elapsed())),
-        ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => call.duration.and_then(format_duration),
-    }
-}
-
-fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
-    let blocks = &display?.blocks;
-    let mut additions: Option<usize> = None;
-    let mut deletions: Option<usize> = None;
-
-    for block in blocks {
-        if let DisplayBlock::Diff {
-            additions: add,
-            deletions: del,
-            ..
-        } = block
-        {
-            if let Some(a) = add {
-                additions = Some(additions.unwrap_or(0).saturating_add(*a));
-            }
-            if let Some(d) = del {
-                deletions = Some(deletions.unwrap_or(0).saturating_add(*d));
-            }
-        }
-    }
-
-    (additions.is_some() || deletions.is_some()).then_some(DiffStats {
-        additions,
-        deletions,
-    })
-}
-
-fn fg_only(style: Style) -> Style {
-    style
-        .fg
-        .map_or_else(Style::default, |fg| Style::default().fg(fg))
-}
-
 fn resolve_target_and_args(call: ToolCallView<'_>) -> (Option<String>, Option<DisplayBlock>) {
     if let Some(explicit) = call
         .display
@@ -434,7 +392,20 @@ fn resolve_target_and_args(call: ToolCallView<'_>) -> (Option<String>, Option<Di
     summarize_args(call.arguments)
 }
 
-fn resolve_badge<'a>(call: ToolCallView<'a>, theme: &Theme) -> Option<HeaderBadge<'a>> {
+fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {
+    if !is_error && text.len() <= MAX_DISPLAY_BYTES {
+        let trimmed = text.trim();
+        if (trimmed.starts_with('{') || trimmed.starts_with('['))
+            && let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        {
+            return clamped_json_code_block(None, &value);
+        }
+    }
+
+    clamped_text_block(None, text, is_error)
+}
+
+fn resolve_badge(call: ToolCallView<'_>, theme: &Theme) -> Option<HeaderBadge<'static>> {
     let (is_error, style) = match call.status {
         ToolCallStatus::Running => return None,
         ToolCallStatus::Ok(_) => (false, theme.chrome.muted),
@@ -477,6 +448,48 @@ fn resolve_badge<'a>(call: ToolCallView<'a>, theme: &Theme) -> Option<HeaderBadg
                 theme.chrome.muted,
             )),
         },
+    }
+}
+
+fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
+    let blocks = &display?.blocks;
+    let mut additions: Option<usize> = None;
+    let mut deletions: Option<usize> = None;
+
+    for block in blocks {
+        if let DisplayBlock::Diff {
+            additions: add,
+            deletions: del,
+            ..
+        } = block
+        {
+            if let Some(a) = add {
+                additions = Some(additions.unwrap_or(0).saturating_add(*a));
+            }
+            if let Some(d) = del {
+                deletions = Some(deletions.unwrap_or(0).saturating_add(*d));
+            }
+        }
+    }
+
+    (additions.is_some() || deletions.is_some()).then_some(DiffStats {
+        additions,
+        deletions,
+    })
+}
+
+fn fg_only(style: Style) -> Style {
+    style
+        .fg
+        .map_or_else(Style::default, |fg| Style::default().fg(fg))
+}
+
+fn effective_duration(call: ToolCallView<'_>) -> Option<String> {
+    match call.status {
+        ToolCallStatus::Running => call
+            .started_at
+            .and_then(|started| format_duration(started.elapsed())),
+        ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => call.duration.and_then(format_duration),
     }
 }
 
@@ -604,11 +617,9 @@ pub(super) fn build_header_line(
     let dur_cost = parts.duration.map_or(0, |d| 2 + d.width());
     let badge_w = parts.badge.as_ref().map_or(0, HeaderBadge::width);
     let badge_cost = if badge_w > 0 { 2 + badge_w } else { 0 };
-    let min_target_cost = if parts.target.is_some() {
-        1 + MIN_TARGET_COLS
-    } else {
-        0
-    };
+    let min_target_cost = parts
+        .target
+        .map_or(0, |t| 1 + t.width().min(MIN_TARGET_COLS));
 
     let include_badge_intact = badge_cost > 0 && remaining >= badge_cost + min_target_cost;
     if include_badge_intact {
@@ -676,148 +687,21 @@ pub(super) fn summarize_args(arguments: &str) -> (Option<String>, Option<Display
 }
 
 fn summarize_raw_text(text: &str) -> (Option<String>, Option<DisplayBlock>) {
-    let is_multiline = text.contains(['\n', '\r']);
-    let (sanitized, truncated) = sanitize_single_line_checked(text, MAX_SUMMARY_CHARS);
-    let overflow = (is_multiline || truncated)
-        .then(|| clamped_text_block(Some("args".to_owned()), text, false));
+    if text.trim().is_empty() {
+        return (None, None);
+    }
+    let (sanitized, lossless) = sanitize_lossless_string(text);
+    let overflow = (!lossless).then(|| clamped_text_block(Some("args".to_owned()), text, false));
     (sanitized, overflow)
-}
-
-fn summarize_string_array(
-    items: &[Value],
-    overflow_title: &str,
-) -> (Option<String>, Option<DisplayBlock>) {
-    let mut header_tokens = Vec::with_capacity(items.len());
-    let mut raw_tokens = Vec::with_capacity(items.len());
-    let mut all_lossless = true;
-
-    for item in items {
-        let s = item.as_str().unwrap_or_default();
-        if s.is_empty() {
-            header_tokens.push("\"\"".to_owned());
-            raw_tokens.push("\"\"".to_owned());
-            continue;
-        }
-
-        if s.chars().any(char::is_whitespace) {
-            raw_tokens.push(format!("\"{s}\""));
-        } else {
-            raw_tokens.push(s.to_owned());
-        }
-
-        let has_control = s.chars().any(char::is_control);
-        let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
-        match sanitized {
-            None => {
-                all_lossless = false;
-                header_tokens.push("\"\"".to_owned());
-            }
-            Some(clean) => {
-                if has_control || truncated {
-                    all_lossless = false;
-                }
-                if clean.chars().any(char::is_whitespace) {
-                    header_tokens.push(format!("\"{clean}\""));
-                } else {
-                    header_tokens.push(clean);
-                }
-            }
-        }
-    }
-
-    let joined_header = header_tokens.join(" ");
-    let (final_header, header_truncated) =
-        sanitize_single_line_checked(&joined_header, MAX_SUMMARY_CHARS);
-    let lossless = all_lossless && !header_truncated;
-    let overflow = (!lossless).then(|| {
-        clamped_text_block(
-            Some(overflow_title.to_owned()),
-            &raw_tokens.join(" "),
-            false,
-        )
-    });
-    (final_header, overflow)
-}
-
-fn summarize_array(items: &[Value], raw_value: &Value) -> (Option<String>, Option<DisplayBlock>) {
-    if items.is_empty() {
-        return (Some("[]".to_owned()), None);
-    }
-    if items.iter().all(Value::is_string) {
-        return summarize_string_array(items, "args");
-    }
-    if items.len() <= MAX_INLINE_ARRAY_ITEMS && items.iter().all(is_json_scalar) {
-        let mut header_parts = Vec::with_capacity(items.len());
-        let mut raw_parts = Vec::with_capacity(items.len());
-        let mut all_lossless = true;
-
-        for item in items {
-            match item {
-                Value::String(s) => {
-                    raw_parts.push(s.clone());
-                    if s.is_empty() {
-                        header_parts.push("\"\"".to_owned());
-                    } else {
-                        let has_control = s.chars().any(char::is_control);
-                        let (sanitized, truncated) =
-                            sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
-                        if let Some(clean) = sanitized {
-                            if has_control || truncated {
-                                all_lossless = false;
-                            }
-                            header_parts.push(clean);
-                        } else {
-                            all_lossless = false;
-                            header_parts.push("\"\"".to_owned());
-                        }
-                    }
-                }
-                Value::Number(n) => {
-                    let s = n.to_string();
-                    raw_parts.push(s.clone());
-                    header_parts.push(s);
-                }
-                Value::Bool(b) => {
-                    let s = b.to_string();
-                    raw_parts.push(s.clone());
-                    header_parts.push(s);
-                }
-                Value::Null => {
-                    raw_parts.push("null".to_owned());
-                    header_parts.push("null".to_owned());
-                }
-                Value::Array(_) | Value::Object(_) => unreachable!("checked by is_json_scalar"),
-            }
-        }
-
-        let joined = header_parts.join(", ");
-        let (final_header, header_truncated) =
-            sanitize_single_line_checked(&joined, MAX_SUMMARY_CHARS);
-        let lossless = all_lossless && !header_truncated;
-        let overflow = (!lossless)
-            .then(|| clamped_text_block(Some("args".to_owned()), &raw_parts.join(", "), false));
-        return (final_header, overflow);
-    }
-
-    let label = if items.len() == 1 {
-        "[1 item]".to_owned()
-    } else {
-        format!("[{} items]", items.len())
-    };
-    (
-        Some(label),
-        Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
-    )
 }
 
 fn summarize_single_key_object(k: &str, v: &Value) -> (Option<String>, Option<DisplayBlock>) {
     match v {
         Value::String(s) if !s.is_empty() => {
-            let is_multiline = s.contains(['\n', '\r']);
-            let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
+            let (sanitized, lossless) = sanitize_lossless_string(s);
             if let Some(clean) = sanitized {
-                let overflow = (is_multiline || truncated)
-                    .then(|| clamped_text_block(Some(k.to_owned()), s, false));
+                let overflow =
+                    (!lossless).then(|| clamped_text_block(Some(k.to_owned()), s, false));
                 (Some(clean), overflow)
             } else {
                 (
@@ -863,8 +747,9 @@ fn summarize_multi_key_object(
     let mut stop_inlining = false;
 
     for (idx, (k, v)) in map.iter().enumerate() {
+        let mut inlined_lossless = false;
         if !stop_inlining && inline_parts.len() < MAX_INLINE_SUMMARY_KEYS {
-            let (val_str, mut lossless) = format_inline_json_value(v);
+            let (val_str, lossless) = format_inline_json_value(v);
             let entry = format!("{k}={val_str}");
             let entry_chars = entry.chars().count();
             let sep_chars = usize::from(!inline_parts.is_empty());
@@ -882,27 +767,17 @@ fn summarize_multi_key_object(
                     current_chars = part.chars().count();
                     inline_parts.push(part);
                 }
-                lossless = false;
                 stop_inlining = true;
             } else if current_chars + sep_chars + entry_chars + suffix_chars <= MAX_SUMMARY_CHARS {
                 current_chars += sep_chars + entry_chars;
                 inline_parts.push(entry);
+                inlined_lossless = lossless;
             } else {
                 stop_inlining = true;
-                overflow_fields.push(DisplayField {
-                    key: k.clone(),
-                    value: format_overflow_field_value(v),
-                });
-                continue;
             }
+        }
 
-            if !lossless {
-                overflow_fields.push(DisplayField {
-                    key: k.clone(),
-                    value: format_overflow_field_value(v),
-                });
-            }
-        } else {
+        if !inlined_lossless {
             overflow_fields.push(DisplayField {
                 key: k.clone(),
                 value: format_overflow_field_value(v),
@@ -923,24 +798,117 @@ fn summarize_multi_key_object(
     (target, overflow)
 }
 
+fn summarize_array(items: &[Value], raw_value: &Value) -> (Option<String>, Option<DisplayBlock>) {
+    if items.is_empty() {
+        return (Some("[]".to_owned()), None);
+    }
+    if items.iter().all(Value::is_string) {
+        return summarize_string_array(items, "args");
+    }
+    if items.len() <= MAX_INLINE_ARRAY_ITEMS && items.iter().all(is_json_scalar) {
+        let mut header_parts = Vec::with_capacity(items.len());
+        let mut all_lossless = true;
+
+        for item in items {
+            match item {
+                Value::String(s) if s.is_empty() => header_parts.push("\"\"".to_owned()),
+                Value::String(s) => {
+                    let (sanitized, lossless) = sanitize_lossless_string(s);
+                    all_lossless &= lossless;
+                    header_parts.push(sanitized.unwrap_or_else(|| "\"\"".to_owned()));
+                }
+                other => header_parts.push(
+                    format_scalar(other)
+                        .expect("checked by is_json_scalar")
+                        .into_owned(),
+                ),
+            }
+        }
+
+        let joined = header_parts.join(", ");
+        let (final_header, header_truncated) =
+            sanitize_single_line_checked(&joined, MAX_SUMMARY_CHARS);
+        let overflow = (!all_lossless || header_truncated).then(|| {
+            let raw = items
+                .iter()
+                .filter_map(format_scalar)
+                .collect::<Vec<_>>()
+                .join(", ");
+            clamped_text_block(Some("args".to_owned()), &raw, false)
+        });
+        return (final_header, overflow);
+    }
+
+    let label = if items.len() == 1 {
+        "[1 item]".to_owned()
+    } else {
+        format!("[{} items]", items.len())
+    };
+    (
+        Some(label),
+        Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
+    )
+}
+
+fn summarize_string_array(
+    items: &[Value],
+    overflow_title: &str,
+) -> (Option<String>, Option<DisplayBlock>) {
+    let mut header_tokens = Vec::with_capacity(items.len());
+    let mut all_lossless = true;
+
+    for item in items {
+        let s = item.as_str().unwrap_or_default();
+        if s.is_empty() {
+            header_tokens.push("\"\"".to_owned());
+            continue;
+        }
+
+        let (sanitized, lossless) = sanitize_lossless_string(s);
+        all_lossless &= lossless;
+        match sanitized {
+            Some(clean) if clean.chars().any(char::is_whitespace) => {
+                header_tokens.push(format!("\"{clean}\""));
+            }
+            Some(clean) => header_tokens.push(clean),
+            None => header_tokens.push("\"\"".to_owned()),
+        }
+    }
+
+    let joined_header = header_tokens.join(" ");
+    let (final_header, header_truncated) =
+        sanitize_single_line_checked(&joined_header, MAX_SUMMARY_CHARS);
+    let overflow = (!all_lossless || header_truncated).then(|| {
+        let raw = items
+            .iter()
+            .map(|item| {
+                let s = item.as_str().unwrap_or_default();
+                if s.is_empty() {
+                    Cow::Borrowed("\"\"")
+                } else if s.chars().any(char::is_whitespace) {
+                    Cow::Owned(format!("\"{s}\""))
+                } else {
+                    Cow::Borrowed(s)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        clamped_text_block(Some(overflow_title.to_owned()), &raw, false)
+    });
+    (final_header, overflow)
+}
+
 fn format_inline_json_value(value: &Value) -> (String, bool) {
     match value {
+        Value::String(s) if s.is_empty() => ("\"\"".to_owned(), true),
         Value::String(s) => {
-            if s.is_empty() {
-                return ("\"\"".to_owned(), true);
-            }
-            let is_multiline = s.contains(['\n', '\r']);
-            let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
+            let (sanitized, lossless) = sanitize_lossless_string(s);
             match sanitized {
-                None => ("\"\"".to_owned(), false),
-                Some(clean) => {
-                    let lossless = !is_multiline && !truncated;
-                    if clean.chars().any(char::is_whitespace) {
-                        (format!("\"{clean}\""), lossless)
-                    } else {
-                        (clean, lossless)
-                    }
+                Some(clean) if clean.chars().any(char::is_whitespace) => {
+                    (format!("\"{clean}\""), lossless)
                 }
+                Some(clean) => (clean, lossless),
+                None => ("\"\"".to_owned(), false),
             }
         }
         Value::Array(items) => format_inline_json_array(items),
@@ -951,9 +919,12 @@ fn format_inline_json_value(value: &Value) -> (String, bool) {
                 (format!("{{{}}}", map.len()), false)
             }
         }
-        Value::Bool(b) => (b.to_string(), true),
-        Value::Number(n) => (n.to_string(), true),
-        Value::Null => ("null".to_owned(), true),
+        other => (
+            format_scalar(other)
+                .expect("non-compound JSON value is scalar")
+                .into_owned(),
+            true,
+        ),
     }
 }
 
@@ -966,10 +937,9 @@ fn format_inline_json_array(items: &[Value]) -> (String, bool) {
         let mut all_scalar = true;
         for item in items {
             match item {
-                Value::String(s) if !s.is_empty() && !s.contains(['\n', '\r']) => {
-                    let (sanitized, truncated) =
-                        sanitize_single_line_checked(s, MAX_INLINE_ARRAY_CHARS);
-                    if !truncated
+                Value::String(s) => {
+                    let (sanitized, lossless) = sanitize_lossless_string(s);
+                    if lossless
                         && let Some(clean) = sanitized
                         && clean == *s
                     {
@@ -979,12 +949,13 @@ fn format_inline_json_array(items: &[Value]) -> (String, bool) {
                         break;
                     }
                 }
-                Value::Number(n) => parts.push(n.to_string()),
-                Value::Bool(b) => parts.push(b.to_string()),
-                Value::Null => parts.push("null".to_owned()),
-                _ => {
-                    all_scalar = false;
-                    break;
+                other => {
+                    if let Some(text) = format_scalar(other) {
+                        parts.push(text.into_owned());
+                    } else {
+                        all_scalar = false;
+                        break;
+                    }
                 }
             }
         }
@@ -1006,24 +977,34 @@ fn format_overflow_field_value(value: &Value) -> String {
             let joined = items
                 .iter()
                 .map(|item| match item {
-                    Value::String(s) => sanitize_single_line(s).unwrap_or_default(),
-                    Value::Number(n) => n.to_string(),
-                    Value::Bool(b) => b.to_string(),
-                    Value::Null => "null".to_owned(),
-                    Value::Array(_) | Value::Object(_) => unreachable!("checked by is_json_scalar"),
+                    Value::String(s) => Cow::Owned(sanitize_single_line(s).unwrap_or_default()),
+                    other => format_scalar(other).expect("checked by is_json_scalar"),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             Cow::Owned(joined)
         }
-        Value::Bool(b) => return b.to_string(),
-        Value::Number(n) => return n.to_string(),
-        Value::Null => return "null".to_owned(),
         Value::Array(_) | Value::Object(_) => Cow::Owned(value.to_string()),
+        other => {
+            return format_scalar(other)
+                .expect("non-compound JSON value is scalar")
+                .into_owned();
+        }
     };
     sanitize_single_line_checked(&raw, MAX_DISPLAY_BYTES)
         .0
         .unwrap_or_default()
+}
+
+fn format_scalar(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+        Value::Number(n) => Some(Cow::Owned(n.to_string())),
+        Value::Bool(true) => Some(Cow::Borrowed("true")),
+        Value::Bool(false) => Some(Cow::Borrowed("false")),
+        Value::Null => Some(Cow::Borrowed("null")),
+        Value::Array(_) | Value::Object(_) => None,
+    }
 }
 
 fn is_json_scalar(value: &Value) -> bool {
@@ -1033,17 +1014,11 @@ fn is_json_scalar(value: &Value) -> bool {
     )
 }
 
-fn synthesize_output_block(text: &str, is_error: bool) -> DisplayBlock {
-    if !is_error && text.len() <= MAX_DISPLAY_BYTES {
-        let trimmed = text.trim();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && let Ok(value) = serde_json::from_str::<Value>(trimmed)
-        {
-            return clamped_json_code_block(None, &value);
-        }
-    }
-
-    clamped_text_block(None, text, is_error)
+fn sanitize_lossless_string(s: &str) -> (Option<String>, bool) {
+    let has_control = s.chars().any(char::is_control);
+    let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
+    let lossless = sanitized.is_some() && !has_control && !truncated;
+    (sanitized, lossless)
 }
 
 fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> DisplayBlock {
@@ -1070,53 +1045,6 @@ fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock
         truncated,
         omitted_lines,
     }
-}
-
-fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
-    let mut normalized = String::with_capacity(input.len().min(max_chars + 3));
-    let mut char_count = 0usize;
-    let mut pending_space = false;
-    let mut truncated = false;
-
-    for ch in input.chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if char_count > 0 {
-                pending_space = true;
-            }
-            continue;
-        }
-
-        if pending_space {
-            if char_count >= max_chars {
-                truncated = true;
-                break;
-            }
-            normalized.push(' ');
-            char_count += 1;
-            pending_space = false;
-        }
-
-        if char_count >= max_chars {
-            truncated = true;
-            break;
-        }
-        normalized.push(ch);
-        char_count += 1;
-    }
-
-    if normalized.is_empty() {
-        return (None, false);
-    }
-
-    if truncated {
-        let keep = max_chars.saturating_sub(3);
-        if let Some((prefix_end, _)) = normalized.char_indices().nth(keep) {
-            normalized.truncate(prefix_end);
-        }
-        normalized.push_str("...");
-    }
-
-    (Some(normalized), truncated)
 }
 
 fn render_display_blocks(
@@ -1207,7 +1135,7 @@ fn render_display_blocks(
     }
 }
 
-fn is_block_empty(block: &DisplayBlock, tool_summary: Option<&str>) -> bool {
+fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) -> bool {
     match block {
         DisplayBlock::Code {
             title,
@@ -1231,7 +1159,7 @@ fn is_block_empty(block: &DisplayBlock, tool_summary: Option<&str>) -> bool {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .is_some_and(|p| Some(p) != tool_summary.map(str::trim));
+                .is_some_and(|p| Some(p) != tool_target.map(str::trim));
             !shows_path && content.is_empty() && !truncated
         }
         DisplayBlock::Markdown {
@@ -1438,12 +1366,12 @@ fn render_diff_block(
     content: &str,
     truncated: bool,
     omitted_lines: Option<usize>,
-    tool_summary: Option<&str>,
+    tool_target: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
     let theme = gutter_ctx.theme;
     let clean_path = path.map(str::trim).filter(|s| !s.is_empty());
-    let suppress_path = clean_path.is_some() && clean_path == tool_summary.map(str::trim);
+    let suppress_path = clean_path.is_some() && clean_path == tool_target.map(str::trim);
 
     if let Some(p) = clean_path
         && !suppress_path

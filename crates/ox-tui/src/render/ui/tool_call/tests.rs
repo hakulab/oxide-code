@@ -129,6 +129,32 @@ fn header_keeps_badge_intact_while_truncating_long_target() {
 }
 
 #[test]
+fn header_keeps_badge_with_short_target_at_exact_fit_width() {
+    let theme = Theme::default();
+    // "▸  ✓ read a  2 lines" is exactly 20 columns wide.
+    let line = build_header_line(
+        HeaderParts {
+            marker: "▸",
+            marker_style: theme.chrome.muted,
+            icon: "✓",
+            name: "read",
+            header_style: theme.tool.ok,
+            target: Some("a"),
+            target_style: theme.tool.body,
+            badge: Some(HeaderBadge::Text(
+                Cow::Borrowed("2 lines"),
+                theme.chrome.muted,
+            )),
+            duration: None,
+        },
+        &theme,
+        20,
+        false,
+    );
+    assert_eq!(line_text(&line), "▸  ✓ read a  2 lines");
+}
+
+#[test]
 fn summarize_args_formats_scalars_arrays_and_single_key_objects() {
     assert_eq!(summarize_args(""), (None, None));
     assert_eq!(summarize_args("   "), (None, None));
